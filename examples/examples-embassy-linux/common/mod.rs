@@ -282,5 +282,11 @@ pub fn print_security_notice(notice: &SecurityNotice) {
         } => {
             println!("security required on {handle:?} for PSM {psm:#06x}: {requirements:?}");
         }
+        SecurityNotice::AuthenticatedUnencrypted { handle, ready } => {
+            println!(
+                "link {handle:?} is authenticated without encryption (ready: {ready}); \
+                 enable encryption before starting a profile that needs it"
+            );
+        }
     }
 }

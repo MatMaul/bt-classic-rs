@@ -257,6 +257,9 @@ impl Application for ComposedApp {
         }
 
         self.security.service(now, stack);
+        while let Some(notice) = self.security.poll_notice() {
+            print_security_notice(&notice);
+        }
 
         if self.streaming {
             self.fill_pcm();

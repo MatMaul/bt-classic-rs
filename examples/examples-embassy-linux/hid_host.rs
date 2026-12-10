@@ -172,6 +172,9 @@ impl Application for HidHostApp {
         }
 
         self.security.service(now, stack);
+        while let Some(notice) = self.security.poll_notice() {
+            print_security_notice(&notice);
+        }
 
         // HID has no SCO operations, so the shared drive loop applies its SDP
         // and L2CAP actions and retries deferred operations.

@@ -81,7 +81,7 @@ Per-unit costs:
 | `HidDevice` | 4,120 | descriptor + report + out queue |
 | SBC `Encoder` / `Decoder` | 2,432 / 1,632 | codec state |
 | `PendingActions` | 3,664 | deferred L2CAP/SCO/SDP operations |
-| `SecurityManager` | 472 | |
+| `SecurityManager` | 544 | includes the readiness level and notice queue |
 | Embassy `Buffers` | ~2,376 | RX 1,028 + command 259 + ACL 1,024 + SCO 64 |
 
 The PBAP and MAP facades own exactly one `ObexSession` regardless of bearer.
@@ -94,7 +94,7 @@ core. Use the L2CAP-only or RFCOMM-only aliases to omit the unused transport.
 ### Estimated totals
 
 Core and adapter state is `DefaultHost` + `Buffers` + `PendingActions` +
-`SecurityManager` = **43,824 B (42.8 KiB)**.
+`SecurityManager` = **43,896 B (42.9 KiB)**.
 
 | Configuration | Default | With `alloc` (object) |
 |---|---:|---:|

@@ -1466,6 +1466,9 @@ impl Application for AudioSourceApp {
         // Security prompts arrive as core events after `Connected`. Apply the
         // queued replies here, then drive authentication and encryption.
         self.security.service(now, stack);
+        while let Some(notice) = self.security.poll_notice() {
+            print_security_notice(&notice);
+        }
 
         // Ring once the A2DP preview window has elapsed and the SLC is up.
         self.service_call(now);

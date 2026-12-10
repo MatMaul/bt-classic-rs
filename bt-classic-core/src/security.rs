@@ -12,19 +12,30 @@
 //! remains application-owned: generated keys are reported through
 //! [`SecurityNotice`]. Secret values are redacted from `Debug` output by
 //! [`LinkKey`] and [`PinCode`].
+//!
+//! Readiness follows GAP Security Mode 4 (Vol 3 Part C §5.2.2):
+//! [`SecurityManager::is_ready`] is only true once the link is authenticated
+//! **and** encrypted, unless the configured [`SecurityLevel`] is
+//! [`SecurityLevel::Level0`]. An authenticated but unencrypted link stays in
+//! [`SecurityStage::Authenticated`], is not ready, and is reported through
+//! [`SecurityNotice::AuthenticatedUnencrypted`] so an application cannot start
+//! a profile on a plaintext link by accident.
 
 use crate::collections::Deque;
 
 use crate::addr::{BdAddr, ConnHandle, LinkKey, LinkKeyType, PinCode};
 use crate::error::Error;
 use crate::event::Event;
-use crate::gap::SecurityRequirements;
+use crate::gap::{SecurityLevel, SecurityRequirements};
 use crate::hci::{EncryptionEnabled, Status};
 use crate::host::Host;
 use crate::time::Instant;
 
 /// Maximum number of security actions that can be queued at once.
 const MAX_SECURITY_ACTIONS: usize = 16;
+
+/// Maximum number of manager-generated notices that can be queued at once.
+const MAX_SECURITY_NOTICES: usize = 4;
 
 /// How far the link-security procedure has progressed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -36,7 +47,15 @@ pub enum SecurityStage {
     Authenticating,
     /// Authentication completed and encryption is being enabled.
     Encrypting,
-    /// The link is authenticated (and normally encrypted); a profile may start.
+    /// Authentication completed but encryption is required and unavailable
+    /// (the peer refused, the controller rejected the request, or the link was
+    /// later found to be unencrypted). A profile must not start: call
+    /// [`SecurityManager::is_authenticated_unencrypted`] to distinguish this
+    /// from a failure, and retry encryption through `Event::SecurityRequired`.
+    Authenticated,
+    /// The link satisfies the configured [`SecurityLevel`]; a profile may
+    /// start. This means authenticated and encrypted, or authenticated and
+    /// unencrypted when the level is [`SecurityLevel::Level0`].
     Ready,
     /// Security failed; a profile must not start on this link.
     Failed,
@@ -184,6 +203,20 @@ pub enum SecurityNotice {
         /// Requirements that were not satisfied.
         requirements: SecurityRequirements,
     },
+    /// The link is authenticated but not encrypted.
+    ///
+    /// `ready` is true only when the configured [`SecurityLevel`] is
+    /// [`SecurityLevel::Level0`], the one level that permits a profile on a
+    /// plaintext link. For every other level the manager stays in
+    /// [`SecurityStage::Authenticated`] and [`SecurityManager::is_ready`]
+    /// remains false until encryption succeeds.
+    AuthenticatedUnencrypted {
+        /// Connection handle.
+        handle: ConnHandle,
+        /// Whether the configured level allows a profile on this plaintext
+        /// link.
+        ready: bool,
+    },
 }
 
 /// The local policy applied to incoming security requests.
@@ -280,7 +313,10 @@ pub struct SecurityManager {
     authentication_requested: bool,
     encryption_requested: bool,
     authenticated: bool,
+    encrypted: bool,
+    level: SecurityLevel,
     actions: Deque<SecurityAction, MAX_SECURITY_ACTIONS>,
+    notices: Deque<SecurityNotice, MAX_SECURITY_NOTICES>,
     policy: SecurityPolicy,
     link_key: Option<(BdAddr, LinkKey)>,
 }
@@ -301,10 +337,43 @@ impl SecurityManager {
             authentication_requested: false,
             encryption_requested: false,
             authenticated: false,
+            encrypted: false,
+            // Security Mode 4 requires an encrypted link for every level
+            // except Level 0. Applications that only use SDP/Level 0 links opt
+            // out explicitly with [`Self::with_level`] or [`Self::set_level`].
+            level: SecurityLevel::Level2,
             actions: Deque::new(),
+            notices: Deque::new(),
             policy,
             link_key: None,
         }
+    }
+
+    /// Returns the configured GAP Security Mode 4 level.
+    ///
+    /// Only the encryption requirement of the level is evaluated by the
+    /// manager; link-key-type and encryption-key-size constraints remain the
+    /// responsibility of [`crate::gap::SecurityState::satisfies`] and L2CAP.
+    #[must_use]
+    pub const fn level(&self) -> SecurityLevel {
+        self.level
+    }
+
+    /// Sets the minimum GAP Security Mode 4 level used to decide readiness.
+    ///
+    /// Level 0 allows [`Self::is_ready`] to become true on an authenticated but
+    /// unencrypted link. Every other level requires encryption.
+    pub fn set_level(&mut self, level: SecurityLevel) {
+        self.level = level;
+    }
+
+    /// Returns a manager with the given readiness level.
+    ///
+    /// This is a builder for [`Self::new`] and [`Self::with_policy`].
+    #[must_use]
+    pub const fn with_level(mut self, level: SecurityLevel) -> Self {
+        self.level = level;
+        self
     }
 
     /// Returns the configured policy.
@@ -329,10 +398,27 @@ impl SecurityManager {
         self.handle
     }
 
-    /// Returns whether the link is authenticated and ready for a profile.
+    /// Returns whether the link satisfies the configured security level and a
+    /// profile may start.
+    ///
+    /// This is true only when the link is authenticated and encrypted, or when
+    /// the configured level is [`SecurityLevel::Level0`]. An authenticated but
+    /// unencrypted link is reported through
+    /// [`Self::is_authenticated_unencrypted`] and is deliberately **not**
+    /// ready at higher levels.
     #[must_use]
     pub const fn is_ready(&self) -> bool {
         matches!(self.stage, SecurityStage::Ready)
+    }
+
+    /// Returns whether the link is authenticated but not encrypted.
+    ///
+    /// A profile requiring encryption must not start while this is true. It is
+    /// valid for Level 0/SDP-only traffic, but check [`Self::is_ready`] against
+    /// the configured level before starting a profile.
+    #[must_use]
+    pub const fn is_authenticated_unencrypted(&self) -> bool {
+        self.authenticated && !self.encrypted
     }
 
     /// Returns whether security failed on the current link.
@@ -379,14 +465,16 @@ impl SecurityManager {
         self.stage = SecurityStage::Authenticating;
     }
 
-    /// Clears the per-link state but keeps the session link key.
+    /// Clears the per-link state but keeps the session link key and policy.
     pub fn reset(&mut self) {
         self.stage = SecurityStage::Idle;
         self.handle = None;
         self.authentication_requested = false;
         self.encryption_requested = false;
         self.authenticated = false;
+        self.encrypted = false;
         self.actions.clear();
+        self.notices.clear();
     }
 
     /// Handles a link-security core event and queues the configured reply.
@@ -478,7 +566,16 @@ impl SecurityManager {
                 if status.is_success() {
                     self.authenticated = true;
                     self.authentication_requested = false;
-                    self.stage = SecurityStage::Encrypting;
+                    if self.encryption_required() {
+                        self.stage = SecurityStage::Encrypting;
+                    } else {
+                        // Level 0 does not require encryption, so do not delay
+                        // readiness waiting for an encryption procedure.
+                        self.stage = SecurityStage::Ready;
+                        if !self.encrypted {
+                            self.notify_unencrypted();
+                        }
+                    }
                 } else {
                     self.authenticated = false;
                     self.stage = SecurityStage::Failed;
@@ -501,15 +598,23 @@ impl SecurityManager {
                 key_size,
                 ..
             } => {
+                self.encrypted = encryption.is_enabled();
                 if encryption.is_enabled() {
                     if self.authenticated {
                         self.encryption_requested = false;
                         self.stage = SecurityStage::Ready;
                     }
                 } else if self.authenticated {
-                    // The peer accepted an unencrypted link. Keep going; a
-                    // profile that requires encryption reports security again.
-                    self.stage = SecurityStage::Ready;
+                    // The peer accepted an unencrypted link or the controller
+                    // rejected encryption. Never report this as ready unless
+                    // the configured level permits a plaintext link.
+                    self.encryption_requested = false;
+                    if self.encryption_required() {
+                        self.stage = SecurityStage::Authenticated;
+                    } else {
+                        self.stage = SecurityStage::Ready;
+                    }
+                    self.notify_unencrypted();
                 }
                 Some(SecurityNotice::EncryptionChanged {
                     handle: *handle,
@@ -545,6 +650,17 @@ impl SecurityManager {
     /// Applications normally use [`Self::service`] instead.
     pub fn pop_action(&mut self) -> Option<SecurityAction> {
         self.actions.pop_front()
+    }
+
+    /// Returns the next manager-generated notice.
+    ///
+    /// Unlike [`Self::handle_event`], which reports the triggering core event,
+    /// this queue carries transitions the manager derives itself, notably
+    /// [`SecurityNotice::AuthenticatedUnencrypted`] when encryption is
+    /// unavailable. Poll it alongside [`Self::service`] to surface the
+    /// distinction between an encrypted and a plaintext ready link.
+    pub fn poll_notice(&mut self) -> Option<SecurityNotice> {
+        self.notices.pop_front()
     }
 
     /// Puts an action back at the front of the queue after a retryable failure.
@@ -612,6 +728,26 @@ impl SecurityManager {
 
     fn queue(&mut self, action: SecurityAction) {
         let _ = self.actions.push_back(action);
+    }
+
+    fn notify(&mut self, notice: SecurityNotice) {
+        let _ = self.notices.push_back(notice);
+    }
+
+    /// Queues the plaintext-link notice for the current handle.
+    fn notify_unencrypted(&mut self) {
+        let Some(handle) = self.handle else {
+            return;
+        };
+        self.notify(SecurityNotice::AuthenticatedUnencrypted {
+            handle,
+            ready: matches!(self.stage, SecurityStage::Ready),
+        });
+    }
+
+    /// Returns whether the configured level requires an encrypted link.
+    const fn encryption_required(&self) -> bool {
+        !matches!(self.level, SecurityLevel::Level0)
     }
 
     fn apply_actions<
@@ -702,15 +838,24 @@ impl SecurityManager {
             }
             SecurityStage::Encrypting if !self.encryption_requested => {
                 if stack.security(handle).is_some_and(|state| state.encrypted) {
+                    self.encrypted = true;
                     self.stage = SecurityStage::Ready;
                 } else {
                     match stack.encrypt(now, handle, true) {
                         Ok(()) => self.encryption_requested = true,
                         Err(error) if retryable(error) => {}
                         Err(_) => {
-                            // Continue without encryption; a profile that
-                            // requires it reports security again.
-                            self.stage = SecurityStage::Ready;
+                            // Encryption cannot even be requested (the link is
+                            // gone, for example). Do not report ready for a
+                            // level that requires encryption; a profile that
+                            // needs it reports security again.
+                            self.encrypted = false;
+                            if self.encryption_required() {
+                                self.stage = SecurityStage::Authenticated;
+                            } else {
+                                self.stage = SecurityStage::Ready;
+                            }
+                            self.notify_unencrypted();
                         }
                     }
                 }
@@ -961,7 +1106,72 @@ mod tests {
     }
 
     #[test]
-    fn unencrypted_links_still_become_ready() {
+    fn unencrypted_links_are_not_ready_at_the_default_level() {
+        let handle = handle();
+        let mut security = manager();
+        assert_eq!(security.level(), SecurityLevel::Level2);
+        security.on_connected(handle);
+        security.handle_event(&Event::AuthenticationComplete {
+            handle: Some(handle),
+            addr: PEER,
+            status: Status::SUCCESS,
+            security: SecurityState::NONE,
+        });
+        assert_eq!(security.stage(), SecurityStage::Encrypting);
+
+        let notice = security.handle_event(&Event::EncryptionChanged {
+            handle,
+            encryption: EncryptionEnabled::Off,
+            key_size: None,
+            security: SecurityState::NONE,
+        });
+        assert_eq!(
+            notice,
+            Some(SecurityNotice::EncryptionChanged {
+                handle,
+                encryption: EncryptionEnabled::Off,
+                key_size: None,
+            })
+        );
+        assert_eq!(security.stage(), SecurityStage::Authenticated);
+        assert!(!security.is_ready());
+        assert!(security.is_authenticated_unencrypted());
+        assert_eq!(
+            security.poll_notice(),
+            Some(SecurityNotice::AuthenticatedUnencrypted {
+                handle,
+                ready: false,
+            })
+        );
+    }
+
+    #[test]
+    fn level_zero_links_become_ready_without_encryption() {
+        let handle = handle();
+        let mut security = manager().with_level(SecurityLevel::Level0);
+        security.on_connected(handle);
+        security.handle_event(&Event::AuthenticationComplete {
+            handle: Some(handle),
+            addr: PEER,
+            status: Status::SUCCESS,
+            security: SecurityState::NONE,
+        });
+
+        // Level 0 does not wait for an encryption procedure.
+        assert_eq!(security.stage(), SecurityStage::Ready);
+        assert!(security.is_ready());
+        assert!(security.is_authenticated_unencrypted());
+        assert_eq!(
+            security.poll_notice(),
+            Some(SecurityNotice::AuthenticatedUnencrypted {
+                handle,
+                ready: true,
+            })
+        );
+    }
+
+    #[test]
+    fn encrypted_links_are_ready() {
         let handle = handle();
         let mut security = manager();
         security.on_connected(handle);
@@ -973,11 +1183,53 @@ mod tests {
         });
         security.handle_event(&Event::EncryptionChanged {
             handle,
+            encryption: EncryptionEnabled::OnAesCcm,
+            key_size: Some(16),
+            security: SecurityState::NONE,
+        });
+
+        assert_eq!(security.stage(), SecurityStage::Ready);
+        assert!(security.is_ready());
+        assert!(!security.is_authenticated_unencrypted());
+        assert_eq!(security.poll_notice(), None);
+    }
+
+    #[test]
+    fn losing_encryption_requires_a_retry_before_ready() {
+        let handle = handle();
+        let mut security = manager();
+        security.on_connected(handle);
+        security.handle_event(&Event::AuthenticationComplete {
+            handle: Some(handle),
+            addr: PEER,
+            status: Status::SUCCESS,
+            security: SecurityState::NONE,
+        });
+        security.handle_event(&Event::EncryptionChanged {
+            handle,
+            encryption: EncryptionEnabled::OnAesCcm,
+            key_size: Some(16),
+            security: SecurityState::NONE,
+        });
+        assert!(security.is_ready());
+
+        // A peer-triggered disable must not leave the manager claiming that a
+        // plaintext link is ready for profile traffic.
+        security.handle_event(&Event::EncryptionChanged {
+            handle,
             encryption: EncryptionEnabled::Off,
             key_size: None,
             security: SecurityState::NONE,
         });
-        assert!(security.is_ready());
+        assert_eq!(security.stage(), SecurityStage::Authenticated);
+        assert!(!security.is_ready());
+        assert_eq!(
+            security.poll_notice(),
+            Some(SecurityNotice::AuthenticatedUnencrypted {
+                handle,
+                ready: false,
+            })
+        );
     }
 
     #[test]

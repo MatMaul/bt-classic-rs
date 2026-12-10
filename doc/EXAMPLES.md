@@ -136,8 +136,9 @@ entry points side by side.
 
 
 - **Example link security:** `bt_classic_core::SecurityManager` authenticates
-  and encrypts the ACL link after it comes up. The A2DP side waits for it
-  before starting the profile; the Audio Gateway listens from the first service
+  and encrypts the ACL link after it comes up. The A2DP side waits for
+  `is_ready()`, which requires encryption at the default level, before starting
+  the profile; the Audio Gateway listens from the first service
   pass so an early headset RFCOMM request is not rejected. It answers SSP with
   `NoInputNoOutput`, rejects a missing `LinkKeyRequest` with `PIN_OR_KEY_MISSING`
   so the controller falls back to SSP, and uses `BT_AUDIO_PIN` (default `0000`)

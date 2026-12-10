@@ -932,6 +932,9 @@ impl Application for App {
         // link key, PIN) and drive authentication/encryption. This must run on
         // every pass, including while connecting.
         self.security.service(now, stack);
+        while let Some(notice) = self.security.poll_notice() {
+            info!("security: {}", defmt::Debug2Format(&notice));
+        }
 
         if self.ready {
             if let Err(error) =

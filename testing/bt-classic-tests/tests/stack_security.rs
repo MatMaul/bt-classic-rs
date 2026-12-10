@@ -3,8 +3,8 @@ mod support;
 use bt_classic_core::{
     BdAddr, ChannelState, ConnHandle, DefaultHost, Duration, EncryptionEnabled, Error, Event,
     HostConfig, Instant, IoCapabilities, LinkKey, LinkKeyType, OobData, PbFlag, PinCode, PsmPolicy,
-    SecurityLevel, SecurityManager, SecurityRequirements, SecurityStage, SecurityState, Status,
-    hci::codes::op,
+    SecurityLevel, SecurityManager, SecurityNotice, SecurityRequirements, SecurityStage,
+    SecurityState, Status, hci::codes::op,
 };
 use support::{
     fake_controller::FakeController,
@@ -1221,6 +1221,177 @@ fn security_manager_drives_authentication_and_encryption() {
     security.handle_event(&event);
     assert!(security.is_ready());
     assert!(!security.failed());
+}
+
+#[test]
+fn security_manager_does_not_report_ready_for_an_unencrypted_peer() {
+    let now = Instant::from_micros(0);
+    let controller = FakeController::default();
+    let mut stack = initialized_with(&controller, HostConfig::default(), now);
+    let handle = ConnHandle::new(12).unwrap();
+    establish_link(&mut stack, &controller, now, handle, PEER);
+
+    let mut security = SecurityManager::new(PinCode::new(b"1234").unwrap());
+    assert_eq!(security.level(), SecurityLevel::Level2);
+    security.on_connected(handle);
+    security.service(now, &mut stack);
+    assert_eq!(poll_one(&mut stack).opcode(), op::AUTHENTICATION_REQUESTED);
+    controller.command_status(
+        &mut stack,
+        now,
+        op::AUTHENTICATION_REQUESTED,
+        Status::SUCCESS,
+    );
+    controller.authentication_complete(&mut stack, now, Status::SUCCESS, handle);
+    let event = stack.poll_event().expect("authentication event");
+    security.handle_event(&event);
+
+    security.service(now, &mut stack);
+    assert_eq!(poll_one(&mut stack).opcode(), op::SET_CONNECTION_ENCRYPTION);
+    controller.command_status(
+        &mut stack,
+        now,
+        op::SET_CONNECTION_ENCRYPTION,
+        Status::SUCCESS,
+    );
+    // The peer accepts the link but leaves it unencrypted.
+    controller.encryption_change_v2(
+        &mut stack,
+        now,
+        Status::SUCCESS,
+        handle,
+        EncryptionEnabled::Off,
+        0,
+    );
+    let event = stack.poll_event().expect("encryption event");
+    security.handle_event(&event);
+
+    assert_eq!(security.stage(), SecurityStage::Authenticated);
+    assert!(!security.is_ready());
+    assert!(security.is_authenticated_unencrypted());
+    assert_eq!(
+        security.poll_notice(),
+        Some(SecurityNotice::AuthenticatedUnencrypted {
+            handle,
+            ready: false,
+        })
+    );
+}
+
+#[test]
+fn security_manager_does_not_report_ready_when_encryption_is_rejected() {
+    let now = Instant::from_micros(0);
+    let controller = FakeController::default();
+    let mut stack = initialized_with(&controller, HostConfig::default(), now);
+    let handle = ConnHandle::new(13).unwrap();
+    establish_link(&mut stack, &controller, now, handle, PEER);
+
+    let mut security = SecurityManager::new(PinCode::new(b"1234").unwrap());
+    security.on_connected(handle);
+    security.service(now, &mut stack);
+    assert_eq!(poll_one(&mut stack).opcode(), op::AUTHENTICATION_REQUESTED);
+    controller.command_status(
+        &mut stack,
+        now,
+        op::AUTHENTICATION_REQUESTED,
+        Status::SUCCESS,
+    );
+    controller.authentication_complete(&mut stack, now, Status::SUCCESS, handle);
+    let event = stack.poll_event().expect("authentication event");
+    security.handle_event(&event);
+
+    security.service(now, &mut stack);
+    assert_eq!(poll_one(&mut stack).opcode(), op::SET_CONNECTION_ENCRYPTION);
+    controller.command_status(
+        &mut stack,
+        now,
+        op::SET_CONNECTION_ENCRYPTION,
+        Status::COMMAND_DISALLOWED,
+    );
+    let event = stack.poll_event().expect("encryption event");
+    security.handle_event(&event);
+
+    assert_eq!(security.stage(), SecurityStage::Authenticated);
+    assert!(!security.is_ready());
+    assert!(security.is_authenticated_unencrypted());
+    assert_eq!(
+        security.poll_notice(),
+        Some(SecurityNotice::AuthenticatedUnencrypted {
+            handle,
+            ready: false,
+        })
+    );
+}
+
+#[test]
+fn security_manager_does_not_report_ready_when_encryption_cannot_start() {
+    let now = Instant::from_micros(0);
+    let controller = FakeController::default();
+    let mut stack = initialized_with(&controller, HostConfig::default(), now);
+    let handle = ConnHandle::new(15).unwrap();
+
+    // The link is not in the stack, so requesting encryption fails
+    // synchronously instead of producing an `Encryption Change` event.
+    let mut security = SecurityManager::new(PinCode::new(b"1234").unwrap());
+    security.on_connected(handle);
+    security.handle_event(&Event::AuthenticationComplete {
+        handle: Some(handle),
+        addr: PEER,
+        status: Status::SUCCESS,
+        security: SecurityState::NONE,
+    });
+    assert_eq!(security.stage(), SecurityStage::Encrypting);
+
+    security.service(now, &mut stack);
+
+    assert_eq!(security.stage(), SecurityStage::Authenticated);
+    assert!(!security.is_ready());
+    assert_eq!(
+        security.poll_notice(),
+        Some(SecurityNotice::AuthenticatedUnencrypted {
+            handle,
+            ready: false,
+        })
+    );
+}
+
+#[test]
+fn security_manager_level_zero_becomes_ready_without_encryption() {
+    let now = Instant::from_micros(0);
+    let controller = FakeController::default();
+    let mut stack = initialized_with(&controller, HostConfig::default(), now);
+    let handle = ConnHandle::new(16).unwrap();
+    establish_link(&mut stack, &controller, now, handle, PEER);
+
+    let mut security =
+        SecurityManager::new(PinCode::new(b"1234").unwrap()).with_level(SecurityLevel::Level0);
+    security.on_connected(handle);
+    security.service(now, &mut stack);
+    assert_eq!(poll_one(&mut stack).opcode(), op::AUTHENTICATION_REQUESTED);
+    controller.command_status(
+        &mut stack,
+        now,
+        op::AUTHENTICATION_REQUESTED,
+        Status::SUCCESS,
+    );
+    controller.authentication_complete(&mut stack, now, Status::SUCCESS, handle);
+    let event = stack.poll_event().expect("authentication event");
+    security.handle_event(&event);
+
+    assert_eq!(security.stage(), SecurityStage::Ready);
+    assert!(security.is_ready());
+    assert!(security.is_authenticated_unencrypted());
+    assert_eq!(
+        security.poll_notice(),
+        Some(SecurityNotice::AuthenticatedUnencrypted {
+            handle,
+            ready: true,
+        })
+    );
+
+    // Level 0 does not require the manager to request encryption.
+    security.service(now, &mut stack);
+    assert_eq!(stack.poll_command(), None);
 }
 
 #[test]

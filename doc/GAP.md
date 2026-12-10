@@ -210,6 +210,20 @@ applied from `SecurityManager::service`. BTstack may send its own
 overlap an explicit `encrypt` call; `SecurityManager` retries `WouldBlock`. See
 [Interoperability](INTEROP.md).
 
+Readiness follows Security Mode 4 (§5.2.2): `SecurityManager::is_ready()` means
+the link is authenticated **and** encrypted. An authenticated but unencrypted
+link stays in `SecurityStage::Authenticated`, so a profile gated on
+`is_ready()` cannot start on plaintext. The manager reports that state through
+`SecurityNotice::AuthenticatedUnencrypted { handle, ready }` (poll it with
+`SecurityManager::poll_notice` after `service`) and
+`SecurityManager::is_authenticated_unencrypted()`. The configured
+`SecurityLevel` (default `Level2`) decides whether encryption is required:
+`SecurityManager::with_level(SecurityLevel::Level0)` allows `is_ready()` on an
+authenticated plaintext link and skips the encryption procedure, which is the
+opt-in for SDP-only/Level 0 traffic. Levels 1-4 keep requiring encryption;
+link-key-type and key-size constraints remain enforced by
+`SecurityState::satisfies` and the per-PSM requirements.
+
 Pairing authorization:
 
 - `SecurityConfig::pairing_authorization` defaults to
