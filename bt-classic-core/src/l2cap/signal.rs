@@ -55,12 +55,20 @@ pub(crate) mod configure_flags {
     pub const CONTINUATION: u16 = 0x0001;
 }
 
-/// Configuration response result codes.
+/// Configuration response result codes (Vol 3 Part A §4.5, Table 4.8).
 pub(crate) mod config_result {
     pub const SUCCESS: u16 = 0x0000;
     pub const UNACCEPTABLE_PARAMETERS: u16 = 0x0001;
     pub const REJECTED: u16 = 0x0002;
     pub const UNKNOWN_OPTIONS: u16 = 0x0003;
+    /// The final response follows after Controller arbitration (Lockstep process).
+    ///
+    /// The outstanding request stays alive under ERTX until it arrives (§6.2.2,
+    /// §7.1.3).
+    pub const PENDING: u16 = 0x0004;
+    /// The peer's Controller cannot support the requested (Extended Flow Spec)
+    /// QoS. This is a final negative result, not an unknown code (§4.5, §7.1.3).
+    pub const FLOW_SPEC_REJECTED: u16 = 0x0005;
 }
 
 /// Information request/response types.

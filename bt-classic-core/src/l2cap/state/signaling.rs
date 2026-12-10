@@ -872,11 +872,6 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
             return Ok(());
         }
 
-        self.connections[conn_index]
-            .as_mut()
-            .ok_or(Error::NotFound)?
-            .pending = None;
-
         // A Configure Request from the peer may have switched this channel's
         // mode while our own Configure Request was still outstanding. Its
         // response describes the superseded mode, so ignore the result and
@@ -892,6 +887,10 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                     )
                 });
         if deferred.is_some() || superseded {
+            self.connections[conn_index]
+                .as_mut()
+                .ok_or(Error::NotFound)?
+                .pending = None;
             let reissue = self.channels[index]
                 .as_ref()
                 .is_some_and(|channel| !channel.local_cfg_sent);
@@ -915,6 +914,29 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
             }
             return Ok(());
         }
+
+        // §4.5 Table 4.8 / §7.1.3: a Pending result is not final. The Lockstep
+        // process answers Pending while the peer's Controller arbitrates QoS and
+        // sends the final response later, so the request stays outstanding and
+        // its deadline switches from RTX to ERTX (§6.2.2). No channel state
+        // advances until the final response for the same identifier arrives.
+        if result == config_result::PENDING {
+            if let Ok(options) = signal::parse_config_options(&command.data[6..]) {
+                // A Pending response carries the same wildcard return values and
+                // adjustments as a positive one (§4.5).
+                self.apply_configure_response_options(index, &options, true);
+            }
+            if let Some(channel) = self.channels[index].as_mut() {
+                channel.deadline = Some(now.wrapping_add(self.ertx));
+            }
+            debug!("l2cap", "configuration pending", u16("cid", source_cid));
+            return Ok(());
+        }
+
+        self.connections[conn_index]
+            .as_mut()
+            .ok_or(Error::NotFound)?
+            .pending = None;
 
         // §4.5: a response with C=1 means the peer still has options to send.
         // Join this fragment and keep the transaction alive with a null-option
@@ -990,6 +1012,10 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
         if result == config_result::SUCCESS {
             if let Some(channel) = self.channels[index].as_mut() {
                 channel.local_cfg_rsp_received = true;
+                // The final response ends the ERTX transaction. Until the peer's
+                // own direction completes, the channel keeps the ordinary RTX
+                // deadline; `try_open` clears it once the channel opens.
+                channel.deadline = Some(now.wrapping_add(self.rtx));
             }
             self.try_open(index, effects);
         } else if result == config_result::UNACCEPTABLE_PARAMETERS
@@ -1015,7 +1041,19 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
             // parameters once that transaction completes. Retry once before
             // giving up; the configuration deadline still bounds the channel.
             debug!("l2cap", "configuration restarted", u16("cid", source_cid));
-        } else {
+        } else if result == config_result::FLOW_SPEC_REJECTED {
+            // §4.5: the peer's Controller cannot support the requested flow
+            // spec. This stack does not negotiate Extended Flow Specifications,
+            // so there is no adjusted QoS to retry with: fail the channel with a
+            // distinct negative result rather than treating the code as unknown.
+            warn!(
+                "l2cap",
+                "configuration failed",
+                u16("cid", source_cid),
+                text("flow spec rejected")
+            );
+            self.remove_channel(index, Status::INVALID_HCI_COMMAND_PARAMETERS, effects);
+        } else if result == config_result::REJECTED || result == config_result::UNKNOWN_OPTIONS {
             warn!(
                 "l2cap",
                 "configuration failed",
@@ -1023,6 +1061,17 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                 text("retries exhausted; closing channel")
             );
             self.remove_channel(index, Status::INVALID_HCI_COMMAND_PARAMETERS, effects);
+        } else {
+            // Table 4.8 defines every result below 0x0006; anything else is a
+            // protocol violation by the peer, not a plain configuration refusal.
+            self.protocol_errors = self.protocol_errors.saturating_add(1);
+            warn!(
+                "l2cap",
+                "configuration failed",
+                u16("cid", source_cid),
+                text("unknown result; closing channel")
+            );
+            self.remove_channel(index, Status::HOST_PROTOCOL_ERROR, effects);
         }
 
         merge_effects(effects, self.start_next_configuration(conn_index, now));
@@ -1492,6 +1541,17 @@ mod tests {
         data.extend_from_slice(&[option::MTU, 2]);
         data.extend_from_slice(&MIN_MTU.to_le_bytes());
         signal_pdu(&command(code::CONFIGURE_REQUEST, identifier, &data))
+    }
+
+    /// An ERTM Configure Request matching [`configure_state`]'s preference, so
+    /// the peer direction completes without a mode switch.
+    fn ertm_configure_request(destination_cid: u16, identifier: u8) -> std::vec::Vec<u8> {
+        let mut options = std::vec::Vec::new();
+        options.extend_from_slice(&[option::MTU, 2]);
+        options.extend_from_slice(&MIN_MTU.to_le_bytes());
+        options.extend_from_slice(&signal::encode_rfc_option(&ErtmParams::new()));
+        options.extend_from_slice(&signal::encode_fcs_option(true));
+        configure_request_with_flags(destination_cid, identifier, 0, &options)
     }
 
     fn configure_response(source_cid: u16, identifier: u8, result: u16) -> std::vec::Vec<u8> {
@@ -2398,6 +2458,293 @@ mod tests {
             effects.as_slice(),
             [L2capEvent::ChannelClosed { cid, .. }] if *cid == ChannelId::from_raw(local_cid)
         ));
+        assert!(state.channels.iter().flatten().next().is_none());
+    }
+
+    /// §4.5/§7.1.3: a Pending Configure Response keeps the request outstanding
+    /// under ERTX; the final Success for the same identifier completes the local
+    /// configuration and opens the channel exactly once.
+    #[test]
+    fn pending_configure_response_then_success_opens_once() {
+        let now = Instant::from_micros(0);
+        let (mut state, handle, local_cid, configure_id) =
+            configure_state(ChannelDirection::Outbound, L2capModeMask::ALL);
+
+        // Complete the peer's direction so only the local response is missing.
+        state
+            .receive(
+                handle,
+                PbFlag::Complete,
+                &ertm_configure_request(local_cid, 9),
+                now,
+            )
+            .unwrap();
+        let accept = poll_signaling(&mut state, now);
+        assert_eq!(accept[4], code::CONFIGURE_RESPONSE);
+        assert_eq!(response_result(&accept), config_result::SUCCESS);
+
+        // Pending is not final: the request stays outstanding.
+        state
+            .receive(
+                handle,
+                PbFlag::Complete,
+                &configure_response(local_cid, configure_id, config_result::PENDING),
+                now,
+            )
+            .unwrap();
+        let conn_index = state.connection_index(handle).unwrap();
+        assert_eq!(
+            state.connections[conn_index]
+                .as_ref()
+                .and_then(|conn| conn.pending)
+                .map(|pending| pending.identifier),
+            Some(configure_id),
+            "a Pending response must keep the request alive"
+        );
+        assert_eq!(
+            state.next_deadline(),
+            Some(now.wrapping_add(Duration::from_secs(300))),
+            "a Pending response switches the deadline to ERTX"
+        );
+        let channel = state.channels.iter().flatten().next().unwrap();
+        assert_eq!(channel.state, ChannelState::Config);
+        assert!(!channel.local_cfg_rsp_received);
+
+        // 59 s after the Pending the channel is still alive; the 30 s RTX would
+        // have closed it.
+        assert!(
+            state
+                .handle_timeout(now.wrapping_add(Duration::from_secs(59)))
+                .is_empty()
+        );
+        assert!(state.channels.iter().flatten().next().is_some());
+
+        // The final Success for the same identifier completes the transaction.
+        let final_now = now.wrapping_add(Duration::from_secs(59));
+        let effects = state
+            .receive(
+                handle,
+                PbFlag::Complete,
+                &configure_response(local_cid, configure_id, config_result::SUCCESS),
+                final_now,
+            )
+            .unwrap();
+        assert!(
+            matches!(
+                effects.as_slice(),
+                [L2capEvent::ChannelOpened { cid, .. }] if *cid == ChannelId::from_raw(local_cid)
+            ),
+            "expected the channel to open once: {effects:?}"
+        );
+        let channel = state.channels.iter().flatten().next().unwrap();
+        assert_eq!(channel.state, ChannelState::Open);
+        assert!(channel.local_cfg_rsp_received);
+
+        // A duplicate final response is not a second open.
+        let duplicate = state
+            .receive(
+                handle,
+                PbFlag::Complete,
+                &configure_response(local_cid, configure_id, config_result::SUCCESS),
+                final_now,
+            )
+            .unwrap();
+        assert!(duplicate.is_empty());
+        assert_eq!(state.protocol_errors, 1);
+        assert_eq!(
+            state
+                .channels
+                .iter()
+                .flatten()
+                .filter(|channel| channel.local_cid == local_cid)
+                .count(),
+            1
+        );
+    }
+
+    /// A Pending response does not consume the transaction: the final negative
+    /// result for the same identifier is still handled by the standard process,
+    /// which retries in the other acceptable mode instead of opening.
+    #[test]
+    fn pending_configure_response_then_unacceptable_retries() {
+        let now = Instant::from_micros(0);
+        let (mut state, handle, local_cid, configure_id) =
+            configure_state(ChannelDirection::Outbound, L2capModeMask::ALL);
+
+        state
+            .receive(
+                handle,
+                PbFlag::Complete,
+                &configure_response(local_cid, configure_id, config_result::PENDING),
+                now,
+            )
+            .unwrap();
+
+        let final_now = now.wrapping_add(Duration::from_secs(59));
+        let effects = state
+            .receive(
+                handle,
+                PbFlag::Complete,
+                &configure_response(
+                    local_cid,
+                    configure_id,
+                    config_result::UNACCEPTABLE_PARAMETERS,
+                ),
+                final_now,
+            )
+            .unwrap();
+        assert!(
+            effects
+                .iter()
+                .all(|effect| !matches!(effect, L2capEvent::ChannelOpened { .. })),
+            "a rejection after Pending must not open the channel"
+        );
+
+        // The channel switches to Basic and re-requests in that mode.
+        let replacement = poll_signaling(&mut state, final_now);
+        assert_eq!(replacement[4], code::CONFIGURE_REQUEST);
+        assert_eq!(
+            &replacement[12..],
+            &[
+                option::MTU,
+                2,
+                MIN_MTU.to_le_bytes()[0],
+                MIN_MTU.to_le_bytes()[1],
+            ],
+            "the retry must propose the other mode"
+        );
+        let channel = state.channels.iter().flatten().next().unwrap();
+        assert_eq!(channel.mode, L2capMode::Basic);
+        assert_eq!(channel.state, ChannelState::Config);
+        assert!(!channel.local_cfg_rsp_received);
+    }
+
+    /// A Pending response alone is supervised by ERTX: alive at 59 s, closed at
+    /// the 300 s maximum.
+    #[test]
+    fn pending_configure_response_uses_ertx() {
+        let now = Instant::from_micros(0);
+        let (mut state, handle, local_cid, configure_id) =
+            configure_state(ChannelDirection::Outbound, L2capModeMask::ALL);
+
+        state
+            .receive(
+                handle,
+                PbFlag::Complete,
+                &configure_response(local_cid, configure_id, config_result::PENDING),
+                now,
+            )
+            .unwrap();
+        assert_eq!(
+            state.next_deadline(),
+            Some(now.wrapping_add(Duration::from_secs(300)))
+        );
+
+        // A response with a different identifier is out of order: it is counted
+        // and leaves the outstanding transaction and its deadline untouched.
+        let out_of_order = state
+            .receive(
+                handle,
+                PbFlag::Complete,
+                &configure_response(
+                    local_cid,
+                    configure_id.wrapping_add(1),
+                    config_result::SUCCESS,
+                ),
+                now,
+            )
+            .unwrap();
+        assert!(out_of_order.is_empty());
+        assert_eq!(state.protocol_errors, 1);
+        assert_eq!(
+            state.next_deadline(),
+            Some(now.wrapping_add(Duration::from_secs(300)))
+        );
+
+        // 59 s after the Pending the channel is still alive.
+        assert!(
+            state
+                .handle_timeout(now.wrapping_add(Duration::from_secs(59)))
+                .is_empty()
+        );
+        assert!(state.channels.iter().flatten().next().is_some());
+
+        // The 300 s maximum still terminates the pending channel.
+        let effects = state.handle_timeout(now.wrapping_add(Duration::from_secs(301)));
+        assert!(
+            matches!(
+                effects.as_slice(),
+                [L2capEvent::ChannelClosed { cid, reason, .. }]
+                    if *cid == ChannelId::from_raw(local_cid) && *reason == Status::HOST_TIMEOUT
+            ),
+            "the pending channel did not time out: {effects:?}"
+        );
+        assert!(state.channels.iter().flatten().next().is_none());
+        let conn_index = state.connection_index(handle).unwrap();
+        assert!(
+            state.connections[conn_index]
+                .as_ref()
+                .unwrap()
+                .pending
+                .is_none()
+        );
+    }
+
+    /// A result code outside Table 4.8 is a protocol violation: the channel is
+    /// closed and the error counted.
+    #[test]
+    fn unknown_configure_result_closes_with_protocol_error() {
+        let now = Instant::from_micros(0);
+        let (mut state, handle, local_cid, configure_id) =
+            configure_state(ChannelDirection::Outbound, L2capModeMask::ALL);
+
+        let effects = state
+            .receive(
+                handle,
+                PbFlag::Complete,
+                &configure_response(local_cid, configure_id, 0x0006),
+                now,
+            )
+            .unwrap();
+        assert!(
+            matches!(
+                effects.as_slice(),
+                [L2capEvent::ChannelClosed { cid, reason, .. }]
+                    if *cid == ChannelId::from_raw(local_cid)
+                        && *reason == Status::HOST_PROTOCOL_ERROR
+            ),
+            "an unknown result must close the channel: {effects:?}"
+        );
+        assert_eq!(state.protocol_errors, 1);
+        assert!(state.channels.iter().flatten().next().is_none());
+    }
+
+    /// Flow Spec Rejected (0x0005) is a defined negative result, so it closes
+    /// the channel as a configuration failure without counting a protocol error.
+    #[test]
+    fn flow_spec_rejected_closes_as_a_negative_result() {
+        let now = Instant::from_micros(0);
+        let (mut state, handle, local_cid, configure_id) =
+            configure_state(ChannelDirection::Outbound, L2capModeMask::ALL);
+
+        let effects = state
+            .receive(
+                handle,
+                PbFlag::Complete,
+                &configure_response(local_cid, configure_id, config_result::FLOW_SPEC_REJECTED),
+                now,
+            )
+            .unwrap();
+        assert!(
+            matches!(
+                effects.as_slice(),
+                [L2capEvent::ChannelClosed { cid, reason, .. }]
+                    if *cid == ChannelId::from_raw(local_cid)
+                        && *reason == Status::INVALID_HCI_COMMAND_PARAMETERS
+            ),
+            "flow spec rejection must close the channel: {effects:?}"
+        );
+        assert_eq!(state.protocol_errors, 0);
         assert!(state.channels.iter().flatten().next().is_none());
     }
 }

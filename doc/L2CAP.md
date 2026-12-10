@@ -56,6 +56,19 @@ Implementation details:
 - `Connection Response` with `Pending` keeps the channel waiting; a final
   response completes it. A peer that retransmits its Connection Request with the
   same identifier receives the same Pending (or final) response again.
+- A Configure Response is matched by identifier and source CID. Its result is
+  decoded from Table 4.8 (§4.5): `0x0004 Pending` is not final. The outstanding
+  Configure Request stays on the connection, the channel deadline switches from
+  RTX to ERTX, and the channel state does not advance until the final response
+  for the same identifier arrives (§6.2.2, §7.1.3). A Pending response may carry
+  parameter adjustments, which are applied like a positive response.
+  `0x0005 Flow Spec Rejected` is a defined negative result: since this stack does
+  not negotiate Extended Flow Specifications there is no adjusted QoS to retry
+  with, so the channel is closed as a configuration failure. Any result outside
+  `0x0000`-`0x0005` is a protocol violation: the channel is closed and the
+  protocol-error counter is incremented. A duplicate or out-of-order response
+  (no outstanding matching request) is counted and ignored, so the channel is
+  never opened twice.
 - Unknown command codes produce a Command Reject.
 - Requests referencing unknown CIDs produce the appropriate Command Reject or
   Connection Response error.
@@ -77,6 +90,7 @@ stateDiagram-v2
     Closed --> WaitConnect: inbound Connection Request
     WaitConnectRsp --> WaitConnectRsp: Pending response
     WaitConnectRsp --> Config: success response
+    Config --> Config: Configure Response Pending (ERTX)
     WaitConnectRsp --> Closed: local disconnect / failure / timeout
     WaitConnect --> WaitConnect: Pending (security)
     WaitConnect --> Config: security satisfied / accept
@@ -129,10 +143,13 @@ stateDiagram-v2
 | RTX | First transmission of a Connect/Configure/Disconnect Request | `l2cap_rtx` | 1–60 s | 30 s |
 | ERTX | A request the peer answered `Pending` | `l2cap_ertx` | 60–300 s | 300 s |
 
-  Values outside the ranges are clamped. A `Pending` Connection Response
-  cancels RTX and starts ERTX; the final response restores the ordinary RTX
-  deadline for configuration. A channel still pending 300 s after the `Pending`
-  response is closed directly, without a Disconnection Request (§6.2.2).
+  Values outside the ranges are clamped. A `Pending` Connection Response or
+  Configure Response cancels RTX and starts ERTX; the final response ends ERTX
+  and restores the ordinary RTX deadline until configuration completes (or, for
+  a Configure Response, opens the channel and clears the deadline). A channel
+  still pending 300 s after the `Pending` response is closed directly, without a
+  Disconnection Request (§6.2.2). A Pending response that is repeated restarts
+  ERTX, like the Connection Response path.
 
 ## Configuration
 

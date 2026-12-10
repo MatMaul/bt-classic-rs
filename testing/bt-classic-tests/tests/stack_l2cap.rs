@@ -1821,3 +1821,128 @@ fn fragmented_configure_response_keeps_the_transaction_alive() {
     );
     assert_eq!(info.state, ChannelState::Config);
 }
+
+/// §4.5/§7.1.3: a Pending Configure Response keeps the request alive under ERTX.
+/// The channel opens only once the final response (same identifier) arrives, and
+/// a duplicate final response must not open it a second time.
+#[test]
+fn pending_configure_response_waits_for_the_final_response() {
+    let now = Instant::from_micros(0);
+    let controller = FakeController::default();
+    let mut stack = initialized(&controller, now);
+    let handle = ConnHandle::new(21).unwrap();
+    establish_link(&mut stack, &controller, now, handle, PEER_A);
+    drain(&mut stack);
+
+    let cid = stack
+        .l2cap_connect(now, handle, bt_classic_core::Psm::new(PSM).unwrap())
+        .unwrap();
+    let connect = poll_pdu(&mut stack, &controller, now);
+    let mut response = Vec::new();
+    response.extend_from_slice(&0x0042u16.to_le_bytes());
+    response.extend_from_slice(&cid.raw().to_le_bytes());
+    response.extend_from_slice(&0u16.to_le_bytes());
+    response.extend_from_slice(&0u16.to_le_bytes());
+    inject_signaling(
+        &mut stack,
+        now,
+        handle,
+        &signal_command(0x03, connect[5], &response),
+    );
+
+    let configure = poll_pdu(&mut stack, &controller, now);
+    assert_eq!(configure[4], 0x04);
+    let configure_id = configure[5];
+
+    // The peer answers Pending while its Controller arbitrates the QoS.
+    let pending = |result: u16| {
+        let mut response = Vec::new();
+        response.extend_from_slice(&cid.raw().to_le_bytes());
+        response.extend_from_slice(&0u16.to_le_bytes());
+        response.extend_from_slice(&result.to_le_bytes());
+        response
+    };
+    inject_signaling(
+        &mut stack,
+        now,
+        handle,
+        &signal_command(0x05, configure_id, &pending(0x0004)),
+    );
+
+    assert_eq!(
+        stack.l2cap_channel(cid).map(|info| info.state),
+        Some(ChannelState::Config),
+        "a Pending response must not open the channel"
+    );
+    let pending_deadline = stack.next_deadline().expect("pending deadline");
+    assert_eq!(
+        pending_deadline.elapsed_since(now),
+        bt_classic_core::Duration::from_secs(300),
+        "a Pending Configure Response must switch the deadline to ERTX"
+    );
+
+    // 59 s later the transaction is still alive; the 30 s RTX would have closed
+    // it. The final response then arrives for the same identifier.
+    let after_59 = now.wrapping_add(bt_classic_core::Duration::from_secs(59));
+    stack.handle_timeout(after_59);
+    assert_eq!(
+        stack.l2cap_channel(cid).map(|info| info.state),
+        Some(ChannelState::Config),
+        "the pending configuration was torn down by RTX"
+    );
+    inject_signaling(
+        &mut stack,
+        after_59,
+        handle,
+        &signal_command(0x05, configure_id, &pending(0x0000)),
+    );
+
+    // The local direction is configured; the peer's Configure Request is still
+    // missing, so the channel is not open yet.
+    assert_eq!(
+        stack.l2cap_channel(cid).map(|info| info.state),
+        Some(ChannelState::Config)
+    );
+
+    let mut request = Vec::new();
+    request.extend_from_slice(&cid.raw().to_le_bytes());
+    request.extend_from_slice(&0u16.to_le_bytes());
+    inject_signaling(
+        &mut stack,
+        after_59,
+        handle,
+        &signal_command(0x04, 31, &request),
+    );
+
+    let events = drain(&mut stack);
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| matches!(event, TestEvent::Opened { .. }))
+            .count(),
+        1,
+        "the channel must open exactly once: {events:?}"
+    );
+    assert_eq!(
+        stack.l2cap_channel(cid).map(|info| info.state),
+        Some(ChannelState::Open)
+    );
+
+    // A duplicate final response is not a second open and does not close the
+    // channel.
+    inject_signaling(
+        &mut stack,
+        after_59,
+        handle,
+        &signal_command(0x05, configure_id, &pending(0x0000)),
+    );
+    let events = drain(&mut stack);
+    assert!(
+        events.is_empty(),
+        "a duplicate response must be ignored: {events:?}"
+    );
+    assert_eq!(
+        stack.l2cap_channel(cid).map(|info| info.state),
+        Some(ChannelState::Open)
+    );
+}
