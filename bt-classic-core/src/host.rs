@@ -60,7 +60,7 @@ mod security;
 
 #[cfg(feature = "raw-acl")]
 use acl::AclTxState;
-use command::{CommandContext, ConfigKind, InFlight, QueuedCommand};
+use command::{CommandContext, ConfigKind, InFlight, QueuedCommand, SecurityReply};
 use events::EventMeta;
 use init::InitState;
 

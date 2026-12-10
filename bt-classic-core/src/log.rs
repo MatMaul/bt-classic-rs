@@ -302,6 +302,7 @@ pub fn event_name(event: &Event<'_>) -> &'static str {
         Event::EncryptionChanged { .. } => "EncryptionChanged",
         Event::SecurityRequired { .. } => "SecurityRequired",
         Event::SecurityMismatch { .. } => "SecurityMismatch",
+        Event::SecurityReplyFailed { .. } => "SecurityReplyFailed",
         Event::SdpServiceRecord { .. } => "SdpServiceRecord",
         Event::SdpComplete { .. } => "SdpComplete",
         Event::SdpMore { .. } => "SdpMore",

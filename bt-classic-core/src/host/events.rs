@@ -517,6 +517,11 @@ pub(super) enum EventMeta {
         expected: Option<AssociationModel>,
         key_type: LinkKeyType,
     },
+    SecurityReplyFailed {
+        addr: BdAddr,
+        kind: SecurityRequestKind,
+        status: Status,
+    },
     SdpServiceRecord {
         handle: ConnHandle,
         record_handle: u32,
@@ -723,6 +728,9 @@ impl EventMeta {
                 expected,
                 key_type,
             }),
+            Self::SecurityReplyFailed { addr, kind, status } => {
+                Some(Event::SecurityReplyFailed { addr, kind, status })
+            }
             Self::SdpComplete {
                 handle,
                 total_records,

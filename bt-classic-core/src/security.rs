@@ -36,7 +36,7 @@ use crate::collections::{Deque, Vec};
 use crate::addr::{BdAddr, ConnHandle, LinkKey, LinkKeyType, PinCode};
 use crate::error::Error;
 use crate::event::Event;
-use crate::gap::{SecurityLevel, SecurityRequirements, link_key_meets_level};
+use crate::gap::{SecurityLevel, SecurityRequestKind, SecurityRequirements, link_key_meets_level};
 use crate::hci::{EncryptionEnabled, Status};
 use crate::host::Host;
 use crate::time::Instant;
@@ -251,6 +251,20 @@ pub enum SecurityNotice {
         /// Whether the configured level allows a profile on this plaintext
         /// link.
         ready: bool,
+    },
+    /// The controller rejected a security reply, so the prompt is still
+    /// outstanding.
+    ///
+    /// The stack keeps the pending request; an application that wants to retry
+    /// can call the corresponding `Host::reply_*` method again (or queue the
+    /// action with [`SecurityManager::requeue`]).
+    ReplyFailed {
+        /// Remote address.
+        addr: BdAddr,
+        /// Kind of controller prompt that could not be answered.
+        kind: SecurityRequestKind,
+        /// Failure status reported by the controller (or `HOST_TIMEOUT`).
+        status: Status,
     },
 }
 
@@ -791,6 +805,13 @@ impl SecurityManager {
                     key_size: *key_size,
                 })
             }
+            Event::SecurityReplyFailed { addr, kind, status } => {
+                Some(SecurityNotice::ReplyFailed {
+                    addr: *addr,
+                    kind: *kind,
+                    status: *status,
+                })
+            }
             Event::SecurityRequired {
                 handle,
                 psm,
@@ -1090,6 +1111,24 @@ mod tests {
 
     fn manager() -> SecurityManager {
         SecurityManager::new(PinCode::new(b"1234").unwrap())
+    }
+
+    #[test]
+    fn failed_replies_are_reported_as_notices() {
+        let mut security = manager();
+
+        assert_eq!(
+            security.handle_event(&Event::SecurityReplyFailed {
+                addr: PEER,
+                kind: SecurityRequestKind::LinkKey,
+                status: Status::COMMAND_DISALLOWED,
+            }),
+            Some(SecurityNotice::ReplyFailed {
+                addr: PEER,
+                kind: SecurityRequestKind::LinkKey,
+                status: Status::COMMAND_DISALLOWED,
+            })
+        );
     }
 
     #[test]

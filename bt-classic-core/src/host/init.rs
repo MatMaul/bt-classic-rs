@@ -54,9 +54,10 @@ impl<
         self.now = now;
 
         // Drop what the failed attempt or fault left behind: the command whose
-        // reply will never arrive, and anything queued behind it.
+        // reply will never arrive, and anything queued behind it. A queued
+        // security reply keeps its pending prompt and reports the lost command.
         self.in_flight = None;
-        self.commands.clear();
+        self.fail_queued_security_replies();
 
         // `HCI_Reset` returns the controller to its defaults, so the cached
         // view of it has to be discarded too: a stale ACL buffer count, flow
@@ -513,8 +514,9 @@ impl<
         self.init = InitState::Faulted;
         // Queued commands belong to the old controller session. The reset
         // path replaces them rather than retrying completions that may have
-        // been lost with the credit.
-        self.commands.clear();
+        // been lost with the credit. Security replies still keep their pending
+        // prompts and report the dropped command.
+        self.fail_queued_security_replies();
     }
 }
 

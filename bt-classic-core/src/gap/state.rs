@@ -133,11 +133,17 @@ impl SecurityProcedure {
 
 /// The kind of controller security request awaiting an application reply.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum SecurityRequestKind {
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub enum SecurityRequestKind {
+    /// `Link Key Request`.
     LinkKey,
+    /// `PIN Code Request`.
     PinCode,
+    /// `IO Capability Request`.
     IoCapability,
+    /// `User Confirmation Request`.
     UserConfirmation,
+    /// `User Passkey Request`.
     UserPasskey,
 }
 
@@ -482,15 +488,6 @@ impl<const MAX_CONNECTIONS: usize, const MAX_DEVICES: usize>
             .pending_security
             .iter()
             .position(|pending| pending.addr == addr && pending.kind == kind)?;
-        Some(self.pending_security.swap_remove(index))
-    }
-
-    /// Removes and returns any pending request for `addr`.
-    pub fn take_any_security_request(&mut self, addr: BdAddr) -> Option<PendingSecurityRequest> {
-        let index = self
-            .pending_security
-            .iter()
-            .position(|pending| pending.addr == addr)?;
         Some(self.pending_security.swap_remove(index))
     }
 

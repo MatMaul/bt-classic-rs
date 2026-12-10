@@ -105,18 +105,21 @@ impl<
 
         if let Some(reason) = self.io_capability_rejection(addr) {
             self.enqueue_command(
-                CommandContext::GapSecurity,
+                CommandContext::GapSecurity(SecurityReply::Request {
+                    addr,
+                    kind: SecurityRequestKind::IoCapability,
+                }),
                 Command::IoCapabilityRequestNegativeReply { addr, reason },
             )?;
-            let _ = self
-                .gap
-                .take_security_request(addr, SecurityRequestKind::IoCapability);
             return Ok(());
         }
 
         let authentication_requirements = self.authentication_requirements_for(addr);
         self.enqueue_command(
-            CommandContext::GapSecurity,
+            CommandContext::GapSecurity(SecurityReply::Request {
+                addr,
+                kind: SecurityRequestKind::IoCapability,
+            }),
             Command::IoCapabilityRequestReply {
                 addr,
                 io_capability: caps,
@@ -124,10 +127,6 @@ impl<
                 authentication_requirements,
             },
         )?;
-        self.consume_pairing_authentication_requirements(addr);
-        let _ = self
-            .gap
-            .take_security_request(addr, SecurityRequestKind::IoCapability);
         Ok(())
     }
 
@@ -157,10 +156,13 @@ impl<
         } else {
             Command::UserConfirmationRequestNegativeReply(addr)
         };
-        self.enqueue_command(CommandContext::GapSecurity, command)?;
-        let _ = self
-            .gap
-            .take_security_request(addr, SecurityRequestKind::UserConfirmation);
+        self.enqueue_command(
+            CommandContext::GapSecurity(SecurityReply::Request {
+                addr,
+                kind: SecurityRequestKind::UserConfirmation,
+            }),
+            command,
+        )?;
         Ok(())
     }
 
@@ -173,12 +175,12 @@ impl<
         self.ensure_security_request(addr, SecurityRequestKind::UserPasskey)?;
 
         self.enqueue_command(
-            CommandContext::GapSecurity,
+            CommandContext::GapSecurity(SecurityReply::Request {
+                addr,
+                kind: SecurityRequestKind::UserPasskey,
+            }),
             Command::UserPasskeyRequestReply { addr, passkey },
         )?;
-        let _ = self
-            .gap
-            .take_security_request(addr, SecurityRequestKind::UserPasskey);
         Ok(())
     }
 
@@ -189,12 +191,12 @@ impl<
         self.ensure_security_request(addr, SecurityRequestKind::PinCode)?;
 
         self.enqueue_command(
-            CommandContext::GapSecurity,
+            CommandContext::GapSecurity(SecurityReply::Request {
+                addr,
+                kind: SecurityRequestKind::PinCode,
+            }),
             Command::PinCodeRequestReply { addr, pin },
         )?;
-        let _ = self
-            .gap
-            .take_security_request(addr, SecurityRequestKind::PinCode);
         Ok(())
     }
 
@@ -204,12 +206,12 @@ impl<
         self.ensure_security_request(addr, SecurityRequestKind::LinkKey)?;
 
         self.enqueue_command(
-            CommandContext::GapSecurity,
+            CommandContext::GapSecurity(SecurityReply::Request {
+                addr,
+                kind: SecurityRequestKind::LinkKey,
+            }),
             Command::LinkKeyRequestReply { addr, key: *key },
         )?;
-        let _ = self
-            .gap
-            .take_security_request(addr, SecurityRequestKind::LinkKey);
         Ok(())
     }
 
@@ -220,9 +222,22 @@ impl<
     /// held for [`Event::PairingRequest`].
     pub fn reject_pairing(&mut self, addr: BdAddr, reason: Status) -> Result<(), Error> {
         self.require_ready()?;
-        if let Some(pending) = self.gap.take_pending_pairing(addr) {
+        if let Some(pending) = self
+            .gap
+            .pending_pairing
+            .iter()
+            .find(|pending| pending.addr == addr)
+            .copied()
+        {
+            self.ensure_security_reply_not_in_flight(addr, pending.kind)?;
             let command = negative_security_reply(pending.kind, addr, reason);
-            self.enqueue_command(CommandContext::GapSecurity, command)?;
+            self.enqueue_command(
+                CommandContext::GapSecurity(SecurityReply::Pairing {
+                    addr,
+                    kind: pending.kind,
+                }),
+                command,
+            )?;
             return Ok(());
         }
         let request = self
@@ -233,9 +248,15 @@ impl<
             .copied()
             .ok_or(Error::NotFound)?;
 
+        self.ensure_security_reply_not_in_flight(addr, request.kind)?;
         let command = negative_security_reply(request.kind, addr, reason);
-        self.enqueue_command(CommandContext::GapSecurity, command)?;
-        let _ = self.gap.take_any_security_request(addr);
+        self.enqueue_command(
+            CommandContext::GapSecurity(SecurityReply::Request {
+                addr,
+                kind: request.kind,
+            }),
+            command,
+        )?;
         Ok(())
     }
 
@@ -246,6 +267,17 @@ impl<
     /// continues. Calling this with no held prompt still authorizes the link.
     pub fn accept_pairing(&mut self, addr: BdAddr) -> Result<(), Error> {
         self.require_ready()?;
+        if self
+            .gap
+            .pending_pairing
+            .iter()
+            .any(|pending| pending.addr == addr)
+            && self.security_reply_pending(addr, None)
+        {
+            // A negative reply for the held prompt is already awaiting its
+            // command status; accepting now would race it.
+            return Err(Error::WouldBlock);
+        }
         if let Some(connection) = self.gap.connection_mut_by_addr(addr) {
             connection.pairing_authorized = true;
         }
@@ -267,7 +299,7 @@ impl<
         kind: SecurityRequestKind,
     ) -> Result<(), Error> {
         if self.gap.security_request(addr, kind).is_some() {
-            Ok(())
+            self.ensure_security_reply_not_in_flight(addr, kind)
         } else if self
             .gap
             .pending_security
@@ -277,6 +309,20 @@ impl<
             Err(Error::UnexpectedEvent)
         } else {
             Err(Error::NotFound)
+        }
+    }
+
+    /// Returns [`Error::WouldBlock`] when a reply for the same prompt is still
+    /// queued or in flight, so a second reply cannot be sent for it.
+    fn ensure_security_reply_not_in_flight(
+        &self,
+        addr: BdAddr,
+        kind: SecurityRequestKind,
+    ) -> Result<(), Error> {
+        if self.security_reply_pending(addr, Some(kind)) {
+            Err(Error::WouldBlock)
+        } else {
+            Ok(())
         }
     }
 
@@ -330,16 +376,26 @@ impl<
     /// Sends `IO Capability Request Negative Reply` for `addr`, returning
     /// whether the command was queued.
     fn reject_io_capability(&mut self, addr: BdAddr, reason: Status) -> bool {
+        let kind = SecurityRequestKind::IoCapability;
+        if self.security_reply_pending(addr, Some(kind)) {
+            // The previous reply for this prompt is still awaiting its command
+            // status; do not queue a second one.
+            return true;
+        }
         let queued = self
             .enqueue_command(
-                CommandContext::GapSecurity,
+                CommandContext::GapSecurity(SecurityReply::Request { addr, kind }),
                 Command::IoCapabilityRequestNegativeReply { addr, reason },
             )
             .is_ok();
         if queued {
-            let _ = self
-                .gap
-                .take_security_request(addr, SecurityRequestKind::IoCapability);
+            // Keep the prompt retryable in case the controller rejects the
+            // negative reply. A positive reply helper would have recorded it
+            // already; the automatic rejection path has not.
+            if self.gap.security_request(addr, kind).is_none() {
+                self.gap
+                    .push_security_request(PendingSecurityRequest { addr, kind });
+            }
             warn!(
                 "security",
                 "io capability rejected",
@@ -411,6 +467,10 @@ impl<
             {
                 return;
             }
+            let kind = SecurityRequestKind::IoCapability;
+            if self.security_reply_pending(addr, Some(kind)) {
+                return;
+            }
             let command = Command::IoCapabilityRequestReply {
                 addr,
                 io_capability: self.config.security.io_capability,
@@ -418,10 +478,18 @@ impl<
                 authentication_requirements: self.authentication_requirements_for(addr),
             };
             if self
-                .enqueue_command(CommandContext::GapSecurity, command)
+                .enqueue_command(
+                    CommandContext::GapSecurity(SecurityReply::Request { addr, kind }),
+                    command,
+                )
                 .is_ok()
             {
-                self.consume_pairing_authentication_requirements(addr);
+                // Keep the reply retryable until the controller confirms it.
+                // The pairing override is consumed on success, not here.
+                if self.gap.security_request(addr, kind).is_none() {
+                    self.gap
+                        .push_security_request(PendingSecurityRequest { addr, kind });
+                }
                 debug!(
                     "security",
                     "io capability auto reply",
@@ -556,7 +624,10 @@ impl<
             },
             None => Command::RemoteOobDataRequestNegativeReply(addr),
         };
-        let _ = self.enqueue_command(CommandContext::GapSecurity, command);
+        let _ = self.enqueue_command(
+            CommandContext::GapSecurity(SecurityReply::Untracked),
+            command,
+        );
     }
 
     pub(super) fn handle_link_key_notification(
@@ -965,6 +1036,71 @@ impl<
         }
     }
 
+    /// Clears the pending state a security reply command answered.
+    ///
+    /// Called only after the controller confirms the reply, so a rejected or
+    /// dropped command leaves the prompt pending for a retry.
+    pub(super) fn clear_security_reply(&mut self, reply: SecurityReply) {
+        match reply {
+            SecurityReply::Request { addr, kind } => {
+                let _ = self.gap.take_security_request(addr, kind);
+                if kind == SecurityRequestKind::IoCapability {
+                    // The reply reached the controller, so the one-shot MITM
+                    // override has now been reported.
+                    self.consume_pairing_authentication_requirements(addr);
+                }
+            }
+            SecurityReply::Pairing { addr, .. } => {
+                let _ = self.gap.take_pending_pairing(addr);
+            }
+            SecurityReply::Untracked => {}
+        }
+    }
+
+    /// Reports a security reply the controller rejected (or that timed out).
+    ///
+    /// The pending request is deliberately kept so the application can answer
+    /// the still-outstanding controller prompt again. If a disconnect already
+    /// cleared it, no event is produced for a link that no longer exists.
+    pub(super) fn fail_security_reply(&mut self, reply: SecurityReply, status: Status) {
+        let (addr, kind) = match reply {
+            SecurityReply::Request { addr, kind } => {
+                if self.gap.security_request(addr, kind).is_none() {
+                    return;
+                }
+                (addr, kind)
+            }
+            SecurityReply::Pairing { addr, kind } => {
+                if !self
+                    .gap
+                    .pending_pairing
+                    .iter()
+                    .any(|pending| pending.addr == addr)
+                {
+                    return;
+                }
+                (addr, kind)
+            }
+            SecurityReply::Untracked => {
+                warn!(
+                    "security",
+                    "security reply failed",
+                    u8("status", status.raw())
+                );
+                return;
+            }
+        };
+        warn!(
+            "security",
+            "security reply failed",
+            text("addr"),
+            hex(&addr.octets()),
+            u8("kind", security_request_kind_code(kind)),
+            u8("status", status.raw())
+        );
+        self.push_event(EventMeta::SecurityReplyFailed { addr, kind, status });
+    }
+
     pub(super) fn emit_authentication_result(&mut self, handle: ConnHandle, status: Status) {
         let addr = self
             .gap
@@ -1035,6 +1171,18 @@ const fn key_size_or_unknown(key_size: u8) -> Option<u8> {
     if key_size == 0 { None } else { Some(key_size) }
 }
 
+/// A compact logging code for a security request kind.
+#[allow(dead_code)]
+const fn security_request_kind_code(kind: SecurityRequestKind) -> u8 {
+    match kind {
+        SecurityRequestKind::LinkKey => 0,
+        SecurityRequestKind::PinCode => 1,
+        SecurityRequestKind::IoCapability => 2,
+        SecurityRequestKind::UserConfirmation => 3,
+        SecurityRequestKind::UserPasskey => 4,
+    }
+}
+
 /// Builds the negative reply that aborts the controller prompt of `kind`.
 fn negative_security_reply(kind: SecurityRequestKind, addr: BdAddr, reason: Status) -> Command {
     match kind {
@@ -1099,6 +1247,23 @@ mod tests {
         host
     }
 
+    /// Builds an initialized host with a single established connection, so the
+    /// reply helpers (which require initialization) can be exercised.
+    fn ready_host_with(config: HostConfig) -> Host {
+        let mut host = host_with(config, None);
+        host.init = InitState::Complete;
+        host.hci.command_credits = 1;
+        host
+    }
+
+    fn link_key_request(host: &mut Host) {
+        host.handle_link_key_request(link_addr());
+        assert_eq!(
+            host.poll_event(),
+            Some(Event::LinkKeyRequest { addr: link_addr() })
+        );
+    }
+
     fn assert_encryption_event(host: &mut Host) {
         assert!(matches!(
             host.poll_event(),
@@ -1109,6 +1274,169 @@ mod tests {
                 ..
             }) if handle == link_handle()
         ));
+    }
+
+    #[test]
+    fn failed_security_reply_is_reported_and_can_be_retried() {
+        let mut host = ready_host_with(HostConfig::default());
+        link_key_request(&mut host);
+        let key = LinkKey::new([0x5a; 16]);
+
+        host.reply_link_key(link_addr(), &key).unwrap();
+        // A second reply while the first is awaiting command status is refused
+        // instead of being queued twice.
+        assert_eq!(
+            host.reply_link_key(link_addr(), &key),
+            Err(Error::WouldBlock)
+        );
+
+        let command = host.poll_command().expect("link key reply");
+        host.handle_command_status(Status::COMMAND_DISALLOWED, 1, command.opcode())
+            .unwrap();
+
+        assert_eq!(
+            host.poll_event(),
+            Some(Event::SecurityReplyFailed {
+                addr: link_addr(),
+                kind: SecurityRequestKind::LinkKey,
+                status: Status::COMMAND_DISALLOWED,
+            })
+        );
+        // The controller rejected the command, so the prompt is still around
+        // and the application can answer it again.
+        assert!(
+            host.gap
+                .security_request(link_addr(), SecurityRequestKind::LinkKey)
+                .is_some()
+        );
+        host.reply_link_key(link_addr(), &key).unwrap();
+        assert!(host.poll_command().is_some());
+    }
+
+    #[test]
+    fn successful_security_reply_clears_the_request() {
+        let mut host = ready_host_with(HostConfig::default());
+        link_key_request(&mut host);
+        let key = LinkKey::new([0x5a; 16]);
+
+        host.reply_link_key(link_addr(), &key).unwrap();
+        let command = host.poll_command().expect("link key reply");
+        host.handle_command_status(Status::SUCCESS, 1, command.opcode())
+            .unwrap();
+
+        assert!(
+            host.gap
+                .security_request(link_addr(), SecurityRequestKind::LinkKey)
+                .is_none()
+        );
+        assert_eq!(host.poll_event(), None);
+        assert_eq!(host.reply_link_key(link_addr(), &key), Err(Error::NotFound));
+    }
+
+    #[test]
+    fn timed_out_security_reply_keeps_the_request_and_reports_it() {
+        let mut host = ready_host_with(HostConfig::default());
+        link_key_request(&mut host);
+        let key = LinkKey::new([0x5a; 16]);
+
+        host.reply_link_key(link_addr(), &key).unwrap();
+        let command = host.poll_command().expect("link key reply");
+        let deadline = host.next_deadline().expect("command deadline");
+        host.handle_timeout(deadline);
+
+        assert_eq!(
+            host.poll_event(),
+            Some(Event::SecurityReplyFailed {
+                addr: link_addr(),
+                kind: SecurityRequestKind::LinkKey,
+                status: Status::HOST_TIMEOUT,
+            })
+        );
+        assert!(
+            host.gap
+                .security_request(link_addr(), SecurityRequestKind::LinkKey)
+                .is_some()
+        );
+        let _ = command;
+    }
+
+    #[test]
+    fn fault_reports_security_replies_that_never_left_the_queue() {
+        let mut host = ready_host_with(HostConfig::default());
+        link_key_request(&mut host);
+        let key = LinkKey::new([0x5a; 16]);
+
+        // Queue two different replies. The first is sent and times out; the
+        // second is still queued when the transport fault clears the queue.
+        host.reply_link_key(link_addr(), &key).unwrap();
+        host.handle_user_passkey_request(link_addr());
+        assert_eq!(
+            host.poll_event(),
+            Some(Event::UserPasskeyRequest { addr: link_addr() })
+        );
+        host.reply_passkey(link_addr(), 42).unwrap();
+
+        let command = host.poll_command().expect("first security reply");
+        assert_eq!(
+            command.opcode(),
+            crate::hci::codes::op::LINK_KEY_REQUEST_REPLY
+        );
+        let deadline = host.next_deadline().expect("command deadline");
+        host.handle_timeout(deadline);
+
+        let mut kinds = [None; 2];
+        for slot in &mut kinds {
+            match host.poll_event() {
+                Some(Event::SecurityReplyFailed { kind, status, .. }) => {
+                    assert_eq!(status, Status::HOST_TIMEOUT);
+                    *slot = Some(kind);
+                }
+                other => panic!("expected SecurityReplyFailed, got {other:?}"),
+            }
+        }
+        assert_eq!(
+            kinds,
+            [
+                Some(SecurityRequestKind::LinkKey),
+                Some(SecurityRequestKind::UserPasskey)
+            ]
+        );
+        assert!(
+            host.gap
+                .security_request(link_addr(), SecurityRequestKind::LinkKey)
+                .is_some()
+        );
+        assert!(
+            host.gap
+                .security_request(link_addr(), SecurityRequestKind::UserPasskey)
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn disconnect_clears_pending_security_requests_and_queued_replies() {
+        let mut host = ready_host_with(HostConfig::default());
+        link_key_request(&mut host);
+        let key = LinkKey::new([0x5a; 16]);
+
+        // Enqueue the reply but do not send it: a disconnect must drop the
+        // queued command rather than letting a stale reply reach a link that no
+        // longer exists.
+        host.reply_link_key(link_addr(), &key).unwrap();
+        host.handle_disconnection_complete(
+            Status::SUCCESS,
+            link_handle(),
+            Status::REMOTE_USER_TERMINATED_CONNECTION,
+        )
+        .unwrap();
+
+        assert!(
+            host.gap
+                .security_request(link_addr(), SecurityRequestKind::LinkKey)
+                .is_none()
+        );
+        assert!(host.poll_command().is_none());
+        assert_eq!(host.reply_link_key(link_addr(), &key), Err(Error::NotFound));
     }
 
     #[test]

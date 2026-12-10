@@ -26,6 +26,7 @@ pub use security::{
     AssociationModel, MIN_ENCRYPTION_KEY_SIZE, OobData, STRONG_ENCRYPTION_KEY_SIZE, SecurityLevel,
     SecurityRequirements, SecurityState, association_model, link_key_meets_level,
 };
+pub use state::SecurityRequestKind;
 
 use crate::addr::{BdAddr, ClassOfDevice, ConnHandle, Role};
 use crate::hci::Status;

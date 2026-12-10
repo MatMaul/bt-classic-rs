@@ -1,7 +1,9 @@
 //! Application-facing events.
 
 use crate::addr::{BdAddr, ClassOfDevice, ConnHandle, LinkKey, LinkKeyType, Role};
-use crate::gap::{AssociationModel, DeviceInfo, SecurityRequirements, SecurityState};
+use crate::gap::{
+    AssociationModel, DeviceInfo, SecurityRequestKind, SecurityRequirements, SecurityState,
+};
 use crate::hci::{EncryptionEnabled, Status};
 use crate::host::InitStage;
 use crate::l2cap::{ChannelDirection, ChannelId, OwnerId};
@@ -366,6 +368,21 @@ pub enum Event<'a> {
         expected: Option<AssociationModel>,
         /// Key type reported by the controller.
         key_type: LinkKeyType,
+    },
+    /// A security reply could not be delivered to the controller.
+    ///
+    /// The controller rejected the reply command with a `Command Status` error
+    /// (or it timed out), so the pairing prompt is still outstanding
+    /// (Vol 4 Part E §7.7.15/§7.7.22/§7.7.23/§7.7.40-§7.7.44). The pending
+    /// request is kept, and the application may call the corresponding
+    /// `reply_*` / `reject_pairing` method again to retry it.
+    SecurityReplyFailed {
+        /// Remote address.
+        addr: BdAddr,
+        /// Kind of controller prompt that could not be answered.
+        kind: SecurityRequestKind,
+        /// Failure status reported by the controller (or `HOST_TIMEOUT`).
+        status: Status,
     },
     /// A service record returned by an SDP client transaction.
     ///

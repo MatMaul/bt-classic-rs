@@ -122,8 +122,8 @@ pub use gap::{
     AssociationModel, ConnectionInfo, DeviceInfo, DisconnectReason, Eir, EirAdvertisement,
     EirRecord, EirRecords, InquiryAccessCode, InquiryParams, NameKind, OobData,
     PairingAuthorization, RejectReason, RemoteFeatures, RemoteVersion, SecurityConfig,
-    SecurityLevel, SecurityRequirements, SecurityState, Uuids16, Uuids32, Uuids128,
-    association_model, authentication_requirements_request_bonding,
+    SecurityLevel, SecurityRequestKind, SecurityRequirements, SecurityState, Uuids16, Uuids32,
+    Uuids128, association_model, authentication_requirements_request_bonding,
     authentication_requirements_require_mitm, link_key_meets_level,
 };
 pub use hci::{

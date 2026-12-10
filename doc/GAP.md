@@ -206,6 +206,23 @@ Encryption:
   unknown (`0`). `Host::read_encryption_key_size(handle)` issues the same query
   on demand.
 
+Security replies:
+
+- A reply to a controller prompt (`Link Key Request`, `PIN Code Request`,
+  `IO Capability Request`, `User Confirmation Request`, `User Passkey Request`)
+  is only considered answered once `Command Status`/`Command Complete`
+  confirms that the controller accepted the command (Vol 4 Part E §7.7.15).
+  The pending request is kept until then, so a rejected or timed-out reply
+  does not silently lose the prompt.
+- On a failed reply the host emits
+  `Event::SecurityReplyFailed { addr, kind, status }` and leaves the request
+  pending; the application can call the corresponding `reply_*` /
+  `reject_pairing` method again. `SecurityManager` maps the event to
+  `SecurityNotice::ReplyFailed`. A successful completion clears the request.
+- A second reply for the same prompt is refused (`WouldBlock`) while the first
+  command is queued or in flight. A disconnect clears the pending request and
+  drops any queued reply, so a stale answer never reaches a dead link.
+
 Security requirements:
 
 - Per-PSM requirements are checked by L2CAP, on both the inbound auto-accept

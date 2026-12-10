@@ -4,7 +4,8 @@ use bt_classic_core::{
     AUTH_REQUIREMENT_MITM, AssociationModel, BdAddr, ChannelState, ConnHandle, DefaultHost,
     Duration, EncryptionEnabled, Error, Event, HostConfig, Instant, IoCapabilities, LinkKey,
     LinkKeyType, OobData, PbFlag, PinCode, PsmPolicy, SecurityLevel, SecurityManager,
-    SecurityNotice, SecurityRequirements, SecurityStage, SecurityState, Status, hci::codes::op,
+    SecurityNotice, SecurityRequestKind, SecurityRequirements, SecurityStage, SecurityState,
+    Status, hci::codes::op,
 };
 use support::{
     fake_controller::FakeController,
@@ -55,7 +56,13 @@ fn link_key_request_before_connection_is_answered_and_notified() {
     assert_eq!(&packet[3..9], &PEER.octets());
     assert_eq!(&packet[9..25], key.as_bytes());
 
-    // A duplicate reply is rejected deterministically.
+    // The request is only cleared once the controller confirms the reply; a
+    // duplicate is refused while that command is in flight.
+    assert_eq!(stack.reply_link_key(PEER, &key), Err(Error::WouldBlock));
+    controller.command_status(&mut stack, now, command.opcode(), Status::SUCCESS);
+
+    // A duplicate reply is rejected deterministically once the prompt is
+    // answered.
     assert_eq!(stack.reply_link_key(PEER, &key), Err(Error::NotFound));
 
     controller.link_key_notification(
@@ -105,14 +112,61 @@ fn link_key_request_can_be_rejected() {
     stack
         .reject_pairing(PEER, Status::PIN_OR_KEY_MISSING)
         .unwrap();
+    let command = poll_one(&mut stack);
+    assert_eq!(command.opcode(), op::LINK_KEY_REQUEST_NEGATIVE_REPLY);
     assert_eq!(
-        poll_one(&mut stack).opcode(),
-        op::LINK_KEY_REQUEST_NEGATIVE_REPLY
+        stack.reject_pairing(PEER, Status::PIN_OR_KEY_MISSING),
+        Err(Error::WouldBlock)
     );
+    controller.command_status(&mut stack, now, command.opcode(), Status::SUCCESS);
     assert_eq!(
         stack.reject_pairing(PEER, Status::PIN_OR_KEY_MISSING),
         Err(Error::NotFound)
     );
+}
+
+#[test]
+fn rejected_security_reply_is_reported_and_can_be_retried() {
+    let now = Instant::from_micros(0);
+    let controller = FakeController::default();
+    let mut stack = initialized_with(&controller, HostConfig::default(), now);
+
+    controller.link_key_request(&mut stack, now, PEER);
+    assert_eq!(
+        stack.poll_event(),
+        Some(Event::LinkKeyRequest { addr: PEER })
+    );
+
+    let key = LinkKey::new([0x5a; 16]);
+    stack.reply_link_key(PEER, &key).unwrap();
+    let command = poll_one(&mut stack);
+    assert_eq!(command.opcode(), op::LINK_KEY_REQUEST_REPLY);
+
+    // The controller rejects the reply, for example because the LMP procedure
+    // already timed out. The host must not consider the prompt answered.
+    controller.command_status(
+        &mut stack,
+        now,
+        command.opcode(),
+        Status::COMMAND_DISALLOWED,
+    );
+    assert_eq!(
+        stack.poll_event(),
+        Some(Event::SecurityReplyFailed {
+            addr: PEER,
+            kind: SecurityRequestKind::LinkKey,
+            status: Status::COMMAND_DISALLOWED,
+        })
+    );
+
+    // The request was kept, so the application can retry the reply.
+    stack.reply_link_key(PEER, &key).unwrap();
+    let command = poll_one(&mut stack);
+    assert_eq!(command.opcode(), op::LINK_KEY_REQUEST_REPLY);
+    controller.command_status(&mut stack, now, command.opcode(), Status::SUCCESS);
+
+    // A confirmed reply clears the prompt.
+    assert_eq!(stack.reply_link_key(PEER, &key), Err(Error::NotFound));
 }
 
 #[test]
@@ -137,6 +191,7 @@ fn legacy_pin_and_authentication_update_security_state() {
     assert_eq!(packet[9], 4);
     assert_eq!(&packet[10..14], b"1234");
     assert!(packet[14..].iter().all(|byte| *byte == 0));
+    controller.command_status(&mut stack, now, command.opcode(), Status::SUCCESS);
 
     // An over-long PIN is rejected without consuming the request.
     controller.pin_code_request(&mut stack, now, PEER);

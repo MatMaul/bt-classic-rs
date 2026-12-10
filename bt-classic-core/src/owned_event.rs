@@ -12,7 +12,9 @@ use alloc::{string::String, vec::Vec};
 
 use crate::addr::{BdAddr, ClassOfDevice, ConnHandle, LinkKey, LinkKeyType, Role};
 use crate::event::Event;
-use crate::gap::{AssociationModel, DeviceInfo, Eir, SecurityRequirements, SecurityState};
+use crate::gap::{
+    AssociationModel, DeviceInfo, Eir, SecurityRequestKind, SecurityRequirements, SecurityState,
+};
 use crate::hci::{EncryptionEnabled, Status};
 use crate::host::InitStage;
 use crate::l2cap::{ChannelDirection, ChannelId};
@@ -364,6 +366,15 @@ pub enum OwnedEvent {
         /// Key type reported by the controller.
         key_type: LinkKeyType,
     },
+    /// A security reply could not be delivered to the controller.
+    SecurityReplyFailed {
+        /// Remote address.
+        addr: BdAddr,
+        /// Kind of controller prompt that could not be answered.
+        kind: SecurityRequestKind,
+        /// Failure status reported by the controller (or `HOST_TIMEOUT`).
+        status: Status,
+    },
     /// A service record returned by an SDP client transaction.
     SdpServiceRecord {
         /// Connection handle.
@@ -604,6 +615,9 @@ impl Event<'_> {
                 expected,
                 key_type,
             },
+            Self::SecurityReplyFailed { addr, kind, status } => {
+                OwnedEvent::SecurityReplyFailed { addr, kind, status }
+            }
             Self::SdpServiceRecord {
                 handle,
                 record_handle,

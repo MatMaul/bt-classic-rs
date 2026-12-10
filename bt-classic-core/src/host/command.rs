@@ -124,6 +124,18 @@ impl<
                 self.sco.pending_incoming_for_addr(addr).is_none()
             }
             CommandContext::ScoDisconnect { handle } => self.sco.link(handle).is_none(),
+            // A reply whose pending request disappeared (the link was dropped)
+            // must not reach the controller. The request is deliberately kept
+            // while the command is queued or in flight, so this only matches a
+            // request that a disconnect has already cleared.
+            CommandContext::GapSecurity(SecurityReply::Request { addr, kind }) => {
+                self.gap.security_request(addr, kind).is_none()
+            }
+            CommandContext::GapSecurity(SecurityReply::Pairing { addr, .. }) => !self
+                .gap
+                .pending_pairing
+                .iter()
+                .any(|pending| pending.addr == addr),
             _ => false,
         }
     }
@@ -136,6 +148,60 @@ impl<
         self.commands
             .push_back(QueuedCommand { context, command })
             .map_err(|_| Error::NoResources)
+    }
+
+    /// Reports queued security replies that will never reach the controller.
+    ///
+    /// Used when a transport fault or an initialization retry discards the
+    /// command queue: the pending request stays retryable and the application is
+    /// told which prompt lost its reply.
+    pub(super) fn fail_queued_security_replies(&mut self) {
+        while let Some(queued) = self.commands.pop_front() {
+            if let CommandContext::GapSecurity(reply) = queued.context {
+                self.fail_security_reply(reply, Status::HOST_TIMEOUT);
+            }
+        }
+    }
+
+    /// Returns whether a reply for `addr` and, when given, `kind` is already
+    /// queued or in flight.
+    ///
+    /// This prevents a second reply for the same controller prompt from being
+    /// queued while the first one is awaiting its command status.
+    pub(super) fn security_reply_pending(
+        &self,
+        addr: BdAddr,
+        kind: Option<SecurityRequestKind>,
+    ) -> bool {
+        if let Some(in_flight) = self.in_flight
+            && Self::security_reply_matches(in_flight.context, addr, kind)
+        {
+            return true;
+        }
+        self.commands
+            .iter()
+            .any(|queued| Self::security_reply_matches(queued.context, addr, kind))
+    }
+
+    fn security_reply_matches(
+        context: CommandContext,
+        addr: BdAddr,
+        kind: Option<SecurityRequestKind>,
+    ) -> bool {
+        match context {
+            CommandContext::GapSecurity(reply) => {
+                reply.addr() == Some(addr)
+                    && match (reply, kind) {
+                        (SecurityReply::Request { kind: sent, .. }, Some(expected))
+                        | (SecurityReply::Pairing { kind: sent, .. }, Some(expected)) => {
+                            sent == expected
+                        }
+                        (_, None) => true,
+                        _ => false,
+                    }
+            }
+            _ => false,
+        }
     }
 
     /// Returns whether a key-size query for `handle` is already queued or in
@@ -225,7 +291,10 @@ impl<
                 self.clear_security_procedure(handle);
                 self.emit_encryption_state(handle);
             }
-            CommandContext::GapSecurity | CommandContext::GapReadEncryptionKeySize(_) => {}
+            CommandContext::GapSecurity(reply) => {
+                self.fail_security_reply(reply, Status::HOST_TIMEOUT)
+            }
+            CommandContext::GapReadEncryptionKeySize(_) => {}
             CommandContext::ScoSetup { acl_handle } => {
                 if let Some(index) = self.sco.pending_setup_for_acl(acl_handle) {
                     let pending = self.sco.pending_setups.swap_remove(index);
@@ -255,6 +324,12 @@ impl<
 
     fn handle_command_result(&mut self, context: CommandContext, status: Status) {
         if status.is_success() {
+            // A security reply only counts as answered once the controller
+            // confirms the command. The pending request is kept until then so a
+            // rejected or dropped reply can be retried.
+            if let CommandContext::GapSecurity(reply) = context {
+                self.clear_security_reply(reply);
+            }
             // The controller does not send `Inquiry Complete` after a
             // successful `Inquiry Cancel`, so the command completion is the
             // only signal that ends the local inquiry procedure.
@@ -319,7 +394,8 @@ impl<
                 self.clear_security_procedure(handle);
                 self.emit_encryption_state(handle);
             }
-            CommandContext::GapSecurity | CommandContext::GapReadEncryptionKeySize(_) => {}
+            CommandContext::GapSecurity(reply) => self.fail_security_reply(reply, status),
+            CommandContext::GapReadEncryptionKeySize(_) => {}
             CommandContext::ScoSetup { acl_handle } => {
                 if let Some(index) = self.sco.pending_setup_for_acl(acl_handle) {
                     let pending = self.sco.pending_setups.swap_remove(index);
@@ -468,7 +544,7 @@ pub(super) enum CommandContext {
         handle: ConnHandle,
         enable: bool,
     },
-    GapSecurity,
+    GapSecurity(SecurityReply),
     GapReadEncryptionKeySize(ConnHandle),
     ScoSetup {
         acl_handle: ConnHandle,
@@ -483,6 +559,37 @@ pub(super) enum CommandContext {
         handle: ConnHandle,
     },
     ScoDisconnectRaw(ConnHandle),
+}
+
+/// The pending state a security reply command answers.
+///
+/// Keeping this in the command context lets the completion path clear the
+/// request only after the controller acknowledges the reply, instead of when
+/// the command is merely enqueued.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum SecurityReply {
+    /// A controller prompt recorded in [`GapState::pending_security`].
+    Request {
+        addr: BdAddr,
+        kind: SecurityRequestKind,
+    },
+    /// A pairing prompt held in [`GapState::pending_pairing`].
+    Pairing {
+        addr: BdAddr,
+        kind: SecurityRequestKind,
+    },
+    /// A reply that has no application-retryable pending state (Remote OOB).
+    Untracked,
+}
+
+impl SecurityReply {
+    /// Returns the address this reply is for, when it is tracked.
+    pub(super) const fn addr(self) -> Option<BdAddr> {
+        match self {
+            Self::Request { addr, .. } | Self::Pairing { addr, .. } => Some(addr),
+            Self::Untracked => None,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

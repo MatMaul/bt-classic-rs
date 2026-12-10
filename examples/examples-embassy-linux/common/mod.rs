@@ -282,6 +282,12 @@ pub fn print_security_notice(notice: &SecurityNotice) {
         } => {
             println!("security required on {handle:?} for PSM {psm:#06x}: {requirements:?}");
         }
+        SecurityNotice::ReplyFailed { addr, kind, status } => {
+            println!(
+                "security reply failed for {addr} ({kind:?}): {status:?}; the prompt is still \
+                 outstanding and can be answered again"
+            );
+        }
         SecurityNotice::AuthenticatedUnencrypted { handle, ready } => {
             println!(
                 "link {handle:?} is authenticated without encryption (ready: {ready}); \
