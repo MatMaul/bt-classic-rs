@@ -330,6 +330,47 @@ impl EscoParams {
         }
     }
 
+    /// Builds eSCO parameters for a controller-coded narrowband CVSD link.
+    ///
+    /// Some peers request an eSCO transport even for CVSD, for example an
+    /// Audio Gateway that always uses `Enhanced Setup Synchronous Connection`.
+    /// The controller performs the CVSD coding, so the air coding formats are
+    /// [`CodingFormat::CVSD`] while the HCI data path carries linear PCM. Both
+    /// transport unit sizes are `0` because the data path is HCI (Vol 4 Part E
+    /// §7.1.45/§7.1.46).
+    #[must_use]
+    pub const fn cvsd(
+        bandwidth: u32,
+        codec_frame_size: u16,
+        max_latency: u16,
+        retransmission_effort: u8,
+    ) -> Self {
+        Self {
+            transmit_bandwidth: bandwidth,
+            receive_bandwidth: bandwidth,
+            transmit_coding_format: CodingFormat::CVSD,
+            receive_coding_format: CodingFormat::CVSD,
+            transmit_codec_frame_size: codec_frame_size,
+            receive_codec_frame_size: codec_frame_size,
+            input_bandwidth: 16_000,
+            output_bandwidth: 16_000,
+            input_coding_format: CodingFormat::LINEAR_PCM,
+            output_coding_format: CodingFormat::LINEAR_PCM,
+            input_coded_data_size: 16,
+            output_coded_data_size: 16,
+            input_pcm_data_format: 2,
+            output_pcm_data_format: 2,
+            input_pcm_sample_payload_msb_position: 0,
+            output_pcm_sample_payload_msb_position: 0,
+            input_data_path: DataPath::HCI,
+            output_data_path: DataPath::HCI,
+            input_transport_unit_size: 0,
+            output_transport_unit_size: 0,
+            max_latency,
+            retransmission_effort,
+        }
+    }
+
     /// Returns whether the transport-unit-size fields obey Vol 4 Part E
     /// §7.1.45/§7.1.46.
     ///
@@ -452,6 +493,23 @@ impl ScoParams {
             max_latency: 0xffff,
             retransmission_effort: 0x00,
             esco: None,
+        }
+    }
+
+    /// Creates eSCO parameters for a controller-coded narrowband CVSD link.
+    ///
+    /// Used when accepting an incoming eSCO request for CVSD: a basic SCO
+    /// parameter set selects only SCO packet types and cannot accept the
+    /// request (Vol 4 Part E §7.1.46).
+    #[must_use]
+    pub const fn cvsd_esco(esco: EscoParams) -> Self {
+        Self {
+            link_type: ScoLinkType::Esco,
+            packet_type: Self::ESCO_PACKET_MASK,
+            voice_setting: VoiceSetting::CVSD,
+            max_latency: esco.max_latency,
+            retransmission_effort: esco.retransmission_effort,
+            esco: Some(esco),
         }
     }
 
@@ -787,6 +845,33 @@ mod tests {
         assert_eq!(esco.max_latency, 8);
         assert_eq!(esco.retransmission_effort, 0x02);
         assert_eq!(esco.validate(), Ok(()));
+    }
+
+    #[test]
+    fn cvsd_esco_carries_controller_coded_audio() {
+        let esco = EscoParams::cvsd(8_000, 60, 0xffff, 0x00);
+        // The controller codes CVSD, so the air coding is CVSD and the HCI
+        // data path carries linear PCM.
+        assert_eq!(esco.transmit_coding_format, CodingFormat::CVSD);
+        assert_eq!(esco.receive_coding_format, CodingFormat::CVSD);
+        assert_eq!(esco.input_coding_format, CodingFormat::LINEAR_PCM);
+        assert_eq!(esco.output_coding_format, CodingFormat::LINEAR_PCM);
+        assert_eq!(esco.input_coded_data_size, 16);
+        assert_eq!(esco.output_coded_data_size, 16);
+        assert_eq!(esco.input_data_path, DataPath::HCI);
+        assert_eq!(esco.output_data_path, DataPath::HCI);
+        assert_eq!(esco.input_transport_unit_size, 0);
+        assert_eq!(esco.output_transport_unit_size, 0);
+        assert_eq!(esco.validate(), Ok(()));
+
+        let params = ScoParams::cvsd_esco(esco);
+        assert_eq!(params.link_type, ScoLinkType::Esco);
+        assert_eq!(
+            params.packet_type & ScoParams::packet_type_mask(ScoLinkType::Esco),
+            ScoParams::ESCO_PACKET_EV3
+        );
+        assert_eq!(params.esco, Some(esco));
+        assert_eq!(params.voice_setting, VoiceSetting::CVSD);
     }
 
     #[test]

@@ -206,6 +206,18 @@ impl<'a, const SCO_PACKET: usize, const EVENTS: usize> Engine<'a, SCO_PACKET, EV
         };
         self.select_codec_state(codec);
         let mut params = self.sco_params(codec);
+        if link_type == ScoLinkType::Esco && params.esco.is_none() {
+            // Some Audio Gateways request eSCO even for narrowband CVSD (for
+            // example by always using `Enhanced Setup Synchronous Connection`).
+            // Basic SCO parameters select only SCO packet types, so the accept
+            // must carry an eSCO block (Vol 4 Part E §7.1.46).
+            params = ScoParams::cvsd_esco(EscoParams::cvsd(
+                8_000,
+                60,
+                params.max_latency,
+                params.retransmission_effort,
+            ));
+        }
         params.link_type = link_type;
         self.sco_pending = true;
         self.push_control(ControlAction::Accept { handle, params })

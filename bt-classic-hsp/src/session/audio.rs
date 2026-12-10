@@ -56,6 +56,17 @@ impl<'a, const SCO_PACKET: usize, const EVENTS: usize> Engine<'a, SCO_PACKET, EV
             });
         }
         let mut params = self.config.sco;
+        if link_type == ScoLinkType::Esco && params.esco.is_none() {
+            // A peer may request eSCO for narrowband CVSD. Basic SCO parameters
+            // select only SCO packet types, so the accept must carry an eSCO
+            // block (Vol 4 Part E §7.1.46).
+            params = ScoParams::cvsd_esco(EscoParams::cvsd(
+                8_000,
+                60,
+                params.max_latency,
+                params.retransmission_effort,
+            ));
+        }
         params.link_type = link_type;
         self.sco_pending = true;
         self.push_control(ControlAction::Accept { handle, params })

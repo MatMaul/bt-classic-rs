@@ -4,9 +4,10 @@
 mod support;
 
 use bt_classic_core::{
-    Attribute, ConnHandle, Duration, Event, HostConfig, Instant, L2capAction, Listening, PsmPolicy,
-    Role, ScoLinkType, SdpConfig, SecurityRequirements, SecurityState, ServiceRecord, ServiceSet,
-    Status, Value, hci::codes::op, sdp::well_known, sdp_services_from_records,
+    Attribute, CodingFormat, ConnHandle, Duration, Event, HostConfig, Instant, L2capAction,
+    Listening, PsmPolicy, Role, ScoLinkType, ScoParams, SdpConfig, SecurityRequirements,
+    SecurityState, ServiceRecord, ServiceSet, Status, Value, hci::codes::op, sdp::well_known,
+    sdp_services_from_records,
 };
 use bt_classic_hfp::ServerChannel;
 use bt_classic_hfp::{
@@ -1396,6 +1397,48 @@ fn incoming_sco_request_is_accepted_or_rejected_by_policy() {
         hands_free.poll_action(),
         Some(HfpAction::RejectSco { handle: acl, .. }) if acl == handle
     ));
+}
+
+#[test]
+fn incoming_esco_request_accepts_with_cvsd_esco_parameters() {
+    let handle = ConnHandle::new(1).unwrap();
+    let now = Instant::from_micros(0);
+
+    let mut hands_free: DefaultHfpHandsFree<'static> =
+        HfpHandsFree::new(HfpConfig::hands_free(), shared_pcm::pcm_i16()).unwrap();
+    hands_free
+        .handle_core_event(
+            now,
+            &Event::Connected {
+                handle,
+                addr: PEER_B,
+                role: Role::Central,
+            },
+        )
+        .unwrap();
+    // A peer Audio Gateway may request eSCO even for narrowband CVSD. The
+    // accept must then carry an eSCO block, not the basic SCO HV3 packet type.
+    hands_free
+        .handle_core_event(
+            now,
+            &Event::ScoConnectionRequest {
+                addr: PEER_B,
+                link_type: ScoLinkType::Esco,
+            },
+        )
+        .unwrap();
+    let Some(HfpAction::AcceptSco { params, .. }) = hands_free.poll_action() else {
+        panic!("expected an accept action");
+    };
+    assert_eq!(params.link_type, ScoLinkType::Esco);
+    let esco = params.esco.expect("the CVSD accept needs eSCO parameters");
+    assert_eq!(esco.transmit_coding_format, CodingFormat::CVSD);
+    assert_eq!(esco.receive_coding_format, CodingFormat::CVSD);
+    assert_ne!(
+        params.packet_type & ScoParams::packet_type_mask(ScoLinkType::Esco),
+        0,
+        "the accept must select an eSCO packet type"
+    );
 }
 
 #[test]
