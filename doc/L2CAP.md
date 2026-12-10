@@ -45,7 +45,8 @@ Implementation details:
 - Match responses by identifier and expected command type. Unknown identifiers
   are ignored and counted.
 - `Connection Response` with `Pending` keeps the channel waiting; a final
-  response completes it.
+  response completes it. A peer that retransmits its Connection Request with the
+  same identifier receives the same Pending (or final) response again.
 - Unknown command codes produce a Command Reject.
 - Requests referencing unknown CIDs produce the appropriate Command Reject or
   Connection Response error.
@@ -61,8 +62,9 @@ stateDiagram-v2
     WaitConnectRsp --> WaitConnectRsp: Pending response
     WaitConnectRsp --> Config: success response
     WaitConnectRsp --> Closed: failure / timeout
-    WaitConnect --> Config: accept
-    WaitConnect --> Closed: reject
+    WaitConnect --> WaitConnect: Pending (security)
+    WaitConnect --> Config: security satisfied / accept
+    WaitConnect --> Closed: reject / security failure
     Config --> Open: local and remote configuration complete
     Open --> WaitDisconnect: local disconnect
     Open --> WaitDisconnect: remote Disconnection Request
@@ -133,7 +135,12 @@ RX:
 - Incoming Connection Request:
   - Unknown PSM → `PSM Not Supported`.
   - No free channel → `No Resources Available`.
-  - Security not satisfied → `Security Block` plus `Event::SecurityRequired`.
+  - Security not satisfied → `Pending` response plus `Event::SecurityRequired`,
+    then hold the request until the link's `SecurityState` satisfies the policy.
+    The final response is `Success` (auto-accept) or
+    `Event::L2capChannelRequest` (manual or authorization); a failed
+    authentication/pairing or an application rejection sends
+    `Security Block`.
   - Auto-accept → accept and configure.
   - Manual → hold and emit `Event::L2capChannelRequest`.
 - `l2cap_send` copies the SDU into the channel TX buffer and returns
@@ -148,8 +155,26 @@ RX:
   authorization, plus a GAP Security Mode 4 `SecurityLevel`. The level adds the
   Table 5.8 link-key-type and encryption-key-size (56-bit / 128-bit) checks.
 - L2CAP checks the connection's `SecurityState` before accepting/opening.
-- Security failures are reported explicitly; automatic deferred acceptance is a
-  later enhancement.
+- Inbound requests that do not satisfy the policy are answered with `Pending`
+  (result code `0x0001`) and retained in `WaitConnect`, as Vol 3 Part C
+  §5.2.2.2 requires before any procedure that may prompt the user. The peer's
+  L2CAP RTX timer stops and its ERTX timer (at least 60 s) takes over. The
+  response is queued before `Event::SecurityRequired` is delivered; a sans-IO
+  caller should drain `poll_acl` before issuing the authentication/encryption
+  command so the peer observes `Pending` first.
+- When `SecurityState` later satisfies the policy the stack sends the final
+  Connection Response (`Success` for auto-accept, or
+  `Event::L2capChannelRequest` for manual/authorization policies) and continues
+  normal configuration.
+- A failed authentication, pairing, or security-procedure timeout sends
+  `Security Block` (`0x0003`). The application can also reject a held or
+  pending request through `l2cap_reject(cid, SecurityBlock)`.
+- A held request has no local timer: it lives until security resolves, the
+  application decides, or the ACL link disconnects, which releases it. Pending
+  responses are repeated if the peer retransmits, so a long user prompt does not
+  strand the peer's ERTX timer.
+- Outbound `l2cap_connect` still returns `Error::InsufficientSecurity` (and
+  reports `Event::SecurityRequired`) so the caller can authenticate and retry.
 - RFCOMM, SPP, HFP/HSP, and AVRCP should normally require an authenticated and
   encrypted link. HID also normally requires one.
 

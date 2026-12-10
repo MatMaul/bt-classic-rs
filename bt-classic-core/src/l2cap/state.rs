@@ -302,6 +302,15 @@ struct Channel<const L2CAP_MTU: usize> {
     remote_cfg_received: bool,
     remote_cfg_rsp_sent: bool,
     connect_request_id: Option<u8>,
+    /// The peer's connection request was answered with `Pending` and is held
+    /// while the link's `SecurityState` does not satisfy the PSM policy.
+    ///
+    /// Resolving it sends the final Connection Response and either starts
+    /// configuration (auto-accept) or reports the request to the application.
+    /// The channel carries no local deadline while pending; the peer's ERTX
+    /// timer governs the request, and the channel is released when the ACL link
+    /// disconnects.
+    security_pending: bool,
     /// A local disconnect could not be sent yet because another signaling
     /// transaction was outstanding. It is sent when that transaction finishes.
     disconnect_deferred: bool,
@@ -349,6 +358,7 @@ impl<const L2CAP_MTU: usize> Channel<L2CAP_MTU> {
             remote_cfg_received: false,
             remote_cfg_rsp_sent: false,
             connect_request_id: None,
+            security_pending: false,
             disconnect_deferred: false,
             deadline,
         }
@@ -479,12 +489,84 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
     }
 
     /// Updates the cached security state used for the PSM security check.
-    pub(crate) fn set_security(&mut self, handle: ConnHandle, security: SecurityState) {
-        if let Some(index) = self.connection_index(handle)
-            && let Some(connection) = self.connections[index].as_mut()
-        {
+    ///
+    /// Inbound requests that were held with a `Pending` Connection Response
+    /// are resolved here: once the new state satisfies the PSM policy the final
+    /// response is sent and the channel continues (or the request is reported
+    /// to the application when it needs authorization).
+    #[must_use]
+    pub(crate) fn set_security(
+        &mut self,
+        handle: ConnHandle,
+        security: SecurityState,
+        now: Instant,
+    ) -> Effects {
+        let mut effects = Effects::new();
+        let Some(conn_index) = self.connection_index(handle) else {
+            return effects;
+        };
+        if let Some(connection) = self.connections[conn_index].as_mut() {
             connection.security = security;
         }
+        for index in 0..self.channels.len() {
+            let pending = self.channels[index]
+                .as_ref()
+                .is_some_and(|channel| channel.handle == handle && channel.security_pending);
+            if pending {
+                // A queued PDU can fail to enqueue when the signaling queue is
+                // full; the request stays pending and is retried on the next
+                // security update or duplicate request.
+                let _ = self.resolve_pending_security_request(index, conn_index, now, &mut effects);
+            }
+        }
+        effects
+    }
+
+    /// Rejects inbound requests on `handle` that are waiting for link security
+    /// after authentication or pairing conclusively failed.
+    ///
+    /// The peer receives the final Connection Response carrying `result`
+    /// (normally [`ConnectionResult::SecurityBlock`]) and the retained channel
+    /// is released, satisfying Vol 3 Part C §5.2.2.2.
+    #[must_use]
+    pub(crate) fn security_failed(
+        &mut self,
+        handle: ConnHandle,
+        result: ConnectionResult,
+    ) -> Effects {
+        let mut effects = Effects::new();
+        let Some(conn_index) = self.connection_index(handle) else {
+            return effects;
+        };
+        for index in (0..self.channels.len()).rev() {
+            let Some((remote_cid, request_id)) = self.channels[index]
+                .as_ref()
+                .filter(|channel| channel.handle == handle && channel.security_pending)
+                .map(|channel| (channel.remote_cid, channel.connect_request_id))
+            else {
+                continue;
+            };
+            let (Some(remote_cid), Some(request_id)) = (remote_cid, request_id) else {
+                self.remove_channel(index, result.status(), &mut effects);
+                continue;
+            };
+            let response = response_data(0, remote_cid, result.as_raw(), 0);
+            if self
+                .send_response(conn_index, request_id, code::CONNECTION_RESPONSE, &response)
+                .is_err()
+            {
+                // The signaling queue is full; the final response cannot be
+                // queued. Release the request anyway so a failed security
+                // procedure cannot leak it until the ACL link drops.
+                warn!(
+                    "l2cap",
+                    "connection response dropped",
+                    u16("cid", remote_cid)
+                );
+            }
+            self.remove_channel(index, result.status(), &mut effects);
+        }
+        effects
     }
 
     /// Returns the cached security state for a connection.
@@ -528,6 +610,101 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
             params.ertm.mps = params.ertm.mps.min(params.mtu);
         }
         Ok(params)
+    }
+
+    /// Sends the final Connection Response for a request held with `Pending`
+    /// once the link security satisfies the PSM policy.
+    ///
+    /// Returns `Ok(false)` while the link still does not satisfy the policy, and
+    /// `Ok(true)` once the request was resolved (accepted, reported to the
+    /// application, or rejected because the PSM disappeared). Errors are only
+    /// returned when the final response cannot be queued; the request then stays
+    /// pending.
+    fn resolve_pending_security_request(
+        &mut self,
+        index: usize,
+        conn_index: usize,
+        now: Instant,
+        effects: &mut Effects,
+    ) -> Result<bool, Error> {
+        let Some(channel) = self.channels[index].as_ref() else {
+            return Ok(true);
+        };
+        if !channel.security_pending {
+            return Ok(false);
+        }
+        let handle = channel.handle;
+        let psm = channel.psm;
+        let security = self.connections[conn_index]
+            .as_ref()
+            .map_or(SecurityState::NONE, |connection| connection.security);
+
+        let Some(policy) = self.psm_policy(psm) else {
+            let (Some(remote_cid), Some(request_id)) =
+                (channel.remote_cid, channel.connect_request_id)
+            else {
+                self.remove_channel(index, Status::UNSUPPORTED_FEATURE, effects);
+                return Ok(true);
+            };
+            let response =
+                response_data(0, remote_cid, ConnectionResult::PsmNotSupported.as_raw(), 0);
+            self.send_response(conn_index, request_id, code::CONNECTION_RESPONSE, &response)?;
+            self.remove_channel(index, Status::UNSUPPORTED_FEATURE, effects);
+            return Ok(true);
+        };
+
+        if !policy.security.is_satisfied_by(security) {
+            return Ok(false);
+        }
+
+        let (Some(remote_cid), Some(request_id), local_cid) = (
+            channel.remote_cid,
+            channel.connect_request_id,
+            channel.local_cid,
+        ) else {
+            self.remove_channel(index, Status::HOST_PROTOCOL_ERROR, effects);
+            return Ok(true);
+        };
+
+        let auto_accept = policy.auto_accept && !policy.security.authorization;
+        if auto_accept {
+            let response =
+                response_data(local_cid, remote_cid, ConnectionResult::Success.as_raw(), 0);
+            self.send_response(conn_index, request_id, code::CONNECTION_RESPONSE, &response)?;
+            if let Some(channel) = self.channels[index].as_mut() {
+                channel.security_pending = false;
+                channel.state = ChannelState::Config;
+                channel.local_cfg_sent = false;
+                channel.local_cfg_rsp_received = false;
+                channel.local_cfg_retried = false;
+                channel.deferred_config_response = None;
+                channel.remote_cfg_received = false;
+                channel.remote_cfg_rsp_sent = false;
+                channel.deadline = Some(now.wrapping_add(self.rtx));
+            }
+            debug!("l2cap", "pending connection secured", u16("psm", psm));
+            merge_effects(effects, self.start_next_configuration(conn_index, now));
+        } else {
+            if let Some(channel) = self.channels[index].as_mut() {
+                channel.security_pending = false;
+                channel.deadline = Some(now.wrapping_add(self.rtx));
+            }
+            debug!(
+                "l2cap",
+                "pending connection awaiting authorization",
+                u16("psm", psm)
+            );
+            emit(
+                effects,
+                L2capEvent::ChannelRequest {
+                    handle,
+                    cid: ChannelId::from_raw(local_cid),
+                    psm,
+                    owner: self.psm_owner(psm),
+                },
+            );
+        }
+        Ok(true)
     }
 
     fn connection_index(&self, handle: ConnHandle) -> Option<usize> {
@@ -614,6 +791,230 @@ fn configure_response_data(source_cid: u16, result: u16, echo: &[u8]) -> Vec<u8,
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const TEST_PSM: u16 = 0x1001;
+    const SOURCE_CID: u16 = 0x0040;
+
+    fn connection_request(psm: u16, source_cid: u16, identifier: u8) -> std::vec::Vec<u8> {
+        let mut command = std::vec::Vec::new();
+        command.push(code::CONNECTION_REQUEST);
+        command.push(identifier);
+        command.extend_from_slice(&4u16.to_le_bytes());
+        command.extend_from_slice(&psm.to_le_bytes());
+        command.extend_from_slice(&source_cid.to_le_bytes());
+
+        let mut pdu = std::vec::Vec::new();
+        pdu.extend_from_slice(&(command.len() as u16).to_le_bytes());
+        pdu.extend_from_slice(&SIGNALING_CID.to_le_bytes());
+        pdu.extend_from_slice(&command);
+        pdu
+    }
+
+    fn echo_request(identifier: u8) -> std::vec::Vec<u8> {
+        let mut command = std::vec::Vec::new();
+        command.push(code::ECHO_REQUEST);
+        command.push(identifier);
+        command.extend_from_slice(&0u16.to_le_bytes());
+
+        let mut pdu = std::vec::Vec::new();
+        pdu.extend_from_slice(&(command.len() as u16).to_le_bytes());
+        pdu.extend_from_slice(&SIGNALING_CID.to_le_bytes());
+        pdu.extend_from_slice(&command);
+        pdu
+    }
+
+    fn poll_signaling(state: &mut L2capState<2, 4, 64>, now: Instant) -> std::vec::Vec<u8> {
+        let mut out = [0u8; 64];
+        let capacity = out.len();
+        let tx = state
+            .poll_tx(&mut out, capacity, now)
+            .expect("expected a signaling PDU");
+        assert_eq!(tx.pb, PbFlag::Complete);
+        out[..tx.len].to_vec()
+    }
+
+    fn result_code(pdu: &[u8]) -> u16 {
+        u16::from_le_bytes([pdu[12], pdu[13]])
+    }
+
+    /// Registers an encrypted-link PSM and returns the state with a link that is
+    /// not yet encrypted.
+    fn pending_state() -> (L2capState<2, 4, 64>, ConnHandle) {
+        let mut state = L2capState::<2, 4, 64>::new(Duration::from_millis(100));
+        let handle = ConnHandle::new(1).unwrap();
+        state
+            .register_psm(
+                TEST_PSM,
+                PsmPolicy::accepting(MIN_MTU).with_security(SecurityRequirements::encrypted()),
+            )
+            .unwrap();
+        state.add_connection(handle).unwrap();
+        (state, handle)
+    }
+
+    fn encrypted() -> SecurityState {
+        SecurityState {
+            encrypted: true,
+            ..SecurityState::NONE
+        }
+    }
+
+    #[test]
+    fn inbound_security_block_is_pending_then_succeeds() {
+        let now = Instant::from_micros(0);
+        let (mut state, handle) = pending_state();
+
+        let effects = state
+            .receive(
+                handle,
+                PbFlag::Complete,
+                &connection_request(TEST_PSM, SOURCE_CID, 7),
+                now,
+            )
+            .unwrap();
+        assert_eq!(
+            effects.as_slice(),
+            &[L2capEvent::SecurityRequired {
+                handle,
+                psm: TEST_PSM,
+                requirements: SecurityRequirements::encrypted(),
+                owner: OwnerId::UNOWNED,
+            }]
+        );
+
+        let pending = poll_signaling(&mut state, now);
+        assert_eq!(pending[4], code::CONNECTION_RESPONSE);
+        assert_eq!(pending[5], 7);
+        assert_eq!(result_code(&pending), ConnectionResult::Pending.as_raw());
+        let channel = state.channels().next().expect("request retained");
+        assert_eq!(channel.state, ChannelState::WaitConnect);
+        assert_eq!(channel.remote_cid, Some(SOURCE_CID));
+
+        // No local deadline: the request is governed by the peer's ERTX timer.
+        assert_eq!(state.next_deadline(), None);
+
+        let effects = state.set_security(handle, encrypted(), now);
+        assert!(effects.is_empty());
+
+        let success = poll_signaling(&mut state, now);
+        assert_eq!(success[5], 7);
+        assert_eq!(result_code(&success), ConnectionResult::Success.as_raw());
+        let channel = state.channels().next().expect("channel retained");
+        assert_eq!(channel.state, ChannelState::Config);
+
+        // Normal configuration follows the final response.
+        let configure = poll_signaling(&mut state, now);
+        assert_eq!(configure[4], code::CONFIGURE_REQUEST);
+    }
+
+    #[test]
+    fn inbound_security_block_is_pending_then_fails() {
+        let now = Instant::from_micros(0);
+        let (mut state, handle) = pending_state();
+        state
+            .receive(
+                handle,
+                PbFlag::Complete,
+                &connection_request(TEST_PSM, SOURCE_CID, 3),
+                now,
+            )
+            .unwrap();
+        assert_eq!(
+            result_code(&poll_signaling(&mut state, now)),
+            ConnectionResult::Pending.as_raw()
+        );
+
+        let effects = state.security_failed(handle, ConnectionResult::SecurityBlock);
+        assert!(matches!(
+            effects.as_slice(),
+            [L2capEvent::ChannelClosed { cid, reason, .. }]
+                if cid.raw() >= MIN_DYNAMIC_CID && *reason == Status::INSUFFICIENT_SECURITY
+        ));
+
+        let response = poll_signaling(&mut state, now);
+        assert_eq!(response[5], 3);
+        assert_eq!(
+            result_code(&response),
+            ConnectionResult::SecurityBlock.as_raw()
+        );
+        assert_eq!(state.channels().count(), 0);
+    }
+
+    #[test]
+    fn duplicate_request_while_pending_repeats_pending() {
+        let now = Instant::from_micros(0);
+        let (mut state, handle) = pending_state();
+        let request = connection_request(TEST_PSM, SOURCE_CID, 9);
+        state
+            .receive(handle, PbFlag::Complete, &request, now)
+            .unwrap();
+        assert_eq!(
+            result_code(&poll_signaling(&mut state, now)),
+            ConnectionResult::Pending.as_raw()
+        );
+
+        // The peer retransmits with the same identifier because it missed the
+        // Pending response. The responder repeats it instead of rejecting the
+        // source CID as a new allocation.
+        let effects = state
+            .receive(handle, PbFlag::Complete, &request, now)
+            .unwrap();
+        assert!(effects.is_empty());
+        assert_eq!(
+            result_code(&poll_signaling(&mut state, now)),
+            ConnectionResult::Pending.as_raw()
+        );
+        assert_eq!(state.channels().count(), 1);
+    }
+
+    #[test]
+    fn pending_security_request_does_not_block_signaling() {
+        let now = Instant::from_micros(0);
+        let (mut state, handle) = pending_state();
+        state
+            .receive(
+                handle,
+                PbFlag::Complete,
+                &connection_request(TEST_PSM, SOURCE_CID, 1),
+                now,
+            )
+            .unwrap();
+        assert_eq!(
+            result_code(&poll_signaling(&mut state, now)),
+            ConnectionResult::Pending.as_raw()
+        );
+
+        // Another signaling command is still served while the channel is held.
+        state
+            .receive(handle, PbFlag::Complete, &echo_request(2), now)
+            .unwrap();
+        let response = poll_signaling(&mut state, now);
+        assert_eq!(response[4], code::ECHO_RESPONSE);
+        assert_eq!(response[5], 2);
+    }
+
+    #[test]
+    fn disconnect_releases_pending_security_request() {
+        let now = Instant::from_micros(0);
+        let (mut state, handle) = pending_state();
+        state
+            .receive(
+                handle,
+                PbFlag::Complete,
+                &connection_request(TEST_PSM, SOURCE_CID, 5),
+                now,
+            )
+            .unwrap();
+        assert_eq!(state.channels().count(), 1);
+
+        let effects = state.remove_connection(handle, Status::CONNECTION_TERMINATED_BY_LOCAL_HOST);
+        assert!(matches!(
+            effects.as_slice(),
+            [L2capEvent::ChannelClosed { .. }]
+        ));
+        assert_eq!(state.channels().count(), 0);
+        assert_eq!(state.connection_security(handle), None);
+    }
 
     #[test]
     fn psm_ownership_is_exclusive_and_updates_in_place() {

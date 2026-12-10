@@ -265,9 +265,11 @@ pub struct SecurityRequirements {
     pub mitm_protection: bool,
     /// Require explicit application authorization.
     ///
-    /// The stack cannot evaluate this itself. Automatic acceptance is blocked
-    /// when it is set; a manual policy lets [`crate::Host::l2cap_accept`]
-    /// serve as the authorization step.
+    /// The stack cannot evaluate this itself. When it is set, an otherwise
+    /// automatic PSM policy holds an inbound request with a Pending Connection
+    /// Response and reports it through `Event::L2capChannelRequest`, so
+    /// [`crate::Host::l2cap_accept`] serves as the authorization step (and
+    /// [`crate::Host::l2cap_reject`] denies it).
     pub authorization: bool,
     /// Minimum GAP Security Mode 4 level, or [`SecurityLevel::Level0`] for no
     /// level requirement.

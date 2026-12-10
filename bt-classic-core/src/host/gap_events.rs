@@ -348,7 +348,8 @@ impl<
             return Ok(());
         }
 
-        self.l2cap.set_security(handle, security);
+        let effects = self.l2cap.set_security(handle, security, self.now);
+        self.push_l2cap_effects(effects);
         info!(
             "gap",
             "link connected",

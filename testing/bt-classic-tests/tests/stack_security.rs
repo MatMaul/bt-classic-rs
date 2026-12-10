@@ -8,7 +8,7 @@ use bt_classic_core::{
 };
 use support::{
     fake_controller::FakeController,
-    stack::{establish_link, initialized_with, l2cap_pdu, signal_command},
+    stack::{establish_link, initialized_with, l2cap_pdu, poll_pdu, signal_command},
 };
 
 const PEER: BdAddr = BdAddr::new([0x99, 0x88, 0x77, 0x66, 0x55, 0x44]);
@@ -927,14 +927,13 @@ fn encryption_requirement_blocks_until_link_is_encrypted() {
         })
     );
 
-    let mut buffer = [0u8; 1024];
-    let tx = stack
-        .poll_acl(&mut buffer)
-        .expect("expected a response PDU");
-    let response = tx.data.to_vec();
-    controller.completed_packets(&mut stack, now, handle, 1);
-    assert_eq!(&response[12..14], &0x0003u16.to_le_bytes()); // Security Block
-    assert_eq!(stack.l2cap_channels().count(), 0);
+    // Vol 3 Part C §5.2.2.2: the responder sends Pending and keeps the request
+    // alive while the link does not satisfy the policy.
+    let response = poll_pdu(&mut stack, &controller, now);
+    assert_eq!(&response[12..14], &0x0001u16.to_le_bytes()); // Pending
+    let pending = stack.l2cap_channels().next().expect("request retained");
+    assert_eq!(pending.state, ChannelState::WaitConnect);
+    assert_eq!(pending.psm, PSM);
 
     // Outbound channels are refused with the same event.
     assert_eq!(
@@ -950,7 +949,8 @@ fn encryption_requirement_blocks_until_link_is_encrypted() {
         })
     );
 
-    // Encryption alone satisfies the requirement.
+    // Encryption alone satisfies the requirement. The retained request is
+    // accepted and the channel proceeds to configuration.
     controller.encryption_change_v2(
         &mut stack,
         now,
@@ -968,10 +968,12 @@ fn encryption_requirement_blocks_until_link_is_encrypted() {
             ..
         }) if event_handle == handle
     ));
-    let cid = stack
-        .l2cap_connect(now, handle, bt_classic_core::Psm::new(PSM).unwrap())
-        .unwrap();
-    assert!(stack.l2cap_channel(cid).is_some());
+    let response = poll_pdu(&mut stack, &controller, now);
+    assert_eq!(&response[4..6], &[0x03, 1]); // Connection Response, identifier 1
+    assert_eq!(&response[12..14], &0x0000u16.to_le_bytes()); // Success
+    let channel = stack.l2cap_channels().next().expect("channel retained");
+    assert_eq!(channel.state, ChannelState::Config);
+    assert_eq!(channel.psm, PSM);
 }
 
 #[test]
@@ -1163,8 +1165,8 @@ fn psm_security_requirement_blocks_and_reports() {
         )
         .unwrap();
 
-    // An unauthenticated inbound request is rejected with Security Block and
-    // surfaced to the application.
+    // An unauthenticated inbound request is answered with Pending and surfaced
+    // to the application while the link stays unauthenticated.
     let request = l2cap_connection_request(1, PSM, 0x0040);
     stack
         .handle_acl_data(now, handle, PbFlag::Complete, &request)
@@ -1179,15 +1181,11 @@ fn psm_security_requirement_blocks_and_reports() {
         })
     );
 
-    let mut buffer = [0u8; 1024];
-    let tx = stack
-        .poll_acl(&mut buffer)
-        .expect("expected a response PDU");
-    let response = tx.data.to_vec();
-    controller.completed_packets(&mut stack, now, handle, 1);
+    let response = poll_pdu(&mut stack, &controller, now);
     assert_eq!(&response[4..6], &[0x03, 0x01]); // Connection Response, identifier 1
-    assert_eq!(&response[12..14], &0x0003u16.to_le_bytes()); // Security Block
-    assert_eq!(stack.l2cap_channels().count(), 0);
+    assert_eq!(&response[12..14], &0x0001u16.to_le_bytes()); // Pending
+    let pending = stack.l2cap_channels().next().expect("request retained");
+    assert_eq!(pending.state, ChannelState::WaitConnect);
 
     // Outbound channels with the same requirement are refused until the link is
     // authenticated.
@@ -1204,21 +1202,84 @@ fn psm_security_requirement_blocks_and_reports() {
         })
     );
 
-    // Authenticate the link, then the same service is accepted.
+    // Authenticate the link; the held request is accepted and the channel
+    // proceeds to configuration.
     controller.authentication_complete(&mut stack, now, Status::SUCCESS, handle);
     assert!(matches!(
         stack.poll_event(),
         Some(Event::AuthenticationComplete { .. })
     ));
 
-    let cid = stack
-        .l2cap_connect(now, handle, bt_classic_core::Psm::new(PSM).unwrap())
+    let response = poll_pdu(&mut stack, &controller, now);
+    assert_eq!(&response[4..6], &[0x03, 0x01]);
+    assert_eq!(&response[12..14], &0x0000u16.to_le_bytes()); // Success
+    let channel = stack.l2cap_channels().next().expect("channel retained");
+    assert_eq!(channel.state, ChannelState::Config);
+}
+
+#[test]
+fn inbound_security_request_is_blocked_after_authentication_failure() {
+    let now = Instant::from_micros(0);
+    let controller = FakeController::default();
+    let mut stack = initialized_with(&controller, HostConfig::default(), now);
+    let handle = ConnHandle::new(13).unwrap();
+    establish_link(&mut stack, &controller, now, handle, PEER);
+    while stack.poll_event().is_some() {}
+
+    let requirements = SecurityRequirements {
+        authentication: true,
+        ..SecurityRequirements::NONE
+    };
+    stack
+        .register_psm(
+            bt_classic_core::Psm::new(PSM).unwrap(),
+            PsmPolicy::accepting(672).with_security(requirements),
+        )
         .unwrap();
-    assert!(stack.l2cap_channel(cid).is_some());
+
+    let request = l2cap_connection_request(9, PSM, 0x0070);
+    stack
+        .handle_acl_data(now, handle, PbFlag::Complete, &request)
+        .unwrap();
     assert_eq!(
-        stack.l2cap_channel(cid).map(|channel| channel.state),
-        Some(ChannelState::WaitConnectRsp)
+        stack.poll_event(),
+        Some(Event::SecurityRequired {
+            handle,
+            psm: PSM,
+            requirements,
+        })
     );
+
+    let pending = poll_pdu(&mut stack, &controller, now);
+    assert_eq!(&pending[4..6], &[0x03, 9]); // Connection Response, identifier 9
+    assert_eq!(&pending[12..14], &0x0001u16.to_le_bytes()); // Pending
+    assert_eq!(stack.l2cap_channels().count(), 1);
+
+    // A failed authentication is conclusive: the held request is refused with
+    // Security Block instead of leaving the peer waiting.
+    controller.authentication_complete(&mut stack, now, Status::AUTHENTICATION_FAILURE, handle);
+    let mut closed = false;
+    let mut failed = false;
+    while let Some(event) = stack.poll_event() {
+        match event {
+            Event::L2capChannelClosed { reason, .. } => {
+                assert_eq!(reason, Status::INSUFFICIENT_SECURITY);
+                closed = true;
+            }
+            Event::AuthenticationComplete { status, .. } => {
+                assert_eq!(status, Status::AUTHENTICATION_FAILURE);
+                failed = true;
+            }
+            _ => {}
+        }
+    }
+    assert!(closed, "held channel was not released");
+    assert!(failed, "authentication result was not reported");
+
+    let response = poll_pdu(&mut stack, &controller, now);
+    assert_eq!(&response[4..6], &[0x03, 9]);
+    assert_eq!(&response[12..14], &0x0003u16.to_le_bytes()); // Security Block
+    assert_eq!(stack.l2cap_channels().count(), 0);
 }
 
 #[test]
@@ -1612,7 +1673,8 @@ fn level_four_requirement_rejects_legacy_56_bit_and_accepts_p256_128_bit() {
     );
     assert_eq!(security.level(), SecurityLevel::Level3);
 
-    // Inbound auto-accept is blocked and surfaced to the application.
+    // Inbound auto-accept is held pending and surfaced to the application
+    // because the link does not prove Level 4 yet.
     let request = l2cap_connection_request(1, PSM, 0x0040);
     stack
         .handle_acl_data(now, handle, PbFlag::Complete, &request)
@@ -1625,14 +1687,22 @@ fn level_four_requirement_rejects_legacy_56_bit_and_accepts_p256_128_bit() {
             requirements,
         })
     );
-    let mut buffer = [0u8; 1024];
-    let tx = stack
-        .poll_acl(&mut buffer)
-        .expect("expected a response PDU");
-    let response = tx.data.to_vec();
-    controller.completed_packets(&mut stack, now, handle, 1);
+    let response = poll_pdu(&mut stack, &controller, now);
+    assert_eq!(&response[12..14], &0x0001u16.to_le_bytes()); // Pending
+    let cid = stack
+        .l2cap_channels()
+        .next()
+        .expect("request retained")
+        .local_cid;
+
+    // The application can deny the held request conclusively.
+    stack
+        .l2cap_reject(cid, bt_classic_core::ConnectionResult::SecurityBlock)
+        .unwrap();
+    let response = poll_pdu(&mut stack, &controller, now);
     assert_eq!(&response[12..14], &0x0003u16.to_le_bytes()); // Security Block
     assert_eq!(stack.l2cap_channels().count(), 0);
+    while stack.poll_event().is_some() {}
 
     // The outbound API path applies the same level.
     assert_eq!(

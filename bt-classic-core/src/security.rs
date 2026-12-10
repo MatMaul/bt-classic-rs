@@ -215,7 +215,7 @@ pub enum SecurityNotice {
         /// Negotiated key size in octets, or `None` when unknown.
         key_size: Option<u8>,
     },
-    /// An L2CAP service was blocked by its security requirements.
+    /// An L2CAP service is waiting for link security.
     SecurityRequired {
         /// Connection handle.
         handle: ConnHandle,

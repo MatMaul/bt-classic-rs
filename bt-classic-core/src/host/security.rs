@@ -532,6 +532,16 @@ impl<
         if changed {
             self.sync_l2cap_security_by_addr(addr);
         }
+        if !status.is_success() {
+            // Vol 3 Part C §5.2.2.2: a failed pairing is conclusive, so any
+            // inbound request held with a Pending response is refused now.
+            if let Some(handle) = handle {
+                let effects = self
+                    .l2cap
+                    .security_failed(handle, ConnectionResult::SecurityBlock);
+                self.push_l2cap_effects(effects);
+            }
+        }
         if status.is_success() {
             info!(
                 "security",
@@ -584,6 +594,14 @@ impl<
             }
         }
         self.sync_l2cap_security(handle);
+        if !status.is_success() {
+            // A failed authentication is conclusive for the security procedure
+            // the retained channel was waiting on.
+            let effects = self
+                .l2cap
+                .security_failed(handle, ConnectionResult::SecurityBlock);
+            self.push_l2cap_effects(effects);
+        }
         if status.is_success() {
             info!(
                 "security",
@@ -781,6 +799,14 @@ impl<
             connection.security.mitm_protected = false;
         }
         self.sync_l2cap_security(handle);
+        if !status.is_success() {
+            // The security procedure timed out; refuse any request that was
+            // held pending on it instead of leaving the peer waiting.
+            let effects = self
+                .l2cap
+                .security_failed(handle, ConnectionResult::SecurityBlock);
+            self.push_l2cap_effects(effects);
+        }
         let security = self
             .gap
             .connection(handle)
@@ -812,7 +838,8 @@ impl<
             .connection(handle)
             .map(|connection| connection.security)
         {
-            self.l2cap.set_security(handle, security);
+            let effects = self.l2cap.set_security(handle, security, self.now);
+            self.push_l2cap_effects(effects);
         }
     }
 

@@ -1,13 +1,15 @@
 mod support;
 
 use bt_classic_core::{
-    ChannelId, ChannelState, ConnHandle, DefaultHost, Error, Event, HostConfig, Instant,
-    L2capAction, L2capChannelParams, OwnerId, PbFlag, PendingActions, PsmPolicy, Status,
+    ChannelId, ChannelState, ConnHandle, DefaultHost, EncryptionEnabled, Error, Event, HostConfig,
+    Instant, L2capAction, L2capChannelParams, OwnerId, PbFlag, PendingActions, PsmPolicy,
+    SecurityRequirements, Status,
 };
 use support::{
     fake_controller::FakeController,
     stack::{
-        PEER_A, PEER_B, establish_link, initialized, l2cap_pdu, poll_pdu, pump, signal_command,
+        PEER_A, PEER_B, Pair as LinkPair, establish_link, initialized, l2cap_pdu, poll_pdu, pump,
+        signal_command,
     },
 };
 
@@ -757,6 +759,76 @@ fn inbound_request_can_be_rejected() {
     assert_eq!(&response[10..12], &[0x42, 0x00]); // source CID
     assert_eq!(&response[12..14], &[0x02, 0x00]); // PSM not supported
     assert!(stack.l2cap_channel(cid).is_none());
+}
+
+#[test]
+fn inbound_security_request_is_pending_then_accepted() {
+    let mut pair = LinkPair::new(672);
+    let psm = bt_classic_core::Psm::new(PSM).unwrap();
+    pair.b
+        .register_psm(
+            psm,
+            PsmPolicy::accepting(672).with_security(SecurityRequirements::encrypted()),
+        )
+        .unwrap();
+
+    let cid_a = pair.a.l2cap_connect(pair.now, pair.handle, psm).unwrap();
+
+    // Deliver the Connection Request and check the responder's answer.
+    let request = pair.poll_pdu(true).expect("connection request");
+    pair.deliver(true, request);
+
+    let mut security_required = false;
+    while let Some(event) = pair.b.poll_event() {
+        if matches!(event, Event::SecurityRequired { psm: event_psm, .. } if event_psm == PSM) {
+            security_required = true;
+        }
+    }
+    assert!(security_required, "responder did not request security");
+
+    let pending = pair.poll_pdu(false).expect("pending response");
+    assert_eq!(&pending.2[4..6], &[0x03, 0x01]); // Connection Response, identifier 1
+    assert_eq!(&pending.2[12..14], &0x0001u16.to_le_bytes()); // Pending
+    pair.deliver(false, pending);
+    assert_eq!(
+        pair.a.l2cap_channel(cid_a).map(|channel| channel.state),
+        Some(ChannelState::WaitConnectRsp)
+    );
+
+    // Securing the responder's link resolves the held request.
+    pair.cb
+        .authentication_complete(&mut pair.b, pair.now, Status::SUCCESS, pair.handle);
+    pair.cb.encryption_change_v2(
+        &mut pair.b,
+        pair.now,
+        Status::SUCCESS,
+        pair.handle,
+        EncryptionEnabled::OnAesCcm,
+        16,
+    );
+    while pair.b.poll_event().is_some() {}
+
+    let success = pair.poll_pdu(false).expect("success response");
+    assert_eq!(&success.2[4..6], &[0x03, 0x01]);
+    assert_eq!(&success.2[12..14], &0x0000u16.to_le_bytes()); // Success
+    pair.deliver(false, success);
+
+    pair.pump();
+    assert_eq!(
+        pair.a.l2cap_channel(cid_a).map(|channel| channel.state),
+        Some(ChannelState::Open)
+    );
+    let cid_b = pair
+        .b
+        .l2cap_channels()
+        .find_map(|channel| (channel.psm == PSM).then_some(channel.local_cid))
+        .expect("responder channel");
+    assert_eq!(
+        pair.b.l2cap_channel(cid_b).map(|channel| channel.state),
+        Some(ChannelState::Open)
+    );
+    while pair.a.poll_event().is_some() {}
+    while pair.b.poll_event().is_some() {}
 }
 
 #[test]

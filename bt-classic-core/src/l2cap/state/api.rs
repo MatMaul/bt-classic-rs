@@ -216,6 +216,11 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
             if channel.state != ChannelState::WaitConnect {
                 return Err(Error::UnexpectedEvent);
             }
+            if channel.security_pending {
+                // The request is held until the link satisfies the PSM security
+                // policy; the application cannot bypass that check.
+                return Err(Error::InsufficientSecurity);
+            }
             (
                 channel.handle,
                 channel.remote_cid.ok_or(Error::UnexpectedEvent)?,

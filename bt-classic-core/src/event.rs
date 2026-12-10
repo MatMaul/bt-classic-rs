@@ -328,11 +328,15 @@ pub enum Event<'a> {
         /// The link's security state after the change.
         security: SecurityState,
     },
-    /// An L2CAP service was blocked because the link does not meet its security
-    /// requirements.
+    /// An L2CAP service is waiting for link security.
     ///
-    /// The application may start authentication/encryption and retry. Deferred
-    /// automatic acceptance is a later enhancement.
+    /// An inbound connection request that could not be satisfied by the link's
+    /// current [`SecurityState`] is held with a `Pending` Connection Response
+    /// (Vol 3 Part C §5.2.2.2). The application should start
+    /// authentication/encryption; once the state satisfies the policy the stack
+    /// sends the final Connection Response and either accepts the channel or
+    /// reports it through [`Event::L2capChannelRequest`]. If authentication or
+    /// pairing fails, the stack sends a `Security Block` response instead.
     SecurityRequired {
         /// Connection handle.
         handle: ConnHandle,

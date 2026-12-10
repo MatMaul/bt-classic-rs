@@ -172,8 +172,15 @@ Security requirements:
 
 - Per-PSM requirements are checked by L2CAP, on both the inbound auto-accept
   path and the outbound `l2cap_connect` API.
-- `Event::SecurityRequired` lets the application authenticate/encrypt and retry.
-- Automatic deferred acceptance is a later enhancement.
+- An inbound request that does not satisfy the policy is answered with a
+  `Pending` L2CAP Connection Response and held while the link is secured, per
+  Vol 3 Part C §5.2.2.2. `Event::SecurityRequired` asks the application to
+  authenticate/encrypt; once the link satisfies the policy the stack sends the
+  final response and reports the channel (or auto-accepts it). Failure of the
+  authentication/pairing procedure sends `Security Block` and releases the
+  request.
+- Outbound `l2cap_connect` still returns `Error::InsufficientSecurity` and
+  reports `Event::SecurityRequired`; the caller secures the link and retries.
 - Requirements combine the legacy booleans (`authentication`, `encryption`,
   `mitm_protection`, `authorization`) with an explicit GAP Security Mode 4
   `SecurityLevel` (`Level0`–`Level4`, Vol 3 Part C §5.2.2.8 / Table 5.8). The
