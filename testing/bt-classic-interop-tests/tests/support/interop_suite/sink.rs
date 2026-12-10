@@ -341,7 +341,7 @@ pub fn sink_connects_to_encrypted_source<B: Backend>() {
             .link
             .stack
             .security(handle)
-            .is_some_and(|state| state.encrypted),
+            .is_some_and(|state| state.encrypted()),
         "the link stopped being encrypted while streaming"
     );
 

@@ -4,9 +4,9 @@
 mod support;
 
 use bt_classic_core::{
-    ConnHandle, Duration, Event, HostConfig, Instant, L2capAction, Listening, PsmPolicy, Role,
-    ScoLinkType, SdpConfig, SecurityRequirements, SecurityState, ServiceRecord, ServiceSet, Status,
-    sdp::well_known, sdp_services_from_records,
+    ConnHandle, Duration, EncryptionEnabled, Event, HostConfig, Instant, L2capAction, Listening,
+    PsmPolicy, Role, ScoLinkType, SdpConfig, SecurityRequirements, SecurityState, ServiceRecord,
+    ServiceSet, Status, sdp::well_known, sdp_services_from_records,
 };
 use bt_classic_hsp::{
     DefaultHspHeadset, HspAction, HspAudioGateway, HspConfig, HspEvent, HspFacade, HspHeadset,
@@ -630,7 +630,7 @@ fn security_is_required_before_discovery() {
 
     let mut state = SecurityState::NONE;
     state.authenticated = true;
-    state.encrypted = true;
+    state.encryption = EncryptionEnabled::OnAesCcm;
     headset
         .handle_core_event(
             now,

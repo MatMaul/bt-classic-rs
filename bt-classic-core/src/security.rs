@@ -1058,7 +1058,10 @@ impl SecurityManager {
                 }
             }
             SecurityStage::Encrypting if !self.encryption_requested => {
-                if stack.security(handle).is_some_and(|state| state.encrypted) {
+                if stack
+                    .security(handle)
+                    .is_some_and(|state| state.encrypted())
+                {
                     self.encrypted = true;
                     self.stage = SecurityStage::Ready;
                 } else {

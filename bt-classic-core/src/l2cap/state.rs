@@ -916,6 +916,7 @@ fn configure_response_data(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::hci::EncryptionEnabled;
 
     const TEST_PSM: u16 = 0x1001;
     const SOURCE_CID: u16 = 0x0040;
@@ -1005,7 +1006,7 @@ mod tests {
 
     fn encrypted() -> SecurityState {
         SecurityState {
-            encrypted: true,
+            encryption: EncryptionEnabled::OnAesCcm,
             ..SecurityState::NONE
         }
     }

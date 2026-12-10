@@ -890,7 +890,6 @@ impl<
             // negotiated, and ask the controller for the real value.
             let usable_key_size = key_size.filter(|size| (0x07..=0x10).contains(size));
             connection.security.encryption = encryption;
-            connection.security.encrypted = encryption.is_enabled();
             connection.security.key_size = if encryption.is_enabled() {
                 usable_key_size.unwrap_or(0)
             } else {
@@ -916,7 +915,7 @@ impl<
                 "security",
                 "link encryption changed",
                 u16("handle", handle.raw()),
-                bool("encrypted", security.encrypted)
+                bool("encrypted", security.encrypted())
             );
         } else {
             warn!(
@@ -977,7 +976,7 @@ impl<
         };
         // A completion that races a later "encryption off" must not resurrect
         // a key size on an unencrypted link.
-        if !connection.security.encrypted || connection.security.key_size == key_size {
+        if !connection.security.encrypted() || connection.security.key_size == key_size {
             return Ok(());
         }
         connection.security.key_size = key_size;
@@ -1454,7 +1453,7 @@ mod tests {
                 .is_none()
         );
         let security = host.security(link_handle()).expect("security");
-        assert!(security.encrypted);
+        assert!(security.encrypted());
         assert_eq!(security.encryption, EncryptionEnabled::OnAesCcm);
         assert_eq!(security.key_size, 16);
         assert_encryption_event(&mut host);
@@ -1482,7 +1481,7 @@ mod tests {
             Some(SecurityProcedure::Authenticate { deadline: kept }) if kept == deadline
         ));
         let security = host.security(link_handle()).expect("security");
-        assert!(security.encrypted);
+        assert!(security.encrypted());
         assert_eq!(security.key_size, 16);
         assert_encryption_event(&mut host);
     }
@@ -1506,7 +1505,7 @@ mod tests {
                 .is_none()
         );
         let security = host.security(link_handle()).expect("security");
-        assert!(security.encrypted);
+        assert!(security.encrypted());
         assert_eq!(security.key_size, 16);
         assert_encryption_event(&mut host);
     }

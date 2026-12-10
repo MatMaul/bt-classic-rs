@@ -1386,7 +1386,7 @@ impl MapNotificationHarness {
                 .link
                 .stack
                 .security(handle)
-                .is_some_and(|state| state.encrypted)
+                .is_some_and(|state| state.encrypted())
         })?;
         Ok(harness)
     }

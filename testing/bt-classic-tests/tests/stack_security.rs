@@ -736,7 +736,7 @@ fn authenticate_and_encrypt_commands_update_state() {
         }) if event_handle == handle
     ));
     let security = stack.security(handle).unwrap();
-    assert!(security.encrypted);
+    assert!(security.encrypted());
     assert_eq!(security.key_size, 16);
 
     controller.encryption_change(
@@ -755,7 +755,7 @@ fn authenticate_and_encrypt_commands_update_state() {
             ..
         }) if event_handle == handle
     ));
-    assert!(!stack.security(handle).unwrap().encrypted);
+    assert!(!stack.security(handle).unwrap().encrypted());
 
     // A disabled link can be encrypted again without re-authenticating.
     stack.encrypt(now, handle, true).unwrap();
@@ -784,7 +784,7 @@ fn authenticate_and_encrypt_commands_update_state() {
         }) if event_handle == handle
     ));
     let security = stack.security(handle).unwrap();
-    assert!(security.encrypted);
+    assert!(security.encrypted());
     assert_eq!(security.key_size, 16);
 }
 
@@ -839,7 +839,7 @@ fn v1_encryption_change_queries_and_applies_key_size() {
         }) if event_handle == handle
     ));
     let security = stack.security(handle).unwrap();
-    assert!(security.encrypted);
+    assert!(security.encrypted());
     assert_eq!(security.encryption, EncryptionEnabled::OnE0);
     assert_eq!(security.key_size, 7);
 }
@@ -943,7 +943,7 @@ fn encryption_change_v1_reports_cipher_without_key_size() {
         ));
         let security = stack.security(handle).unwrap();
         assert_eq!(security.encryption, cipher);
-        assert_eq!(security.encrypted, cipher.is_enabled());
+        assert_eq!(security.encrypted(), cipher.is_enabled());
         assert_eq!(security.key_size, 0, "v1 has no key size");
     }
 }
@@ -1071,7 +1071,7 @@ fn encryption_failure_is_reported_and_can_be_retried() {
             ..
         }) if event_handle == handle
     ));
-    assert!(!stack.security(handle).unwrap().encrypted);
+    assert!(!stack.security(handle).unwrap().encrypted());
 
     // The failed procedure is complete, so the application may retry.
     stack.encrypt(now, handle, true).unwrap();
@@ -1110,7 +1110,7 @@ fn encryption_timeout_clears_the_procedure() {
             ..
         }) if event_handle == handle
     ));
-    assert!(!stack.security(handle).unwrap().encrypted);
+    assert!(!stack.security(handle).unwrap().encrypted());
 
     // The procedure no longer blocks a retry.
     stack.encrypt(expired, handle, true).unwrap();

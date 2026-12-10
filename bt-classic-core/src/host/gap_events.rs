@@ -289,7 +289,6 @@ impl<
         }
 
         let security = SecurityState {
-            encrypted: encryption.is_enabled(),
             encryption,
             // The Connection Complete event carries no key size, so the
             // negotiated size stays unknown until a v2 change reports it.

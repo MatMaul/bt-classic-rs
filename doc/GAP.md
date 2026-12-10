@@ -122,11 +122,11 @@ support for HFP mSBC).
 The stack implements the host side of the HCI security flow; cryptographic
 operations remain in the controller.
 
-Per-connection `SecurityState`: `authenticated`, `encrypted`, `encryption`
+Per-connection `SecurityState`: `authenticated`, `encryption`
 (`EncryptionEnabled`: off, E0, AES-CCM, or a preserved reserved value),
 `mitm_protected`, `key_size`, `bonded`, `key_type`, and the derived
-`level()`. The v1 `Encryption Change` event carries no key size, so `key_size`
-stays zero (unknown) rather than assuming 16 octets;
+`level()` and `encrypted()`. The v1 `Encryption Change` event carries no key
+size, so `key_size` stays zero (unknown) rather than assuming 16 octets;
 `Event::EncryptionChanged::key_size` is `None` in that case. `key_type` is
 `None` until the controller reports a `Link Key Notification`; a `Changed
 Combination` key keeps the previous type because it preserves the strength of

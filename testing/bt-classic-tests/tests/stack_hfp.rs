@@ -4,10 +4,10 @@
 mod support;
 
 use bt_classic_core::{
-    Attribute, CodingFormat, ConnHandle, Duration, Event, HostConfig, Instant, L2capAction,
-    Listening, PsmPolicy, Role, ScoLinkType, ScoParams, SdpConfig, SecurityRequirements,
-    SecurityState, ServiceRecord, ServiceSet, Status, Value, hci::codes::op, sdp::well_known,
-    sdp_services_from_records,
+    Attribute, CodingFormat, ConnHandle, Duration, EncryptionEnabled, Event, HostConfig, Instant,
+    L2capAction, Listening, PsmPolicy, Role, ScoLinkType, ScoParams, SdpConfig,
+    SecurityRequirements, SecurityState, ServiceRecord, ServiceSet, Status, Value, hci::codes::op,
+    sdp::well_known, sdp_services_from_records,
 };
 use bt_classic_hfp::ServerChannel;
 use bt_classic_hfp::{
@@ -1235,7 +1235,7 @@ fn security_is_required_before_discovery() {
 
     let mut state = SecurityState::NONE;
     state.authenticated = true;
-    state.encrypted = true;
+    state.encryption = EncryptionEnabled::OnAesCcm;
     hands_free
         .handle_core_event(
             now,

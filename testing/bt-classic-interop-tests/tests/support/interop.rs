@@ -1246,7 +1246,7 @@ fn wait_for_security(
         let state = link.stack.security(handle);
         let satisfied = match property {
             SecurityProperty::Authenticated => state.is_some_and(|state| state.authenticated),
-            SecurityProperty::Encrypted => state.is_some_and(|state| state.encrypted),
+            SecurityProperty::Encrypted => state.is_some_and(|state| state.encrypted()),
         };
         if satisfied {
             return Ok(());

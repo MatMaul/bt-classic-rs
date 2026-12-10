@@ -130,7 +130,7 @@ pub fn source_streams_to_encrypted_sink<B: Backend>() {
         security.authenticated,
         "link is not authenticated: {security:?}"
     );
-    assert!(security.encrypted, "link is not encrypted: {security:?}");
+    assert!(security.encrypted(), "link is not encrypted: {security:?}");
     assert_eq!(security.key_size, 16, "unexpected key size: {security:?}");
 
     let produced = stream_source_packets(&mut session, &mut source, PACKETS);
@@ -139,7 +139,7 @@ pub fn source_streams_to_encrypted_sink<B: Backend>() {
             .link
             .stack
             .security(handle)
-            .is_some_and(|state| state.encrypted),
+            .is_some_and(|state| state.encrypted()),
         "the link stopped being encrypted while streaming"
     );
 
@@ -209,7 +209,7 @@ pub fn source_retries_after_security_required<B: Backend>() {
         .expect("the link should authenticate and encrypt");
     let security = session.link.stack.security(handle).expect("security state");
     assert!(security.authenticated, "link is not authenticated");
-    assert!(security.encrypted, "link is not encrypted");
+    assert!(security.encrypted(), "link is not encrypted");
 
     source
         .handle_core_event(

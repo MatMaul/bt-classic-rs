@@ -561,7 +561,6 @@ fn security_requirements_block_connection_until_satisfied() {
 
     let security = bt_classic_core::SecurityState {
         authenticated: true,
-        encrypted: true,
         encryption: EncryptionEnabled::OnAesCcm,
         ..bt_classic_core::SecurityState::NONE
     };

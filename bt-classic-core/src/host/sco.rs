@@ -883,7 +883,6 @@ mod tests {
     fn acl_link(stack: &mut TestHost, encryption: EncryptionEnabled) -> ConnHandle {
         let handle = ConnHandle::new(1).unwrap();
         let security = SecurityState {
-            encrypted: encryption.is_enabled(),
             encryption,
             ..SecurityState::NONE
         };

@@ -209,7 +209,6 @@ const fn key_rank_at_least(key_type: Option<LinkKeyType>, minimum: u8) -> bool {
 pub const fn link_key_meets_level(key_type: Option<LinkKeyType>, level: SecurityLevel) -> bool {
     SecurityState {
         authenticated: true,
-        encrypted: true,
         encryption: EncryptionEnabled::OnAesCcm,
         mitm_protected: (level as u8) >= (SecurityLevel::Level3 as u8),
         key_size: match level {
@@ -235,8 +234,6 @@ pub const fn link_key_meets_level(key_type: Option<LinkKeyType>, level: Security
 pub struct SecurityState {
     /// The link has been authenticated.
     pub authenticated: bool,
-    /// Link encryption is enabled.
-    pub encrypted: bool,
     /// The reported encryption mode, including reserved values.
     pub encryption: EncryptionEnabled,
     /// Authentication was protected against a man-in-the-middle.
@@ -258,7 +255,6 @@ impl SecurityState {
     /// A state with no security properties.
     pub const NONE: Self = Self {
         authenticated: false,
-        encrypted: false,
         encryption: EncryptionEnabled::Off,
         mitm_protected: false,
         key_size: 0,
@@ -272,6 +268,12 @@ impl SecurityState {
         Self::NONE
     }
 
+    /// Returns whether link encryption is enabled.
+    #[must_use]
+    pub const fn encrypted(self) -> bool {
+        self.encryption.is_enabled()
+    }
+
     /// Returns whether this state satisfies `requirements`.
     ///
     /// `authorization` is an application policy and is not decided by the
@@ -279,7 +281,7 @@ impl SecurityState {
     #[must_use]
     pub const fn satisfies(self, requirements: SecurityRequirements) -> bool {
         (!requirements.authentication || self.authenticated)
-            && (!requirements.encryption || self.encrypted)
+            && (!requirements.encryption || self.encrypted())
             && (!requirements.mitm_protection || self.mitm_protected)
             && self.meets_level(requirements.level)
     }
@@ -296,25 +298,26 @@ impl SecurityState {
         match level {
             SecurityLevel::Level0 => true,
             SecurityLevel::Level1 => {
-                !self.encrypted || (self.authenticated && self.key_size >= MIN_ENCRYPTION_KEY_SIZE)
+                !self.encrypted()
+                    || (self.authenticated && self.key_size >= MIN_ENCRYPTION_KEY_SIZE)
             }
             SecurityLevel::Level2 => {
                 self.authenticated
-                    && self.encrypted
+                    && self.encrypted()
                     && self.key_size >= MIN_ENCRYPTION_KEY_SIZE
                     && key_rank_at_least(self.key_type, 2)
             }
             SecurityLevel::Level3 => {
                 self.authenticated
                     && self.mitm_protected
-                    && self.encrypted
+                    && self.encrypted()
                     && self.key_size >= MIN_ENCRYPTION_KEY_SIZE
                     && key_rank_at_least(self.key_type, 3)
             }
             SecurityLevel::Level4 => {
                 self.authenticated
                     && self.mitm_protected
-                    && self.encrypted
+                    && self.encrypted()
                     && self.key_size >= STRONG_ENCRYPTION_KEY_SIZE
                     && key_rank_at_least(self.key_type, 4)
             }
@@ -332,7 +335,7 @@ impl SecurityState {
         if !self.authenticated {
             return SecurityLevel::Level0;
         }
-        if !self.encrypted {
+        if !self.encrypted() {
             return SecurityLevel::Level1;
         }
         if self.mitm_protected
@@ -741,7 +744,7 @@ mod tests {
         assert!(!requirements.is_satisfied_by(state));
         state.authenticated = true;
         assert!(!requirements.is_satisfied_by(state));
-        state.encrypted = true;
+        state.encryption = EncryptionEnabled::OnAesCcm;
         assert!(!requirements.is_satisfied_by(state));
         state.mitm_protected = true;
         assert!(requirements.is_satisfied_by(state));
@@ -770,7 +773,11 @@ mod tests {
     ) -> SecurityState {
         SecurityState {
             authenticated,
-            encrypted,
+            encryption: if encrypted {
+                EncryptionEnabled::OnAesCcm
+            } else {
+                EncryptionEnabled::Off
+            },
             mitm_protected,
             key_size,
             key_type,
@@ -780,7 +787,6 @@ mod tests {
 
     const STRONG: SecurityState = SecurityState {
         authenticated: true,
-        encrypted: true,
         encryption: EncryptionEnabled::OnAesCcm,
         mitm_protected: true,
         key_size: STRONG_ENCRYPTION_KEY_SIZE,

@@ -496,7 +496,7 @@ impl AvrcpHarness {
                 if authenticated {
                     state.authenticated
                 } else {
-                    state.encrypted
+                    state.encrypted()
                 }
             });
             if ready {

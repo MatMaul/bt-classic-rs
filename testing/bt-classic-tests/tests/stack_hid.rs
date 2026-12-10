@@ -679,7 +679,6 @@ fn security_requirements_block_discovery() {
             key_size: Some(16),
             security: SecurityState {
                 authenticated: true,
-                encrypted: true,
                 encryption: EncryptionEnabled::OnAesCcm,
                 ..SecurityState::NONE
             },

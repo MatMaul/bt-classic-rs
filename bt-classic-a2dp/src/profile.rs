@@ -392,7 +392,6 @@ mod tests {
 
         let encrypted = SecurityState {
             authenticated: true,
-            encrypted: true,
             encryption: EncryptionEnabled::OnAesCcm,
             key_size: 16,
             ..SecurityState::NONE
