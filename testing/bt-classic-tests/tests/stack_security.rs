@@ -202,6 +202,8 @@ fn ssp_numeric_comparison_flow_completes() {
     assert_eq!(&packet[3..9], &PEER.octets());
     assert_eq!(packet[9], IoCapabilities::KeyboardDisplay.to_hci());
     assert_eq!(packet[10], 0); // OOB data present
+    // MITM Protection Required - No Bonding (Core Vol 4 Part E §7.1.29).
+    assert_eq!(packet[11], 0x01);
     assert_eq!(packet[11], bt_classic_core::AUTH_REQUIREMENT_MITM);
     controller.command_complete(&mut stack, now, command.opcode(), &[Status::SUCCESS.raw()]);
 

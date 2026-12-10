@@ -6,12 +6,20 @@
 use crate::addr::IoCapabilities;
 use crate::gap::security::OobData;
 
-/// Authentication requirement bit: bond with the peer.
-pub const AUTH_REQUIREMENT_BONDING: u8 = 0x01;
-/// Authentication requirement bit: man-in-the-middle protection.
-pub const AUTH_REQUIREMENT_MITM: u8 = 0x02;
-/// Authentication requirement bit: dedicated bonding.
-pub const AUTH_REQUIREMENT_DEDICATED_BONDING: u8 = 0x04;
+/// Authentication requirement: general bonding, MITM protection not required.
+///
+/// Or with [`AUTH_REQUIREMENT_MITM`] to require MITM protection.
+pub const AUTH_REQUIREMENT_BONDING: u8 = 0x04;
+/// Authentication requirement: man-in-the-middle protection required.
+///
+/// Or with one of the bonding constants. This is HCI bit 0 of the
+/// `Authentication_Requirements` parameter.
+pub const AUTH_REQUIREMENT_MITM: u8 = 0x01;
+/// Authentication requirement: dedicated bonding, MITM protection not required.
+///
+/// Or with [`AUTH_REQUIREMENT_MITM`] to require MITM protection. Do not combine
+/// with [`AUTH_REQUIREMENT_BONDING`]; the HCI parameter has one bonding value.
+pub const AUTH_REQUIREMENT_DEDICATED_BONDING: u8 = 0x02;
 
 /// Whether controller pairing prompts are answered automatically or gated on
 /// the application.
@@ -127,5 +135,22 @@ impl SecurityConfig {
 impl Default for SecurityConfig {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn authentication_requirements_match_hci_values() {
+        // Core Vol 4 Part E §7.1.29 `Authentication_Requirements`.
+        assert_eq!(AUTH_REQUIREMENT_MITM, 0x01);
+        assert_eq!(AUTH_REQUIREMENT_DEDICATED_BONDING, 0x02);
+        assert_eq!(AUTH_REQUIREMENT_BONDING, 0x04);
+
+        // The HCI parameter is additive for MITM plus one bonding mode.
+        assert_eq!(AUTH_REQUIREMENT_DEDICATED_BONDING | AUTH_REQUIREMENT_MITM, 0x03);
+        assert_eq!(AUTH_REQUIREMENT_BONDING | AUTH_REQUIREMENT_MITM, 0x05);
     }
 }
