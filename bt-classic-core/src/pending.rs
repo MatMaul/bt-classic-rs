@@ -37,6 +37,20 @@ const MAX_PENDING_SCO_SENDS: usize = 8;
 const MAX_PENDING_SCO_PACKET: usize = 64;
 const MAX_PENDING_SDP: usize = 8;
 
+/// Moves the operations left in a drained queue back into `queue`.
+///
+/// A retry pass drains a queue into a local deque and returns on the first
+/// error that is neither `WouldBlock` nor `NotFound`. The operations behind the
+/// failing one have not been attempted yet, so they are put back for the next
+/// pass. `queue` and `drained` never hold more than `N` items in total, because
+/// `drained` was taken from `queue` and items only move between the two, so the
+/// pushes cannot overflow.
+fn requeue<T, const N: usize>(queue: &mut Deque<T, N>, drained: &mut Deque<T, N>) {
+    while let Some(item) = drained.pop_front() {
+        let _ = queue.push_back(item);
+    }
+}
+
 /// Deferred L2CAP connections, sends, and disconnects.
 ///
 /// The SDU capacity matches [`crate::DefaultHost`]'s `L2CAP_MTU`. A larger SDU for a
@@ -183,10 +197,19 @@ impl PendingL2cap {
     }
 
     /// Retries every deferred operation that can make progress.
+    ///
+    /// A non-retryable error is reported for the operation that produced it and
+    /// the operations queued behind it stay deferred for the next pass.
     pub fn retry(&mut self, stack: &mut impl HostOps, now: Instant) -> Result<(), Error> {
         let mut connects = core::mem::take(&mut self.connects);
         while let Some((handle, psm, params, owner)) = connects.pop_front() {
-            let psm = crate::Psm::new(psm).ok_or(Error::InvalidParameter)?;
+            let psm = match crate::Psm::new(psm) {
+                Some(psm) => psm,
+                None => {
+                    requeue(&mut self.connects, &mut connects);
+                    return Err(Error::InvalidParameter);
+                }
+            };
             match stack.l2cap_connect_with_params(now, handle, psm, params) {
                 Ok(cid) => {
                     if owner != OwnerId::UNOWNED {
@@ -198,7 +221,10 @@ impl PendingL2cap {
                     .connects
                     .push_back((handle, psm.get(), params, owner))
                     .map_err(|_| Error::NoResources)?,
-                Err(error) => return Err(error),
+                Err(error) => {
+                    requeue(&mut self.connects, &mut connects);
+                    return Err(error);
+                }
             }
         }
 
@@ -207,7 +233,10 @@ impl PendingL2cap {
             match authorize_l2cap(stack, cid, owner, false) {
                 Ok(_) => {}
                 Err(Error::NotFound | Error::NotOwner) => continue,
-                Err(error) => return Err(error),
+                Err(error) => {
+                    requeue(&mut self.disconnects, &mut disconnects);
+                    return Err(error);
+                }
             }
             match stack.l2cap_disconnect(cid) {
                 Ok(()) | Err(Error::NotFound) => {}
@@ -215,7 +244,10 @@ impl PendingL2cap {
                     .disconnects
                     .push_back((cid, owner))
                     .map_err(|_| Error::NoResources)?,
-                Err(error) => return Err(error),
+                Err(error) => {
+                    requeue(&mut self.disconnects, &mut disconnects);
+                    return Err(error);
+                }
             }
         }
 
@@ -226,7 +258,10 @@ impl PendingL2cap {
             match authorize_l2cap(stack, cid, owner, false) {
                 Ok(_) => {}
                 Err(Error::NotFound | Error::NotOwner) => continue,
-                Err(error) => return Err(error),
+                Err(error) => {
+                    requeue(&mut self.sends, &mut sends);
+                    return Err(error);
+                }
             }
             match stack.l2cap_send(cid, &data) {
                 Ok(()) | Err(Error::NotFound) => {}
@@ -238,7 +273,10 @@ impl PendingL2cap {
                     break;
                 }
                 Err(Error::UnexpectedEvent) => {}
-                Err(error) => return Err(error),
+                Err(error) => {
+                    requeue(&mut self.sends, &mut sends);
+                    return Err(error);
+                }
             }
         }
         if blocked {
@@ -409,6 +447,9 @@ impl PendingSco {
     }
 
     /// Retries deferred SCO control operations and packets.
+    ///
+    /// A non-retryable error is reported for the operation that produced it and
+    /// the operations queued behind it stay deferred for the next pass.
     pub fn retry(&mut self, stack: &mut impl HostOps, now: Instant) -> Result<(), Error> {
         let mut control = core::mem::take(&mut self.control);
         let mut blocked = false;
@@ -430,7 +471,10 @@ impl PendingSco {
                     blocked = true;
                     break;
                 }
-                Err(error) => return Err(error),
+                Err(error) => {
+                    requeue(&mut self.control, &mut control);
+                    return Err(error);
+                }
             }
         }
         if blocked {
@@ -453,7 +497,10 @@ impl PendingSco {
                     blocked = true;
                     break;
                 }
-                Err(error) => return Err(error),
+                Err(error) => {
+                    requeue(&mut self.sends, &mut sends);
+                    return Err(error);
+                }
             }
         }
         if blocked {
@@ -537,6 +584,9 @@ impl PendingSdp {
     ///
     /// Disconnects run first so a channel released by another profile can be
     /// reused by a queued connect on the same service pass.
+    ///
+    /// A non-retryable error is reported for the operation that produced it and
+    /// the operations queued behind it stay deferred for the next pass.
     pub fn retry(&mut self, stack: &mut impl HostOps, now: Instant) -> Result<(), Error> {
         let mut disconnects = core::mem::take(&mut self.disconnects);
         while let Some(handle) = disconnects.pop_front() {
@@ -546,7 +596,10 @@ impl PendingSdp {
                     .disconnects
                     .push_back(handle)
                     .map_err(|_| Error::NoResources)?,
-                Err(error) => return Err(error),
+                Err(error) => {
+                    requeue(&mut self.disconnects, &mut disconnects);
+                    return Err(error);
+                }
             }
         }
 
@@ -558,7 +611,10 @@ impl PendingSdp {
                     .connects
                     .push_back(handle)
                     .map_err(|_| Error::NoResources)?,
-                Err(error) => return Err(error),
+                Err(error) => {
+                    requeue(&mut self.connects, &mut connects);
+                    return Err(error);
+                }
             }
         }
         Ok(())
@@ -603,23 +659,72 @@ impl PendingActions {
 
 #[cfg(test)]
 mod tests {
-    use super::PendingSco;
+    use super::{PendingL2cap, PendingSco, PendingSdp};
     use crate::{
         AttributeRange, ChannelId, ConnHandle, ConnectionResult, Error, HostOps, Instant,
         L2capChannelParams, PsmPolicy, ScoParams, Status, Uuid,
     };
     use std::cell::{Cell, RefCell};
 
+    /// L2CAP behaviour scripted by the retry regression tests.
+    #[derive(Clone, Copy, Default, PartialEq, Eq)]
+    enum L2capMode {
+        /// Every L2CAP operation returns `WouldBlock`, so it is queued.
+        #[default]
+        Defer,
+        /// Operations succeed unless they target the failing raw identifier.
+        Serve,
+    }
+
     #[derive(Default)]
     struct Fake {
         calls: RefCell<std::vec::Vec<&'static str>>,
         busy_setup: Cell<bool>,
         missing: Cell<bool>,
+        l2cap_mode: Cell<L2capMode>,
+        l2cap_failing: Cell<Option<u16>>,
+        l2cap_attempts: RefCell<std::vec::Vec<u16>>,
+        sco_defer: Cell<bool>,
+        sco_fail: Cell<Option<&'static str>>,
+        sdp_defer: Cell<bool>,
+        sdp_fail: Cell<Option<&'static str>>,
     }
 
     impl Fake {
         fn record(&self, call: &'static str) {
             self.calls.borrow_mut().push(call);
+        }
+
+        fn l2cap_result(&self, raw: u16) -> Result<(), Error> {
+            self.l2cap_attempts.borrow_mut().push(raw);
+            match self.l2cap_mode.get() {
+                L2capMode::Defer => Err(Error::WouldBlock),
+                L2capMode::Serve if self.l2cap_failing.get() == Some(raw) => {
+                    Err(Error::Unsupported)
+                }
+                L2capMode::Serve => Ok(()),
+            }
+        }
+
+        fn sco_result(&self, call: &'static str) -> Result<(), Error> {
+            if self.sco_defer.get() {
+                return Err(Error::WouldBlock);
+            }
+            if self.sco_fail.get() == Some(call) {
+                return Err(Error::Unsupported);
+            }
+            Ok(())
+        }
+
+        fn sdp_result(&self, call: &'static str) -> Result<(), Error> {
+            self.record(call);
+            if self.sdp_defer.get() {
+                return Err(Error::WouldBlock);
+            }
+            if self.sdp_fail.get() == Some(call) {
+                return Err(Error::Unsupported);
+            }
+            Ok(())
         }
     }
 
@@ -646,11 +751,11 @@ mod tests {
         }
 
         fn sdp_connect(&mut self, _now: Instant, _handle: ConnHandle) -> Result<(), Error> {
-            unreachable!()
+            self.sdp_result("sdp_connect")
         }
 
         fn sdp_disconnect(&mut self, _handle: ConnHandle) -> Result<(), Error> {
-            unreachable!()
+            self.sdp_result("sdp_disconnect")
         }
 
         fn sdp_search_attributes(
@@ -668,7 +773,7 @@ mod tests {
         }
 
         fn l2cap_owner(&self, _cid: ChannelId) -> Option<crate::OwnerId> {
-            unreachable!()
+            Some(crate::OwnerId::UNOWNED)
         }
 
         fn l2cap_set_owner(
@@ -682,11 +787,12 @@ mod tests {
         fn l2cap_connect_with_params(
             &mut self,
             _now: Instant,
-            _handle: ConnHandle,
+            handle: ConnHandle,
             _psm: crate::Psm,
             _params: L2capChannelParams,
         ) -> Result<ChannelId, Error> {
-            unreachable!()
+            self.l2cap_result(handle.raw())?;
+            ChannelId::new(0x0040 + handle.raw()).ok_or(Error::NoResources)
         }
 
         fn l2cap_accept_with_params(
@@ -705,16 +811,22 @@ mod tests {
             unreachable!()
         }
 
-        fn l2cap_send(&mut self, _cid: ChannelId, _data: &[u8]) -> Result<(), Error> {
-            unreachable!()
+        fn l2cap_send(&mut self, cid: ChannelId, _data: &[u8]) -> Result<(), Error> {
+            self.l2cap_result(cid.raw())
         }
 
-        fn l2cap_disconnect(&mut self, _cid: ChannelId) -> Result<(), Error> {
-            unreachable!()
+        fn l2cap_disconnect(&mut self, cid: ChannelId) -> Result<(), Error> {
+            self.l2cap_result(cid.raw())
         }
 
         fn sco_send(&mut self, _handle: ConnHandle, _data: &[u8]) -> Result<(), Error> {
-            unreachable!()
+            self.record("send");
+            self.sco_result("send")?;
+            if self.missing.get() {
+                Err(Error::NotFound)
+            } else {
+                Ok(())
+            }
         }
 
         fn setup_sco(
@@ -724,6 +836,7 @@ mod tests {
             _params: ScoParams,
         ) -> Result<(), Error> {
             self.record("setup");
+            self.sco_result("setup")?;
             if self.missing.get() {
                 return Err(Error::NotFound);
             }
@@ -741,6 +854,7 @@ mod tests {
             _params: ScoParams,
         ) -> Result<(), Error> {
             self.record("accept");
+            self.sco_result("accept")?;
             if self.missing.get() {
                 Err(Error::NotFound)
             } else {
@@ -750,6 +864,7 @@ mod tests {
 
         fn reject_sco(&mut self, _handle: ConnHandle, _reason: Status) -> Result<(), Error> {
             self.record("reject");
+            self.sco_result("reject")?;
             if self.missing.get() {
                 Err(Error::NotFound)
             } else {
@@ -759,6 +874,7 @@ mod tests {
 
         fn disconnect_sco(&mut self, _handle: ConnHandle) -> Result<(), Error> {
             self.record("disconnect");
+            self.sco_result("disconnect")?;
             if self.missing.get() {
                 Err(Error::NotFound)
             } else {
@@ -807,6 +923,186 @@ mod tests {
             )
             .unwrap();
         pending.disconnect(&mut fake, handle).unwrap();
+        assert!(pending.is_empty());
+    }
+
+    #[test]
+    fn a_failed_connect_keeps_the_rest_of_the_queue() {
+        let now = Instant::from_micros(0);
+        let params = L2capChannelParams::basic(672);
+        let mut fake = Fake::default();
+        let mut pending = PendingL2cap::new();
+        for raw in 1..=3 {
+            let handle = ConnHandle::new(raw).unwrap();
+            pending
+                .connect(&mut fake, now, handle, 0x0011, params)
+                .unwrap();
+        }
+
+        fake.l2cap_mode.set(L2capMode::Serve);
+        fake.l2cap_failing.set(Some(1));
+        fake.l2cap_attempts.borrow_mut().clear();
+        assert_eq!(pending.retry(&mut fake, now), Err(Error::Unsupported));
+        // Only the failing handle was attempted; the other two stay queued.
+        assert_eq!(&*fake.l2cap_attempts.borrow(), &[1]);
+        assert!(!pending.is_empty());
+
+        fake.l2cap_failing.set(None);
+        fake.l2cap_attempts.borrow_mut().clear();
+        pending.retry(&mut fake, now).unwrap();
+        assert_eq!(&*fake.l2cap_attempts.borrow(), &[2, 3]);
+        assert!(pending.is_empty());
+    }
+
+    #[test]
+    fn a_failed_disconnect_keeps_the_rest_of_the_queue() {
+        let now = Instant::from_micros(0);
+        let mut fake = Fake::default();
+        let mut pending = PendingL2cap::new();
+        for raw in [0x0040, 0x0041, 0x0042] {
+            let cid = ChannelId::new(raw).unwrap();
+            pending.disconnect(&mut fake, cid).unwrap();
+        }
+
+        fake.l2cap_mode.set(L2capMode::Serve);
+        fake.l2cap_failing.set(Some(0x0040));
+        fake.l2cap_attempts.borrow_mut().clear();
+        assert_eq!(pending.retry(&mut fake, now), Err(Error::Unsupported));
+        assert_eq!(&*fake.l2cap_attempts.borrow(), &[0x0040]);
+        assert!(!pending.is_empty());
+
+        fake.l2cap_failing.set(None);
+        fake.l2cap_attempts.borrow_mut().clear();
+        pending.retry(&mut fake, now).unwrap();
+        assert_eq!(&*fake.l2cap_attempts.borrow(), &[0x0041, 0x0042]);
+        assert!(pending.is_empty());
+    }
+
+    #[test]
+    fn a_failed_send_keeps_the_rest_of_the_queue() {
+        let now = Instant::from_micros(0);
+        let mut fake = Fake::default();
+        let mut pending = PendingL2cap::new();
+        // The bounded build holds two deferred sends, so queue the maximum.
+        for raw in [0x0040, 0x0041] {
+            let cid = ChannelId::new(raw).unwrap();
+            pending.send(&mut fake, cid, &[raw as u8]).unwrap();
+        }
+
+        fake.l2cap_mode.set(L2capMode::Serve);
+        fake.l2cap_failing.set(Some(0x0040));
+        fake.l2cap_attempts.borrow_mut().clear();
+        assert_eq!(pending.retry(&mut fake, now), Err(Error::Unsupported));
+        assert_eq!(&*fake.l2cap_attempts.borrow(), &[0x0040]);
+        assert!(!pending.is_empty());
+
+        fake.l2cap_failing.set(None);
+        fake.l2cap_attempts.borrow_mut().clear();
+        pending.retry(&mut fake, now).unwrap();
+        assert_eq!(&*fake.l2cap_attempts.borrow(), &[0x0041]);
+        assert!(pending.is_empty());
+    }
+
+    #[test]
+    fn a_failed_sco_control_keeps_the_rest_of_the_queue() {
+        let now = Instant::from_micros(0);
+        let handle = ConnHandle::new(1).unwrap();
+        let params = ScoParams::default();
+        let mut fake = Fake::default();
+        fake.sco_defer.set(true);
+        let mut pending = PendingSco::new();
+
+        pending.setup(&mut fake, now, handle, params).unwrap();
+        pending.disconnect(&mut fake, handle).unwrap();
+
+        fake.sco_defer.set(false);
+        fake.sco_fail.set(Some("setup"));
+        fake.calls.borrow_mut().clear();
+        assert_eq!(pending.retry(&mut fake, now), Err(Error::Unsupported));
+        // Only the failing setup was attempted; the disconnect stays queued.
+        assert_eq!(&*fake.calls.borrow(), &["setup"]);
+        assert!(!pending.is_empty());
+
+        fake.sco_fail.set(None);
+        fake.calls.borrow_mut().clear();
+        pending.retry(&mut fake, now).unwrap();
+        assert_eq!(&*fake.calls.borrow(), &["disconnect"]);
+        assert!(pending.is_empty());
+    }
+
+    #[test]
+    fn a_failed_sco_send_keeps_the_rest_of_the_queue() {
+        let now = Instant::from_micros(0);
+        let handle = ConnHandle::new(1).unwrap();
+        let mut fake = Fake::default();
+        fake.sco_defer.set(true);
+        let mut pending = PendingSco::new();
+
+        pending.send(&mut fake, handle, &[0x01]).unwrap();
+        pending.send(&mut fake, handle, &[0x02]).unwrap();
+
+        fake.sco_defer.set(false);
+        fake.sco_fail.set(Some("send"));
+        fake.calls.borrow_mut().clear();
+        assert_eq!(pending.retry(&mut fake, now), Err(Error::Unsupported));
+        assert_eq!(&*fake.calls.borrow(), &["send"]);
+        assert!(!pending.is_empty());
+
+        fake.sco_fail.set(None);
+        fake.calls.borrow_mut().clear();
+        pending.retry(&mut fake, now).unwrap();
+        assert_eq!(&*fake.calls.borrow(), &["send"]);
+        assert!(pending.is_empty());
+    }
+
+    #[test]
+    fn a_failed_sdp_connect_keeps_the_rest_of_the_queue() {
+        let now = Instant::from_micros(0);
+        let mut fake = Fake::default();
+        fake.sdp_defer.set(true);
+        let mut pending = PendingSdp::new();
+        for raw in 1..=3 {
+            let handle = ConnHandle::new(raw).unwrap();
+            pending.connect(&mut fake, now, handle).unwrap();
+        }
+
+        fake.sdp_defer.set(false);
+        fake.sdp_fail.set(Some("sdp_connect"));
+        fake.calls.borrow_mut().clear();
+        assert_eq!(pending.retry(&mut fake, now), Err(Error::Unsupported));
+        // Only the first connect was attempted; the other two stay queued.
+        assert_eq!(&*fake.calls.borrow(), &["sdp_connect"]);
+        assert!(!pending.is_empty());
+
+        fake.sdp_fail.set(None);
+        fake.calls.borrow_mut().clear();
+        pending.retry(&mut fake, now).unwrap();
+        assert_eq!(&*fake.calls.borrow(), &["sdp_connect", "sdp_connect"]);
+        assert!(pending.is_empty());
+    }
+
+    #[test]
+    fn a_failed_sdp_disconnect_keeps_the_rest_of_the_queue() {
+        let now = Instant::from_micros(0);
+        let mut fake = Fake::default();
+        fake.sdp_defer.set(true);
+        let mut pending = PendingSdp::new();
+        for raw in 1..=3 {
+            let handle = ConnHandle::new(raw).unwrap();
+            pending.disconnect(&mut fake, handle).unwrap();
+        }
+
+        fake.sdp_defer.set(false);
+        fake.sdp_fail.set(Some("sdp_disconnect"));
+        fake.calls.borrow_mut().clear();
+        assert_eq!(pending.retry(&mut fake, now), Err(Error::Unsupported));
+        assert_eq!(&*fake.calls.borrow(), &["sdp_disconnect"]);
+        assert!(!pending.is_empty());
+
+        fake.sdp_fail.set(None);
+        fake.calls.borrow_mut().clear();
+        pending.retry(&mut fake, now).unwrap();
+        assert_eq!(&*fake.calls.borrow(), &["sdp_disconnect", "sdp_disconnect"]);
         assert!(pending.is_empty());
     }
 }
