@@ -4,6 +4,11 @@
 //! ignored, as required by the HCI specification. Known events with too few
 //! parameter bytes are rejected with [`Error::Malformed`]; extra trailing bytes
 //! are accepted.
+//!
+//! Completion events that report a failure may carry only the parameters valid
+//! for that failure (Vol 4 Part E §4.5.1, Table 4.1). The parser accepts those
+//! shorter error forms and synthesizes neutral values for the omitted fields,
+//! but still requires the full parameter set when `Status` is success.
 
 use core::iter::FusedIterator;
 
@@ -528,6 +533,24 @@ pub const fn carries_secret(code: u8) -> bool {
     )
 }
 
+/// Reads the `Connection_Handle` and `BD_ADDR` of a failed connection
+/// completion event.
+///
+/// Table 4.1 of Vol 4 Part E §4.5.1 allows only `BD_ADDR` after `Status`, so
+/// the shortest valid form is `Status + BD_ADDR`. Some controllers also keep
+/// the `Connection_Handle` that precedes the address in the full event, so both
+/// layouts are accepted. Any further trailing fields are ignored.
+fn short_connection_params(reader: &mut Reader<'_>) -> Result<(ConnHandle, BdAddr), Error> {
+    match reader.remaining() {
+        // `Status + BD_ADDR`.
+        6 => Ok((ConnHandle::from_bits(0), reader.addr()?)),
+        // `Status + Connection_Handle + BD_ADDR`, optionally followed by the
+        // remaining full-event fields.
+        remaining if remaining >= 8 => Ok((reader.handle()?, reader.addr()?)),
+        _ => Err(Error::Malformed),
+    }
+}
+
 /// Parses an HCI event.
 ///
 /// Returns `Ok(None)` for event codes that this core does not recognize.
@@ -565,29 +588,66 @@ pub fn parse(code: u8, params: &[u8]) -> Result<Option<HciEvent<'_>>, Error> {
                 eir: reader.rest(),
             }
         }
-        ev::CONNECTION_COMPLETE => HciEvent::ConnectionComplete {
-            status: reader.status()?,
-            handle: reader.handle()?,
-            addr: reader.addr()?,
-            link_type: reader.u8()?,
-            encryption: EncryptionEnabled::from_hci(reader.u8()?),
-        },
+        ev::CONNECTION_COMPLETE => {
+            let status = reader.status()?;
+            if status.is_success() {
+                HciEvent::ConnectionComplete {
+                    status,
+                    handle: reader.handle()?,
+                    addr: reader.addr()?,
+                    link_type: reader.u8()?,
+                    encryption: EncryptionEnabled::from_hci(reader.u8()?),
+                }
+            } else {
+                let (handle, addr) = short_connection_params(&mut reader)?;
+                // Extra trailing fields are implementation specific. Keep them
+                // when sent so a full-length failure still carries the link
+                // type used for synchronous routing.
+                HciEvent::ConnectionComplete {
+                    status,
+                    handle,
+                    addr,
+                    link_type: reader.u8().unwrap_or(0),
+                    encryption: reader
+                        .u8()
+                        .map_or(EncryptionEnabled::Off, EncryptionEnabled::from_hci),
+                }
+            }
+        }
         ev::CONNECTION_REQUEST => HciEvent::ConnectionRequest {
             addr: reader.addr()?,
             class_of_device: reader.class_of_device()?,
             link_type: reader.u8()?,
         },
-        ev::SYNCHRONOUS_CONNECTION_COMPLETE => HciEvent::SynchronousConnectionComplete {
-            status: reader.status()?,
-            handle: reader.handle()?,
-            addr: reader.addr()?,
-            link_type: reader.u8()?,
-            transmission_interval: reader.u8()?,
-            retransmission_window: reader.u8()?,
-            rx_packet_length: reader.le_u16()?,
-            tx_packet_length: reader.le_u16()?,
-            air_mode: reader.u8()?,
-        },
+        ev::SYNCHRONOUS_CONNECTION_COMPLETE => {
+            let status = reader.status()?;
+            if status.is_success() {
+                HciEvent::SynchronousConnectionComplete {
+                    status,
+                    handle: reader.handle()?,
+                    addr: reader.addr()?,
+                    link_type: reader.u8()?,
+                    transmission_interval: reader.u8()?,
+                    retransmission_window: reader.u8()?,
+                    rx_packet_length: reader.le_u16()?,
+                    tx_packet_length: reader.le_u16()?,
+                    air_mode: reader.u8()?,
+                }
+            } else {
+                let (handle, addr) = short_connection_params(&mut reader)?;
+                HciEvent::SynchronousConnectionComplete {
+                    status,
+                    handle,
+                    addr,
+                    link_type: 0,
+                    transmission_interval: 0,
+                    retransmission_window: 0,
+                    rx_packet_length: 0,
+                    tx_packet_length: 0,
+                    air_mode: 0,
+                }
+            }
+        }
         ev::SYNCHRONOUS_CONNECTION_CHANGED => HciEvent::SynchronousConnectionChanged {
             status: reader.status()?,
             handle: reader.handle()?,
@@ -596,11 +656,22 @@ pub fn parse(code: u8, params: &[u8]) -> Result<Option<HciEvent<'_>>, Error> {
             rx_packet_length: reader.le_u16()?,
             tx_packet_length: reader.le_u16()?,
         },
-        ev::DISCONNECTION_COMPLETE => HciEvent::DisconnectionComplete {
-            status: reader.status()?,
-            handle: reader.handle()?,
-            reason: reader.status()?,
-        },
+        ev::DISCONNECTION_COMPLETE => {
+            let status = reader.status()?;
+            // The handle is valid even on failure so the host can identify the
+            // link; the reason is not valid for a failed event.
+            let handle = reader.handle()?;
+            let reason = if status.is_success() {
+                reader.status()?
+            } else {
+                reader.status().unwrap_or(Status::SUCCESS)
+            };
+            HciEvent::DisconnectionComplete {
+                status,
+                handle,
+                reason,
+            }
+        }
         ev::AUTHENTICATION_COMPLETE => HciEvent::AuthenticationComplete {
             status: reader.status()?,
             handle: reader.handle()?,
@@ -616,48 +687,117 @@ pub fn parse(code: u8, params: &[u8]) -> Result<Option<HciEvent<'_>>, Error> {
             };
             HciEvent::RemoteNameRequestComplete { status, addr, name }
         }
-        ev::ENCRYPTION_CHANGE => HciEvent::EncryptionChange {
-            status: reader.status()?,
-            handle: reader.handle()?,
-            encryption: EncryptionEnabled::from_hci(reader.u8()?),
-            key_size: None,
-        },
-        ev::ENCRYPTION_CHANGE_V2 => HciEvent::EncryptionChange {
-            status: reader.status()?,
-            handle: reader.handle()?,
-            encryption: EncryptionEnabled::from_hci(reader.u8()?),
-            key_size: Some(reader.u8()?),
-        },
+        ev::ENCRYPTION_CHANGE => {
+            let status = reader.status()?;
+            let handle = reader.handle()?;
+            // `Encryption_Enabled` is not valid on a failed event.
+            let encryption = if status.is_success() {
+                EncryptionEnabled::from_hci(reader.u8()?)
+            } else {
+                reader
+                    .u8()
+                    .map_or(EncryptionEnabled::Off, EncryptionEnabled::from_hci)
+            };
+            HciEvent::EncryptionChange {
+                status,
+                handle,
+                encryption,
+                key_size: None,
+            }
+        }
+        ev::ENCRYPTION_CHANGE_V2 => {
+            let status = reader.status()?;
+            let handle = reader.handle()?;
+            let encryption = if status.is_success() {
+                EncryptionEnabled::from_hci(reader.u8()?)
+            } else {
+                reader
+                    .u8()
+                    .map_or(EncryptionEnabled::Off, EncryptionEnabled::from_hci)
+            };
+            // Only the v2 event carries a key size, and it too is optional on
+            // failure.
+            let key_size = if status.is_success() {
+                Some(reader.u8()?)
+            } else {
+                reader.u8().ok()
+            };
+            HciEvent::EncryptionChange {
+                status,
+                handle,
+                encryption,
+                key_size,
+            }
+        }
         ev::READ_REMOTE_SUPPORTED_FEATURES_COMPLETE => {
+            let status = reader.status()?;
+            let handle = reader.handle()?;
+            // LMP feature bits are not valid on a failed event.
+            let features = if status.is_success() {
+                reader.array()?
+            } else {
+                reader.array().unwrap_or([0u8; 8])
+            };
             HciEvent::ReadRemoteSupportedFeaturesComplete {
-                status: reader.status()?,
-                handle: reader.handle()?,
-                features: reader.array()?,
+                status,
+                handle,
+                features,
             }
         }
         ev::READ_REMOTE_EXTENDED_FEATURES_COMPLETE => {
+            let status = reader.status()?;
+            let handle = reader.handle()?;
+            let (page_number, max_page_number, features) = if status.is_success() {
+                (reader.u8()?, reader.u8()?, reader.array()?)
+            } else {
+                (
+                    reader.u8().unwrap_or(0),
+                    reader.u8().unwrap_or(0),
+                    reader.array().unwrap_or([0u8; 8]),
+                )
+            };
             HciEvent::ReadRemoteExtendedFeaturesComplete {
-                status: reader.status()?,
-                handle: reader.handle()?,
-                page_number: reader.u8()?,
-                max_page_number: reader.u8()?,
-                features: reader.array()?,
+                status,
+                handle,
+                page_number,
+                max_page_number,
+                features,
             }
         }
         ev::READ_REMOTE_VERSION_INFORMATION_COMPLETE => {
+            let status = reader.status()?;
+            let handle = reader.handle()?;
+            let (version, manufacturer, subversion) = if status.is_success() {
+                (reader.u8()?, reader.le_u16()?, reader.le_u16()?)
+            } else {
+                (
+                    reader.u8().unwrap_or(0),
+                    reader.le_u16().unwrap_or(0),
+                    reader.le_u16().unwrap_or(0),
+                )
+            };
             HciEvent::ReadRemoteVersionInformationComplete {
-                status: reader.status()?,
-                handle: reader.handle()?,
-                version: reader.u8()?,
-                manufacturer: reader.le_u16()?,
-                subversion: reader.le_u16()?,
+                status,
+                handle,
+                version,
+                manufacturer,
+                subversion,
             }
         }
         ev::ROLE_CHANGE => {
             let status = reader.status()?;
+            // The address is valid even on failure so the host can identify
+            // the link; `New_Role` is not.
             let addr = reader.addr()?;
-            let raw_role = reader.u8()?;
-            let new_role = Role::from_hci(raw_role).ok_or(Error::Malformed)?;
+            let new_role = if status.is_success() {
+                Role::from_hci(reader.u8()?).ok_or(Error::Malformed)?
+            } else {
+                reader
+                    .u8()
+                    .ok()
+                    .and_then(Role::from_hci)
+                    .unwrap_or(Role::Central)
+            };
             HciEvent::RoleChange {
                 status,
                 addr,
@@ -1099,6 +1239,234 @@ mod tests {
                 rx_packet_length: 60,
                 tx_packet_length: 60,
             }
+        );
+    }
+
+    #[test]
+    fn connection_complete_short_error_form() {
+        // Table 4.1: a failed Connection Complete may carry only the status and
+        // the BD_ADDR, with no handle or trailing fields.
+        let params = [0x04, 0x99, 0x88, 0x77, 0x66, 0x55, 0x44];
+        let event = parse(codes::event_code::CONNECTION_COMPLETE, &params)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            event,
+            HciEvent::ConnectionComplete {
+                status: Status::PAGE_TIMEOUT,
+                handle: ConnHandle::from_bits(0),
+                addr: BdAddr::new([0x99, 0x88, 0x77, 0x66, 0x55, 0x44]),
+                link_type: 0,
+                encryption: EncryptionEnabled::Off,
+            }
+        );
+    }
+
+    #[test]
+    fn connection_complete_short_error_form_keeps_handle() {
+        // Some controllers keep the handle that precedes the address.
+        let params = [0x04, 0x23, 0x01, 0x99, 0x88, 0x77, 0x66, 0x55, 0x44];
+        let event = parse(codes::event_code::CONNECTION_COMPLETE, &params)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            event,
+            HciEvent::ConnectionComplete {
+                status: Status::PAGE_TIMEOUT,
+                handle: ConnHandle::new(0x0123).unwrap(),
+                addr: BdAddr::new([0x99, 0x88, 0x77, 0x66, 0x55, 0x44]),
+                link_type: 0,
+                encryption: EncryptionEnabled::Off,
+            }
+        );
+    }
+
+    #[test]
+    fn connection_complete_short_error_form_rejects_truncation() {
+        // Status + five address octets is shorter than any valid error form.
+        let params = [0x04, 0x99, 0x88, 0x77, 0x66, 0x55];
+        assert_eq!(
+            parse(codes::event_code::CONNECTION_COMPLETE, &params),
+            Err(Error::Malformed)
+        );
+    }
+
+    #[test]
+    fn connection_complete_success_form_is_not_shortened() {
+        // The same short body is malformed when the status is success.
+        let params = [0x00, 0x99, 0x88, 0x77, 0x66, 0x55, 0x44];
+        assert_eq!(
+            parse(codes::event_code::CONNECTION_COMPLETE, &params),
+            Err(Error::Malformed)
+        );
+    }
+
+    #[test]
+    fn synchronous_connection_complete_short_error_form() {
+        let params = [0x04, 0x99, 0x88, 0x77, 0x66, 0x55, 0x44];
+        let event = parse(codes::event_code::SYNCHRONOUS_CONNECTION_COMPLETE, &params)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            event,
+            HciEvent::SynchronousConnectionComplete {
+                status: Status::PAGE_TIMEOUT,
+                handle: ConnHandle::from_bits(0),
+                addr: BdAddr::new([0x99, 0x88, 0x77, 0x66, 0x55, 0x44]),
+                link_type: 0,
+                transmission_interval: 0,
+                retransmission_window: 0,
+                rx_packet_length: 0,
+                tx_packet_length: 0,
+                air_mode: 0,
+            }
+        );
+    }
+
+    #[test]
+    fn disconnection_complete_short_error_form() {
+        // Status + handle; the reason is not valid on failure.
+        let params = [0x04, 0x23, 0x01];
+        let event = parse(codes::event_code::DISCONNECTION_COMPLETE, &params)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            event,
+            HciEvent::DisconnectionComplete {
+                status: Status::PAGE_TIMEOUT,
+                handle: ConnHandle::new(0x0123).unwrap(),
+                reason: Status::SUCCESS,
+            }
+        );
+    }
+
+    #[test]
+    fn encryption_change_short_error_form() {
+        // Status + handle; `Encryption_Enabled` is not valid on failure.
+        let params = [0x04, 0x23, 0x01];
+        let event = parse(codes::event_code::ENCRYPTION_CHANGE, &params)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            event,
+            HciEvent::EncryptionChange {
+                status: Status::PAGE_TIMEOUT,
+                handle: ConnHandle::new(0x0123).unwrap(),
+                encryption: EncryptionEnabled::Off,
+                key_size: None,
+            }
+        );
+    }
+
+    #[test]
+    fn encryption_change_v2_short_error_form() {
+        let params = [0x04, 0x23, 0x01];
+        let event = parse(codes::event_code::ENCRYPTION_CHANGE_V2, &params)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            event,
+            HciEvent::EncryptionChange {
+                status: Status::PAGE_TIMEOUT,
+                handle: ConnHandle::new(0x0123).unwrap(),
+                encryption: EncryptionEnabled::Off,
+                key_size: None,
+            }
+        );
+    }
+
+    #[test]
+    fn read_remote_supported_features_short_error_form() {
+        let params = [0x04, 0x23, 0x01];
+        let event = parse(
+            codes::event_code::READ_REMOTE_SUPPORTED_FEATURES_COMPLETE,
+            &params,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            event,
+            HciEvent::ReadRemoteSupportedFeaturesComplete {
+                status: Status::PAGE_TIMEOUT,
+                handle: ConnHandle::new(0x0123).unwrap(),
+                features: [0; 8],
+            }
+        );
+    }
+
+    #[test]
+    fn read_remote_extended_features_short_error_form() {
+        let params = [0x04, 0x23, 0x01];
+        let event = parse(
+            codes::event_code::READ_REMOTE_EXTENDED_FEATURES_COMPLETE,
+            &params,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            event,
+            HciEvent::ReadRemoteExtendedFeaturesComplete {
+                status: Status::PAGE_TIMEOUT,
+                handle: ConnHandle::new(0x0123).unwrap(),
+                page_number: 0,
+                max_page_number: 0,
+                features: [0; 8],
+            }
+        );
+    }
+
+    #[test]
+    fn read_remote_version_information_short_error_form() {
+        let params = [0x04, 0x23, 0x01];
+        let event = parse(
+            codes::event_code::READ_REMOTE_VERSION_INFORMATION_COMPLETE,
+            &params,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            event,
+            HciEvent::ReadRemoteVersionInformationComplete {
+                status: Status::PAGE_TIMEOUT,
+                handle: ConnHandle::new(0x0123).unwrap(),
+                version: 0,
+                manufacturer: 0,
+                subversion: 0,
+            }
+        );
+    }
+
+    #[test]
+    fn role_change_short_error_form() {
+        // Status + BD_ADDR; `New_Role` is not valid on failure.
+        let params = [0x04, 0x99, 0x88, 0x77, 0x66, 0x55, 0x44];
+        let event = parse(codes::event_code::ROLE_CHANGE, &params)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            event,
+            HciEvent::RoleChange {
+                status: Status::PAGE_TIMEOUT,
+                addr: BdAddr::new([0x99, 0x88, 0x77, 0x66, 0x55, 0x44]),
+                new_role: Role::Central,
+            }
+        );
+    }
+
+    #[test]
+    fn failed_completion_without_correlation_field_is_still_malformed() {
+        // A bare status cannot identify the link, so it must not be accepted.
+        assert_eq!(
+            parse(codes::event_code::ENCRYPTION_CHANGE, &[0x04]),
+            Err(Error::Malformed)
+        );
+        assert_eq!(
+            parse(codes::event_code::DISCONNECTION_COMPLETE, &[0x04]),
+            Err(Error::Malformed)
+        );
+        assert_eq!(
+            parse(codes::event_code::ROLE_CHANGE, &[0x04]),
+            Err(Error::Malformed)
         );
     }
 }

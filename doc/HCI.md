@@ -79,6 +79,14 @@ Parse rules:
   SCO path when supported, otherwise rejected.
 - Unknown event codes are ignored safely. Trailing bytes are accepted; missing
   bytes return a parse error.
+- A completion event reporting a failure may be shorter (Vol 4 Part E §4.5.1,
+  Table 4.1). `Connection Complete` and `Synchronous Connection Complete`
+  accept `Status + BD_ADDR` (with or without the handle), `Disconnection
+  Complete`, `Encryption Change`, and the remote feature/version reads accept
+  `Status + Handle`, and `Role Change` accepts `Status + BD_ADDR`. Omitted
+  fields are neutral (`0x000` handle, encryption off, zeroed features/version)
+  and the failure event is still delivered. A success status still requires the
+  full parameter set.
 
 ## Initialization sequence
 

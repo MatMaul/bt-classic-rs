@@ -416,6 +416,40 @@ fn connection_complete_failure_is_reported() {
 }
 
 #[test]
+fn short_failed_connection_complete_is_reported() {
+    // Vol 4 Part E §4.5.1 / Table 4.1: a failed Connection Complete may carry
+    // only the status and the peer address. The host must still surface the
+    // failure instead of treating the event as malformed.
+    let now = Instant::from_micros(0);
+    let controller = FakeController::default();
+    let mut stack = initialized(&controller, now);
+
+    stack.connect(now, PEER).unwrap();
+    let commands = controller.poll_commands(&mut stack);
+    assert_eq!(commands[0].opcode, op::CREATE_CONNECTION);
+    controller.command_status(&mut stack, now, op::CREATE_CONNECTION, Status::SUCCESS);
+
+    let mut params = Vec::with_capacity(7);
+    params.push(Status::CONNECTION_REJECTED_LIMITED_RESOURCES.raw());
+    params.extend_from_slice(&PEER.octets());
+    controller.event(
+        &mut stack,
+        now,
+        bt_classic_core::hci::codes::event_code::CONNECTION_COMPLETE,
+        &params,
+    );
+
+    assert_eq!(
+        stack.poll_event(),
+        Some(Event::ConnectionFailed {
+            addr: PEER,
+            status: Status::CONNECTION_REJECTED_LIMITED_RESOURCES,
+        })
+    );
+    assert_eq!(stack.connections().count(), 0);
+}
+
+#[test]
 fn cancel_connect_tolerates_a_late_completion() {
     let now = Instant::from_micros(0);
     let controller = FakeController::default();
