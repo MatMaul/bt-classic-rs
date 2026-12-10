@@ -435,7 +435,8 @@ mod tests {
     use super::*;
 
     fn state_with_link() -> (L2capState<2, 4, 64>, ConnHandle) {
-        let mut state = L2capState::<2, 4, 64>::new(Duration::from_millis(100));
+        let mut state =
+            L2capState::<2, 4, 64>::new(Duration::from_secs(30), Duration::from_secs(300));
         let handle = ConnHandle::new(1).unwrap();
         state.add_connection(handle).unwrap();
         (state, handle)

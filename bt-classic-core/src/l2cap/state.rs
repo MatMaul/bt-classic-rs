@@ -42,6 +42,19 @@ const MAX_SIGNALING_TX: usize = 4;
 /// Maximum number of application events produced by one operation.
 pub(crate) const MAX_EFFECTS: usize = 16;
 
+/// Minimum initial RTX value (Vol 3 Part A §6.2.1).
+const MIN_RTX: Duration = Duration::from_secs(1);
+
+/// Maximum initial RTX value (Vol 3 Part A §6.2.1).
+const MAX_RTX: Duration = Duration::from_secs(60);
+
+/// Minimum initial ERTX value (Vol 3 Part A §6.2.2).
+const MIN_ERTX: Duration = Duration::from_secs(60);
+
+/// Maximum initial ERTX value, and the maximum hold before termination
+/// (Vol 3 Part A §6.2.2).
+const MAX_ERTX: Duration = Duration::from_secs(300);
+
 /// An L2CAP state transition reported to the stack.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum L2capEvent {
@@ -415,7 +428,10 @@ pub(crate) struct L2capState<
     connections: Vec<Option<ConnectionState>, MAX_CONNECTIONS>,
     psms: Vec<PsmEntry, MAX_PSMS>,
     next_cid: u16,
+    /// Guards the first transmission of a request (Vol 3 Part A §6.2.1).
     rtx: Duration,
+    /// Guards a request the peer answered with `Pending` (Vol 3 Part A §6.2.2).
+    ertx: Duration,
     protocol_errors: u32,
     removed_ertm: ErtmCounters,
 }
@@ -423,16 +439,20 @@ pub(crate) struct L2capState<
 impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: usize>
     L2capState<MAX_CONNECTIONS, MAX_CHANNELS, L2CAP_MTU>
 {
-    /// Creates an empty L2CAP state with the given signaling retransmission
-    /// timeout.
+    /// Creates an empty L2CAP state.
+    ///
+    /// `rtx` guards the first transmission of a request and is clamped to
+    /// 1–60 s; `ertx` guards a request answered `Pending` and is clamped to
+    /// 60–300 s (Vol 3 Part A §6.2.1 and §6.2.2).
     #[must_use]
-    pub(crate) fn new(rtx: Duration) -> Self {
+    pub(crate) fn new(rtx: Duration, ertx: Duration) -> Self {
         Self {
             channels: Vec::new(),
             connections: Vec::new(),
             psms: Vec::new(),
             next_cid: MIN_DYNAMIC_CID,
-            rtx,
+            rtx: rtx.clamp(MIN_RTX, MAX_RTX),
+            ertx: ertx.clamp(MIN_ERTX, MAX_ERTX),
             protocol_errors: 0,
             removed_ertm: ErtmCounters::default(),
         }
@@ -851,10 +871,36 @@ mod tests {
         u16::from_le_bytes([pdu[12], pdu[13]])
     }
 
+    fn connection_response(
+        destination_cid: u16,
+        source_cid: u16,
+        result: u16,
+        identifier: u8,
+    ) -> std::vec::Vec<u8> {
+        let mut data = std::vec::Vec::new();
+        data.extend_from_slice(&destination_cid.to_le_bytes());
+        data.extend_from_slice(&source_cid.to_le_bytes());
+        data.extend_from_slice(&result.to_le_bytes());
+        data.extend_from_slice(&0u16.to_le_bytes());
+
+        let mut command = std::vec::Vec::new();
+        command.push(code::CONNECTION_RESPONSE);
+        command.push(identifier);
+        command.extend_from_slice(&(data.len() as u16).to_le_bytes());
+        command.extend_from_slice(&data);
+
+        let mut pdu = std::vec::Vec::new();
+        pdu.extend_from_slice(&(command.len() as u16).to_le_bytes());
+        pdu.extend_from_slice(&SIGNALING_CID.to_le_bytes());
+        pdu.extend_from_slice(&command);
+        pdu
+    }
+
     /// Registers an encrypted-link PSM and returns the state with a link that is
     /// not yet encrypted.
     fn pending_state() -> (L2capState<2, 4, 64>, ConnHandle) {
-        let mut state = L2capState::<2, 4, 64>::new(Duration::from_millis(100));
+        let mut state =
+            L2capState::<2, 4, 64>::new(Duration::from_secs(30), Duration::from_secs(300));
         let handle = ConnHandle::new(1).unwrap();
         state
             .register_psm(
@@ -1032,7 +1078,8 @@ mod tests {
 
     #[test]
     fn psm_ownership_is_exclusive_and_updates_in_place() {
-        let mut state = L2capState::<2, 4, 64>::new(Duration::from_millis(100));
+        let mut state =
+            L2capState::<2, 4, 64>::new(Duration::from_secs(30), Duration::from_secs(300));
         let owner = OwnerId::new(3);
         state
             .register_psm_for(0x1001, owner, PsmPolicy::accepting(MIN_MTU))
@@ -1071,6 +1118,235 @@ mod tests {
         assert_eq!(
             state.set_psm_owner(0x1003, OwnerId::new(1)),
             Err(Error::NotFound)
+        );
+    }
+
+    #[test]
+    fn l2cap_timers_are_clamped_to_spec_ranges() {
+        // Too small: RTX clamps up to 1 s, ERTX up to 60 s.
+        let state = L2capState::<2, 4, 64>::new(Duration::ZERO, Duration::from_secs(1));
+        assert_eq!(state.rtx, Duration::from_secs(1));
+        assert_eq!(state.ertx, Duration::from_secs(60));
+
+        // Too large: RTX clamps down to 60 s, ERTX to the 300 s maximum.
+        let state = L2capState::<2, 4, 64>::new(Duration::from_secs(999), Duration::from_secs(999));
+        assert_eq!(state.rtx, Duration::from_secs(60));
+        assert_eq!(state.ertx, Duration::from_secs(300));
+
+        // In-range values are preserved.
+        let state = L2capState::<2, 4, 64>::new(Duration::from_secs(30), Duration::from_secs(300));
+        assert_eq!(state.rtx, Duration::from_secs(30));
+        assert_eq!(state.ertx, Duration::from_secs(300));
+    }
+
+    #[test]
+    fn pending_connection_response_uses_ertx() {
+        let now = Instant::from_micros(0);
+        let mut state =
+            L2capState::<2, 4, 64>::new(Duration::from_secs(30), Duration::from_secs(300));
+        let handle = ConnHandle::new(1).unwrap();
+        state.add_connection(handle).unwrap();
+        let cid = state.connect(handle, TEST_PSM, now).unwrap();
+
+        // The first transmission is guarded by RTX.
+        assert_eq!(
+            state.next_deadline(),
+            Some(now.wrapping_add(Duration::from_secs(30)))
+        );
+        let request = poll_signaling(&mut state, now);
+        assert_eq!(request[4], code::CONNECTION_REQUEST);
+        let identifier = request[5];
+
+        // A Pending response replaces RTX with ERTX.
+        let response = connection_response(
+            cid.raw(),
+            SOURCE_CID,
+            ConnectionResult::Pending.as_raw(),
+            identifier,
+        );
+        state
+            .receive(handle, PbFlag::Complete, &response, now)
+            .unwrap();
+        assert_eq!(
+            state.next_deadline(),
+            Some(now.wrapping_add(Duration::from_secs(300)))
+        );
+
+        // 59 s after the Pending response the channel is still alive; the 30 s
+        // RTX would have torn it down.
+        let alive = now.wrapping_add(Duration::from_secs(59));
+        assert!(state.handle_timeout(alive).is_empty());
+        assert_eq!(
+            state.channel(cid).map(|channel| channel.state),
+            Some(ChannelState::WaitConnectRsp)
+        );
+
+        // The 300 s maximum still terminates the pending channel.
+        let expired = now.wrapping_add(Duration::from_secs(301));
+        let effects = state.handle_timeout(expired);
+        assert!(
+            effects
+                .iter()
+                .any(|effect| matches!(effect, L2capEvent::ChannelClosed { cid: closed, .. } if *closed == cid)),
+            "pending channel did not time out: {effects:?}"
+        );
+        assert!(state.channel(cid).is_none());
+    }
+
+    #[test]
+    fn final_response_cancels_ertx() {
+        let now = Instant::from_micros(0);
+        let mut state =
+            L2capState::<2, 4, 64>::new(Duration::from_secs(30), Duration::from_secs(300));
+        let handle = ConnHandle::new(1).unwrap();
+        state.add_connection(handle).unwrap();
+        let cid = state.connect(handle, TEST_PSM, now).unwrap();
+        let request = poll_signaling(&mut state, now);
+        let identifier = request[5];
+
+        let pending = connection_response(
+            cid.raw(),
+            SOURCE_CID,
+            ConnectionResult::Pending.as_raw(),
+            identifier,
+        );
+        state
+            .receive(handle, PbFlag::Complete, &pending, now)
+            .unwrap();
+
+        // The final response arrives just before ERTX would expire and returns
+        // the channel to the ordinary RTX-guarded configuration deadline.
+        let final_now = now.wrapping_add(Duration::from_secs(299));
+        let success = connection_response(
+            cid.raw(),
+            SOURCE_CID,
+            ConnectionResult::Success.as_raw(),
+            identifier,
+        );
+        state
+            .receive(handle, PbFlag::Complete, &success, final_now)
+            .unwrap();
+        assert_eq!(
+            state.next_deadline(),
+            Some(final_now.wrapping_add(Duration::from_secs(30)))
+        );
+        assert_eq!(
+            state.channel(cid).map(|channel| channel.state),
+            Some(ChannelState::Config)
+        );
+        let configure = poll_signaling(&mut state, final_now);
+        assert_eq!(configure[4], code::CONFIGURE_REQUEST);
+    }
+
+    #[test]
+    fn inbound_pending_response_uses_ertx() {
+        let now = Instant::from_micros(0);
+        let mut state =
+            L2capState::<2, 4, 64>::new(Duration::from_secs(30), Duration::from_secs(300));
+        let handle = ConnHandle::new(1).unwrap();
+        state
+            .register_psm(TEST_PSM, PsmPolicy::manual(MIN_MTU))
+            .unwrap();
+        state.add_connection(handle).unwrap();
+
+        let effects = state
+            .receive(
+                handle,
+                PbFlag::Complete,
+                &connection_request(TEST_PSM, SOURCE_CID, 4),
+                now,
+            )
+            .unwrap();
+        let cid = match effects.as_slice() {
+            [L2capEvent::ChannelRequest { cid, .. }] => *cid,
+            other => panic!("expected a channel request, got {other:?}"),
+        };
+
+        state.reject(cid, ConnectionResult::Pending, now).unwrap();
+        let pending = poll_signaling(&mut state, now);
+        assert_eq!(pending[5], 4);
+        assert_eq!(result_code(&pending), ConnectionResult::Pending.as_raw());
+        assert_eq!(
+            state.next_deadline(),
+            Some(now.wrapping_add(Duration::from_secs(300)))
+        );
+
+        let alive = now.wrapping_add(Duration::from_secs(59));
+        assert!(state.handle_timeout(alive).is_empty());
+        assert!(state.channel(cid).is_some());
+    }
+
+    #[test]
+    fn authorization_pending_response_uses_ertx() {
+        let now = Instant::from_micros(0);
+        let mut state =
+            L2capState::<2, 4, 64>::new(Duration::from_secs(30), Duration::from_secs(300));
+        let handle = ConnHandle::new(1).unwrap();
+        state
+            .register_psm(
+                TEST_PSM,
+                PsmPolicy::accepting(MIN_MTU).with_security(SecurityRequirements {
+                    authorization: true,
+                    ..SecurityRequirements::NONE
+                }),
+            )
+            .unwrap();
+        state.add_connection(handle).unwrap();
+
+        let effects = state
+            .receive(
+                handle,
+                PbFlag::Complete,
+                &connection_request(TEST_PSM, SOURCE_CID, 6),
+                now,
+            )
+            .unwrap();
+        let cid = match effects.as_slice() {
+            [L2capEvent::ChannelRequest { cid, .. }] => *cid,
+            other => panic!("expected a channel request, got {other:?}"),
+        };
+
+        let pending = poll_signaling(&mut state, now);
+        assert_eq!(pending[5], 6);
+        assert_eq!(result_code(&pending), ConnectionResult::Pending.as_raw());
+        assert_eq!(
+            state.next_deadline(),
+            Some(now.wrapping_add(Duration::from_secs(300)))
+        );
+        assert!(
+            state
+                .handle_timeout(now.wrapping_add(Duration::from_secs(59)))
+                .is_empty()
+        );
+
+        // Accepting resolves the pending request and restores the RTX-guarded
+        // configuration deadline.
+        state.accept(cid, now).unwrap();
+        assert_eq!(
+            state.next_deadline(),
+            Some(now.wrapping_add(Duration::from_secs(30)))
+        );
+    }
+
+    #[test]
+    fn ordinary_connection_response_uses_rtx() {
+        let now = Instant::from_micros(0);
+        let mut state =
+            L2capState::<2, 4, 64>::new(Duration::from_secs(30), Duration::from_secs(300));
+        let handle = ConnHandle::new(1).unwrap();
+        state.add_connection(handle).unwrap();
+        let cid = state.connect(handle, TEST_PSM, now).unwrap();
+        assert_eq!(
+            state.next_deadline(),
+            Some(now.wrapping_add(Duration::from_secs(30)))
+        );
+
+        let effects = state.handle_timeout(now.wrapping_add(Duration::from_secs(30)));
+        assert!(
+            effects
+                .iter()
+                .any(|effect| matches!(effect, L2capEvent::ChannelClosed { cid: closed, .. } if *closed == cid)),
+            "unanswered request did not time out: {effects:?}"
         );
     }
 }

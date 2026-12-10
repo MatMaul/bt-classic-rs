@@ -228,9 +228,17 @@ pub struct HostConfig {
     pub accept_incoming_sco: bool,
     /// Maximum time to wait for a command completion or status event.
     pub command_timeout: Duration,
-    /// Signaling retransmission timeout for L2CAP connection and configuration
-    /// procedures.
+    /// Signaling retransmission timeout for the first transmission of an L2CAP
+    /// connection or configuration request.
+    ///
+    /// Clamped to 1–60 s, the RTX range in Vol 3 Part A §6.2.1.
     pub l2cap_rtx: Duration,
+    /// Extended response timeout for an L2CAP connection request that the peer
+    /// answered with `Pending`.
+    ///
+    /// Clamped to 60–300 s, the ERTX range in Vol 3 Part A §6.2.2. A pending
+    /// channel is terminated at most 300 s after the `Pending` response.
+    pub l2cap_ertx: Duration,
     /// Maximum time to wait for an authentication or encryption to complete after
     /// the controller accepted the command.
     pub security_timeout: Duration,
@@ -268,6 +276,7 @@ impl Default for HostConfig {
             accept_incoming_sco: false,
             command_timeout: Duration::from_secs(5),
             l2cap_rtx: Duration::from_secs(30),
+            l2cap_ertx: Duration::from_secs(300),
             security_timeout: Duration::from_secs(30),
             sdp: SdpConfig::default(),
         }
@@ -636,7 +645,7 @@ impl<
     /// Creates a stack in the uninitialized state.
     #[must_use]
     pub fn new(config: HostConfig) -> Self {
-        let mut l2cap = L2capState::new(config.l2cap_rtx);
+        let mut l2cap = L2capState::new(config.l2cap_rtx, config.l2cap_ertx);
         let sdp = SdpState::new(config.sdp);
         let sdp_config_error = sdp.config_error();
         if sdp.server_enabled() {

@@ -296,7 +296,8 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
 
         if result == ConnectionResult::Pending {
             if let Some(channel) = self.channels[index].as_mut() {
-                channel.deadline = Some(now.wrapping_add(self.rtx));
+                // §6.2.2: the Pending response is governed by ERTX.
+                channel.deadline = Some(now.wrapping_add(self.ertx));
             }
         } else {
             self.remove_channel(index, result.status(), &mut effects);

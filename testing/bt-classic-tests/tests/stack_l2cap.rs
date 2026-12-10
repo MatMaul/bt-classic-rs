@@ -860,11 +860,80 @@ fn inbound_security_request_is_pending_then_accepted() {
 }
 
 #[test]
+fn pending_connection_response_uses_extended_rtx() {
+    let mut pair = LinkPair::new(672);
+    pair.b
+        .register_psm(
+            bt_classic_core::Psm::new(PSM).unwrap(),
+            PsmPolicy::manual(672),
+        )
+        .unwrap();
+
+    let cid = pair
+        .a
+        .l2cap_connect(
+            pair.now,
+            pair.handle,
+            bt_classic_core::Psm::new(PSM).unwrap(),
+        )
+        .unwrap();
+    pair.pump();
+
+    let request_cid = drain(&mut pair.b)
+        .into_iter()
+        .find_map(|event| match event {
+            TestEvent::Request { cid, .. } => Some(cid),
+            _ => None,
+        })
+        .expect("responder did not report the connection request");
+
+    // Hold the request with a Pending response.
+    pair.b
+        .l2cap_reject(request_cid, bt_classic_core::ConnectionResult::Pending)
+        .unwrap();
+    pair.pump();
+
+    // ERTX (300 s default) guards the pending channel, not RTX (30 s).
+    let pending_deadline = pair.a.next_deadline().expect("pending deadline");
+    assert_eq!(
+        pending_deadline.elapsed_since(pair.now),
+        bt_classic_core::Duration::from_secs(300)
+    );
+    assert_eq!(
+        pair.a.l2cap_channel(cid).map(|channel| channel.state),
+        Some(ChannelState::WaitConnectRsp)
+    );
+
+    // A conformant peer may take almost a minute to resolve the pending
+    // connection; the channel must survive the old 30 s RTX deadline.
+    let after_59 = pair
+        .now
+        .wrapping_add(bt_classic_core::Duration::from_secs(59));
+    pair.a.handle_timeout(after_59);
+    assert_eq!(
+        pair.a.l2cap_channel(cid).map(|channel| channel.state),
+        Some(ChannelState::WaitConnectRsp),
+        "pending channel was torn down by RTX"
+    );
+
+    // Resolve the pending connection just after 60 s and open normally.
+    pair.now = after_59.wrapping_add(bt_classic_core::Duration::from_secs(1));
+    pair.b.handle_timeout(pair.now);
+    pair.b.l2cap_accept(request_cid).unwrap();
+    pair.pump();
+
+    assert_eq!(
+        pair.a.l2cap_channel(cid).map(|channel| channel.state),
+        Some(ChannelState::Open)
+    );
+}
+
+#[test]
 fn l2cap_timeout_closes_the_channel() {
     let now = Instant::from_micros(0);
     let controller = FakeController::default();
     let config = HostConfig {
-        l2cap_rtx: bt_classic_core::Duration::from_millis(100),
+        l2cap_rtx: bt_classic_core::Duration::from_secs(1),
         ..HostConfig::default()
     };
     let mut stack = DefaultHost::new(config);

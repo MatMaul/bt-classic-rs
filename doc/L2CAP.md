@@ -84,7 +84,17 @@ stateDiagram-v2
 - `WaitConnect` may auto-accept (SDP, configured PSMs) or emit
   `Event::L2capChannelRequest`.
 - Protocol violations close/reject the channel and emit an error.
-- Timeouts use a configurable RTX value.
+- Deadlines follow the two signaling timers in Vol 3 Part A §6.2:
+
+| Timer | Guards | `HostConfig` field | Range | Default |
+|---|---|---|---|---|
+| RTX | First transmission of a Connect/Configure/Disconnect Request | `l2cap_rtx` | 1–60 s | 30 s |
+| ERTX | A request the peer answered `Pending` | `l2cap_ertx` | 60–300 s | 300 s |
+
+  Values outside the ranges are clamped. A `Pending` Connection Response
+  cancels RTX and starts ERTX; the final response restores the ordinary RTX
+  deadline for configuration. A channel still pending 300 s after the `Pending`
+  response is closed directly, without a Disconnection Request (§6.2.2).
 
 ## Configuration
 
@@ -176,10 +186,13 @@ RX:
 - A failed authentication, pairing, or security-procedure timeout sends
   `Security Block` (`0x0003`). The application can also reject a held or
   pending request through `l2cap_reject(cid, SecurityBlock)`.
-- A held request has no local timer: it lives until security resolves, the
-  application decides, or the ACL link disconnects, which releases it. Pending
-  responses are repeated if the peer retransmits, so a long user prompt does not
-  strand the peer's ERTX timer.
+- A request held for link security has no local timer: it lives until security
+  resolves, the application decides, or the ACL link disconnects, which releases
+  it. Pending responses are repeated if the peer retransmits, so a long user
+  prompt does not strand the peer's ERTX timer.
+- A request answered `Pending` for application authorization (an auto-accept
+  policy with `SecurityRequirements::authorization`) is bounded by ERTX like any
+  other Pending response; the application has 60–300 s to accept or reject it.
 - Outbound `l2cap_connect` still returns `Error::InsufficientSecurity` (and
   reports `Event::SecurityRequired`) so the caller can authenticate and retry.
 - RFCOMM, SPP, HFP/HSP, and AVRCP should normally require an authenticated and

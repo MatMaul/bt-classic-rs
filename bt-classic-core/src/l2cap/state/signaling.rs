@@ -280,6 +280,11 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                 code::CONNECTION_RESPONSE,
                 &response,
             )?;
+            if let Some(channel) = self.channels[channel_index].as_mut() {
+                // §6.2.2: the Pending response replaces RTX with ERTX, giving
+                // the application up to 300 s to authorize the service.
+                channel.deadline = Some(now.wrapping_add(self.ertx));
+            }
             emit(
                 effects,
                 L2capEvent::ChannelRequest {
@@ -369,7 +374,8 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
 
         if result == ConnectionResult::Pending.as_raw() {
             if let Some(channel) = self.channels[index].as_mut() {
-                channel.deadline = Some(now.wrapping_add(self.rtx));
+                // §6.2.2: a Pending response stops RTX and starts ERTX.
+                channel.deadline = Some(now.wrapping_add(self.ertx));
             }
             return Ok(());
         }
