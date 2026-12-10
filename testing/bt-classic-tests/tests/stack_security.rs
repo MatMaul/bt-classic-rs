@@ -232,6 +232,28 @@ fn ssp_numeric_comparison_flow_completes() {
             ..
         }) if event_handle == handle
     ));
+    // Simple Pairing Complete alone must not claim authentication or MITM
+    // protection; the link key type is reported separately.
+    let security = stack.security(handle).unwrap();
+    assert!(!security.authenticated);
+    assert!(!security.mitm_protected);
+
+    let key = LinkKey::new([0x5a; 16]);
+    controller.link_key_notification(
+        &mut stack,
+        now,
+        PEER,
+        &key,
+        LinkKeyType::AuthenticatedCombination,
+    );
+    assert!(matches!(
+        stack.poll_event(),
+        Some(Event::LinkKeyNotification {
+            addr: PEER,
+            key_type: LinkKeyType::AuthenticatedCombination,
+            ..
+        })
+    ));
     let security = stack.security(handle).unwrap();
     assert!(security.authenticated);
     assert!(security.mitm_protected);

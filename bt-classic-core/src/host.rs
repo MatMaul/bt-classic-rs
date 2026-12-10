@@ -15,7 +15,7 @@ use crate::addr::{
 use crate::error::Error;
 use crate::event::{Event, RoutedEvent};
 use crate::gap::{
-    AUTH_REQUIREMENT_MITM, ConnectionInfo, DeviceInfo, DisconnectReason, Eir, EirAdvertisement,
+    ConnectionInfo, DeviceInfo, DisconnectReason, Eir, EirAdvertisement,
     InquiryParams, MAX_EIR_LEN, PairingAuthorization, RejectReason, RemoteVersion, ScanEnable,
     SecurityConfig, SecurityRequirements, SecurityState,
     state::{

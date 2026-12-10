@@ -415,15 +415,16 @@ impl<
             .map(|connection| connection.handle);
         let mut changed = false;
         if let Some(connection) = self.gap.connection_mut_by_addr(addr) {
-            if status.is_success() {
-                connection.security.authenticated = true;
-                if self.config.security.authentication_requirements & AUTH_REQUIREMENT_MITM != 0 {
-                    connection.security.mitm_protected = true;
-                }
-            } else {
+            if !status.is_success() {
                 connection.security.authenticated = false;
                 connection.security.mitm_protected = false;
             }
+            // A successful Simple Pairing Complete only ends the SSP phases
+            // 1-4. The controller follows it with `Link Key Notification`
+            // (which reports the key type) and `Authentication Complete`
+            // (which finishes Phase 5). Do not assert authenticated or
+            // MITM-protected here: the key type decides whether the link is
+            // authenticated, per the locally requested requirements.
             // The pairing phase is over, but an `Authentication Requested`
             // procedure is still outstanding: the controller follows this event
             // with `Authentication Complete`. Clearing it here would let a host
