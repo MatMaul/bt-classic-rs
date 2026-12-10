@@ -353,25 +353,36 @@ fn continuation_retrieves_a_large_attribute_list() {
             20,
         )
         .unwrap();
-    pair.pump();
 
-    let events = drain(&mut pair.a);
-    let records = record_events(&events);
-    assert_eq!(records.len(), 1, "first partial response");
-    assert!(events.iter().any(|event| matches!(event, TestEvent::More)));
-
-    pair.a.sdp_continue(pair.handle).unwrap();
-    pair.pump();
-
-    let events = drain(&mut pair.a);
-    let records = record_events(&events);
-    assert_eq!(records.len(), 1, "second partial response");
-    assert_eq!(records[0].1[0].0, 0x0101);
-    assert!(
-        events
+    // The continuation is the remainder of one attribute-list sequence, so the
+    // client reassembles it and delivers the record once the declared length is
+    // reached (Appendix B.3).
+    let mut records = Vec::new();
+    let mut rounds = 0;
+    loop {
+        pair.pump();
+        let events = drain(&mut pair.a);
+        rounds += 1;
+        records.extend(record_events(&events));
+        if events
             .iter()
-            .any(|event| matches!(event, TestEvent::Complete { total_records: 1 }))
-    );
+            .any(|event| matches!(event, TestEvent::Complete { .. }))
+        {
+            break;
+        }
+        assert!(
+            events.iter().any(|event| matches!(event, TestEvent::More)),
+            "expected a continuation: {events:?}"
+        );
+        assert!(rounds < 8, "continuation never completed");
+        pair.a.sdp_continue(pair.handle).unwrap();
+    }
+
+    assert!(rounds > 1, "the list was not split");
+    assert_eq!(records.len(), 1, "the record is delivered exactly once");
+    assert_eq!(records[0].0, RECORD_HANDLE);
+    let ids: Vec<u16> = records[0].1.iter().map(|(id, _, _)| *id).collect();
+    assert_eq!(ids, [0x0001, 0x0100, 0x0101]);
 }
 
 #[test]
@@ -569,25 +580,36 @@ fn search_attributes_continues_across_records() {
             34,
         )
         .unwrap();
-    pair.pump();
 
-    let first = drain(&mut pair.a);
-    let first_records = record_events(&first);
-    assert_eq!(first_records.len(), 1);
-    assert!(first.iter().any(|event| matches!(event, TestEvent::More)));
-
-    pair.a.sdp_continue(pair.handle).unwrap();
-    pair.pump();
-
-    let second = drain(&mut pair.a);
-    let second_records = record_events(&second);
-    assert_eq!(second_records.len(), 1);
-    assert!(
-        second
+    // Both matching records do not fit one response. The whole-record path
+    // declares the complete assembled length and appends the rest without a
+    // repeated header, so the client reassembles before delivering records.
+    let mut records = Vec::new();
+    let mut rounds = 0;
+    loop {
+        pair.pump();
+        let events = drain(&mut pair.a);
+        rounds += 1;
+        records.extend(record_events(&events));
+        if events
             .iter()
-            .any(|event| matches!(event, TestEvent::Complete { total_records: 2 }))
-    );
-    assert_ne!(first_records[0].0, second_records[0].0);
+            .any(|event| matches!(event, TestEvent::Complete { .. }))
+        {
+            break;
+        }
+        assert!(
+            events.iter().any(|event| matches!(event, TestEvent::More)),
+            "expected a continuation: {events:?}"
+        );
+        assert!(rounds < 8, "continuation never completed");
+        pair.a.sdp_continue(pair.handle).unwrap();
+    }
+
+    assert!(rounds > 1, "the response was not split");
+    assert_eq!(records.len(), 2, "both records are delivered once");
+    assert_ne!(records[0].0, records[1].0);
+    assert_eq!(records[0].0, 0x0006_0001);
+    assert_eq!(records[1].0, 0x0006_0002);
 }
 
 #[test]

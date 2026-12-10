@@ -296,6 +296,10 @@ struct Transaction {
     streaming: bool,
     /// Payload bytes of the streaming response already sent.
     payload_offset: usize,
+    /// Encoded length of the complete assembled attribute list for a multi-PDU
+    /// response, recorded on the first PDU. Continuation PDUs append raw bytes
+    /// to the sequence whose declared length this holds (Appendix B.3).
+    assembled_len: usize,
 }
 
 impl Transaction {
@@ -315,6 +319,7 @@ impl Transaction {
             splitting: false,
             streaming: false,
             payload_offset: 0,
+            assembled_len: 0,
         }
     }
 }
@@ -640,9 +645,6 @@ impl<const MAX_CHANNELS: usize> ServerState<MAX_CHANNELS> {
             return Err(SdpError::InsufficientResources);
         }
         let max_list = usize::from(requested_max).min(mtu - fixed);
-        if max_list < 2 {
-            return Err(SdpError::InsufficientResources);
-        }
 
         let total = count_selected(record, &transaction.ranges, 0);
         let cursor = transaction.attr_cursor;
@@ -650,13 +652,28 @@ impl<const MAX_CHANNELS: usize> ServerState<MAX_CHANNELS> {
             return Err(SdpError::InvalidContinuationState);
         }
 
+        // The first PDU declares the length of the complete assembled list and
+        // every response carries its own `AttributeList` header. Continuation
+        // PDUs append the remaining pairs without another header (Appendix B.3).
+        let first = !transaction.continued;
+        if first {
+            transaction.assembled_len = attribute_payload_len(record, &transaction.ranges);
+        }
+        let header_len = if first {
+            pdu::sequence_header_len(transaction.assembled_len)
+        } else {
+            0
+        };
+        if max_list < header_len + 1 {
+            return Err(SdpError::InsufficientResources);
+        }
+
         let mut payload = 0usize;
         let mut end = cursor;
         let selected = selected_attributes(record, &transaction.ranges, cursor);
         for (id, value) in selected {
             let needed = pdu::attribute_pair_len(id, &value);
-            let header = pdu::sequence_header_len(payload + needed);
-            if header + payload + needed > max_list {
+            if header_len + payload + needed > max_list {
                 break;
             }
             payload += needed;
@@ -666,16 +683,24 @@ impl<const MAX_CHANNELS: usize> ServerState<MAX_CHANNELS> {
             return Err(SdpError::InsufficientResources);
         }
 
-        let header = pdu::write_sequence_header(&mut out[HEADER_LEN + 2..], payload, false)
+        let payload_start = HEADER_LEN + 2;
+        let mut offset = payload_start;
+        if first {
+            offset += pdu::write_sequence_header(
+                &mut out[payload_start..],
+                transaction.assembled_len,
+                false,
+            )
             .map_err(|_| SdpError::InsufficientResources)?;
-        let mut offset = HEADER_LEN + 2 + header;
+            debug_assert_eq!(offset - payload_start, header_len);
+        }
         let mut selected = selected_attributes(record, &transaction.ranges, cursor);
         for _ in cursor..end {
             let (id, value) = selected.next().ok_or(SdpError::InvalidContinuationState)?;
             offset += pdu::write_attribute_pair(&mut out[offset..], id, &value)
                 .map_err(|_| SdpError::InsufficientResources)?;
         }
-        let list_len = offset - (HEADER_LEN + 2);
+        let list_len = offset - payload_start;
         transaction.attr_cursor = end;
 
         let more = end < total;
@@ -817,10 +842,11 @@ impl<const MAX_CHANNELS: usize> ServerState<MAX_CHANNELS> {
 
     /// Writes whole attribute lists per response.
     ///
-    /// This is the traditional SDP shape: every response carries its own outer
-    /// sequence header whose length covers exactly this chunk. Our own client
-    /// parses that form, so it is used whenever a complete record fits in the
-    /// response.
+    /// This path is used whenever every selected attribute list fits a
+    /// response. When the matching records do not all fit, the first response
+    /// declares the length of the complete assembled list and continuation
+    /// responses append raw list bytes without another outer header, as
+    /// Appendix B.3 specifies.
     fn write_search_attribute_response_whole(
         &mut self,
         transaction: &mut Transaction,
@@ -829,16 +855,30 @@ impl<const MAX_CHANNELS: usize> ServerState<MAX_CHANNELS> {
         mtu: usize,
         out: &mut [u8],
     ) -> Result<usize, SdpError> {
+        let first = !transaction.continued;
+        // Only the first PDU carries the outer sequence header, declaring the
+        // length of the complete assembled list. Continuation PDUs append raw
+        // list bytes without another header (Appendix B.3).
+        let outer_header = if first { 3 } else { 0 };
         let fixed = HEADER_LEN + 2 + 3;
         if mtu < fixed + 1 {
             return Err(SdpError::InsufficientResources);
         }
         let max_lists = usize::from(requested_max).min(mtu - fixed);
-        if max_lists < 3 {
+        if max_lists < outer_header + 1 {
             return Err(SdpError::InsufficientResources);
         }
         let limit = (HEADER_LEN + 2 + max_lists).min(mtu.saturating_sub(3));
-        let payload_start = HEADER_LEN + 2 + 3;
+        let payload_start = HEADER_LEN + 2 + outer_header;
+
+        if first {
+            let total = search_attribute_payload_len(records, transaction);
+            transaction.assembled_len = total;
+            let total = u16::try_from(total).map_err(|_| SdpError::InsufficientResources)?;
+            out[HEADER_LEN + 2] = 0x36; // sequence, 16-bit length
+            out[HEADER_LEN + 3..HEADER_LEN + 5].copy_from_slice(&total.to_be_bytes());
+        }
+
         let mut offset = payload_start;
         let mut index = transaction.db_cursor;
         let mut written_records = 0usize;
@@ -882,11 +922,10 @@ impl<const MAX_CHANNELS: usize> ServerState<MAX_CHANNELS> {
         .is_some();
         let token = self.commit(transaction, more);
 
-        let payload =
-            u16::try_from(offset - payload_start).map_err(|_| SdpError::InsufficientResources)?;
-        out[HEADER_LEN + 2] = 0x36; // sequence, 16-bit length
-        out[HEADER_LEN + 3..HEADER_LEN + 5].copy_from_slice(&payload.to_be_bytes());
-        let list_len = 3 + payload;
+        // On the first PDU this includes the outer header; continuation PDUs
+        // carry the appended list bytes only.
+        let list_len = u16::try_from(offset - (HEADER_LEN + 2))
+            .map_err(|_| SdpError::InsufficientResources)?;
 
         if more {
             if offset + 3 > mtu {
@@ -1882,6 +1921,183 @@ mod tests {
         let attributes = pdu::AttributeList::new(record.data());
         let ids: std::vec::Vec<u16> = attributes.iter().map(|(id, _)| id).collect();
         assert_eq!(ids, [0x0000, 0x0001, 0x0100, 0x0101, 0x0102, 0x0103]);
+    }
+
+    #[test]
+    fn attribute_continuation_has_no_repeated_header() {
+        // A Service Attribute list that needs more than one PDU: the first
+        // response declares the complete assembled length, later responses
+        // append raw pairs without another sequence header (Appendix B.3).
+        let ranges = [
+            AttributeRange::single(0x0001),
+            AttributeRange::single(0x0100),
+            AttributeRange::single(0x0101),
+        ];
+        let mut request = [0u8; 128];
+        let mut response = [0u8; 64];
+        let mut continuation = std::vec::Vec::new();
+        let mut assembled = std::vec::Vec::new();
+        let mut declared = None;
+        let mut responses = 0;
+
+        let mut server = ServerState::<8>::new();
+        let handle = ConnHandle::new(1).unwrap();
+        let cid = crate::ChannelId::new(0x40).unwrap();
+
+        loop {
+            let request_len = pdu::encode_service_attribute_request(
+                &mut request,
+                1,
+                RECORDS[0].handle,
+                20,
+                &ranges,
+                &continuation,
+            )
+            .unwrap();
+            let len = server.handle_pdu(
+                handle,
+                cid,
+                &request[..request_len],
+                &SERVICES,
+                64,
+                &mut response,
+            );
+            responses += 1;
+            assert_eq!(
+                response[0],
+                pdu::PDU_SERVICE_ATTRIBUTE_RESPONSE,
+                "response {responses} was an error"
+            );
+            let (_, parameters) = pdu::parse_pdu(&response[..len]).unwrap();
+            let count = usize::from(u16::from_be_bytes([parameters[0], parameters[1]]));
+            let region = &parameters[2..2 + count];
+            if declared.is_none() {
+                let (element_type, header_len, total) =
+                    crate::sdp::element::header(region).expect("sequence header");
+                assert_eq!(element_type, crate::sdp::element::ElementType::Sequence);
+                declared = Some(total);
+                assert!(header_len < region.len(), "first response is empty");
+                assembled.extend_from_slice(&region[header_len..]);
+            } else {
+                assert_eq!(
+                    region[0], 0x09,
+                    "continuation must append raw attribute data, not a header"
+                );
+                assembled.extend_from_slice(region);
+            }
+
+            let state_len = usize::from(parameters[2 + count]);
+            if state_len == 0 {
+                break;
+            }
+            continuation = parameters[2 + count + 1..2 + count + 1 + state_len].to_vec();
+            assert!(responses < 16, "continuation never completed");
+        }
+
+        let declared = declared.expect("first response carries the sequence header");
+        assert!(responses > 1, "the list did not span PDUs");
+        assert_eq!(
+            assembled.len(),
+            declared,
+            "first PDU declared length must equal the assembled total"
+        );
+        let attributes = pdu::AttributeList::new(&assembled);
+        let ids: std::vec::Vec<u16> = attributes.iter().map(|(id, _)| id).collect();
+        assert_eq!(ids, [0x0001, 0x0100, 0x0101]);
+    }
+
+    #[test]
+    fn search_attribute_whole_continuation_has_no_repeated_header() {
+        // Two whole records do not fit one PDU, so the whole-record path spans
+        // responses. The first declares the complete assembled length and the
+        // continuation starts with the next record's own header, not a second
+        // copy of the outer sequence header (Appendix B.3).
+        let pattern = [Uuid::Uuid16(0x1101)];
+        let ranges = [
+            AttributeRange::single(0),
+            AttributeRange::single(1),
+            AttributeRange::single(0x100),
+        ];
+        let mut request = [0u8; 128];
+        let mut response = [0u8; 64];
+        let mut continuation = std::vec::Vec::new();
+        let mut assembled = std::vec::Vec::new();
+        let mut declared = None;
+        let mut responses = 0;
+
+        let mut server = ServerState::<8>::new();
+        let handle = ConnHandle::new(1).unwrap();
+        let cid = crate::ChannelId::new(0x40).unwrap();
+
+        loop {
+            let request_len = pdu::encode_service_search_attribute_request(
+                &mut request,
+                1,
+                &pattern,
+                34,
+                &ranges,
+                &continuation,
+            )
+            .unwrap();
+            let len = server.handle_pdu(
+                handle,
+                cid,
+                &request[..request_len],
+                &SERVICES,
+                64,
+                &mut response,
+            );
+            responses += 1;
+            assert_eq!(
+                response[0],
+                pdu::PDU_SERVICE_SEARCH_ATTRIBUTE_RESPONSE,
+                "response {responses} was an error"
+            );
+            let (_, parameters) = pdu::parse_pdu(&response[..len]).unwrap();
+            let count = usize::from(u16::from_be_bytes([parameters[0], parameters[1]]));
+            let region = &parameters[2..2 + count];
+            if declared.is_none() {
+                assert_eq!(region[0], 0x36, "first PDU declares a 16-bit outer length");
+                declared = Some(usize::from(u16::from_be_bytes([region[1], region[2]])));
+                assembled.extend_from_slice(&region[3..]);
+            } else {
+                let (element_type, header_len, record_len) =
+                    crate::sdp::element::header(region).expect("record header");
+                assert_eq!(element_type, crate::sdp::element::ElementType::Sequence);
+                assert!(
+                    header_len + record_len <= region.len(),
+                    "continuation repeated the outer header instead of a record header"
+                );
+                assembled.extend_from_slice(region);
+            }
+
+            let state_len = usize::from(parameters[2 + count]);
+            if state_len == 0 {
+                break;
+            }
+            continuation = parameters[2 + count + 1..2 + count + 1 + state_len].to_vec();
+            assert!(responses < 16, "continuation never completed");
+        }
+
+        let declared = declared.expect("first response carries the outer sequence");
+        assert!(responses > 1, "the records did not span PDUs");
+        assert_eq!(
+            assembled.len(),
+            declared,
+            "first PDU declared length must equal the assembled total"
+        );
+        let mut lists = crate::sdp::element::Element::all(&assembled);
+        let first = lists.next().expect("first record");
+        assert_eq!(
+            first.element_type(),
+            crate::sdp::element::ElementType::Sequence
+        );
+        let second = lists.next().expect("second record");
+        assert_eq!(
+            second.element_type(),
+            crate::sdp::element::ElementType::Sequence
+        );
+        assert!(lists.next().is_none(), "no trailing outer header");
     }
 
     #[test]

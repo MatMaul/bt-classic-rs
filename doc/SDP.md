@@ -158,19 +158,26 @@ pub struct Attribute {
 
 ### Response fragmentation
 
-- The server keeps the traditional per-record chunk shape when every selected
-  attribute fits a response: a complete record is emitted per PDU, and a record
-  that does not fit is split at attribute-pair boundaries.
+- Every multi-PDU response is one logical attribute-list sequence. The first
+  response declares the length of the complete assembled list, and continuation
+  responses append the remaining list bytes without another outer data-element
+  header (the Appendix B.3 shape). Single-PDU responses are unchanged.
+- Records are still packed whole when they fit: a response carries as many
+  complete per-record sequences as the budget allows. When a record does not fit
+  within a response, it is split at attribute-pair boundaries with its sequence
+  header emitted once and its declared length covering the whole record.
 - When a single attribute pair is too large for the response budget (a large
   `ServiceName`/`IconURL` value, or a small `MaximumAttributeByteCount`), the
   transaction switches to a byte-stream continuation. The first response
-  carries the outer sequence header and declares the length of the complete
-  assembled attribute list; continuation responses append raw bytes without a
-  repeated header (the Appendix B.3 shape). A value, an attribute ID, or a
-  per-record sequence header may therefore span PDUs, as §4.3, §4.6.2, and
-  §4.7.2 allow. A continuation continues from the exact byte where the previous
-  response stopped; the server does not revisit an attribute boundary unless the
-  budget permits it.
+  declares the length of the complete assembled attribute list; continuation
+  responses append raw bytes without a repeated header. A value, an attribute
+  ID, or a per-record sequence header may therefore span PDUs, as §4.3, §4.6.2,
+  and §4.7.2 allow. A continuation continues from the exact byte where the
+  previous response stopped; the server does not revisit an attribute boundary
+  unless the budget permits it.
+- Both `ServiceAttributeResponse` and `ServiceSearchAttributeResponse` use this
+  same shape, so a strict peer that concatenates continuation payloads as
+  Appendix B.3 instructs parses the result.
 - The client's continuation reassembly (see below) consumes this shape: it
   appends the raw payloads until the declared length is reached and then parses
   the assembled attribute list once.
@@ -180,7 +187,8 @@ pub struct Attribute {
   a zero continuation state while data remains.
 - An oversized `ServiceName` is exercised end to end through the real server
   and client by the `stack_sdp` tests for `sdp_get_attributes` and
-  `sdp_search_attributes`.
+  `sdp_search_attributes`; multi-record whole-mode splits are covered by the
+  `stack_sdp` search-attribute tests.
 
 ## Client
 
@@ -218,8 +226,10 @@ discovery at a time per link.
   complete assembled list, not the bytes in the current PDU. Use continuation
   rather than emitting a silently shortened list.
 - Only use the byte-stream continuation when a pair does not fit; otherwise
-  keep the per-record chunk shape so peers that do not reassemble mid-element
-  splits still see complete attributes.
+  pack whole records per response. Either way the response uses the Appendix B.3
+  shape: the first PDU declares the complete assembled length and continuations
+  append raw bytes, so peers that concatenate continuations still parse complete
+  attributes.
 - Choose the default maximum response size to fit the default 672-byte L2CAP
   MTU.
 - A client reassembles an attribute list that spans continuation responses in
