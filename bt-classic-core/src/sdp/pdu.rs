@@ -494,6 +494,12 @@ impl<'a> AttributeLists<'a> {
         Self { data }
     }
 
+    /// Returns the raw bytes of the outer sequence payload.
+    #[must_use]
+    pub(crate) const fn as_bytes(&self) -> &'a [u8] {
+        self.data
+    }
+
     /// Iterates over the per-record attribute lists.
     #[must_use]
     pub const fn iter(&self) -> AttributeListsIter<'a> {

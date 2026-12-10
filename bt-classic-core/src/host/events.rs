@@ -31,7 +31,7 @@ impl<
 
         if self.pending_payload.is_none() {
             loop {
-                let meta = self.events.pop_front()?;
+                let meta = self.next_event_meta()?;
                 match meta {
                     EventMeta::DeviceDiscovered { .. }
                     | EventMeta::RemoteName { .. }
@@ -58,6 +58,49 @@ impl<
         let event = self.resolve_payload(meta)?;
         debug!("event", crate::log::event_name(&event));
         Some(RoutedEvent { event, owner })
+    }
+
+    /// Returns the next queued event, or pulls one from a parsed SDP response.
+    ///
+    /// SDP records are delivered lazily from the client's retained response so
+    /// a response may carry more records than the event queue can hold without
+    /// dropping any or losing the terminal `Complete`/`More` event.
+    fn next_event_meta(&mut self) -> Option<EventMeta> {
+        if let Some(meta) = self.events.pop_front() {
+            return Some(meta);
+        }
+        let event = self.sdp.next_client_event()?;
+        Some(match event {
+            ClientEvent::ServiceRecord {
+                handle,
+                record_handle,
+                offset,
+                len,
+            } => EventMeta::SdpServiceRecord {
+                handle,
+                record_handle,
+                offset,
+                len,
+            },
+            ClientEvent::Complete {
+                handle,
+                total_records,
+            } => EventMeta::SdpComplete {
+                handle,
+                total_records,
+            },
+            ClientEvent::More { handle } => EventMeta::SdpMore { handle },
+            ClientEvent::Error { handle, error } => EventMeta::SdpError { handle, error },
+            ClientEvent::Raw {
+                handle,
+                offset,
+                len,
+            } => EventMeta::SdpRawResponse {
+                handle,
+                offset,
+                len,
+            },
+        })
     }
 
     fn resolve_payload(&mut self, event: EventMeta) -> Option<Event<'_>> {

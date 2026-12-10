@@ -163,6 +163,13 @@ States: `Idle`, `ConnectingL2cap`, `WaitingResponse`, `Parsing`,
   requests.
 - Validate transaction ID, PDU type, lengths, and continuation state.
 - Emit `Event::SdpServiceRecord`, `Event::SdpComplete`, and `Event::SdpMore`.
+- Deliver records lazily from the retained response rather than through a
+  fixed-size event array. Every record of a response is surfaced, followed by
+  exactly one terminal `Complete` or `More`, regardless of how many records
+  the response carries (up to the `0xFFFF` record count the specification
+  allows, bounded in practice by the `L2CAP_MTU` response buffer).
+- Reject a new response while records from the previous one are still awaiting
+  delivery instead of overwriting the bytes they reference.
 - `sdp_continue(handle)` resends the original request with the returned
   continuation state.
 - Enforce a response timeout and a continuation-round limit.
@@ -185,6 +192,13 @@ discovery at a time per link.
   length must fit that buffer; a larger sequence is rejected as `Malformed`
   rather than growing the buffer. Continuation payloads are appended raw, as
   Appendix B.3 specifies (no repeated outer data-element header).
+- Parsed records are not buffered in the client event queue. The client keeps
+  the response and a small cursor, and the stack pulls one record (or the
+  terminal event) at a time as the application polls. A response may therefore
+  carry more records than the application event queue; none are dropped and the
+  terminal `Complete`/`More` event is always delivered after the last record.
+  A new SDP request or continuation is refused with `WouldBlock` until every
+  pending record has been delivered.
 
 ## Robustness
 

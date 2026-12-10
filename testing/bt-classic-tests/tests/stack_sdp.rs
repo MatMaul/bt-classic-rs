@@ -2,7 +2,7 @@ mod support;
 
 use bt_classic_core::{
     Attribute, AttributeRange, DefaultHost, ElementType, Event, HostConfig, Instant, SdpError,
-    ServiceRecord, ServiceSet, Value, sdp_services_from_records, well_known,
+    Service, ServiceRecord, ServiceSet, Value, sdp_services_from_records, well_known,
 };
 use support::{fake_controller::FakeController, stack::Pair};
 
@@ -92,6 +92,33 @@ static AVCTP_RECORDS: &[ServiceRecord] = &[ServiceRecord {
     attributes: AVCTP_ATTRIBUTES,
 }];
 
+const MANY_RECORD_COUNT: usize = 24;
+
+const fn many_records() -> [ServiceRecord; MANY_RECORD_COUNT] {
+    let mut records = [ServiceRecord::new(0, ATTRIBUTES); MANY_RECORD_COUNT];
+    let mut index = 0;
+    while index < MANY_RECORD_COUNT {
+        records[index] = ServiceRecord::new(0x000b_1000 + index as u32, ATTRIBUTES);
+        index += 1;
+    }
+    records
+}
+
+static MANY_RECORDS: [ServiceRecord; MANY_RECORD_COUNT] = many_records();
+
+const fn many_services() -> [Service; MANY_RECORD_COUNT] {
+    let mut services = [Service::new(&MANY_RECORDS[0]); MANY_RECORD_COUNT];
+    let mut index = 0;
+    while index < MANY_RECORD_COUNT {
+        services[index] = Service::new(&MANY_RECORDS[index]);
+        index += 1;
+    }
+    services
+}
+
+static MANY_SERVICES: [Service; MANY_RECORD_COUNT] = many_services();
+static MANY_SERVICE_SET: ServiceSet = ServiceSet::new(&MANY_SERVICES);
+
 type AttributeView = (u16, ElementType, Vec<u8>);
 
 #[derive(Debug, PartialEq, Eq)]
@@ -168,6 +195,29 @@ fn record_events(events: &[TestEvent]) -> Vec<(u32, Vec<AttributeView>)> {
             _ => None,
         })
         .collect()
+}
+
+#[test]
+fn search_delivers_more_than_sixteen_handles() {
+    // DefaultHost keeps 16 application events, so this also proves records are
+    // pulled from the retained response instead of being capped by a queue.
+    let mut pair = connected_pair(MANY_SERVICE_SET, 1024);
+    pair.a
+        .sdp_search(pair.handle, &[well_known::SERIAL_PORT], 32)
+        .unwrap();
+    pair.pump();
+
+    let events = drain(&mut pair.a);
+    let records = record_events(&events);
+    assert_eq!(records.len(), MANY_RECORD_COUNT);
+    for (index, (handle, _)) in records.iter().enumerate() {
+        assert_eq!(*handle, 0x000b_1000 + index as u32);
+    }
+    assert!(events.iter().any(|event| matches!(
+        event,
+        TestEvent::Complete { total_records }
+            if usize::from(*total_records) == MANY_RECORD_COUNT
+    )));
 }
 
 #[test]

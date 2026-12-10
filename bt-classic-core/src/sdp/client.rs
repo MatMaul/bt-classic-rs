@@ -8,7 +8,10 @@ use super::Uuid;
 use super::error::SdpError;
 use super::pdu::{AttributeRange, MAX_ATTRIBUTE_RANGES, MAX_CONTINUATION_STATE, MAX_SERVICE_UUIDS};
 
-/// Maximum number of client events produced by one response.
+/// Maximum number of immediate client effects returned by one ingress call.
+///
+/// Parsed records are not buffered here: they are pulled lazily from the
+/// retained response, so this only bounds error/raw events produced inline.
 pub(crate) const SDP_EFFECTS: usize = 16;
 
 /// The kind of client request in flight.

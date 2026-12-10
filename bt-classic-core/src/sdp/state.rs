@@ -81,6 +81,9 @@ struct Client<const L2CAP_MTU: usize> {
     /// Header length of the sequence element at the start of `response`'s
     /// attribute region.
     accum_header_len: usize,
+    /// Records and the terminal `Complete`/`More` event that have been parsed
+    /// from `response` but not yet delivered to the application.
+    delivery: Option<Delivery>,
 }
 
 impl<const L2CAP_MTU: usize> Client<L2CAP_MTU> {
@@ -99,6 +102,7 @@ impl<const L2CAP_MTU: usize> Client<L2CAP_MTU> {
             accum_declared: 0,
             accum_have: 0,
             accum_header_len: 0,
+            delivery: None,
         }
     }
 
@@ -116,6 +120,7 @@ impl<const L2CAP_MTU: usize> Client<L2CAP_MTU> {
         self.rounds = 0;
         self.deadline = Some(now.wrapping_add(timeout));
         self.clear_accumulation();
+        self.delivery = None;
     }
 
     fn clear_accumulation(&mut self) {
@@ -237,11 +242,138 @@ impl<const L2CAP_MTU: usize> Client<L2CAP_MTU> {
             .copy_from_slice(&attribute_len_u16.to_be_bytes());
         Ok(())
     }
+
+    /// Returns the next parsed record, or the terminal event once every record
+    /// has been delivered.
+    ///
+    /// Records are pulled from the retained response on demand so a response
+    /// may carry far more records than any fixed event queue. A failure to
+    /// advance the cursor is reported as an explicit error rather than
+    /// silently dropping records.
+    fn next_delivery_event(&mut self) -> Option<ClientEvent> {
+        let mut delivery = self.delivery?;
+        if delivery.remaining == 0 {
+            self.delivery = None;
+            return Some(delivery.terminal_event(self.handle));
+        }
+        match delivery.next_record(self.response.as_slice(), self.handle) {
+            Some(event) => {
+                delivery.remaining -= 1;
+                self.delivery = Some(delivery);
+                Some(event)
+            }
+            None => {
+                self.delivery = None;
+                Some(ClientEvent::Error {
+                    handle: self.handle,
+                    error: SdpError::Malformed,
+                })
+            }
+        }
+    }
 }
 
 enum ContinuationStep<'a> {
     Complete,
     More(&'a [u8]),
+}
+
+/// Where the next record of a parsed response can be found.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RecordCursor {
+    /// The response contributed no records (an incomplete attribute sequence).
+    None,
+    /// A service-search response: contiguous 32-bit handles.
+    Search { handles: usize, index: u16 },
+    /// A single service-attribute record.
+    Attribute {
+        offset: usize,
+        len: usize,
+        record_handle: u32,
+        emitted: bool,
+    },
+    /// A service-search-attribute response: a sequence of record lists.
+    SearchAttributes { cursor: usize, end: usize },
+}
+
+impl RecordCursor {
+    fn next_record(&mut self, raw: &[u8], handle: ConnHandle) -> Option<ClientEvent> {
+        match self {
+            Self::None => None,
+            Self::Search { handles, index } => {
+                let start = handles.checked_add(usize::from(*index).checked_mul(4)?)?;
+                let end = start.checked_add(4)?;
+                let bytes = raw.get(start..end)?;
+                let record_handle = u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
+                *index = (*index).checked_add(1)?;
+                Some(ClientEvent::ServiceRecord {
+                    handle,
+                    record_handle,
+                    offset: 0,
+                    len: 0,
+                })
+            }
+            Self::Attribute {
+                offset,
+                len,
+                record_handle,
+                emitted,
+            } => {
+                if *emitted {
+                    return None;
+                }
+                *emitted = true;
+                Some(ClientEvent::ServiceRecord {
+                    handle,
+                    record_handle: *record_handle,
+                    offset: *offset,
+                    len: *len,
+                })
+            }
+            Self::SearchAttributes { cursor, end } => {
+                let region = raw.get(*cursor..*end)?;
+                let list = pdu::AttributeLists::new(region).iter().next()?;
+                let offset = offset_in(list.as_bytes(), raw).ok()?;
+                *cursor = offset.checked_add(list.as_bytes().len())?;
+                Some(ClientEvent::ServiceRecord {
+                    handle,
+                    record_handle: list.service_record_handle().unwrap_or(0),
+                    offset,
+                    len: list.as_bytes().len(),
+                })
+            }
+        }
+    }
+}
+
+/// Records parsed from one response plus the terminal event that follows them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Delivery {
+    records: RecordCursor,
+    remaining: u16,
+    terminal: Terminal,
+}
+
+impl Delivery {
+    fn next_record(&mut self, raw: &[u8], handle: ConnHandle) -> Option<ClientEvent> {
+        self.records.next_record(raw, handle)
+    }
+
+    fn terminal_event(self, handle: ConnHandle) -> ClientEvent {
+        match self.terminal {
+            Terminal::Complete { total_records } => ClientEvent::Complete {
+                handle,
+                total_records,
+            },
+            Terminal::More => ClientEvent::More { handle },
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Terminal {
+    Complete { total_records: u16 },
+    More,
 }
 
 /// The SDP state owned by the stack.
@@ -378,7 +510,8 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
             .position(|slot| slot.as_ref().is_some_and(|client| client.cid == cid));
         if let Some(index) = index {
             let active = self.clients[index].as_ref().is_some_and(|client| {
-                !matches!(client.state, ClientState::Idle | ClientState::Connecting)
+                client.delivery.is_some()
+                    || !matches!(client.state, ClientState::Idle | ClientState::Connecting)
             });
             self.clients[index] = None;
             if active {
@@ -414,6 +547,25 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
     fn client_mut(&mut self, handle: ConnHandle) -> Option<&mut Client<L2CAP_MTU>> {
         let index = self.client_index(handle)?;
         self.clients[index].as_mut()
+    }
+
+    /// Returns the next parsed SDP record or terminal event awaiting delivery.
+    ///
+    /// Records are pulled lazily from the retained response, so a response may
+    /// carry more records than any fixed event queue without dropping any.
+    pub(crate) fn next_client_event(&mut self) -> Option<ClientEvent> {
+        for slot in &mut self.clients {
+            let Some(client) = slot.as_mut() else {
+                continue;
+            };
+            if client.delivery.is_none() {
+                continue;
+            }
+            if let Some(event) = client.next_delivery_event() {
+                return Some(event);
+            }
+        }
+        None
     }
 
     // ---- client requests ----
@@ -563,7 +715,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
             if client.state != ClientState::WaitingForContinue {
                 return Err(Error::UnexpectedEvent);
             }
-            if client.pending_events != 0 {
+            if client.pending_events != 0 || client.delivery.is_some() {
                 return Err(Error::WouldBlock);
             }
             if client.rounds >= self.config.max_continuations {
@@ -651,6 +803,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
             client.request = None;
             client.deadline = None;
             client.clear_accumulation();
+            client.delivery = None;
         }
     }
 
@@ -697,6 +850,16 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
             return effects;
         };
         if client.cid != cid {
+            return effects;
+        }
+        // A response is still being delivered record by record. Accepting a new
+        // PDU would overwrite the retained bytes those records reference, so
+        // reject it explicitly instead of losing them.
+        if client.delivery.is_some() {
+            let _ = effects.push(ClientEvent::Error {
+                handle,
+                error: SdpError::Malformed,
+            });
             return effects;
         }
 
@@ -784,7 +947,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
             return effects;
         };
 
-        let parsed = parse_response(handle, client.response.as_slice(), transaction_id, &context);
+        let parsed = parse_response(client.response.as_slice(), transaction_id, &context);
         match parsed {
             Ok(parsed) => {
                 if let Some(partial) = parsed.partial {
@@ -818,15 +981,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                     client.accum_declared = partial.declared;
                     client.accum_have = partial.available;
                 }
-                apply_parsed_response(
-                    client,
-                    handle,
-                    parsed,
-                    context.kind,
-                    now,
-                    timeout,
-                    &mut effects,
-                );
+                apply_parsed_response(client, parsed, context.kind, now, timeout);
             }
             Err(error) => {
                 warn!(
@@ -899,6 +1054,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
             client.request = None;
             client.deadline = None;
             client.clear_accumulation();
+            client.delivery = None;
             if active {
                 warn!("sdp", "response timeout", u16("handle", handle.raw()));
                 let _ = effects.push(ClientEvent::Error {
@@ -913,7 +1069,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
     fn ready_client(&self, handle: ConnHandle) -> Result<usize, Error> {
         let index = self.client_index(handle).ok_or(Error::NotFound)?;
         let client = self.clients[index].as_ref().ok_or(Error::NotFound)?;
-        if client.pending_events != 0 {
+        if client.pending_events != 0 || client.delivery.is_some() {
             return Err(Error::WouldBlock);
         }
         if client.state != ClientState::Idle {
@@ -937,7 +1093,10 @@ struct PartialSequence {
 }
 
 struct ParsedResponse {
-    effects: Vec<ClientEvent, SDP_EFFECTS>,
+    /// Where the returned records can be found in the retained response.
+    records: RecordCursor,
+    /// Number of records still to deliver from `records`.
+    remaining: u16,
     continuation: [u8; MAX_CONTINUATION_STATE],
     continuation_len: usize,
     total_records: u16,
@@ -959,7 +1118,6 @@ fn partial_attribute_sequence(parameters: &[u8]) -> Option<PartialSequence> {
 }
 
 fn parse_response(
-    handle: ConnHandle,
     raw: &[u8],
     transaction_id: u16,
     context: &RequestContext,
@@ -974,10 +1132,11 @@ fn parse_response(
         RequestKind::SearchAttributes => pdu::PDU_SERVICE_SEARCH_ATTRIBUTE_RESPONSE,
     };
 
-    let mut effects = Vec::new();
     let mut continuation = [0u8; MAX_CONTINUATION_STATE];
     let total_records;
     let mut records_in_response = 0u16;
+    let mut records = RecordCursor::None;
+    let mut remaining = 0u16;
     let continuation_len;
     let mut partial = match context.kind {
         RequestKind::Attribute | RequestKind::SearchAttributes => {
@@ -995,14 +1154,11 @@ fn parse_response(
             }
             total_records = response.total_records;
             records_in_response = response.current_records;
-            for record_handle in response.handle_iter() {
-                let _ = effects.push(ClientEvent::ServiceRecord {
-                    handle,
-                    record_handle,
-                    offset: 0,
-                    len: 0,
-                });
-            }
+            records = RecordCursor::Search {
+                handles: offset_in(response.handles, raw)?,
+                index: 0,
+            };
+            remaining = response.current_records;
             continuation_len = response.continuation.len();
             copy_continuation(&mut continuation, response.continuation)?;
         }
@@ -1019,13 +1175,14 @@ fn parse_response(
             if partial.is_none() {
                 total_records = 1;
                 records_in_response = 1;
-                let offset = offset_in(response.attributes.as_bytes(), raw)?;
-                let _ = effects.push(ClientEvent::ServiceRecord {
-                    handle,
+                let attributes = response.attributes.as_bytes();
+                records = RecordCursor::Attribute {
+                    offset: offset_in(attributes, raw)?,
+                    len: attributes.len(),
                     record_handle: context.record_handle,
-                    offset,
-                    len: response.attributes.as_bytes().len(),
-                });
+                    emitted: false,
+                };
+                remaining = 1;
             } else {
                 total_records = 0;
             }
@@ -1040,17 +1197,16 @@ fn parse_response(
                 partial = None;
             }
             if partial.is_none() {
-                for list in response.records.iter() {
-                    let offset = offset_in(list.as_bytes(), raw)?;
-                    let record_handle = list.service_record_handle().unwrap_or(0);
-                    let _ = effects.push(ClientEvent::ServiceRecord {
-                        handle,
-                        record_handle,
-                        offset,
-                        len: list.as_bytes().len(),
-                    });
-                    records_in_response = records_in_response.saturating_add(1);
-                }
+                let payload = response.records.as_bytes();
+                let start = offset_in(payload, raw)?;
+                let end = start
+                    .checked_add(payload.len())
+                    .ok_or(SdpError::Malformed)?;
+                let count = u16::try_from(response.records.iter().count())
+                    .map_err(|_| SdpError::Malformed)?;
+                records_in_response = count;
+                remaining = count;
+                records = RecordCursor::SearchAttributes { cursor: start, end };
             }
             total_records = records_in_response;
             continuation_len = response.continuation.len();
@@ -1059,7 +1215,8 @@ fn parse_response(
     }
 
     Ok(ParsedResponse {
-        effects,
+        records,
+        remaining,
         continuation,
         continuation_len,
         total_records,
@@ -1070,16 +1227,11 @@ fn parse_response(
 
 fn apply_parsed_response<const L2CAP_MTU: usize>(
     client: &mut Client<L2CAP_MTU>,
-    handle: ConnHandle,
     parsed: ParsedResponse,
     kind: RequestKind,
     now: Instant,
     timeout: Duration,
-    effects: &mut Vec<ClientEvent, SDP_EFFECTS>,
 ) {
-    for effect in parsed.effects {
-        let _ = effects.push(effect);
-    }
     match kind {
         RequestKind::Search => client.records_seen = parsed.total_records,
         RequestKind::Attribute => client.records_seen = 1,
@@ -1090,17 +1242,26 @@ fn apply_parsed_response<const L2CAP_MTU: usize>(
         }
     }
 
+    let terminal = if parsed.continuation_len == 0 {
+        Terminal::Complete {
+            total_records: client.records_seen,
+        }
+    } else {
+        Terminal::More
+    };
+    client.delivery = Some(Delivery {
+        records: parsed.records,
+        remaining: parsed.remaining,
+        terminal,
+    });
+
     if parsed.continuation_len == 0 {
         debug!(
             "sdp",
             "response complete",
-            u16("handle", handle.raw()),
+            u16("handle", client.handle.raw()),
             u16("records", client.records_seen)
         );
-        let _ = effects.push(ClientEvent::Complete {
-            handle,
-            total_records: client.records_seen,
-        });
         client.state = ClientState::Idle;
         client.request = None;
         client.deadline = None;
@@ -1114,8 +1275,11 @@ fn apply_parsed_response<const L2CAP_MTU: usize>(
         }
         client.state = ClientState::WaitingForContinue;
         client.deadline = Some(now.wrapping_add(timeout));
-        debug!("sdp", "continuation pending", u16("handle", handle.raw()));
-        let _ = effects.push(ClientEvent::More { handle });
+        debug!(
+            "sdp",
+            "continuation pending",
+            u16("handle", client.handle.raw())
+        );
     }
 }
 
@@ -1131,19 +1295,10 @@ fn receive_continuation<const L2CAP_MTU: usize>(
     match client.append_continuation(data, context.kind) {
         Ok(ContinuationStep::Complete) => {
             let transaction_id = client.transaction_id;
-            let parsed =
-                parse_response(handle, client.response.as_slice(), transaction_id, context);
+            let parsed = parse_response(client.response.as_slice(), transaction_id, context);
             match parsed {
                 Ok(parsed) => {
-                    apply_parsed_response(
-                        client,
-                        handle,
-                        parsed,
-                        context.kind,
-                        now,
-                        timeout,
-                        &mut effects,
-                    );
+                    apply_parsed_response(client, parsed, context.kind, now, timeout);
                 }
                 Err(error) => {
                     warn!(
@@ -1166,8 +1321,14 @@ fn receive_continuation<const L2CAP_MTU: usize>(
             }
             client.state = ClientState::WaitingForContinue;
             client.deadline = Some(now.wrapping_add(timeout));
+            // Deliver the terminal event through the same pull path as the
+            // records so a full application event queue cannot drop it.
+            client.delivery = Some(Delivery {
+                records: RecordCursor::None,
+                remaining: 0,
+                terminal: Terminal::More,
+            });
             debug!("sdp", "continuation pending", u16("handle", handle.raw()));
-            let _ = effects.push(ClientEvent::More { handle });
         }
         Err(error) => {
             warn!("sdp", "continuation rejected", u16("handle", handle.raw()));
@@ -1270,6 +1431,43 @@ mod tests {
         pdu
     }
 
+    fn search_response_pdu(
+        transaction_id: u16,
+        total_records: u16,
+        handles: &[u32],
+        continuation: &[u8],
+    ) -> std::vec::Vec<u8> {
+        let mut pdu = std::vec::Vec::new();
+        pdu.push(0x03);
+        pdu.extend_from_slice(&transaction_id.to_be_bytes());
+        let parameter_len = 4 + handles.len() * 4 + 1 + continuation.len();
+        pdu.extend_from_slice(&(parameter_len as u16).to_be_bytes());
+        pdu.extend_from_slice(&total_records.to_be_bytes());
+        pdu.extend_from_slice(&(handles.len() as u16).to_be_bytes());
+        for handle in handles {
+            pdu.extend_from_slice(&handle.to_be_bytes());
+        }
+        pdu.push(continuation.len() as u8);
+        pdu.extend_from_slice(continuation);
+        pdu
+    }
+
+    /// Feeds one response and drains every record and the terminal event.
+    fn receive(
+        state: &mut SdpState<1, 1, 672>,
+        cid: ChannelId,
+        pdu: &[u8],
+    ) -> std::vec::Vec<ClientEvent> {
+        let mut effects: std::vec::Vec<ClientEvent> = state
+            .client_receive(HANDLE, cid, pdu, Instant::ZERO)
+            .into_iter()
+            .collect();
+        while let Some(effect) = state.next_client_event() {
+            effects.push(effect);
+        }
+        effects
+    }
+
     fn client_state() -> (SdpState<1, 1, 672>, ChannelId) {
         let cid = ChannelId::new(0x40).expect("channel id");
         let mut state = SdpState::<1, 1, 672>::new(SdpConfig::default());
@@ -1332,7 +1530,7 @@ mod tests {
         let mut first_region = sequence_header(record.len());
         first_region.extend_from_slice(&record[..3 + first_pair.len()]);
         let first = response_pdu(0x07, 1, &first_region, &[0xaa]);
-        let effects = state.client_receive(HANDLE, cid, &first, Instant::ZERO);
+        let effects = receive(&mut state, cid, &first);
         assert!(
             effects
                 .iter()
@@ -1346,7 +1544,7 @@ mod tests {
             .prepare_continue(HANDLE, Instant::ZERO)
             .expect("continue");
         let second = response_pdu(0x07, 2, &second_pair, &[]);
-        let effects = state.client_receive(HANDLE, cid, &second, Instant::ZERO);
+        let effects = receive(&mut state, cid, &second);
         let records = records(&state, &effects);
         assert_eq!(records.len(), 1, "the record is emitted exactly once");
         assert_eq!(records[0].1, record_payload);
@@ -1376,7 +1574,7 @@ mod tests {
         let mut first_region = sequence_header(outer_payload.len());
         first_region.extend_from_slice(&first_record);
         let first = response_pdu(0x07, 1, &first_region, &[0xbb]);
-        let effects = state.client_receive(HANDLE, cid, &first, Instant::ZERO);
+        let effects = receive(&mut state, cid, &first);
         assert!(
             effects
                 .iter()
@@ -1389,7 +1587,7 @@ mod tests {
             .expect("continue");
         // The continuation begins with the next record's own sequence header.
         let second = response_pdu(0x07, 2, &second_record, &[]);
-        let effects = state.client_receive(HANDLE, cid, &second, Instant::ZERO);
+        let effects = receive(&mut state, cid, &second);
         let records = records(&state, &effects);
         assert_eq!(records.len(), 2, "both records are emitted exactly once");
         assert_eq!(records[0].0, 1);
@@ -1420,7 +1618,7 @@ mod tests {
         let mut first_region = sequence_header(payload.len());
         first_region.extend_from_slice(&payload[..first_pair.len()]);
         let first = response_pdu(0x05, 1, &first_region, &[0xcc]);
-        let effects = state.client_receive(HANDLE, cid, &first, Instant::ZERO);
+        let effects = receive(&mut state, cid, &first);
         assert!(
             effects
                 .iter()
@@ -1432,7 +1630,7 @@ mod tests {
             .prepare_continue(HANDLE, Instant::ZERO)
             .expect("continue");
         let second = response_pdu(0x05, 2, &second_pair, &[]);
-        let effects = state.client_receive(HANDLE, cid, &second, Instant::ZERO);
+        let effects = receive(&mut state, cid, &second);
         let records = records(&state, &effects);
         assert_eq!(records.len(), 1);
         assert_eq!(records[0].0, 0x0001_2345);
@@ -1461,7 +1659,7 @@ mod tests {
         let mut region = sequence_header(record.len() + 7);
         region.extend_from_slice(&record);
         let response = response_pdu(0x07, 1, &region, &[]);
-        let effects = state.client_receive(HANDLE, cid, &response, Instant::ZERO);
+        let effects = receive(&mut state, cid, &response);
         let records = records(&state, &effects);
         assert_eq!(records.len(), 1);
         assert_eq!(records[0].1, pair);
@@ -1483,7 +1681,7 @@ mod tests {
 
         let region = [0x36, 0xff, 0xff];
         let response = response_pdu(0x07, 1, &region, &[0x01]);
-        let effects = state.client_receive(HANDLE, cid, &response, Instant::ZERO);
+        let effects = receive(&mut state, cid, &response);
         assert!(effects.iter().any(|effect| matches!(
             effect,
             ClientEvent::Error {
@@ -1491,5 +1689,125 @@ mod tests {
                 ..
             }
         )));
+    }
+
+    fn delivered_handles(effects: &[ClientEvent]) -> std::vec::Vec<u32> {
+        effects
+            .iter()
+            .filter_map(|effect| match effect {
+                ClientEvent::ServiceRecord { record_handle, .. } => Some(*record_handle),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn search_response_delivers_more_than_sixteen_records() {
+        let (mut state, cid) = client_state();
+        state
+            .prepare_search(HANDLE, &[Uuid::Uuid16(0x1101)], 32, Instant::ZERO)
+            .expect("request");
+
+        let handles: std::vec::Vec<u32> = (0..24).map(|index| 0x1000 + index).collect();
+        let response = search_response_pdu(1, 24, &handles, &[]);
+        let effects = receive(&mut state, cid, &response);
+
+        assert_eq!(delivered_handles(&effects), handles);
+        assert!(effects.iter().any(|effect| matches!(
+            effect,
+            ClientEvent::Complete {
+                total_records: 24,
+                ..
+            }
+        )));
+    }
+
+    #[test]
+    fn partial_search_response_delivers_more_than_sixteen_records_then_more() {
+        let (mut state, cid) = client_state();
+        state
+            .prepare_search(HANDLE, &[Uuid::Uuid16(0x1101)], 40, Instant::ZERO)
+            .expect("request");
+
+        let handles: std::vec::Vec<u32> = (0..20).map(|index| 0x2000 + index).collect();
+        let response = search_response_pdu(1, 40, &handles, &[0x01]);
+        let effects = receive(&mut state, cid, &response);
+
+        assert_eq!(delivered_handles(&effects), handles);
+        assert!(
+            effects
+                .iter()
+                .any(|effect| matches!(effect, ClientEvent::More { .. }))
+        );
+        assert!(!complete(&effects));
+        state
+            .prepare_continue(HANDLE, Instant::ZERO)
+            .expect("continuation is available once every record has been delivered");
+    }
+
+    #[test]
+    fn search_attribute_response_delivers_more_than_sixteen_records() {
+        let (mut state, cid) = client_state();
+        state
+            .prepare_search_attributes(
+                HANDLE,
+                &[Uuid::Uuid16(0x1101)],
+                &[AttributeRange::range(0, 0xffff).unwrap()],
+                672,
+                Instant::ZERO,
+            )
+            .expect("request");
+
+        let mut records = std::vec::Vec::new();
+        for index in 0..20u32 {
+            records.extend_from_slice(&sequence(&attribute_pair(0x0000, &uint32_value(index))));
+        }
+        let region = sequence(&records);
+        let response = response_pdu(0x07, 1, &region, &[]);
+        let effects = receive(&mut state, cid, &response);
+
+        assert_eq!(
+            delivered_handles(&effects),
+            (0..20).collect::<std::vec::Vec<_>>()
+        );
+        assert!(effects.iter().any(|effect| matches!(
+            effect,
+            ClientEvent::Complete {
+                total_records: 20,
+                ..
+            }
+        )));
+    }
+
+    #[test]
+    fn response_while_records_are_pending_is_reported_not_dropped() {
+        let (mut state, cid) = client_state();
+        state
+            .prepare_search(HANDLE, &[Uuid::Uuid16(0x1101)], 32, Instant::ZERO)
+            .expect("request");
+
+        let handles: std::vec::Vec<u32> = (0..24).map(|index| 0x3000 + index).collect();
+        let response = search_response_pdu(1, 24, &handles, &[]);
+        let immediate = state.client_receive(HANDLE, cid, &response, Instant::ZERO);
+        assert!(immediate.is_empty(), "records are delivered lazily");
+
+        // A second PDU before the first response is drained cannot overwrite
+        // the bytes the pending records reference.
+        let rejected = state.client_receive(HANDLE, cid, &response, Instant::ZERO);
+        assert!(rejected.iter().any(|effect| matches!(
+            effect,
+            ClientEvent::Error {
+                error: SdpError::Malformed,
+                ..
+            }
+        )));
+
+        let mut delivered = std::vec::Vec::new();
+        while let Some(effect) = state.next_client_event() {
+            if let ClientEvent::ServiceRecord { record_handle, .. } = effect {
+                delivered.push(record_handle);
+            }
+        }
+        assert_eq!(delivered, handles, "no record is lost after the error");
     }
 }
