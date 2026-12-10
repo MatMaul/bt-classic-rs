@@ -150,7 +150,10 @@ mod tests {
         assert_eq!(AUTH_REQUIREMENT_BONDING, 0x04);
 
         // The HCI parameter is additive for MITM plus one bonding mode.
-        assert_eq!(AUTH_REQUIREMENT_DEDICATED_BONDING | AUTH_REQUIREMENT_MITM, 0x03);
+        assert_eq!(
+            AUTH_REQUIREMENT_DEDICATED_BONDING | AUTH_REQUIREMENT_MITM,
+            0x03
+        );
         assert_eq!(AUTH_REQUIREMENT_BONDING | AUTH_REQUIREMENT_MITM, 0x05);
     }
 }

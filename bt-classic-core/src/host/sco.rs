@@ -11,6 +11,28 @@ impl<
     const MAX_DEVICES: usize,
 > Host<MAX_CONNECTIONS, MAX_L2CAP_CHANNELS, ACL_MTU, L2CAP_MTU, MAX_EVENTS, SCO_MTU, MAX_DEVICES>
 {
+    /// Removes a synchronous link and returns its outstanding controller
+    /// credits to the global counter.
+    pub(super) fn remove_sco_link(
+        &mut self,
+        handle: ConnHandle,
+    ) -> Option<crate::sco::ScoLink<SCO_MTU>> {
+        let link = self.sco.remove(handle)?;
+        self.hci.sco_outstanding = self.hci.sco_outstanding.saturating_sub(link.outstanding);
+        Some(link)
+    }
+
+    /// Removes the synchronous link attached to `acl_handle` and returns its
+    /// outstanding controller credits to the global counter.
+    pub(super) fn remove_sco_for_acl(
+        &mut self,
+        acl_handle: ConnHandle,
+    ) -> Option<crate::sco::ScoLink<SCO_MTU>> {
+        let link = self.sco.remove_for_acl(acl_handle)?;
+        self.hci.sco_outstanding = self.hci.sco_outstanding.saturating_sub(link.outstanding);
+        Some(link)
+    }
+
     /// Queues one synchronous packet on an established link.
     ///
     /// HCI synchronous packets are not fragmented. The packet must fit in

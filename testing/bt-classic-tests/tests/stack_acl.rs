@@ -7,7 +7,8 @@ use bt_classic_core::{
 use support::{
     fake_controller::FakeController,
     stack::{
-        PEER_A, establish_link, initialized, initialized_with, l2cap_pdu, poll_pdu, signal_command,
+        PEER_A, PEER_B, establish_link, initialized, initialized_with, l2cap_pdu, poll_pdu,
+        signal_command,
     },
 };
 
@@ -54,6 +55,45 @@ fn acl_credits_limit_and_restore_transmission() {
 
     let second = stack.poll_acl(&mut out).unwrap();
     assert_eq!(second.data, &[4, 5, 6]);
+}
+
+#[test]
+fn disconnection_returns_outstanding_acl_credit() {
+    let now = Instant::from_micros(0);
+    let mut controller = FakeController::default();
+    controller.acl_packets = 1;
+    let mut stack = initialized_with(&controller, flow_controlled(), now);
+    let handle = ConnHandle::new(1).unwrap();
+    establish_link(&mut stack, &controller, now, handle, PEER_A);
+
+    stack
+        .queue_acl(handle, PbFlag::Complete, &[1, 2, 3])
+        .unwrap();
+    let mut out = [0u8; 16];
+    assert!(stack.poll_acl(&mut out).is_some());
+    assert_eq!(stack.outstanding_acl_packets(), 1);
+
+    // The controller frees the buffers for a disconnected handle and does not
+    // report them in `Number Of Completed Packets` (Vol 4 Part E §4.3).
+    controller.disconnection_complete(
+        &mut stack,
+        now,
+        Status::SUCCESS,
+        handle,
+        Status::REMOTE_USER_TERMINATED_CONNECTION,
+    );
+    assert_eq!(stack.outstanding_acl_packets(), 0);
+
+    // The freed credit must let another link transmit.
+    let second = ConnHandle::new(2).unwrap();
+    establish_link(&mut stack, &controller, now, second, PEER_B);
+    stack
+        .queue_acl(second, PbFlag::Complete, &[4, 5, 6])
+        .unwrap();
+    assert!(
+        stack.poll_acl(&mut out).is_some(),
+        "ACL credit must be reusable after disconnect"
+    );
 }
 
 #[test]

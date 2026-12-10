@@ -207,9 +207,7 @@ impl<
             // The controller does not send `Inquiry Complete` after a
             // successful `Inquiry Cancel`, so the command completion is the
             // only signal that ends the local inquiry procedure.
-            if matches!(context, CommandContext::GapInquiryCancel)
-                && self.gap.inquiry.active
-            {
+            if matches!(context, CommandContext::GapInquiryCancel) && self.gap.inquiry.active {
                 self.gap.inquiry.active = false;
                 self.push_event(EventMeta::InquiryComplete { status });
             }
@@ -289,7 +287,7 @@ impl<
             CommandContext::ScoReject { .. } | CommandContext::ScoDisconnectRaw(_) => {}
             CommandContext::ScoDisconnect { handle } => {
                 if status == Status::UNKNOWN_CONNECTION_IDENTIFIER {
-                    if self.sco.remove(handle).is_some() {
+                    if self.remove_sco_link(handle).is_some() {
                         self.push_event(EventMeta::ScoDisconnected {
                             handle,
                             reason: status,

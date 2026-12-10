@@ -382,7 +382,7 @@ impl<
 
         if self.sco.link(handle).is_some() {
             if status.is_success() {
-                if self.sco.remove(handle).is_some() {
+                if self.remove_sco_link(handle).is_some() {
                     info!(
                         "sco",
                         "link disconnected",
@@ -409,7 +409,7 @@ impl<
         let effects = self.l2cap.remove_connection(handle, reason);
         self.push_l2cap_effects(effects);
 
-        if let Some(link) = self.sco.remove_for_acl(handle) {
+        if let Some(link) = self.remove_sco_for_acl(handle) {
             self.push_event(EventMeta::ScoDisconnected {
                 handle: link.handle,
                 reason,
@@ -418,6 +418,13 @@ impl<
         self.fail_pending_sco_for_acl(handle, reason);
 
         if let Some(connection) = self.gap.remove_connection(handle) {
+            // The controller frees the buffers for a disconnected handle and
+            // will not report those fragments in `Number Of Completed
+            // Packets` (Core Vol 4 Part E §4.3), so return the credit here.
+            self.hci.acl_outstanding = self
+                .hci
+                .acl_outstanding
+                .saturating_sub(connection.outstanding_acl);
             self.gap.remove_security_requests(connection.addr);
             info!(
                 "gap",
