@@ -11,9 +11,13 @@ mod support;
 
 use bt_classic_core::{
     ChannelId, ChannelState, DefaultHost, Duration, ErtmCounters, ErtmParams, Event,
-    L2capChannelParams, L2capMode, PbFlag, PsmPolicy, Status, hci::codes::event_code,
+    L2capChannelParams, L2capMode, PbFlag, PsmPolicy, SIGNALING_CID, Status,
+    hci::codes::event_code,
 };
-use support::{ertm, stack::Pair};
+use support::{
+    ertm,
+    stack::{Pair, l2cap_pdu, signal_command},
+};
 
 const PSM: u16 = 0x1001;
 
@@ -1540,5 +1544,145 @@ fn sdu_size_boundaries_are_handled() {
     assert_eq!(
         received_on_b(&mut pair, cid_b).as_deref(),
         Some([0x44u8; 10].as_slice())
+    );
+}
+
+/// Builds the options of a peer Configure Request for ERTM with `ertm`.
+fn ertm_reconfiguration_options(ertm: ErtmParams) -> Vec<u8> {
+    let retransmission = ertm.retransmission_timeout.to_le_bytes();
+    let monitor = ertm.monitor_timeout.to_le_bytes();
+    let mps = ertm.mps.to_le_bytes();
+    let mut options = Vec::new();
+    options.extend_from_slice(&[0x01, 0x02]); // MTU
+    options.extend_from_slice(&672u16.to_le_bytes());
+    options.extend_from_slice(&[
+        0x04,
+        0x09,
+        0x03,
+        ertm.tx_window,
+        ertm.max_transmit,
+        retransmission[0],
+        retransmission[1],
+        monitor[0],
+        monitor[1],
+        mps[0],
+        mps[1],
+    ]);
+    options.extend_from_slice(&[0x05, 0x01, u8::from(ertm.fcs)]);
+    options
+}
+
+/// Injects a peer Configure Request naming `local_cid` and returns a's outgoing
+/// PDUs (the response first, then the reverse request when one is sent).
+fn inject_ertm_reconfiguration(
+    pair: &mut Pair,
+    local_cid: ChannelId,
+    ertm: ErtmParams,
+) -> Vec<Packet> {
+    let mut data = Vec::new();
+    data.extend_from_slice(&local_cid.raw().to_le_bytes());
+    data.extend_from_slice(&0u16.to_le_bytes());
+    data.extend_from_slice(&ertm_reconfiguration_options(ertm));
+    let command = signal_command(0x04, 60, &data);
+    inject(pair, false, &l2cap_pdu(SIGNALING_CID, &command));
+    poll_all(pair, true)
+}
+
+/// §5.4: an ERTM reconfiguration after OPEN may change the Retransmission and
+/// Monitor timeouts. The accepted values are applied to the live channel and
+/// advertised in the positive response.
+#[test]
+fn post_open_reconfiguration_applies_timeout_changes() {
+    let (mut pair, cid_a, _cid_b) =
+        establish_pair_with(1024, params(8, 64, 3, 200, 12_000), params(8, 64, 3, 0, 0));
+    assert_eq!(
+        pair.a
+            .l2cap_channel(cid_a)
+            .unwrap()
+            .ertm
+            .unwrap()
+            .retransmission_timeout,
+        200
+    );
+
+    let packets = inject_ertm_reconfiguration(&mut pair, cid_a, params(8, 64, 3, 5_000, 12_000));
+    assert_eq!(
+        packets.len(),
+        2,
+        "expected a response and a reverse request"
+    );
+    let response = &packets[0].2;
+    assert_eq!(response[4], 0x05, "not a Configure Response");
+    assert_eq!(
+        u16::from_le_bytes([response[12], response[13]]),
+        0,
+        "the timeout change must be accepted"
+    );
+    // MTU option (14..18) then the RFC option: type, length, mode, tx window,
+    // max transmit, retransmission timeout, monitor timeout, MPS.
+    let rfc = &response[18..29];
+    assert_eq!(rfc[0], 0x04, "not a Retransmission and Flow Control option");
+    assert_eq!(
+        u16::from_le_bytes([rfc[5], rfc[6]]),
+        5_000,
+        "the response must advertise the applied Retransmission timeout"
+    );
+
+    // Complete the reverse direction so the channel returns to OPEN.
+    let reverse = &packets[1].2;
+    assert_eq!(reverse[4], 0x04, "not a Configure Request");
+    let mut acceptance = Vec::new();
+    acceptance.extend_from_slice(&cid_a.raw().to_le_bytes());
+    acceptance.extend_from_slice(&0u16.to_le_bytes());
+    acceptance.extend_from_slice(&0u16.to_le_bytes());
+    let command = signal_command(0x05, reverse[5], &acceptance);
+    inject(&mut pair, false, &l2cap_pdu(SIGNALING_CID, &command));
+    drain(&mut pair.a);
+
+    let info = pair.a.l2cap_channel(cid_a).expect("channel survives");
+    assert_eq!(info.state, ChannelState::Open);
+    assert_eq!(
+        info.ertm.unwrap().retransmission_timeout,
+        5_000,
+        "the live channel must use the renegotiated Retransmission timeout"
+    );
+    assert_eq!(info.ertm.unwrap().monitor_timeout, 12_000);
+}
+
+/// §5.4: any other ERTM parameter is fixed after OPEN. A reconfiguration that
+/// changes one is refused and the channel keeps its previous values.
+#[test]
+fn post_open_reconfiguration_rejects_a_tx_window_change() {
+    let (mut pair, cid_a, _cid_b) =
+        establish_pair_with(1024, params(8, 64, 3, 200, 12_000), params(8, 64, 3, 0, 0));
+    let before = pair.a.l2cap_channel(cid_a).unwrap();
+
+    let packets = inject_ertm_reconfiguration(&mut pair, cid_a, params(4, 64, 3, 5_000, 12_000));
+    assert_eq!(
+        packets.len(),
+        1,
+        "a refused request must not start a reconfiguration"
+    );
+    let response = &packets[0].2;
+    assert_eq!(response[4], 0x05, "not a Configure Response");
+    assert_eq!(
+        u16::from_le_bytes([response[12], response[13]]),
+        0x0001,
+        "the changed parameter must be refused"
+    );
+    assert_eq!(
+        response[14], 0x04,
+        "the rejection must propose acceptable ERTM values"
+    );
+
+    let info = pair.a.l2cap_channel(cid_a).expect("channel survives");
+    assert_eq!(info.state, ChannelState::Open);
+    assert_eq!(
+        info.ertm, before.ertm,
+        "the local parameters must not change"
+    );
+    assert_eq!(
+        info.remote_ertm, before.remote_ertm,
+        "the peer parameters must not change"
     );
 }

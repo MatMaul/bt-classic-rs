@@ -283,6 +283,25 @@ impl ErtmChannel {
         self.local_mps
     }
 
+    /// Returns the effective Retransmission and Monitor timers.
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) const fn timeouts(&self) -> (Duration, Duration) {
+        (self.retransmission_timeout, self.monitor_timeout)
+    }
+
+    /// Applies renegotiated Retransmission and Monitor timers to a live channel.
+    ///
+    /// A reconfiguration after the channel reaches OPEN may change only these
+    /// two parameters (Core Vol 3 Part A §5.4). A timer that is already running
+    /// keeps its current deadline; the new value applies the next time it
+    /// starts.
+    pub(crate) fn set_effective_timeouts(&mut self, params: &ErtmParams) {
+        self.retransmission_timeout =
+            Duration::from_millis(u64::from(params.effective_retransmission_timeout()));
+        self.monitor_timeout = Duration::from_millis(u64::from(params.effective_monitor_timeout()));
+    }
+
     /// Returns whether an SDU is awaiting acknowledgement.
     #[must_use]
     pub(crate) const fn tx_active(&self) -> bool {
@@ -1606,6 +1625,37 @@ mod tests {
         let channel = ErtmChannel::new(&local, &remote);
         assert_eq!(channel.retransmission_timeout, Duration::from_millis(5_000));
         assert_eq!(channel.monitor_timeout, Duration::from_millis(12_000));
+    }
+
+    #[test]
+    fn renegotiated_timers_update_the_live_channel() {
+        // A post-OPEN reconfiguration may change only these two values (§5.4).
+        let local = ErtmParams::new();
+        let remote = ErtmParams::new();
+        let mut channel = ErtmChannel::new(&local, &remote);
+        assert_eq!(
+            channel.timeouts(),
+            (Duration::from_millis(2_000), Duration::from_millis(12_000))
+        );
+
+        let mut renegotiated = local;
+        renegotiated.retransmission_timeout = 5_000;
+        renegotiated.monitor_timeout = 12_000;
+        channel.set_effective_timeouts(&renegotiated);
+        assert_eq!(
+            channel.timeouts(),
+            (Duration::from_millis(5_000), Duration::from_millis(12_000))
+        );
+
+        // The ACL-U floor still applies to a sub-floor renegotiated value.
+        let mut sub_floor = local;
+        sub_floor.retransmission_timeout = 200;
+        sub_floor.monitor_timeout = 1_000;
+        channel.set_effective_timeouts(&sub_floor);
+        assert_eq!(
+            channel.timeouts(),
+            (Duration::from_millis(2_000), Duration::from_millis(12_000))
+        );
     }
 
     #[test]

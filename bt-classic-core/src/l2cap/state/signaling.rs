@@ -649,7 +649,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
             let channel = self.channels[index].as_ref().ok_or(Error::NotFound)?;
             signal::parse_config_options(&channel.remote_cfg_options)
         };
-        let parsed = match joined {
+        let mut parsed = match joined {
             Ok(parsed) => parsed,
             Err(_) => {
                 warn!(
@@ -675,6 +675,24 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
         };
         if let Some(channel) = self.channels[index].as_mut() {
             channel.remote_cfg_options.clear();
+        }
+
+        // Vol 3 Part A §5.4: after the channel has reached OPEN, a subsequent
+        // reconfiguration may change only the Retransmission and Monitor
+        // timeout fields of the Retransmission and Flow Control option. Every
+        // other ERTM parameter is fixed, so a request that changes one is
+        // refused through the normal negative response; the channel stays OPEN
+        // with its negotiated values.
+        if self.post_open_reconfiguration_forbidden(index, &parsed) {
+            debug!(
+                "l2cap",
+                "configuration rejected",
+                text("forbidden post-OPEN ERTM parameter change")
+            );
+            parsed.result = config_result::UNACCEPTABLE_PARAMETERS;
+            // Make the negative response propose the local ERTM option (§7.1.4
+            // rule 2) instead of echoing the rejected values.
+            parsed.rfc_rejected = true;
         }
 
         if parsed.result != config_result::SUCCESS {
@@ -947,10 +965,32 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
         // OPEN channel starts a reconfiguration even when the mode does not
         // change. MTU and mode changes are applied by the same two-phase
         // configuration as the initial exchange.
-        if state == ChannelState::Open {
+        let reconfiguring = state == ChannelState::Open;
+        if reconfiguring {
             self.enter_reconfiguration(index, parsed.mtu.unwrap_or(DEFAULT_MTU), now, effects);
         }
         if let Some(channel) = self.channels[index].as_mut() {
+            if reconfiguring
+                && requested_mode.is_ertm()
+                && let Some(requested) = remote_ertm
+            {
+                // §5.4: a post-OPEN reconfiguration may change only the two
+                // timeout fields. Adopt them into the local parameters so the
+                // positive response below advertises the timers the channel
+                // will actually use, and update the live reliability state.
+                // Zero is the required ACL-U wire value and means "keep the
+                // locally derived timer" (§8.6.2.1).
+                if requested.retransmission_timeout != 0 {
+                    channel.params.ertm.retransmission_timeout = requested.retransmission_timeout;
+                }
+                if requested.monitor_timeout != 0 {
+                    channel.params.ertm.monitor_timeout = requested.monitor_timeout;
+                }
+                if let Some(ertm) = channel.ertm.as_mut() {
+                    let params = channel.params.ertm;
+                    ertm.set_effective_timeouts(&params);
+                }
+            }
             channel.remote_mtu = Some(parsed.mtu.unwrap_or(DEFAULT_MTU));
             channel.remote_mode = Some(requested_mode);
             channel.remote_ertm = remote_ertm;
@@ -967,6 +1007,37 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
         merge_effects(effects, self.start_next_configuration(conn_index, now));
 
         Ok(())
+    }
+
+    /// Whether a Configure Request received on an OPEN ERTM channel changes a
+    /// parameter that Vol 3 Part A §5.4 forbids changing after OPEN.
+    ///
+    /// Only the Retransmission and Monitor timeouts may differ in a subsequent
+    /// reconfiguration. A mode change is not handled here: it follows the §5.4
+    /// state-1 precedence rules before reaching this check.
+    fn post_open_reconfiguration_forbidden(
+        &self,
+        index: usize,
+        parsed: &signal::ConfigOptions,
+    ) -> bool {
+        let Some(channel) = self.channels[index].as_ref() else {
+            return false;
+        };
+        if channel.state != ChannelState::Open || !channel.mode.is_ertm() {
+            return false;
+        }
+        if parsed.mode != Some(L2capMode::EnhancedRetransmission) {
+            return false;
+        }
+        let (Some(requested), Some(previous)) = (parsed.ertm, channel.remote_ertm) else {
+            return false;
+        };
+        // FCS is agreed channel-wide (`local || remote`), so compare against the
+        // setting in force rather than the peer's previous request alone.
+        requested.tx_window != previous.tx_window
+            || requested.max_transmit != previous.max_transmit
+            || requested.mps != previous.mps
+            || requested.fcs != channel.params.ertm.fcs
     }
 
     pub(super) fn handle_configure_response(
@@ -1694,11 +1765,24 @@ mod tests {
     /// An ERTM Configure Request matching [`configure_state`]'s preference, so
     /// the peer direction completes without a mode switch.
     fn ertm_configure_request(destination_cid: u16, identifier: u8) -> std::vec::Vec<u8> {
+        ertm_configure_request_with(destination_cid, identifier, &ErtmParams::new())
+    }
+
+    /// An ERTM Configure Request carrying exactly `params`.
+    ///
+    /// [`signal::encode_rfc_option`] encodes the timeout fields verbatim, so a
+    /// test can request a non-zero value that a conformant ACL-U peer would not
+    /// send.
+    fn ertm_configure_request_with(
+        destination_cid: u16,
+        identifier: u8,
+        params: &ErtmParams,
+    ) -> std::vec::Vec<u8> {
         let mut options = std::vec::Vec::new();
         options.extend_from_slice(&[option::MTU, 2]);
         options.extend_from_slice(&MIN_MTU.to_le_bytes());
-        options.extend_from_slice(&signal::encode_rfc_request_option(&ErtmParams::new()));
-        options.extend_from_slice(&signal::encode_fcs_option(true));
+        options.extend_from_slice(&signal::encode_rfc_option(params));
+        options.extend_from_slice(&signal::encode_fcs_option(params.fcs));
         configure_request_with_flags(destination_cid, identifier, 0, &options)
     }
 
@@ -2527,6 +2611,282 @@ mod tests {
         assert_eq!(channel.mode, L2capMode::EnhancedRetransmission);
         assert_eq!(channel.remote_mtu, None, "the request must not be applied");
         assert!(!channel.remote_cfg_received);
+    }
+
+    /// Opens an ERTM channel through the full two-phase exchange, so the live
+    /// [`ErtmChannel`] exists and `remote_ertm` holds the peer's request.
+    fn open_ertm_channel() -> (L2capState<2, 4, 64>, ConnHandle, u16) {
+        let now = Instant::from_micros(0);
+        let (mut state, handle, local_cid, configure_id) =
+            configure_state(ChannelDirection::Outbound, L2capModeMask::ALL);
+        state
+            .receive(
+                handle,
+                PbFlag::Complete,
+                &configure_response(local_cid, configure_id, config_result::SUCCESS),
+                now,
+            )
+            .unwrap();
+        state
+            .receive(
+                handle,
+                PbFlag::Complete,
+                &ertm_configure_request(local_cid, 2),
+                now,
+            )
+            .unwrap();
+        // Drain the positive response queued for the peer's request.
+        let response = poll_signaling(&mut state, now);
+        assert_eq!(response[4], code::CONFIGURE_RESPONSE);
+        assert_eq!(response_result(&response), config_result::SUCCESS);
+
+        let channel = state
+            .channels
+            .iter()
+            .flatten()
+            .find(|channel| channel.local_cid == local_cid)
+            .expect("channel exists");
+        assert_eq!(channel.state, ChannelState::Open);
+        assert!(channel.ertm.is_some(), "the ERTM engine must be live");
+        assert_eq!(
+            channel.remote_ertm,
+            Some(ErtmParams::new().request_timeouts())
+        );
+        (state, handle, local_cid)
+    }
+
+    /// §5.4: a post-OPEN reconfiguration may change the Retransmission and
+    /// Monitor timeouts. The accepted values are applied to the live channel
+    /// and advertised in the positive response.
+    #[test]
+    fn post_open_reconfiguration_applies_timeout_changes() {
+        let now = Instant::from_micros(0);
+        let (mut state, handle, local_cid) = open_ertm_channel();
+
+        let mut requested = ErtmParams::new();
+        requested.retransmission_timeout = 5_000;
+        requested.monitor_timeout = 12_000;
+        let effects = state
+            .receive(
+                handle,
+                PbFlag::Complete,
+                &ertm_configure_request_with(local_cid, 11, &requested),
+                now,
+            )
+            .unwrap();
+        assert!(
+            matches!(effects.as_slice(), [L2capEvent::Reconfiguring { .. }]),
+            "the timeout change must start a reconfiguration: {effects:?}"
+        );
+
+        let response = poll_signaling(&mut state, now);
+        assert_eq!(response[4], code::CONFIGURE_RESPONSE);
+        assert_eq!(response[5], 11);
+        assert_eq!(response_result(&response), config_result::SUCCESS);
+        // MTU + RFC + FCS: the RFC option starts after the 4-byte MTU option.
+        let rfc = &response[18..29];
+        assert_eq!(rfc[0], option::RETRANSMISSION_AND_FLOW_CONTROL);
+        assert_eq!(
+            u16::from_le_bytes([rfc[5], rfc[6]]),
+            5_000,
+            "the response must advertise the applied Retransmission timeout"
+        );
+        assert_eq!(
+            u16::from_le_bytes([rfc[7], rfc[8]]),
+            12_000,
+            "the response must advertise the applied Monitor timeout"
+        );
+
+        let channel = state
+            .channels
+            .iter()
+            .flatten()
+            .find(|channel| channel.local_cid == local_cid)
+            .unwrap();
+        assert_eq!(channel.state, ChannelState::Config);
+        assert_eq!(channel.params.ertm.retransmission_timeout, 5_000);
+        assert_eq!(channel.params.ertm.monitor_timeout, 12_000);
+        assert_eq!(
+            channel.ertm.as_ref().unwrap().timeouts(),
+            (Duration::from_millis(5_000), Duration::from_millis(12_000)),
+            "the live reliability timers must be updated"
+        );
+
+        // The reverse direction completes and the channel returns to OPEN with
+        // the renegotiated timers still in force.
+        let request = poll_signaling(&mut state, now);
+        assert_eq!(request[4], code::CONFIGURE_REQUEST);
+        let effects = state
+            .receive(
+                handle,
+                PbFlag::Complete,
+                &configure_response(local_cid, request[5], config_result::SUCCESS),
+                now,
+            )
+            .unwrap();
+        assert!(
+            matches!(effects.as_slice(), [L2capEvent::Reconfigured { .. }]),
+            "expected a reconfiguration completion: {effects:?}"
+        );
+        let channel = state
+            .channels
+            .iter()
+            .flatten()
+            .find(|channel| channel.local_cid == local_cid)
+            .unwrap();
+        assert_eq!(channel.state, ChannelState::Open);
+        assert_eq!(
+            channel.ertm.as_ref().unwrap().timeouts(),
+            (Duration::from_millis(5_000), Duration::from_millis(12_000))
+        );
+    }
+
+    /// §5.4: a post-OPEN reconfiguration that changes any other ERTM parameter
+    /// is refused with `Unacceptable Parameters`, and the channel stays OPEN
+    /// with its previous values.
+    #[test]
+    fn post_open_reconfiguration_rejects_forbidden_parameter_changes() {
+        let now = Instant::from_micros(0);
+
+        let base = ErtmParams::new();
+        let mut tx_window = base;
+        tx_window.tx_window = 8;
+        let mut max_transmit = base;
+        max_transmit.max_transmit = 7;
+        let mut mps = base;
+        mps.mps = 48;
+        let mut fcs = base;
+        fcs.fcs = false;
+
+        for (label, requested) in [
+            ("tx_window", tx_window),
+            ("max_transmit", max_transmit),
+            ("mps", mps),
+            ("fcs", fcs),
+        ] {
+            let (mut state, handle, local_cid) = open_ertm_channel();
+            let channel = state
+                .channels
+                .iter()
+                .flatten()
+                .find(|channel| channel.local_cid == local_cid)
+                .unwrap();
+            let old_params = channel.params.ertm;
+            let old_remote = channel.remote_ertm;
+            let old_timeouts = channel.ertm.as_ref().unwrap().timeouts();
+
+            let effects = state
+                .receive(
+                    handle,
+                    PbFlag::Complete,
+                    &ertm_configure_request_with(local_cid, 12, &requested),
+                    now,
+                )
+                .unwrap();
+            assert!(
+                effects.is_empty(),
+                "{label}: a refused reconfiguration must not change state: {effects:?}"
+            );
+
+            let response = poll_signaling(&mut state, now);
+            assert_eq!(response[4], code::CONFIGURE_RESPONSE, "{label}");
+            assert_eq!(
+                response_result(&response),
+                config_result::UNACCEPTABLE_PARAMETERS,
+                "{label}: the change must be refused"
+            );
+            assert_eq!(
+                response[14],
+                option::RETRANSMISSION_AND_FLOW_CONTROL,
+                "{label}: the rejection must propose acceptable ERTM values"
+            );
+            let mut out = [0u8; 64];
+            assert!(
+                state.poll_tx(&mut out, 64, now).is_none(),
+                "{label}: no reverse request may be sent"
+            );
+
+            let channel = state
+                .channels
+                .iter()
+                .flatten()
+                .find(|channel| channel.local_cid == local_cid)
+                .unwrap();
+            assert_eq!(channel.state, ChannelState::Open, "{label}");
+            assert_eq!(channel.params.ertm, old_params, "{label}: local params");
+            assert_eq!(channel.remote_ertm, old_remote, "{label}: remote params");
+            assert_eq!(
+                channel.ertm.as_ref().unwrap().timeouts(),
+                old_timeouts,
+                "{label}: live timers must be untouched"
+            );
+        }
+    }
+
+    /// A post-OPEN switch to Basic follows the state-1 precedence rule and
+    /// tears down the ERTM engine so no stale sequence state survives.
+    #[test]
+    fn post_open_basic_downgrade_drops_the_ertm_engine() {
+        let now = Instant::from_micros(0);
+        let (mut state, handle, local_cid) = open_ertm_channel();
+
+        let effects = state
+            .receive(
+                handle,
+                PbFlag::Complete,
+                &basic_configure_request(local_cid, 13),
+                now,
+            )
+            .unwrap();
+        assert!(
+            matches!(effects.as_slice(), [L2capEvent::Reconfiguring { .. }]),
+            "the mode change must start a reconfiguration: {effects:?}"
+        );
+
+        let channel = state
+            .channels
+            .iter()
+            .flatten()
+            .find(|channel| channel.local_cid == local_cid)
+            .unwrap();
+        assert_eq!(channel.state, ChannelState::Config);
+        assert_eq!(channel.mode, L2capMode::Basic);
+        assert!(channel.ertm.is_none(), "the ERTM engine must be dropped");
+        assert_eq!(channel.remote_ertm, None);
+
+        // The reverse direction completes in Basic and no ERTM engine returns.
+        let request = poll_signaling(&mut state, now);
+        assert_eq!(request[4], code::CONFIGURE_REQUEST);
+        assert_eq!(
+            &request[12..],
+            &[
+                option::MTU,
+                2,
+                MIN_MTU.to_le_bytes()[0],
+                MIN_MTU.to_le_bytes()[1]
+            ],
+            "the reverse request must propose Basic"
+        );
+        let effects = state
+            .receive(
+                handle,
+                PbFlag::Complete,
+                &configure_response(local_cid, request[5], config_result::SUCCESS),
+                now,
+            )
+            .unwrap();
+        assert!(
+            matches!(effects.as_slice(), [L2capEvent::Reconfigured { .. }]),
+            "expected a reconfiguration completion: {effects:?}"
+        );
+        let channel = state
+            .channels
+            .iter()
+            .flatten()
+            .find(|channel| channel.local_cid == local_cid)
+            .unwrap();
+        assert_eq!(channel.state, ChannelState::Open);
+        assert!(channel.ertm.is_none());
     }
 
     fn disconnection_request_with_wrong_scid_is_discarded(direction: ChannelDirection) {

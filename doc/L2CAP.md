@@ -142,6 +142,16 @@ stateDiagram-v2
   `accept_modes`, unknown options), the stack answers negatively and the
   channel stays `Open` with its previous parameters: nothing is half-applied
   and no reverse request is sent.
+- Once an ERTM channel has reached `Open`, only the Retransmission and Monitor
+  timeout fields may change in a reconfiguration; every other ERTM parameter is
+  fixed (Vol 3 Part A §5.4). A request that changes the mode (handled by the
+  state-1 precedence rules above), TxWindow, MPS, MaxTransmit, or FCS is refused
+  with `Unacceptable Parameters` that proposes the locally acceptable ERTM
+  values (§7.1.4), and the channel stays `Open` with its previous values and
+  live ERTM state. A timeout-only change is accepted: the effective values are
+  adopted by the live reliability state and advertised in the positive
+  response. The zero timeout fields that §8.6.2.1 requires in an ACL-U request
+  mean "keep the locally derived timer" rather than resetting it to zero.
 - `WaitConnect` may auto-accept (SDP, configured PSMs) or emit
   `Event::L2capChannelRequest`.
 - L2CAP_Data received in a non-`Open` state follows Vol 3 Part A §6.1
@@ -476,7 +486,11 @@ media when configured.
   as §5.4 requires. The stack does not configure a controller-level ACL flush
   timeout or mark ERTM packets as non-flushable, so the no-flush rule always
   applies; deriving the 3× flush (clamped to 1–2 s) and 6× flush rules would
-  require plumbing the ACL link's flush timeout into `ErtmParams`.
+  require plumbing the ACL link's flush timeout into `ErtmParams`. After the
+  channel reaches `Open`, §5.4 permits a reconfiguration to change only these
+  two timers; non-zero requested values are adopted (floored like a local
+  value) by the live channel and advertised in the response, while zero keeps
+  the locally derived timer.
 - **ERTM zero timeouts in a peer request:** some peers (CSR-based headsets, for
   example) leave the retransmission and monitor timeout fields zero. Zero is the
   required ACL-U value, so `parse_config_options` accepts it unchanged instead
