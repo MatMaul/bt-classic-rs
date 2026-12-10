@@ -223,14 +223,6 @@ impl PinCode {
     pub const fn len(&self) -> usize {
         self.len as usize
     }
-
-    /// Returns whether the PIN is empty.
-    ///
-    /// Always `false`: [`Self::new`] rejects empty PINs.
-    #[must_use]
-    pub const fn is_empty(&self) -> bool {
-        self.len == 0
-    }
 }
 
 impl Default for PinCode {

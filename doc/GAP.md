@@ -42,10 +42,10 @@ implies inquiry scan; connectable implies page scan.
 - Emit `Event::DeviceDiscovered` for new or updated entries.
 - EIR parsing covers flags, 16/32/128-bit service UUIDs, names, TX power, CoD,
   service/manufacturer data, and unknown records.
-- Expose both parsed fields and the raw EIR slice. `Eir::local_name_with_kind`,
-  `Eir::complete_local_name`, and `Eir::shortened_local_name` distinguish a
-  complete local name (`0x09`) from a shortened one (`0x08`); the convenience
-  `Eir::local_name` returns either (complete wins) without the kind.
+- Expose both parsed fields and the raw EIR slice. `Eir::local_name_with_kind`
+  distinguishes a complete local name (`0x09`) from a shortened one (`0x08`);
+  the convenience `Eir::local_name` returns either (complete wins) without the
+  kind.
 
 ## Remote names and device cache
 

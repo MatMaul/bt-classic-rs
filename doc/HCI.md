@@ -355,7 +355,7 @@ SCO/eSCO support belongs to the core. Profiles use it as follows:
   format parameters, so its `Voice_Setting` selects both the air coding
   (bits 0..1) and the input coding (bits 8..9). Transparent air coding is
   `0b11`; input coding `0b11` is reserved, so it must stay `0b00` (linear).
-  `VoiceSetting::TRANSPARENT_SCO` is therefore `0x0063`: transparent air
+  `VoiceSetting::TRANSPARENT` is therefore `0x0063`: transparent air
   coding on linear 16-bit two's-complement input. `0x0003` would use 8-bit
   one's-complement input, and the older `0x0303` encoding set the reserved
   input coding, which strict controllers reject with `Invalid HCI Command

@@ -358,26 +358,6 @@ impl<'a> Eir<'a> {
             .map(|record| record.data[0])
     }
 
-    /// Returns the complete local-name record, if present.
-    ///
-    /// An empty slice means the tag is present but carries no octets; callers
-    /// should treat that as "no name" rather than clearing a known name.
-    pub fn complete_local_name(self) -> Option<&'a [u8]> {
-        self.records()
-            .find(|record| record.data_type == EIR_NAME_COMPLETE)
-            .map(|record| record.data)
-    }
-
-    /// Returns the shortened local-name record, if present.
-    ///
-    /// A shortened name requires a remote name request to obtain the full
-    /// name (Vol 3 Part C §8 rule 2a).
-    pub fn shortened_local_name(self) -> Option<&'a [u8]> {
-        self.records()
-            .find(|record| record.data_type == EIR_NAME_SHORT)
-            .map(|record| record.data)
-    }
-
     /// Returns the preferred local name together with the tag that carried it.
     ///
     /// A complete name wins over a shortened name, matching the previous
@@ -399,8 +379,7 @@ impl<'a> Eir<'a> {
     /// name.
     ///
     /// This convenience accessor does not distinguish the two tags. Use
-    /// [`Eir::local_name_with_kind`], [`Eir::complete_local_name`], or
-    /// [`Eir::shortened_local_name`] when the kind matters.
+    /// [`Eir::local_name_with_kind`] when the kind matters.
     pub fn local_name(self) -> Option<&'a [u8]> {
         self.local_name_with_kind().map(|(_, name)| name)
     }
@@ -582,6 +561,12 @@ mod tests {
         out
     }
 
+    fn record_data(view: Eir<'_>, data_type: u8) -> Option<&[u8]> {
+        view.records()
+            .find(|record| record.data_type == data_type)
+            .map(|record| record.data)
+    }
+
     #[test]
     fn records_are_iterated_and_zero_terminates() {
         let raw = eir(&[&[EIR_FLAGS, 0x06], &[EIR_TX_POWER, 0xf4]]);
@@ -650,8 +635,8 @@ mod tests {
             view.local_name_with_kind(),
             Some((NameKind::Complete, &b"Peer"[..]))
         );
-        assert_eq!(view.complete_local_name(), Some(&b"Peer"[..]));
-        assert_eq!(view.shortened_local_name(), Some(&b"P"[..]));
+        assert_eq!(record_data(view, EIR_NAME_COMPLETE), Some(&b"Peer"[..]));
+        assert_eq!(record_data(view, EIR_NAME_SHORT), Some(&b"P"[..]));
     }
 
     #[test]
@@ -663,8 +648,8 @@ mod tests {
             Some((NameKind::Shortened, &b"Pe"[..]))
         );
         assert_eq!(view.local_name(), Some(&b"Pe"[..]));
-        assert_eq!(view.complete_local_name(), None);
-        assert_eq!(view.shortened_local_name(), Some(&b"Pe"[..]));
+        assert_eq!(record_data(view, EIR_NAME_COMPLETE), None);
+        assert_eq!(record_data(view, EIR_NAME_SHORT), Some(&b"Pe"[..]));
     }
 
     #[test]
@@ -675,8 +660,8 @@ mod tests {
             view.local_name_with_kind(),
             Some((NameKind::Complete, &[][..]))
         );
-        assert_eq!(view.complete_local_name(), Some(&[][..]));
-        assert_eq!(view.shortened_local_name(), None);
+        assert_eq!(record_data(view, EIR_NAME_COMPLETE), Some(&[][..]));
+        assert_eq!(record_data(view, EIR_NAME_SHORT), None);
     }
 
     #[test]
@@ -689,7 +674,7 @@ mod tests {
             view.local_name_with_kind(),
             Some((NameKind::Complete, &[][..]))
         );
-        assert_eq!(view.shortened_local_name(), Some(&b"P"[..]));
+        assert_eq!(record_data(view, EIR_NAME_SHORT), Some(&b"P"[..]));
     }
 
     #[test]

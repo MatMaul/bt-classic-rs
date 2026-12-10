@@ -196,7 +196,7 @@ transparent coding, and packet types.
 advertises it, with the transparent eSCO parameters and the T2 packet mask for
 mSBC. If the controller rejects the parameters with `Invalid HCI Command
 Parameters`, retry once with the legacy transparent setup. The legacy command
-needs `VoiceSetting::TRANSPARENT_SCO` (`0x0063`: transparent air coding with
+needs `VoiceSetting::TRANSPARENT` (`0x0063`: transparent air coding with
 linear 16-bit input).
 
 **Consequences:** The fallback is deliberate: a `ScoLinkType::Sco` plus an eSCO

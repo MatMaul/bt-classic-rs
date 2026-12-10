@@ -84,16 +84,6 @@ impl VoiceSetting {
     /// and 16-bit two's-complement samples (bit 5 = 1, bits 6–7 = 1).
     pub const TRANSPARENT: Self = Self(0x0063);
 
-    /// Transparent audio for the legacy basic setup command (`0x0063`).
-    ///
-    /// `Setup Synchronous Connection` carries no coding-format parameters, so
-    /// the voice setting selects both the air coding (bits 0–1) and the input
-    /// coding (bits 8–9). Transparent air coding is bit pattern 3, but the input
-    /// coding must stay spec-valid (0 linear), so this is the same wire value as
-    /// [`Self::TRANSPARENT`]. Do not set bits 8–9 to 3: §6.12 reserves that
-    /// input-coding value, and a strict controller rejects the setup with
-    /// `Invalid HCI Command Parameters`.
-    pub const TRANSPARENT_SCO: Self = Self::TRANSPARENT;
 
     /// Creates a voice setting from its raw 16-bit value.
     #[must_use]
@@ -539,7 +529,7 @@ impl ScoParams {
         Self {
             link_type: ScoLinkType::Sco,
             packet_type: Self::ESCO_PACKET_MASK,
-            voice_setting: VoiceSetting::TRANSPARENT_SCO,
+            voice_setting: VoiceSetting::TRANSPARENT,
             max_latency: esco.max_latency,
             retransmission_effort: esco.retransmission_effort,
             esco: None,
@@ -929,7 +919,7 @@ mod tests {
         let params = ScoParams::transparent_basic(EscoParams::transparent(8_000, 60, 8, 0x02));
         assert_eq!(params.link_type, ScoLinkType::Sco);
         assert_eq!(params.packet_type, ScoParams::ESCO_PACKET_MASK);
-        assert_eq!(params.voice_setting, VoiceSetting::TRANSPARENT_SCO);
+        assert_eq!(params.voice_setting, VoiceSetting::TRANSPARENT);
         assert_eq!(params.max_latency, 8);
         assert_eq!(params.retransmission_effort, 0x02);
         assert!(params.esco.is_none());
@@ -975,13 +965,12 @@ mod tests {
 
         // Transparent host-side codec: transparent air coding with linear
         // 16-bit input. The legacy and enhanced paths share the encoding.
-        for setting in [VoiceSetting::TRANSPARENT, VoiceSetting::TRANSPARENT_SCO] {
-            assert_eq!(setting.air_coding_format(), 3);
-            assert_eq!(setting.input_coding_format(), 0);
-            assert_eq!(setting.input_data_format(), 1);
-            assert!(setting.input_sample_size_16());
-            assert_eq!(setting.raw(), 0x0063);
-        }
+        let setting = VoiceSetting::TRANSPARENT;
+        assert_eq!(setting.air_coding_format(), 3);
+        assert_eq!(setting.input_coding_format(), 0);
+        assert_eq!(setting.input_data_format(), 1);
+        assert!(setting.input_sample_size_16());
+        assert_eq!(setting.raw(), 0x0063);
     }
 
     #[test]
@@ -989,7 +978,6 @@ mod tests {
         assert_eq!(VoiceSetting::new(0x1234).raw(), 0x1234);
         assert_eq!(VoiceSetting::CVSD.raw(), 0x0060);
         assert_eq!(VoiceSetting::TRANSPARENT.raw(), 0x0063);
-        assert_eq!(VoiceSetting::TRANSPARENT_SCO.raw(), 0x0063);
     }
 
     #[test]

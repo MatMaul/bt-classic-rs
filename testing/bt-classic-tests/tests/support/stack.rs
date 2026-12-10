@@ -196,7 +196,7 @@ pub fn service_sco_commands(
                 let voice_setting = u16::from_le_bytes([command.packet[15], command.packet[16]]);
                 assert!(
                     voice_setting == VoiceSetting::CVSD.raw()
-                        || voice_setting == VoiceSetting::TRANSPARENT_SCO.raw(),
+                        || voice_setting == VoiceSetting::TRANSPARENT.raw(),
                     "unexpected voice setting 0x{voice_setting:04x}"
                 );
                 let packet_type = u16::from_le_bytes([command.packet[18], command.packet[19]]);
@@ -205,7 +205,7 @@ pub fn service_sco_commands(
                         || packet_type == ScoParams::ESCO_PACKET_MASK,
                     "unexpected packet type 0x{packet_type:04x}"
                 );
-                let link_type = if voice_setting == VoiceSetting::TRANSPARENT_SCO.raw() {
+                let link_type = if voice_setting == VoiceSetting::TRANSPARENT.raw() {
                     enhanced_link_type
                 } else {
                     ScoLinkType::Sco
