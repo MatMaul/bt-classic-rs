@@ -19,7 +19,7 @@ mod common;
 
 use bt_classic::stack::{ComposedStack, Config, HfpRoleConfig, HspRoleConfig, Media};
 use bt_classic_core::{
-    AUTH_REQUIREMENT_BONDING, BdAddr, ClassOfDevice, Error, Event, Instant, IoCapabilities,
+    AuthenticationRequirements, BdAddr, ClassOfDevice, Error, Event, Instant, IoCapabilities,
     LinkKey, Role, RoutedEvent, ScanEnable, SdpConfig, SecurityManager, Service, ServiceRecord,
     ServiceSet, pcm::PcmBuffers, pcm::PcmRing, sdp_services,
 };
@@ -316,7 +316,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
     config.security.io_capability = IoCapabilities::NoInputNoOutput;
     config.security.auto_reply_io_capability = true;
-    config.security.authentication_requirements = AUTH_REQUIREMENT_BONDING;
+    config.security.authentication_requirements = AuthenticationRequirements::GENERAL_BONDING;
     config.scan_enable = ScanEnable::Page;
     config.auto_accept_connections = true;
     config.accept_role = Role::Central;

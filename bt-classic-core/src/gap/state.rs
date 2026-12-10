@@ -3,7 +3,7 @@
 
 use crate::collections::Vec;
 
-use crate::addr::{BdAddr, ClassOfDevice, ConnHandle, Role};
+use crate::addr::{AuthenticationRequirements, BdAddr, ClassOfDevice, ConnHandle, Role};
 use crate::gap::{
     ConnectionInfo, DEVICE_NAME_MAX, DeviceInfo, Eir, MAX_EIR_LEN, RemoteFeatures, RemoteVersion,
     SecurityState,
@@ -191,7 +191,7 @@ pub(crate) struct Connection {
     pub pairing_authorized: bool,
     pub remote_io_capability: Option<u8>,
     pub remote_oob_data_present: u8,
-    pub remote_authentication_requirements: u8,
+    pub remote_authentication_requirements: AuthenticationRequirements,
     pub features: Option<[u8; 8]>,
     pub extended_features: [Option<[u8; 8]>; 2],
     pub max_feature_page: u8,
@@ -787,7 +787,7 @@ mod tests {
             pairing_authorized: false,
             remote_io_capability: None,
             remote_oob_data_present: 0,
-            remote_authentication_requirements: 0,
+            remote_authentication_requirements: AuthenticationRequirements::NONE,
             features: None,
             extended_features: [None; 2],
             max_feature_page: 0,

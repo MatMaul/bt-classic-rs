@@ -1,7 +1,5 @@
 use super::*;
-use crate::gap::{
-    AUTH_REQUIREMENT_BONDING, AUTH_REQUIREMENT_DEDICATED_BONDING, AUTH_REQUIREMENT_MITM,
-};
+use crate::gap::AuthenticationRequirements;
 use crate::{debug, info, warn};
 
 impl<
@@ -142,7 +140,7 @@ impl<
     pub fn request_mitm_protection(&mut self, addr: BdAddr) {
         self.pairing_authentication_requirements = Some((
             addr,
-            self.config.security.authentication_requirements | AUTH_REQUIREMENT_MITM,
+            self.config.security.authentication_requirements.with_mitm(),
         ));
     }
 
@@ -426,15 +424,12 @@ impl<
     fn io_capability_rejection(&self, addr: BdAddr) -> Option<Status> {
         let connection = self.gap.connection_by_addr(addr)?;
         let remote_requirements = connection.remote_authentication_requirements;
-        if !self.config.security.bondable
-            && authentication_requirements_request_bonding(remote_requirements)
-        {
+        if !self.config.security.bondable && remote_requirements.request_bonding() {
             return Some(Status::PAIRING_NOT_ALLOWED);
         }
 
-        let local_mitm =
-            authentication_requirements_require_mitm(self.authentication_requirements_for(addr));
-        let remote_mitm = authentication_requirements_require_mitm(remote_requirements);
+        let local_mitm = self.authentication_requirements_for(addr).require_mitm();
+        let remote_mitm = remote_requirements.require_mitm();
         if !local_mitm && !remote_mitm {
             return None;
         }
@@ -514,7 +509,7 @@ impl<
     /// In non-bondable mode the dedicated/general bonding bits are cleared so
     /// the local host never requests a bond it would then have to decline
     /// (Vol 3 Part C §4.3.1.1).
-    fn authentication_requirements_for(&self, addr: BdAddr) -> u8 {
+    fn authentication_requirements_for(&self, addr: BdAddr) -> AuthenticationRequirements {
         let requirements = match self.pairing_authentication_requirements {
             Some((pending, requirements)) if pending == addr => requirements,
             _ => self.config.security.authentication_requirements,
@@ -522,7 +517,7 @@ impl<
         if self.config.security.bondable {
             requirements
         } else {
-            requirements & !(AUTH_REQUIREMENT_BONDING | AUTH_REQUIREMENT_DEDICATED_BONDING)
+            requirements.without_bonding()
         }
     }
 
@@ -580,7 +575,7 @@ impl<
         addr: BdAddr,
         io_capability: u8,
         oob_data_present: u8,
-        authentication_requirements: u8,
+        authentication_requirements: AuthenticationRequirements,
     ) {
         if let Some(connection) = self.gap.connection_mut_by_addr(addr) {
             connection.remote_io_capability = Some(io_capability);
@@ -637,13 +632,10 @@ impl<
         key_type: LinkKeyType,
     ) {
         let expected = self.expected_association_model(addr);
-        let mitm_required =
-            authentication_requirements_require_mitm(self.authentication_requirements_for(addr))
-                || self.gap.connection_by_addr(addr).is_some_and(|connection| {
-                    authentication_requirements_require_mitm(
-                        connection.remote_authentication_requirements,
-                    )
-                });
+        let mitm_required = self.authentication_requirements_for(addr).require_mitm()
+            || self.gap.connection_by_addr(addr).is_some_and(|connection| {
+                connection.remote_authentication_requirements.require_mitm()
+            });
         let handle = self
             .gap
             .connection_by_addr(addr)
@@ -744,7 +736,7 @@ impl<
         if let Some(connection) = self.gap.connection_mut_by_addr(addr) {
             connection.remote_io_capability = None;
             connection.remote_oob_data_present = 0;
-            connection.remote_authentication_requirements = 0;
+            connection.remote_authentication_requirements = AuthenticationRequirements::NONE;
         }
     }
 
@@ -1233,7 +1225,7 @@ mod tests {
                     pairing_authorized: false,
                     remote_io_capability: None,
                     remote_oob_data_present: 0,
-                    remote_authentication_requirements: 0,
+                    remote_authentication_requirements: AuthenticationRequirements::NONE,
                     features: None,
                     extended_features: [None; 2],
                     max_feature_page: 0,
@@ -1521,7 +1513,7 @@ mod tests {
 
     #[test]
     fn non_bondable_mode_rejects_bonding_io_capability_requests() {
-        for requirements in [0x02, 0x03, 0x04, 0x05] {
+        for raw in [0x02, 0x03, 0x04, 0x05] {
             let mut config = HostConfig::default();
             config.security.bondable = false;
             let mut host = host_with(config, None);
@@ -1529,7 +1521,7 @@ mod tests {
                 link_addr(),
                 IoCapabilities::DisplayOnly.to_hci(),
                 0,
-                requirements,
+                AuthenticationRequirements::from_hci(raw),
             );
 
             host.handle_io_capability_request(link_addr());
@@ -1554,7 +1546,7 @@ mod tests {
             link_addr(),
             IoCapabilities::DisplayOnly.to_hci(),
             0,
-            0x00,
+            AuthenticationRequirements::NONE,
         );
 
         host.handle_io_capability_request(link_addr());
@@ -1576,7 +1568,7 @@ mod tests {
             link_addr(),
             IoCapabilities::DisplayOnly.to_hci(),
             0,
-            0x02,
+            AuthenticationRequirements::DEDICATED_BONDING,
         );
 
         host.handle_io_capability_request(link_addr());
@@ -1598,7 +1590,7 @@ mod tests {
             link_addr(),
             IoCapabilities::DisplayOnly.to_hci(),
             0,
-            0x04,
+            AuthenticationRequirements::GENERAL_BONDING,
         );
 
         host.handle_io_capability_request(link_addr());
@@ -1615,12 +1607,12 @@ mod tests {
         let mut config = HostConfig::default();
         config.security.bondable = false;
         config.security.authentication_requirements =
-            AUTH_REQUIREMENT_BONDING | AUTH_REQUIREMENT_MITM;
+            AuthenticationRequirements::GENERAL_BONDING_MITM;
         let host = host_with(config, None);
 
         assert_eq!(
             host.authentication_requirements_for(link_addr()),
-            AUTH_REQUIREMENT_MITM
+            AuthenticationRequirements::from_hci(0x01)
         );
     }
 
@@ -1628,7 +1620,7 @@ mod tests {
     fn mitm_requirement_that_the_io_capabilities_cannot_meet_is_rejected() {
         let mut config = HostConfig::default();
         config.security.io_capability = IoCapabilities::DisplayOnly;
-        config.security.authentication_requirements = AUTH_REQUIREMENT_MITM;
+        config.security.authentication_requirements = AuthenticationRequirements::from_hci(0x01);
         let mut host = host_with(config, None);
         // DisplayOnly + DisplayOnly only yields Numeric Comparison with
         // automatic confirmation, i.e. an unauthenticated key (Table 5.7).
@@ -1636,7 +1628,7 @@ mod tests {
             link_addr(),
             IoCapabilities::DisplayOnly.to_hci(),
             0,
-            0x01,
+            AuthenticationRequirements::from_hci(0x01),
         );
 
         host.handle_io_capability_request(link_addr());
@@ -1662,7 +1654,7 @@ mod tests {
             link_addr(),
             IoCapabilities::DisplayOnly.to_hci(),
             0,
-            0x01,
+            AuthenticationRequirements::from_hci(0x01),
         );
 
         host.handle_link_key_notification(
@@ -1689,7 +1681,7 @@ mod tests {
     fn association_model_mismatch_is_reported_for_a_weaker_key() {
         let mut config = HostConfig::default();
         config.security.io_capability = IoCapabilities::KeyboardOnly;
-        config.security.authentication_requirements = AUTH_REQUIREMENT_MITM;
+        config.security.authentication_requirements = AuthenticationRequirements::from_hci(0x01);
         let mut host = host_with(config, None);
         // KeyboardOnly + DisplayOnly maps to Passkey Entry, which must yield
         // an authenticated key.
@@ -1697,7 +1689,7 @@ mod tests {
             link_addr(),
             IoCapabilities::DisplayOnly.to_hci(),
             0,
-            0x00,
+            AuthenticationRequirements::NONE,
         );
 
         host.handle_link_key_notification(

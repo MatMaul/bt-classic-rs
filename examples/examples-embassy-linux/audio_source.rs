@@ -83,7 +83,7 @@ use bt_classic::stack::{
 use bt_classic_a2dp::{A2dpEvent, SourceState};
 use bt_classic_avrcp::{AvrcpConfig, AvrcpEvent};
 use bt_classic_core::{
-    AUTH_REQUIREMENT_BONDING, AttributeList, BdAddr, ClassOfDevice, ConnHandle, DefaultHost,
+    AttributeList, AuthenticationRequirements, BdAddr, ClassOfDevice, ConnHandle, DefaultHost,
     Duration, Error, Event, InquiryParams, Instant, IoCapabilities, LinkKey, RecordView, Role,
     RoutedEvent, ScanEnable, SdpConfig, SecurityManager, Service, ServiceRecord, ServiceSet,
     Status, pcm::PcmRing, sdp_services,
@@ -1620,7 +1620,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
     config.security.io_capability = IoCapabilities::NoInputNoOutput;
     config.security.auto_reply_io_capability = true;
-    config.security.authentication_requirements = AUTH_REQUIREMENT_BONDING;
+    config.security.authentication_requirements = AuthenticationRequirements::GENERAL_BONDING;
     // An Audio Gateway is the server side of HFP/HSP: a paired headset opens
     // the ACL link and the RFCOMM SLC itself. Stay connectable and auto-accept,
     // or the headset's connection attempt is dropped and nothing ever happens.

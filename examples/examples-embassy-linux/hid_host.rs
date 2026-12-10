@@ -16,7 +16,7 @@
 mod common;
 
 use bt_classic_core::{
-    AUTH_REQUIREMENT_BONDING, BdAddr, ClassOfDevice, ConnHandle, DefaultHost, Duration, Error,
+    AuthenticationRequirements, BdAddr, ClassOfDevice, ConnHandle, DefaultHost, Duration, Error,
     Event, Instant, IoCapabilities, LinkKey, PendingActions, RoutedEvent, ScanEnable,
     SecurityManager,
 };
@@ -214,7 +214,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut config = host_config("bt-classic HID host");
     config.security.io_capability = IoCapabilities::NoInputNoOutput;
     config.security.auto_reply_io_capability = true;
-    config.security.authentication_requirements = AUTH_REQUIREMENT_BONDING;
+    config.security.authentication_requirements = AuthenticationRequirements::GENERAL_BONDING;
     config.scan_enable = ScanEnable::None;
     config.class_of_device = HOST_CLASS_OF_DEVICE;
 

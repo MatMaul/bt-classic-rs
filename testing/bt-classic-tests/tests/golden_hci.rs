@@ -5,9 +5,9 @@ mod support;
 use std::collections::BTreeSet;
 
 use bt_classic_core::{
-    AclHeader, AclPacket, BdAddr, BroadcastFlag, ClassOfDevice, CodingFormat, Command, ConnHandle,
-    Error, InquiryMode, IoCapabilities, LinkKey, PbFlag, PinCode, Role, ScanEnable, ScoLinkType,
-    ScoParams, ScoPcmIntParams, Status, VoiceSetting,
+    AclHeader, AclPacket, AuthenticationRequirements, BdAddr, BroadcastFlag, ClassOfDevice,
+    CodingFormat, Command, ConnHandle, Error, InquiryMode, IoCapabilities, LinkKey, PbFlag,
+    PinCode, Role, ScanEnable, ScoLinkType, ScoParams, ScoPcmIntParams, Status, VoiceSetting,
     hci::{self, HciEvent},
 };
 use bt_classic_test_vectors::{
@@ -241,7 +241,9 @@ fn command_from(vector: &bt_classic_test_vectors::HciCommandVector) -> Command {
             io_capability: IoCapabilities::from_hci(vector.arg_u8("io_capability"))
                 .expect("known IO capability"),
             oob_data_present: vector.arg_u8("oob_data_present"),
-            authentication_requirements: vector.arg_u8("authentication_requirements"),
+            authentication_requirements: AuthenticationRequirements::from_hci(
+                vector.arg_u8("authentication_requirements"),
+            ),
         },
         "IoCapabilityRequestNegativeReply" => Command::IoCapabilityRequestNegativeReply {
             addr: address(),
@@ -1058,7 +1060,7 @@ fn assert_event(vector: &HciEventVector, expected: &EventExpect) {
                 vector.id
             );
             assert_eq!(
-                authentication_requirements,
+                authentication_requirements.raw(),
                 required(
                     vector,
                     "authentication_requirements",

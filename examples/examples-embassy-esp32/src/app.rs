@@ -29,7 +29,7 @@ use bt_classic_core::sdp::{
     SERVICE_CLASS_ID_LIST, SERVICE_NAME, SERVICE_RECORD_HANDLE,
 };
 use bt_classic_core::{
-    AUTH_REQUIREMENT_BONDING, Attribute, BdAddr, ClassOfDevice, ConnHandle, DeviceInfo, Duration,
+    Attribute, AuthenticationRequirements, BdAddr, ClassOfDevice, ConnHandle, DeviceInfo, Duration,
     EirAdvertisement, Event, Host, HostConfig, InquiryMode, InquiryParams, Instant, IoCapabilities,
     LinkKey, OwnerId, PairingAuthorization, PendingActions, PinCode, Role, RoutedEvent,
     RoutedHandler, ScanEnable, SdpConfig, SecurityConfig, SecurityManager, ServiceRecord,
@@ -224,7 +224,7 @@ pub fn host_config() -> HostConfig {
             io_capability: IoCapabilities::NoInputNoOutput,
             auto_reply_io_capability: true,
             pairing_authorization: PairingAuthorization::Always,
-            authentication_requirements: AUTH_REQUIREMENT_BONDING,
+            authentication_requirements: AuthenticationRequirements::GENERAL_BONDING,
             ..SecurityConfig::default()
         },
         auto_accept_connections: false,

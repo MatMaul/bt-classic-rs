@@ -15,11 +15,10 @@ use crate::addr::{
 use crate::error::Error;
 use crate::event::{Event, RoutedEvent};
 use crate::gap::{
-    AssociationModel, ConnectionInfo, DeviceInfo, DisconnectReason, Eir, EirAdvertisement,
-    InquiryParams, MAX_EIR_LEN, NameKind, PairingAuthorization, RejectReason, RemoteVersion,
-    ScanEnable, SecurityConfig, SecurityLevel, SecurityRequirements, SecurityState,
-    association_model, authentication_requirements_request_bonding,
-    authentication_requirements_require_mitm, link_key_meets_level,
+    AssociationModel, AuthenticationRequirements, ConnectionInfo, DeviceInfo, DisconnectReason,
+    Eir, EirAdvertisement, InquiryParams, MAX_EIR_LEN, NameKind, PairingAuthorization,
+    RejectReason, RemoteVersion, ScanEnable, SecurityConfig, SecurityLevel, SecurityRequirements,
+    SecurityState, association_model, link_key_meets_level,
     state::{
         Connection, DEFAULT_MAX_DEVICES, GapState, InquiryState, LinkInfoStage, NameOrigin,
         PendingConnect, PendingIncoming, PendingPairing, PendingRemoteName, PendingSecurityRequest,
@@ -485,7 +484,7 @@ pub struct Host<
     /// Set by [`Host::request_mitm_protection`] after a stored link key was
     /// rejected as too weak (Vol 4 Part E §7.7.23) and consumed by the next
     /// `IO Capability Request Reply`, automatic or explicit.
-    pairing_authentication_requirements: Option<(BdAddr, u8)>,
+    pairing_authentication_requirements: Option<(BdAddr, AuthenticationRequirements)>,
     commands: Deque<QueuedCommand, MAX_PENDING_COMMANDS>,
     in_flight: Option<InFlight>,
     #[cfg(feature = "raw-acl")]

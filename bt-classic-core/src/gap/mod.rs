@@ -10,12 +10,9 @@ mod eir;
 mod security;
 pub(crate) mod state;
 
+pub use crate::addr::AuthenticationRequirements;
 pub use crate::hci::ScanEnable;
-pub use config::{
-    AUTH_REQUIREMENT_BONDING, AUTH_REQUIREMENT_DEDICATED_BONDING, AUTH_REQUIREMENT_MITM,
-    PairingAuthorization, SecurityConfig, authentication_requirements_request_bonding,
-    authentication_requirements_require_mitm,
-};
+pub use config::{PairingAuthorization, SecurityConfig};
 pub use eir::{
     EIR_CLASS_OF_DEVICE, EIR_FLAGS, EIR_MANUFACTURER_DATA, EIR_NAME_COMPLETE, EIR_NAME_SHORT,
     EIR_SERVICE_DATA, EIR_TX_POWER, EIR_UUID16_COMPLETE, EIR_UUID16_INCOMPLETE,

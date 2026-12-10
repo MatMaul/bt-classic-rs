@@ -2,7 +2,10 @@
 
 use crate::collections::String;
 
-use crate::addr::{BdAddr, ClassOfDevice, ConnHandle, IoCapabilities, LinkKey, PinCode, Role};
+use crate::addr::{
+    AuthenticationRequirements, BdAddr, ClassOfDevice, ConnHandle, IoCapabilities, LinkKey,
+    PinCode, Role,
+};
 use crate::error::Error;
 use crate::hci::codes::{self, Status};
 use crate::sco::{ScoParams, VoiceSetting};
@@ -375,7 +378,7 @@ pub enum Command {
         /// OOB data present flags.
         oob_data_present: u8,
         /// Authentication requirements.
-        authentication_requirements: u8,
+        authentication_requirements: AuthenticationRequirements,
     },
     /// Reject an IO capability request.
     IoCapabilityRequestNegativeReply {
@@ -797,7 +800,7 @@ impl Command {
                 out.addr(*addr)?;
                 out.u8(io_capability.to_hci())?;
                 out.u8(*oob_data_present)?;
-                out.u8(*authentication_requirements)?;
+                out.u8((*authentication_requirements).raw())?;
             }
             Self::IoCapabilityRequestNegativeReply { addr, reason } => {
                 out.addr(*addr)?;

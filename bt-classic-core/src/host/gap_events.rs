@@ -306,7 +306,7 @@ impl<
             pairing_authorized: false,
             remote_io_capability: None,
             remote_oob_data_present: 0,
-            remote_authentication_requirements: 0,
+            remote_authentication_requirements: AuthenticationRequirements::NONE,
             features: None,
             extended_features: [None; 2],
             max_feature_page: 0,

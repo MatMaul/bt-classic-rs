@@ -3,42 +3,8 @@
 //! Discovery, connection management, and security procedures are implemented
 //! by [`crate::Host`].
 
-use crate::addr::IoCapabilities;
+use crate::addr::{AuthenticationRequirements, IoCapabilities};
 use crate::gap::security::OobData;
-
-/// Authentication requirement: general bonding, MITM protection not required.
-///
-/// Or with [`AUTH_REQUIREMENT_MITM`] to require MITM protection.
-pub const AUTH_REQUIREMENT_BONDING: u8 = 0x04;
-/// Authentication requirement: man-in-the-middle protection required.
-///
-/// Or with one of the bonding constants. This is HCI bit 0 of the
-/// `Authentication_Requirements` parameter.
-pub const AUTH_REQUIREMENT_MITM: u8 = 0x01;
-/// Authentication requirement: dedicated bonding, MITM protection not required.
-///
-/// Or with [`AUTH_REQUIREMENT_MITM`] to require MITM protection. Do not combine
-/// with [`AUTH_REQUIREMENT_BONDING`]; the HCI parameter has one bonding value.
-pub const AUTH_REQUIREMENT_DEDICATED_BONDING: u8 = 0x02;
-
-/// Returns whether an HCI `Authentication_Requirements` value requests bonding.
-///
-/// The parameter is not a bit field: `0x02`/`0x03` request dedicated bonding
-/// and `0x04`/`0x05` request general bonding (Vol 4 Part E §7.1.29). A device in
-/// non-bondable mode must decline those requests (Vol 3 Part C §4.3.1.1).
-#[must_use]
-pub const fn authentication_requirements_request_bonding(requirements: u8) -> bool {
-    matches!(requirements, 0x02..=0x05)
-}
-
-/// Returns whether an HCI `Authentication_Requirements` value requires MITM
-/// protection.
-///
-/// MITM protection is bit 0 in the six defined values (Vol 4 Part E §7.1.29).
-#[must_use]
-pub const fn authentication_requirements_require_mitm(requirements: u8) -> bool {
-    requirements & AUTH_REQUIREMENT_MITM != 0
-}
 
 /// Whether controller pairing prompts are answered automatically or gated on
 /// the application.
@@ -76,9 +42,7 @@ pub struct SecurityConfig {
     /// OOB data present flags reported to the peer.
     pub oob_data_present: u8,
     /// Authentication requirements reported to the peer.
-    ///
-    /// See [`AUTH_REQUIREMENT_BONDING`] and [`AUTH_REQUIREMENT_MITM`].
-    pub authentication_requirements: u8,
+    pub authentication_requirements: AuthenticationRequirements,
     /// Whether the local device accepts bonding (Vol 3 Part C §4.3).
     ///
     /// In non-bondable mode the host declines an IO capability request whose
@@ -116,7 +80,7 @@ impl SecurityConfig {
             authentication: false,
             io_capability: IoCapabilities::NoInputNoOutput,
             oob_data_present: 0,
-            authentication_requirements: 0,
+            authentication_requirements: AuthenticationRequirements::NONE,
             bondable: true,
             auto_reply_io_capability: false,
             pairing_authorization: PairingAuthorization::Always,
@@ -133,7 +97,10 @@ impl SecurityConfig {
 
     /// Sets the authentication requirements reported to the peer.
     #[must_use]
-    pub const fn with_authentication_requirements(mut self, requirements: u8) -> Self {
+    pub const fn with_authentication_requirements(
+        mut self,
+        requirements: AuthenticationRequirements,
+    ) -> Self {
         self.authentication_requirements = requirements;
         self
     }
@@ -205,32 +172,40 @@ mod tests {
     #[test]
     fn authentication_requirements_match_hci_values() {
         // Core Vol 4 Part E §7.1.29 `Authentication_Requirements`.
-        assert_eq!(AUTH_REQUIREMENT_MITM, 0x01);
-        assert_eq!(AUTH_REQUIREMENT_DEDICATED_BONDING, 0x02);
-        assert_eq!(AUTH_REQUIREMENT_BONDING, 0x04);
-
-        // The HCI parameter is additive for MITM plus one bonding mode.
+        assert_eq!(AuthenticationRequirements::NONE.raw(), 0x00);
+        assert_eq!(AuthenticationRequirements::DEDICATED_BONDING.raw(), 0x02);
         assert_eq!(
-            AUTH_REQUIREMENT_DEDICATED_BONDING | AUTH_REQUIREMENT_MITM,
+            AuthenticationRequirements::DEDICATED_BONDING_MITM.raw(),
             0x03
         );
-        assert_eq!(AUTH_REQUIREMENT_BONDING | AUTH_REQUIREMENT_MITM, 0x05);
+        assert_eq!(AuthenticationRequirements::GENERAL_BONDING.raw(), 0x04);
+        assert_eq!(AuthenticationRequirements::GENERAL_BONDING_MITM.raw(), 0x05);
+
+        // The MITM override adds bit 0 to the configured value.
+        assert_eq!(
+            AuthenticationRequirements::DEDICATED_BONDING.with_mitm(),
+            AuthenticationRequirements::DEDICATED_BONDING_MITM
+        );
+        assert_eq!(
+            AuthenticationRequirements::GENERAL_BONDING.with_mitm(),
+            AuthenticationRequirements::GENERAL_BONDING_MITM
+        );
     }
 
     #[test]
     fn authentication_requirement_helpers_classify_the_hci_values() {
-        for requirements in [0x02, 0x03, 0x04, 0x05] {
-            assert!(authentication_requirements_request_bonding(requirements));
+        for raw in [0x02, 0x03, 0x04, 0x05] {
+            assert!(AuthenticationRequirements::from_hci(raw).request_bonding());
         }
-        for requirements in [0x00, 0x01, 0x06, 0xff] {
-            assert!(!authentication_requirements_request_bonding(requirements));
+        for raw in [0x00, 0x01, 0x06, 0xff] {
+            assert!(!AuthenticationRequirements::from_hci(raw).request_bonding());
         }
 
-        for requirements in [0x01, 0x03, 0x05] {
-            assert!(authentication_requirements_require_mitm(requirements));
+        for raw in [0x01, 0x03, 0x05] {
+            assert!(AuthenticationRequirements::from_hci(raw).require_mitm());
         }
-        for requirements in [0x00, 0x02, 0x04] {
-            assert!(!authentication_requirements_require_mitm(requirements));
+        for raw in [0x00, 0x02, 0x04] {
+            assert!(!AuthenticationRequirements::from_hci(raw).require_mitm());
         }
     }
 

@@ -19,7 +19,10 @@
 
 use core::iter::FusedIterator;
 
-use crate::addr::{BdAddr, ClassOfDevice, ConnHandle, IoCapabilities, LinkKey, LinkKeyType, Role};
+use crate::addr::{
+    AuthenticationRequirements, BdAddr, ClassOfDevice, ConnHandle, IoCapabilities, LinkKey,
+    LinkKeyType, Role,
+};
 use crate::error::Error;
 use crate::hci::codes::{self, Status};
 use crate::wire::Reader;
@@ -356,7 +359,7 @@ pub enum HciEvent<'a> {
         /// OOB data present flags.
         oob_data_present: u8,
         /// Authentication requirements.
-        authentication_requirements: u8,
+        authentication_requirements: AuthenticationRequirements,
     },
     /// User confirmation is required.
     UserConfirmationRequest {
@@ -920,7 +923,7 @@ pub fn parse(code: u8, params: &[u8]) -> Result<Option<HciEvent<'_>>, Error> {
             addr: reader.addr()?,
             io_capability: reader.u8()?,
             oob_data_present: reader.u8()?,
-            authentication_requirements: reader.u8()?,
+            authentication_requirements: AuthenticationRequirements::from_hci(reader.u8()?),
         },
         ev::USER_CONFIRMATION_REQUEST => HciEvent::UserConfirmationRequest {
             addr: reader.addr()?,

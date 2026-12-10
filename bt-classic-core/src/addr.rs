@@ -345,6 +345,77 @@ impl IoCapabilities {
     }
 }
 
+/// The `Authentication_Requirements` sent in `IO Capability Request Reply` and
+/// reported in `IO Capability Response` (Vol 4 Part E §7.1.29).
+///
+/// The parameter is not a bit field: `0x02`/`0x03` request dedicated bonding and
+/// `0x04`/`0x05` request general bonding, while bit 0 requires MITM protection.
+/// A device in non-bondable mode must decline a peer that requests bonding
+/// (Vol 3 Part C §4.3.1.1). Reserved and unknown values are preserved so they
+/// can be inspected with [`Self::raw`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+#[repr(transparent)]
+pub struct AuthenticationRequirements(u8);
+
+impl AuthenticationRequirements {
+    /// No bonding and no MITM protection required.
+    pub const NONE: Self = Self(0x00);
+    /// Dedicated bonding, MITM protection not required.
+    pub const DEDICATED_BONDING: Self = Self(0x02);
+    /// Dedicated bonding with MITM protection required.
+    pub const DEDICATED_BONDING_MITM: Self = Self(0x03);
+    /// General bonding, MITM protection not required.
+    pub const GENERAL_BONDING: Self = Self(0x04);
+    /// General bonding with MITM protection required.
+    pub const GENERAL_BONDING_MITM: Self = Self(0x05);
+
+    /// Creates a value from a raw HCI byte.
+    ///
+    /// This is infallible: reserved and unknown values are preserved so the
+    /// host can inspect them with [`Self::raw`].
+    #[must_use]
+    pub const fn from_hci(raw: u8) -> Self {
+        Self(raw)
+    }
+
+    /// Returns the raw HCI byte.
+    #[must_use]
+    pub const fn raw(self) -> u8 {
+        self.0
+    }
+
+    /// Returns whether this value requests bonding (`0x02..=0x05`).
+    ///
+    /// The parameter is not a bit field, so only the four defined bonding
+    /// values are recognized (Vol 4 Part E §7.1.29).
+    #[must_use]
+    pub const fn request_bonding(self) -> bool {
+        matches!(self.0, 0x02..=0x05)
+    }
+
+    /// Returns whether this value requires MITM protection (bit 0).
+    #[must_use]
+    pub const fn require_mitm(self) -> bool {
+        self.0 & 0x01 != 0
+    }
+
+    /// Returns this value with MITM protection required (bit 0 set).
+    #[must_use]
+    pub const fn with_mitm(self) -> Self {
+        Self(self.0 | 0x01)
+    }
+
+    /// Returns this value with the bonding bits cleared.
+    ///
+    /// Both the dedicated (`0x02`) and general (`0x04`) bonding bits are
+    /// cleared, leaving only the MITM requirement, if any.
+    #[must_use]
+    pub const fn without_bonding(self) -> Self {
+        Self(self.0 & !0x06)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -386,5 +457,44 @@ mod tests {
         assert!(PinCode::new(&[0u8; 16]).is_ok());
         assert_eq!(PinCode::new(&[0u8; 17]), Err(Error::InvalidParameter));
         assert_eq!(PinCode::default().as_bytes(), b"0000");
+    }
+
+    #[test]
+    fn authentication_requirements_classify_the_hci_values() {
+        // Core Vol 4 Part E §7.1.29 `Authentication_Requirements`.
+        assert_eq!(AuthenticationRequirements::NONE.raw(), 0x00);
+        assert_eq!(AuthenticationRequirements::DEDICATED_BONDING.raw(), 0x02);
+        assert_eq!(
+            AuthenticationRequirements::DEDICATED_BONDING_MITM.raw(),
+            0x03
+        );
+        assert_eq!(AuthenticationRequirements::GENERAL_BONDING.raw(), 0x04);
+        assert_eq!(AuthenticationRequirements::GENERAL_BONDING_MITM.raw(), 0x05);
+
+        for raw in [0x02, 0x03, 0x04, 0x05] {
+            assert!(AuthenticationRequirements::from_hci(raw).request_bonding());
+        }
+        for raw in [0x00, 0x01, 0x06, 0xff] {
+            assert!(!AuthenticationRequirements::from_hci(raw).request_bonding());
+        }
+        for raw in [0x01, 0x03, 0x05] {
+            assert!(AuthenticationRequirements::from_hci(raw).require_mitm());
+        }
+        for raw in [0x00, 0x02, 0x04] {
+            assert!(!AuthenticationRequirements::from_hci(raw).require_mitm());
+        }
+
+        let mitm = AuthenticationRequirements::GENERAL_BONDING.with_mitm();
+        assert_eq!(mitm, AuthenticationRequirements::GENERAL_BONDING_MITM);
+        assert_eq!(
+            mitm.without_bonding(),
+            AuthenticationRequirements::from_hci(0x01)
+        );
+        assert_eq!(
+            AuthenticationRequirements::from_hci(0xff)
+                .without_bonding()
+                .raw(),
+            0xf9
+        );
     }
 }

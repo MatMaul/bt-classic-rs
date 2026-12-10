@@ -9,8 +9,7 @@
 //! module never stores link keys and redacts secret values from `Debug` and
 //! `defmt` output.
 
-use crate::addr::{IoCapabilities, LinkKeyType};
-use crate::gap::config::authentication_requirements_require_mitm;
+use crate::addr::{AuthenticationRequirements, IoCapabilities, LinkKeyType};
 use crate::hci::EncryptionEnabled;
 
 /// Minimum encryption key size for Security Mode 4 levels 1-3, in octets.
@@ -82,10 +81,10 @@ impl AssociationModel {
 pub fn association_model(
     local_io_capability: IoCapabilities,
     local_oob_data: bool,
-    local_requirements: u8,
+    local_requirements: AuthenticationRequirements,
     remote_io_capability: Option<IoCapabilities>,
     remote_oob_data: bool,
-    remote_requirements: u8,
+    remote_requirements: AuthenticationRequirements,
 ) -> Option<AssociationModel> {
     // Table 5.6: OOB wins as soon as either side has the other's OOB data.
     if local_oob_data || remote_oob_data {
@@ -95,9 +94,7 @@ pub fn association_model(
 
     // Table 5.7 step 2: when neither side requires MITM protection the Link
     // Managers use Numeric Comparison with automatic confirmation (Just Works).
-    if !authentication_requirements_require_mitm(local_requirements)
-        && !authentication_requirements_require_mitm(remote_requirements)
-    {
+    if !local_requirements.require_mitm() && !remote_requirements.require_mitm() {
         return Some(AssociationModel::JustWorks);
     }
 
@@ -535,17 +532,38 @@ mod tests {
 
         // OOB data on either side selects the OOB model regardless of IO caps.
         assert_eq!(
-            association_model(DisplayOnly, true, 0x00, Some(NoInputNoOutput), false, 0x00),
+            association_model(
+                DisplayOnly,
+                true,
+                AuthenticationRequirements::NONE,
+                Some(NoInputNoOutput),
+                false,
+                AuthenticationRequirements::NONE
+            ),
             Some(AssociationModel::OutOfBand)
         );
         assert_eq!(
-            association_model(NoInputNoOutput, false, 0x00, None, true, 0x00),
+            association_model(
+                NoInputNoOutput,
+                false,
+                AuthenticationRequirements::NONE,
+                None,
+                true,
+                AuthenticationRequirements::NONE
+            ),
             Some(AssociationModel::OutOfBand)
         );
 
         // Neither side requires MITM protection: Just Works.
         assert_eq!(
-            association_model(KeyboardOnly, false, 0x00, Some(DisplayOnly), false, 0x04),
+            association_model(
+                KeyboardOnly,
+                false,
+                AuthenticationRequirements::NONE,
+                Some(DisplayOnly),
+                false,
+                AuthenticationRequirements::GENERAL_BONDING
+            ),
             Some(AssociationModel::JustWorks)
         );
 
@@ -587,7 +605,14 @@ mod tests {
             ),
         ] {
             assert_eq!(
-                association_model(local, false, 0x01, Some(remote), false, 0x00),
+                association_model(
+                    local,
+                    false,
+                    AuthenticationRequirements::from_hci(0x01),
+                    Some(remote),
+                    false,
+                    AuthenticationRequirements::NONE
+                ),
                 Some(expected),
                 "local {local:?}, remote {remote:?}"
             );
@@ -599,16 +624,23 @@ mod tests {
             association_model(
                 IoCapabilities::KeyboardDisplay,
                 false,
-                0x01,
+                AuthenticationRequirements::from_hci(0x01),
                 Some(DisplayOnly),
                 false,
-                0x00
+                AuthenticationRequirements::NONE
             ),
             None
         );
         // An unknown remote IO capability also prevents mapping.
         assert_eq!(
-            association_model(DisplayOnly, false, 0x01, None, false, 0x00),
+            association_model(
+                DisplayOnly,
+                false,
+                AuthenticationRequirements::from_hci(0x01),
+                None,
+                false,
+                AuthenticationRequirements::NONE
+            ),
             None
         );
     }

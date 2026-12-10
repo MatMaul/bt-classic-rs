@@ -1,7 +1,7 @@
 mod support;
 
 use bt_classic_core::{
-    AUTH_REQUIREMENT_MITM, AssociationModel, BdAddr, ChannelState, ConnHandle, DefaultHost,
+    AssociationModel, AuthenticationRequirements, BdAddr, ChannelState, ConnHandle, DefaultHost,
     Duration, EncryptionEnabled, Error, Event, HostConfig, Instant, IoCapabilities, LinkKey,
     LinkKeyType, OobData, PbFlag, PinCode, PsmPolicy, SecurityLevel, SecurityManager,
     SecurityNotice, SecurityRequestKind, SecurityRequirements, SecurityStage, SecurityState,
@@ -239,7 +239,7 @@ fn ssp_numeric_comparison_flow_completes() {
     let config = HostConfig {
         security: bt_classic_core::SecurityConfig::new()
             .with_io_capability(IoCapabilities::KeyboardDisplay)
-            .with_authentication_requirements(bt_classic_core::AUTH_REQUIREMENT_MITM),
+            .with_authentication_requirements(AuthenticationRequirements::from_hci(0x01)),
         ..HostConfig::default()
     };
     let mut stack = initialized_with(&controller, config, now);
@@ -262,7 +262,7 @@ fn ssp_numeric_comparison_flow_completes() {
     assert_eq!(packet[10], 0); // OOB data present
     // MITM Protection Required - No Bonding (Core Vol 4 Part E §7.1.29).
     assert_eq!(packet[11], 0x01);
-    assert_eq!(packet[11], bt_classic_core::AUTH_REQUIREMENT_MITM);
+    assert_eq!(packet[11], AuthenticationRequirements::from_hci(0x01).raw());
     controller.command_complete(&mut stack, now, command.opcode(), &[Status::SUCCESS.raw()]);
 
     controller.io_capability_response(&mut stack, now, PEER, 0x02, 0x00, 0x02);
@@ -536,7 +536,11 @@ fn security_manager_rejects_an_insufficient_link_key_and_requests_mitm() {
     let command = poll_one(&mut stack);
     assert_eq!(command.opcode(), op::IO_CAPABILITY_REQUEST_REPLY);
     let packet = encode(&command);
-    assert_ne!(packet[11] & AUTH_REQUIREMENT_MITM, 0, "{packet:?}");
+    assert_ne!(
+        packet[11] & AuthenticationRequirements::from_hci(0x01).raw(),
+        0,
+        "{packet:?}"
+    );
 }
 
 #[test]
@@ -1883,7 +1887,7 @@ fn bondable_mode_still_accepts_bonding_io_capability_requests() {
     let config = HostConfig {
         security: bt_classic_core::SecurityConfig::new()
             .with_bondable(true)
-            .with_authentication_requirements(bt_classic_core::AUTH_REQUIREMENT_BONDING),
+            .with_authentication_requirements(AuthenticationRequirements::GENERAL_BONDING),
         ..HostConfig::default()
     };
     let mut stack = initialized_with(&controller, config, now);
@@ -1923,7 +1927,7 @@ fn mitm_requirement_that_the_io_capabilities_cannot_meet_is_rejected() {
     let config = HostConfig {
         security: bt_classic_core::SecurityConfig::new()
             .with_io_capability(IoCapabilities::DisplayOnly)
-            .with_authentication_requirements(AUTH_REQUIREMENT_MITM),
+            .with_authentication_requirements(AuthenticationRequirements::from_hci(0x01)),
         ..HostConfig::default()
     };
     let mut stack = initialized_with(&controller, config, now);
@@ -1955,7 +1959,7 @@ fn association_model_mismatch_is_reported_for_a_weaker_key() {
     let config = HostConfig {
         security: bt_classic_core::SecurityConfig::new()
             .with_io_capability(IoCapabilities::KeyboardOnly)
-            .with_authentication_requirements(AUTH_REQUIREMENT_MITM),
+            .with_authentication_requirements(AuthenticationRequirements::from_hci(0x01)),
         ..HostConfig::default()
     };
     let mut stack = initialized_with(&controller, config, now);
