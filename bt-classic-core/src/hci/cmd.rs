@@ -5,7 +5,7 @@ use crate::collections::String;
 use crate::addr::{BdAddr, ClassOfDevice, ConnHandle, IoCapabilities, LinkKey, PinCode, Role};
 use crate::error::Error;
 use crate::hci::codes::{self, Status};
-use crate::sco::{EscoParams, ScoParams, VoiceSetting};
+use crate::sco::{ScoParams, VoiceSetting};
 use crate::wire::Writer;
 
 /// Scan enable modes for the `Write Scan Enable` command.
@@ -300,7 +300,7 @@ pub enum Command {
         /// ACL connection handle.
         handle: ConnHandle,
         /// Synchronous parameters. The enhanced fields come from
-        /// `params.esco`.
+        /// `params.esco`; encoding fails when it is `None`.
         params: ScoParams,
     },
     /// Accept an incoming enhanced synchronous connection request.
@@ -308,7 +308,7 @@ pub enum Command {
         /// Remote address.
         addr: BdAddr,
         /// Synchronous parameters. The enhanced fields come from
-        /// `params.esco`.
+        /// `params.esco`; encoding fails when it is `None`.
         params: ScoParams,
     },
     /// Read the controller voice setting.
@@ -818,9 +818,12 @@ impl Command {
 }
 
 fn encode_esco_parameters(out: &mut Writer<'_>, params: ScoParams) -> Result<(), Error> {
-    let esco = params
-        .esco
-        .unwrap_or(EscoParams::transparent(8000, 0, 0xffff, 0));
+    // The enhanced commands have no basic-parameter fallback: a fabricated block
+    // would carry a zero codec frame size, outside the 0x0001..=0xFFFF range
+    // required by Vol 4 Part E 7.1.45/7.1.46.
+    let Some(esco) = params.esco else {
+        return Err(Error::InvalidParameter);
+    };
     // Vol 4 Part E 7.1.45/7.1.46: drop a hand-built block whose transport unit
     // sizes disagree with the data paths instead of emitting invalid bytes.
     esco.validate()?;
@@ -866,7 +869,7 @@ impl HciWriter for Writer<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::sco::DataPath;
+    use crate::sco::{DataPath, EscoParams};
 
     fn encoded<'a>(command: &Command, buffer: &'a mut [u8]) -> &'a [u8] {
         let len = command.encode(buffer).unwrap();
@@ -1165,7 +1168,27 @@ mod tests {
     }
 
     #[test]
+    fn enhanced_synchronous_connection_requires_esco_parameters() {
+        let mut buffer = [0u8; 72];
+        let params = ScoParams::default();
+        assert_eq!(params.esco, None, "default SCO parameters are basic");
+
+        let setup = Command::EnhancedSetupSynchronousConnection {
+            handle: ConnHandle::new(0x0123).unwrap(),
+            params,
+        };
+        assert_eq!(setup.encode(&mut buffer), Err(Error::InvalidParameter));
+
+        let accept = Command::EnhancedAcceptSynchronousConnectionRequest {
+            addr: BdAddr::NULL,
+            params,
+        };
+        assert_eq!(accept.encode(&mut buffer), Err(Error::InvalidParameter));
+    }
+
+    #[test]
     fn opcode_and_lengths_are_consistent() {
+        let esco = ScoParams::transparent_esco(EscoParams::transparent(8_000, 60, 0xffff, 0x02));
         let commands = [
             Command::Reset,
             Command::ReadLocalVersionInformation,
@@ -1231,11 +1254,11 @@ mod tests {
             },
             Command::EnhancedSetupSynchronousConnection {
                 handle: ConnHandle::new(1).unwrap(),
-                params: ScoParams::default(),
+                params: esco,
             },
             Command::EnhancedAcceptSynchronousConnectionRequest {
                 addr: BdAddr::NULL,
-                params: ScoParams::default(),
+                params: esco,
             },
             Command::ReadEncryptionKeySize(ConnHandle::new(1).unwrap()),
         ];
