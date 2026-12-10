@@ -386,12 +386,28 @@ impl<
     ) {
         if let Some(connection) = self.gap.connection_mut_by_addr(addr) {
             connection.security.bonded = true;
-            if matches!(
-                key_type,
-                LinkKeyType::AuthenticatedCombination | LinkKeyType::AuthenticatedCombinationP256
-            ) {
-                connection.security.authenticated = true;
-                connection.security.mitm_protected = true;
+            match key_type {
+                LinkKeyType::AuthenticatedCombination
+                | LinkKeyType::AuthenticatedCombinationP256 => {
+                    connection.security.authenticated = true;
+                    connection.security.mitm_protected = true;
+                }
+                // A changed combination key keeps the authentication
+                // properties of the key it replaces.
+                LinkKeyType::ChangedCombination => {}
+                // Every other key type is either legacy (unit/combination) or
+                // explicitly unauthenticated (Just Works / debug). Clear both
+                // flags so a previous authenticated pairing cannot leak into
+                // this one.
+                LinkKeyType::Combination
+                | LinkKeyType::LocalUnit
+                | LinkKeyType::RemoteUnit
+                | LinkKeyType::DebugCombination
+                | LinkKeyType::UnauthenticatedCombination
+                | LinkKeyType::UnauthenticatedCombinationP256 => {
+                    connection.security.authenticated = false;
+                    connection.security.mitm_protected = false;
+                }
             }
         }
         self.sync_l2cap_security_by_addr(addr);

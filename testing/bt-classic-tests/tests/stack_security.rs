@@ -260,6 +260,60 @@ fn ssp_numeric_comparison_flow_completes() {
 }
 
 #[test]
+fn unauthenticated_repairing_clears_mitm_state() {
+    let now = Instant::from_micros(0);
+    let controller = FakeController::default();
+    let mut stack = initialized_with(&controller, HostConfig::default(), now);
+    let handle = ConnHandle::new(15).unwrap();
+    establish_link(&mut stack, &controller, now, handle, PEER);
+
+    let authenticated_key = LinkKey::new([0x11; 16]);
+    controller.link_key_notification(
+        &mut stack,
+        now,
+        PEER,
+        &authenticated_key,
+        LinkKeyType::AuthenticatedCombination,
+    );
+    let security = stack.security(handle).unwrap();
+    assert!(security.authenticated);
+    assert!(security.mitm_protected);
+
+    // A later Just Works re-pairing reports an unauthenticated key and must
+    // clear the previous MITM guarantee.
+    let unauthenticated_key = LinkKey::new([0x22; 16]);
+    controller.link_key_notification(
+        &mut stack,
+        now,
+        PEER,
+        &unauthenticated_key,
+        LinkKeyType::UnauthenticatedCombination,
+    );
+    let security = stack.security(handle).unwrap();
+    assert!(!security.authenticated);
+    assert!(!security.mitm_protected);
+
+    // A changed-combination key retains the properties of its predecessor.
+    controller.link_key_notification(
+        &mut stack,
+        now,
+        PEER,
+        &authenticated_key,
+        LinkKeyType::AuthenticatedCombination,
+    );
+    controller.link_key_notification(
+        &mut stack,
+        now,
+        PEER,
+        &unauthenticated_key,
+        LinkKeyType::ChangedCombination,
+    );
+    let security = stack.security(handle).unwrap();
+    assert!(security.authenticated);
+    assert!(security.mitm_protected);
+}
+
+#[test]
 fn ssp_passkey_and_oob_flows() {
     let now = Instant::from_micros(0);
     let controller = FakeController::default();
