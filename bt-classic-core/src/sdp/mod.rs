@@ -21,9 +21,17 @@
 //! [`sdp_services!`] materializes the combined set in one place:
 //!
 //! ```
-//! use bt_classic_core::{HostConfig, SdpConfig, Service, ServiceRecord, sdp_services};
+//! use bt_classic_core::{
+//!     HostConfig, SdpConfig, Service, ServiceRecord, sdp_services,
+//! };
+//! use bt_classic_core::sdp::{Attribute, SERVICE_CLASS_ID_LIST, Value, well_known};
 //!
-//! static RECORD: ServiceRecord = ServiceRecord::new(0x000b_0001, &[]);
+//! static CLASSES: &[Value<'static>] = &[Value::Uuid(well_known::SERIAL_PORT)];
+//! static ATTRIBUTES: &[Attribute] = &[Attribute::new(
+//!     SERVICE_CLASS_ID_LIST,
+//!     Value::Sequence(CLASSES),
+//! )];
+//! static RECORD: ServiceRecord = ServiceRecord::new(0x000b_0001, ATTRIBUTES);
 //! static SERVICE: Service = Service::new(&RECORD);
 //! static DATABASE: bt_classic_core::ServiceSet = sdp_services![SERVICE];
 //!
@@ -40,8 +48,10 @@
 //! [`sdp_services_from_records!`] wraps record expressions for callers that do
 //! not need the explicit [`Service`] values.
 //!
-//! The registry is validated when the stack is created: handles must be unique
-//! and attributes must be strictly ordered by ID.
+//! The registry is validated when the stack is created: handles must be unique,
+//! attributes must be strictly ordered by ID, and every record must carry a
+//! non-empty `ServiceClassIDList` of UUIDs. A missing `ServiceRecordHandle`
+//! attribute is synthesized from the record handle when the record is served.
 //!
 //! # Record-handle ranges
 //!
@@ -174,8 +184,14 @@ pub const PAN_HANDLE_RANGE: (u32, u32) = (0x000a_0000, 0x000a_00ff);
 ///
 /// ```
 /// use bt_classic_core::{Service, ServiceRecord, ServiceSet, sdp_services};
+/// use bt_classic_core::sdp::{Attribute, SERVICE_CLASS_ID_LIST, Value, well_known};
 ///
-/// static RECORD: ServiceRecord = ServiceRecord::new(0x000b_0001, &[]);
+/// static CLASSES: &[Value<'static>] = &[Value::Uuid(well_known::SERIAL_PORT)];
+/// static ATTRIBUTES: &[Attribute] = &[Attribute::new(
+///     SERVICE_CLASS_ID_LIST,
+///     Value::Sequence(CLASSES),
+/// )];
+/// static RECORD: ServiceRecord = ServiceRecord::new(0x000b_0001, ATTRIBUTES);
 /// static SERVICE: Service = Service::new(&RECORD);
 /// static DATABASE: ServiceSet = sdp_services![SERVICE];
 /// # let _ = DATABASE;

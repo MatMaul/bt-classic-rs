@@ -122,8 +122,8 @@ Implementation notes:
   do not repeat it.
 - The server may return fewer attributes to fit the maximum byte count and must
   include continuation state if more remain.
-- `ServiceRecordHandle` (`0x0000`) is always available and synthesized from the
-  record handle.
+- `ServiceRecordHandle` (`0x0000`) is always available: a record that omits the
+  attribute is served with one synthesized from the record handle.
 - A record matches when every UUID in the search pattern appears anywhere in
   the record (see the pitfall below).
 - Attribute ID lists may contain individual IDs and ranges; enforce expansion
@@ -148,7 +148,10 @@ pub struct Attribute {
 - Per SDP channel, store transaction ID, request kind, retained parameters,
   continuation cursor, and continuation state.
 - Validate the static DB at startup; emit a configuration error rather than
-  misbehaving at runtime.
+  misbehaving at runtime. Every record must contain a non-empty
+  `ServiceClassIDList` of UUIDs (SDP §5.1/§5.1.2); a `ServiceRecordHandle`
+  attribute, when present, must match the record handle, otherwise the server
+  synthesizes it.
 - Respond with `ErrorResponse` for invalid record handles, malformed requests,
   stale continuation state, oversized PDUs, and insufficient resources.
 - Bound simultaneous server transactions per connection.
@@ -234,7 +237,10 @@ are `const` constructors for application records. `sdp_record!` expands to a
 `avrcp_*_record!` macros return a `ServiceRecord`, and the
 `avrcp_*_records!` variants return the one-element array. The registry is
 validated when the stack is created: handles must be unique, attribute IDs
-strictly ascending, and `ServiceClassIDList` well formed.
+strictly ascending, and `ServiceClassIDList` present, non-empty, and containing
+only UUID data elements. A hand-written record must include that attribute;
+the server synthesizes `ServiceRecordHandle` from `ServiceRecord::handle` when
+the attribute is omitted. A record built by the macros has both.
 
 The composed stack takes the same `ServiceSet` in its `Config`. When the set is
 non-empty, `ComposedStack::new` rejects a configuration whose RFCOMM channels
@@ -351,7 +357,8 @@ split across continuation chunks; see [Interoperability](INTEROP.md).
 - **Service/config coherency:** when `bt-classic-stack`'s `Config.services` is
   non-empty, every RFCOMM channel and PSM the plan registers must be advertised
   by a service. Add the matching record or the stack rejects the configuration.
-- **Static SDP DB:** validate record handles and attribute ordering at startup.
+- **Static SDP DB:** validate record handles, attribute ordering, and require a
+  non-empty UUID `ServiceClassIDList` in every record at startup.
 - **SDP service search:** a record matches when every UUID in the search
   pattern appears anywhere in the record, not only in `ServiceClassIDList`.
   AVCTP peers search for the AVCTP protocol UUID, which lives in the protocol

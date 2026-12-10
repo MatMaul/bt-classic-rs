@@ -12,9 +12,9 @@ use bt_classic_core::{
     ServiceSet, Uuid,
     hci::codes::op,
     sdp::{
-        self, A2DP_HANDLE_RANGE, AVRCP_HANDLE_RANGE, HFP_HANDLE_RANGE, HID_HANDLE_RANGE,
+        self, A2DP_HANDLE_RANGE, AVRCP_HANDLE_RANGE, Attribute, HFP_HANDLE_RANGE, HID_HANDLE_RANGE,
         HSP_HANDLE_RANGE, MAP_HANDLE_RANGE, OBEX_HANDLE_RANGE, OBEX_PSM, PBAP_HANDLE_RANGE,
-        RFCOMM_HANDLE_RANGE, well_known,
+        RFCOMM_HANDLE_RANGE, SERVICE_CLASS_ID_LIST, Value, well_known,
     },
     sdp_services_from_records,
 };
@@ -264,15 +264,33 @@ fn profile_name(profile: ProfileKind) -> &'static str {
     }
 }
 
-static HSP_RECORD: ServiceRecord = ServiceRecord::new(HSP_HANDLE_RANGE.0 + 1, &[]);
-static HFP_RECORD: ServiceRecord = ServiceRecord::new(HFP_HANDLE_RANGE.0 + 1, &[]);
-static AVRCP_RECORD: ServiceRecord = ServiceRecord::new(AVRCP_HANDLE_RANGE.0 + 1, &[]);
-static BIP_RECORD: ServiceRecord = ServiceRecord::new(OBEX_HANDLE_RANGE.0 + 1, &[]);
-static RFCOMM_RECORD: ServiceRecord = ServiceRecord::new(RFCOMM_HANDLE_RANGE.0 + 1, &[]);
-static HID_RECORD: ServiceRecord = ServiceRecord::new(HID_HANDLE_RANGE.0 + 1, &[]);
-static PBAP_RECORD: ServiceRecord = ServiceRecord::new(PBAP_HANDLE_RANGE.0 + 1, &[]);
-static MAP_MAS_RECORD: ServiceRecord = ServiceRecord::new(MAP_HANDLE_RANGE.0, &[]);
-static MAP_MNS_RECORD: ServiceRecord = ServiceRecord::new(MAP_HANDLE_RANGE.0 + 1, &[]);
+// Placeholder records for profiles whose crates are not linked into this test.
+// Every record carries the required `ServiceClassIDList`; the handle attribute
+// is synthesized by the SDP server from `ServiceRecord::handle`.
+static PLACEHOLDER_CLASSES: &[Value<'static>] = &[Value::Uuid(well_known::SERIAL_PORT)];
+static PLACEHOLDER_ATTRIBUTES: &[Attribute] = &[Attribute::new(
+    SERVICE_CLASS_ID_LIST,
+    Value::Sequence(PLACEHOLDER_CLASSES),
+)];
+
+static HSP_RECORD: ServiceRecord =
+    ServiceRecord::new(HSP_HANDLE_RANGE.0 + 1, PLACEHOLDER_ATTRIBUTES);
+static HFP_RECORD: ServiceRecord =
+    ServiceRecord::new(HFP_HANDLE_RANGE.0 + 1, PLACEHOLDER_ATTRIBUTES);
+static AVRCP_RECORD: ServiceRecord =
+    ServiceRecord::new(AVRCP_HANDLE_RANGE.0 + 1, PLACEHOLDER_ATTRIBUTES);
+static BIP_RECORD: ServiceRecord =
+    ServiceRecord::new(OBEX_HANDLE_RANGE.0 + 1, PLACEHOLDER_ATTRIBUTES);
+static RFCOMM_RECORD: ServiceRecord =
+    ServiceRecord::new(RFCOMM_HANDLE_RANGE.0 + 1, PLACEHOLDER_ATTRIBUTES);
+static HID_RECORD: ServiceRecord =
+    ServiceRecord::new(HID_HANDLE_RANGE.0 + 1, PLACEHOLDER_ATTRIBUTES);
+static PBAP_RECORD: ServiceRecord =
+    ServiceRecord::new(PBAP_HANDLE_RANGE.0 + 1, PLACEHOLDER_ATTRIBUTES);
+static MAP_MAS_RECORD: ServiceRecord =
+    ServiceRecord::new(MAP_HANDLE_RANGE.0, PLACEHOLDER_ATTRIBUTES);
+static MAP_MNS_RECORD: ServiceRecord =
+    ServiceRecord::new(MAP_HANDLE_RANGE.0 + 1, PLACEHOLDER_ATTRIBUTES);
 
 static COMBINED_RECORDS: &[ServiceRecord] = &[
     a2dp_sdp::AUDIO_SOURCE_RECORD,

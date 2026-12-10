@@ -149,10 +149,16 @@ fn value_contains_uuid(value: Value<'_>, wanted: Uuid) -> bool {
 /// `sdp_record!` macro invokes it so a malformed record fails to compile
 /// instead of failing when the stack starts. It is public only so the exported
 /// macro can reach it; do not call it directly.
+///
+/// Unlike [`validate_record`], it also requires an explicit
+/// `ServiceRecordHandle` attribute: every macro-generated record carries one,
+/// and a compiled record has no runtime point at which to synthesize it.
 #[doc(hidden)]
 pub const fn const_validate(record: &ServiceRecord) {
     let mut index = 0;
     let mut previous: Option<u16> = None;
+    let mut handle_seen = false;
+    let mut class_list_seen = false;
     while index < record.attributes.len() {
         let attribute = &record.attributes[index];
         if let Some(previous) = previous
@@ -163,6 +169,7 @@ pub const fn const_validate(record: &ServiceRecord) {
         previous = Some(attribute.id);
 
         if attribute.id == SERVICE_RECORD_HANDLE {
+            handle_seen = true;
             match attribute.value {
                 Value::Uint(value) if value == record.handle as u64 => {}
                 _ => panic!("SDP ServiceRecordHandle attribute must match the record handle"),
@@ -170,6 +177,7 @@ pub const fn const_validate(record: &ServiceRecord) {
         }
 
         if attribute.id == SERVICE_CLASS_ID_LIST {
+            class_list_seen = true;
             match attribute.value {
                 Value::Sequence(values) => {
                     if values.is_empty() {
@@ -188,14 +196,27 @@ pub const fn const_validate(record: &ServiceRecord) {
         }
         index += 1;
     }
+    if !handle_seen {
+        panic!("SDP service record must contain a ServiceRecordHandle attribute");
+    }
+    if !class_list_seen {
+        panic!("SDP service record must contain a ServiceClassIDList attribute");
+    }
 }
 
 /// Validates one service record.
 ///
 /// This is the per-record part of [`validate_records`]. It is also used by the
 /// service registry, which stores records behind [`Service`] wrappers.
+///
+/// A record must contain a non-empty `ServiceClassIDList` of UUIDs, as required
+/// by SDP §5.1 and §5.1.2. `ServiceRecordHandle` is checked against
+/// [`ServiceRecord::handle`] when present; a record that omits the attribute is
+/// still accepted because the server synthesizes the final attribute from
+/// `handle` when it serves the record.
 pub fn validate_record(record: &ServiceRecord) -> Result<(), SdpError> {
     let mut previous_id = None;
+    let mut class_list_seen = false;
     for attribute in record.attributes {
         if let Some(previous) = previous_id
             && attribute.id <= previous
@@ -212,6 +233,7 @@ pub fn validate_record(record: &ServiceRecord) -> Result<(), SdpError> {
         }
 
         if attribute.id == SERVICE_CLASS_ID_LIST {
+            class_list_seen = true;
             let Value::Sequence(values) = attribute.value else {
                 return Err(SdpError::InvalidRequestSyntax);
             };
@@ -223,13 +245,16 @@ pub fn validate_record(record: &ServiceRecord) -> Result<(), SdpError> {
             }
         }
     }
+    if !class_list_seen {
+        return Err(SdpError::InvalidRequestSyntax);
+    }
     Ok(())
 }
 
 /// Validates a static service database.
 ///
 /// The check enforces unique record handles, strictly ascending unique
-/// attribute IDs, and a well-formed `ServiceClassIDList` when present.
+/// attribute IDs, and a present, non-empty, UUID-only `ServiceClassIDList`.
 pub fn validate_records(records: &[ServiceRecord]) -> Result<(), SdpError> {
     for (index, record) in records.iter().enumerate() {
         for (other_index, other) in records.iter().enumerate() {
@@ -1455,5 +1480,107 @@ mod tests {
         let ids: std::vec::Vec<u16> = record.iter().map(|(id, _)| id).collect();
         assert_eq!(ids, [0x0200, 0x0201, 0x0202, 0x0203, 0x0204, 0x0205]);
         assert!(records.next().is_none());
+    }
+
+    #[test]
+    fn record_without_class_list_is_rejected() {
+        static ATTRIBUTES: &[Attribute] = &[Attribute {
+            id: SERVICE_NAME,
+            value: Value::Text(b"no class"),
+        }];
+        static RECORD: ServiceRecord = ServiceRecord {
+            handle: 0x000b_0001,
+            attributes: ATTRIBUTES,
+        };
+
+        assert_eq!(
+            validate_record(&RECORD),
+            Err(SdpError::InvalidRequestSyntax)
+        );
+        assert_eq!(
+            validate_records(&[RECORD]),
+            Err(SdpError::InvalidRequestSyntax)
+        );
+    }
+
+    #[test]
+    fn record_with_empty_class_list_is_rejected() {
+        static EMPTY: &[Value<'static>] = &[];
+        static ATTRIBUTES: &[Attribute] = &[Attribute {
+            id: SERVICE_CLASS_ID_LIST,
+            value: Value::Sequence(EMPTY),
+        }];
+        static RECORD: ServiceRecord = ServiceRecord {
+            handle: 0x000b_0001,
+            attributes: ATTRIBUTES,
+        };
+
+        assert_eq!(
+            validate_record(&RECORD),
+            Err(SdpError::InvalidRequestSyntax)
+        );
+    }
+
+    #[test]
+    fn record_with_non_uuid_class_entry_is_rejected() {
+        static CLASSES: &[Value<'static>] = &[Value::Uint16(0x1101)];
+        static ATTRIBUTES: &[Attribute] = &[Attribute {
+            id: SERVICE_CLASS_ID_LIST,
+            value: Value::Sequence(CLASSES),
+        }];
+        static RECORD: ServiceRecord = ServiceRecord {
+            handle: 0x000b_0001,
+            attributes: ATTRIBUTES,
+        };
+
+        assert_eq!(
+            validate_record(&RECORD),
+            Err(SdpError::InvalidRequestSyntax)
+        );
+    }
+
+    #[test]
+    fn record_with_a_valid_class_list_is_accepted() {
+        // `ATTRS` has a non-empty UUID `ServiceClassIDList` but no explicit
+        // `ServiceRecordHandle`; the handle attribute is synthesized.
+        assert_eq!(validate_record(&RECORDS[0]), Ok(()));
+        assert_eq!(validate_records(RECORDS), Ok(()));
+    }
+
+    #[test]
+    fn missing_handle_attribute_is_synthesized_from_the_record_handle() {
+        let ranges = [AttributeRange::single(SERVICE_RECORD_HANDLE)];
+        let mut attributes = selected_attributes(&RECORDS[0], &ranges, 0);
+        assert_eq!(
+            attributes.next(),
+            Some((
+                SERVICE_RECORD_HANDLE,
+                Value::Uint(u64::from(RECORDS[0].handle))
+            ))
+        );
+        assert!(attributes.next().is_none());
+    }
+
+    #[test]
+    fn mismatched_handle_attribute_is_rejected() {
+        static ATTRIBUTES: &[Attribute] = &[
+            Attribute {
+                id: SERVICE_RECORD_HANDLE,
+                value: Value::Uint(0x000b_0002),
+            },
+            Attribute {
+                id: SERVICE_CLASS_ID_LIST,
+                value: Value::Sequence(CLASSES),
+            },
+        ];
+        static RECORD: ServiceRecord = ServiceRecord {
+            handle: 0x000b_0001,
+            attributes: ATTRIBUTES,
+        };
+
+        assert_eq!(
+            validate_record(&RECORD),
+            Err(SdpError::InvalidServiceRecordHandle)
+        );
     }
 }
