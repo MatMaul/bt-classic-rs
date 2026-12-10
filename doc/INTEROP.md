@@ -183,10 +183,6 @@ or pacing-related, to rule out CPU contention.
 
 - **Bumble small L2CAP MTU:** the RFCOMM harness keeps a Bumble-only canary for
   a peer with a small L2CAP receive MTU.
-- **HSP interop SCO framing:** the Rust H4 reader expects the controller-to-host
-  packet-status octet as a payload prefix. `peer_common.ClassicController`
-  advertises that convention through `sco_status_prefix`; Bumble's own host uses
-  the handle flags instead.
 - **HSP interop controller buffers:** Bumble reports zero synchronous buffers
   by default, which makes the core believe it can never submit an SCO packet.
   The shared `ClassicController` therefore advertises 60-byte buffers and
@@ -214,8 +210,7 @@ or pacing-related, to rule out CPU contention.
   `hci_send_sco_packet_buffer`. HSP sets up a legacy SCO link without an L2CAP
   security gate, so BTstack does not query remote features automatically; call
   `hci_remote_features_query` on ACL connection complete or
-  `hci_get_sco_packet_length_for_connection` returns 3 (zero payload). The
-  Rust-facing controller must set `sco_status_prefix` in every supervisor.
+  `hci_get_sco_packet_length_for_connection` returns 3 (zero payload).
 - **BTstack HID:** BTstack's HID device uses Report ID 1 and its host is
   driven via `HID_SUBEVENT_*`. BTstack restores
   `HID_HOST_CONNECTION_ESTABLISHED` only after the SET_REPORT_RESPONSE callback

@@ -120,10 +120,6 @@ def classic_controller_class(
         # sans-IO host believe it can never submit an SCO packet.
         synchronous_data_packet_length = 60
         total_num_synchronous_data_packets = 8
-        # The Rust H4 reader expects the controller-to-host packet-status octet
-        # as a payload prefix for synchronous packets. Set this only on the
-        # controller that serves the Rust stack.
-        sco_status_prefix = False
         # Delay before answering an LMP Name Request, in milliseconds.
         remote_name_delay_ms = name_delay_ms
 
@@ -420,25 +416,6 @@ def classic_controller_class(
                     )
                 )
 
-        def send_hci_packet(self, packet: hci.HCI_Packet) -> None:
-            """Sends a packet, adding the Rust H4 SCO packet-status prefix."""
-            if self.sco_status_prefix and isinstance(
-                packet, hci.HCI_SynchronousDataPacket
-            ):
-                data = (
-                    struct.pack(
-                        '<BHB',
-                        hci.HCI_SYNCHRONOUS_DATA_PACKET,
-                        packet.connection_handle,
-                        packet.data_total_length + 1,
-                    )
-                    + bytes([int(packet.packet_status)])
-                    + packet.data
-                )
-                if self.host:
-                    asyncio.get_running_loop().call_soon(self.host.on_packet, data)
-                return
-            super().send_hci_packet(packet)
 
         def on_hci_read_encryption_key_size_command(
             self, command: hci.HCI_Read_Encryption_Key_Size_Command
@@ -830,8 +807,7 @@ def create_controller_pair(
 ) -> tuple[LocalLink, Controller, Controller]:
     """Creates the two virtual controllers joined by a `LocalLink`.
 
-    Returns ``(link, rust_controller, peer_controller)``. The Rust-side
-    controller adds the H4 packet-status prefix its reader expects.
+    Returns ``(link, rust_controller, peer_controller)``.
     """
     link = LocalLink()
     controller_class = classic_controller_class(
@@ -841,9 +817,6 @@ def create_controller_pair(
     rust_controller = controller_class(
         "rust-controller", link=link, public_address=args.rust_address
     )
-    # The Rust H4 reader expects the controller-to-host packet-status octet as
-    # an SCO payload prefix.
-    rust_controller.sco_status_prefix = True
     peer_controller = controller_class(
         peer_name, link=link, public_address=args.peer_address
     )
