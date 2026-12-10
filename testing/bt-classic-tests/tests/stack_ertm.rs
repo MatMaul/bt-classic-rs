@@ -48,8 +48,9 @@ fn ertm_params(tx_window: u8) -> ErtmParams {
     ErtmParams {
         tx_window,
         max_transmit: 3,
-        retransmission_timeout: 200,
-        monitor_timeout: 12_000,
+        // Zero is the required ACL-U Configure Request value (§8.6.2.1).
+        retransmission_timeout: 0,
+        monitor_timeout: 0,
         mps: 672,
         fcs: true,
     }
@@ -642,8 +643,9 @@ fn setup_inbound_ertm_channel(
 #[test]
 fn zeroed_ertm_timeouts_are_accepted() {
     // Captured from a Bose speaker: an ERTM Configure Request whose
-    // retransmission and monitor timeouts are zero. Zero means "use the
-    // default"; rejecting it stalls the configuration procedure.
+    // retransmission and monitor timeouts are zero. Zero is in fact the
+    // required ACL-U value (§8.6.2.1), so it must be accepted; the local
+    // timers are derived independently.
     let now = Instant::from_micros(0);
     let controller = FakeController::default();
     let mut stack = initialized(&controller, now);

@@ -1697,7 +1697,7 @@ mod tests {
         let mut options = std::vec::Vec::new();
         options.extend_from_slice(&[option::MTU, 2]);
         options.extend_from_slice(&MIN_MTU.to_le_bytes());
-        options.extend_from_slice(&signal::encode_rfc_option(&ErtmParams::new()));
+        options.extend_from_slice(&signal::encode_rfc_request_option(&ErtmParams::new()));
         options.extend_from_slice(&signal::encode_fcs_option(true));
         configure_request_with_flags(destination_cid, identifier, 0, &options)
     }
@@ -2269,7 +2269,7 @@ mod tests {
         let mut options = std::vec::Vec::new();
         options.extend_from_slice(&[option::MTU, 2]);
         options.extend_from_slice(&512u16.to_le_bytes());
-        options.extend_from_slice(&signal::encode_rfc_option(&ErtmParams::new()));
+        options.extend_from_slice(&signal::encode_rfc_request_option(&ErtmParams::new()));
         options.extend_from_slice(&signal::encode_fcs_option(true));
         let effects = state
             .receive(

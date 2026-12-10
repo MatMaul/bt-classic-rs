@@ -172,17 +172,32 @@ pub const ERTM_MIN_TX_WINDOW: u8 = 1;
 /// The largest valid ERTM transmit window.
 pub const ERTM_MAX_TX_WINDOW: u8 = 63;
 
-/// The smallest valid ERTM retransmission timeout, in milliseconds.
+/// The smallest non-zero ERTM retransmission timeout, in milliseconds.
 pub const ERTM_MIN_RETRANSMISSION_TIMEOUT: u16 = 200;
 
 /// The largest valid ERTM retransmission timeout, in milliseconds.
 pub const ERTM_MAX_RETRANSMISSION_TIMEOUT: u16 = 12_000;
 
-/// The smallest valid ERTM monitor timeout, in milliseconds.
+/// The smallest non-zero ERTM monitor timeout, in milliseconds.
 pub const ERTM_MIN_MONITOR_TIMEOUT: u16 = 1_000;
 
 /// The largest valid ERTM monitor timeout, in milliseconds.
 pub const ERTM_MAX_MONITOR_TIMEOUT: u16 = 12_000;
+
+/// The ACL-U retransmission timer floor when no flush timeout exists, in
+/// milliseconds.
+///
+/// Core Vol 3 Part A §8.6.2.1 requires at least two seconds on an ACL-U link
+/// without a flush timeout. The stack does not configure a controller ACL flush
+/// timeout or mark ERTM ACL packets as flushable, so this floor applies to every
+/// ERTM channel.
+pub const ERTM_ACL_U_MIN_RETRANSMISSION_TIMEOUT: u16 = 2_000;
+
+/// The ACL-U monitor timer floor when no flush timeout exists, in milliseconds.
+///
+/// Core Vol 3 Part A §8.6.2.1 requires at least 12 seconds on an ACL-U link
+/// without a flush timeout.
+pub const ERTM_ACL_U_MIN_MONITOR_TIMEOUT: u16 = 12_000;
 
 /// The default ERTM transmit window.
 pub const ERTM_DEFAULT_TX_WINDOW: u8 = ERTM_MAX_TX_WINDOW;
@@ -197,11 +212,20 @@ pub const ERTM_DEFAULT_MAX_TRANSMIT: u8 = 3;
 /// Retransmission mode, which this stack does not implement.
 pub const ERTM_INFINITE_MAX_TRANSMIT: u8 = 0;
 
-/// The default ERTM retransmission timeout, in milliseconds.
-pub const ERTM_DEFAULT_RETRANSMISSION_TIMEOUT: u16 = ERTM_MIN_RETRANSMISSION_TIMEOUT;
+/// The ERTM retransmission timeout sent in a Configure Request, in
+/// milliseconds.
+///
+/// Core Vol 3 Part A §8.6.2.1 requires this field to be zero when configuring a
+/// channel over an ACL-U link; the effective timer is derived locally (see
+/// [`ErtmParams::effective_retransmission_timeout`]).
+pub const ERTM_DEFAULT_RETRANSMISSION_TIMEOUT: u16 = 0;
 
-/// The default ERTM monitor timeout, in milliseconds.
-pub const ERTM_DEFAULT_MONITOR_TIMEOUT: u16 = ERTM_MAX_MONITOR_TIMEOUT;
+/// The ERTM monitor timeout sent in a Configure Request, in milliseconds.
+///
+/// Core Vol 3 Part A §8.6.2.1 requires this field to be zero when configuring a
+/// channel over an ACL-U link; the effective timer is derived locally (see
+/// [`ErtmParams::effective_monitor_timeout`]).
+pub const ERTM_DEFAULT_MONITOR_TIMEOUT: u16 = 0;
 
 /// The default Maximum PDU Size (MPS) advertised for ERTM channels.
 pub const ERTM_DEFAULT_MPS: u16 = DEFAULT_MTU;
@@ -323,9 +347,17 @@ pub struct ErtmParams {
     /// (see [`ERTM_INFINITE_MAX_TRANSMIT`]). A non-zero value caps the retries
     /// of both I-frames and the WAIT_F poll before the channel closes.
     pub max_transmit: u8,
-    /// Retransmission timeout in milliseconds (200-12000).
+    /// Retransmission timeout in milliseconds (0, or 200-12000).
+    ///
+    /// Zero is the value required in a Configure Request over ACL-U
+    /// (§8.6.2.1); the effective local timer is then derived from the link's
+    /// flush timeout, or from the ACL-U no-flush floor.
     pub retransmission_timeout: u16,
-    /// Monitor timeout in milliseconds (1000-12000).
+    /// Monitor timeout in milliseconds (0, or 1000-12000).
+    ///
+    /// Zero is the value required in a Configure Request over ACL-U
+    /// (§8.6.2.1); the effective local timer is then derived from the link's
+    /// flush timeout, or from the ACL-U no-flush floor.
     pub monitor_timeout: u16,
     /// Maximum PDU Size: the largest I-frame payload (1-65535).
     pub mps: u16,
@@ -349,19 +381,82 @@ impl ErtmParams {
 
     /// Returns whether every field is within the specification range.
     ///
-    /// `max_transmit` is accepted over its full range, including zero, which
-    /// means unlimited retransmissions in Enhanced Retransmission mode. The MPS
-    /// is additionally required to be non-zero; upper bounds relative to the
-    /// local MTU are checked when a channel is created.
+    /// The timeout fields accept zero, which is the value required in a
+    /// Configure Request over ACL-U (§8.6.2.1); a non-zero value must still be
+    /// inside the option's range. `max_transmit` is accepted over its full
+    /// range, including zero, which means unlimited retransmissions in Enhanced
+    /// Retransmission mode. The MPS is additionally required to be non-zero;
+    /// upper bounds relative to the local MTU are checked when a channel is
+    /// created.
     #[must_use]
     pub const fn is_valid(&self) -> bool {
         self.tx_window >= ERTM_MIN_TX_WINDOW
             && self.tx_window <= ERTM_MAX_TX_WINDOW
-            && self.retransmission_timeout >= ERTM_MIN_RETRANSMISSION_TIMEOUT
-            && self.retransmission_timeout <= ERTM_MAX_RETRANSMISSION_TIMEOUT
-            && self.monitor_timeout >= ERTM_MIN_MONITOR_TIMEOUT
-            && self.monitor_timeout <= ERTM_MAX_MONITOR_TIMEOUT
+            && (self.retransmission_timeout == 0
+                || (self.retransmission_timeout >= ERTM_MIN_RETRANSMISSION_TIMEOUT
+                    && self.retransmission_timeout <= ERTM_MAX_RETRANSMISSION_TIMEOUT))
+            && (self.monitor_timeout == 0
+                || (self.monitor_timeout >= ERTM_MIN_MONITOR_TIMEOUT
+                    && self.monitor_timeout <= ERTM_MAX_MONITOR_TIMEOUT))
             && self.mps >= 1
+    }
+
+    /// Returns the effective Retransmission timeout for an ACL-U link, in
+    /// milliseconds.
+    ///
+    /// Core Vol 3 Part A §8.6.2.1: without a flush timeout the value shall be at
+    /// least two seconds. The stack has no controller-level flush timeout
+    /// information, so zero (the required Configure Request value) and any
+    /// sub-floor value are raised to the two-second ACL-U floor.
+    #[must_use]
+    pub const fn effective_retransmission_timeout(&self) -> u16 {
+        if self.retransmission_timeout < ERTM_ACL_U_MIN_RETRANSMISSION_TIMEOUT {
+            ERTM_ACL_U_MIN_RETRANSMISSION_TIMEOUT
+        } else {
+            self.retransmission_timeout
+        }
+    }
+
+    /// Returns the effective Monitor timeout for an ACL-U link, in
+    /// milliseconds.
+    ///
+    /// Core Vol 3 Part A §8.6.2.1: without a flush timeout the value shall be at
+    /// least 12 seconds. The stack has no controller-level flush timeout
+    /// information, so zero (the required Configure Request value) and any
+    /// sub-floor value are raised to the 12-second ACL-U floor.
+    #[must_use]
+    pub const fn effective_monitor_timeout(&self) -> u16 {
+        if self.monitor_timeout < ERTM_ACL_U_MIN_MONITOR_TIMEOUT {
+            ERTM_ACL_U_MIN_MONITOR_TIMEOUT
+        } else {
+            self.monitor_timeout
+        }
+    }
+
+    /// Returns a copy with the timeout fields zeroed for a Configure Request.
+    ///
+    /// Core Vol 3 Part A §8.6.2.1 requires both fields to be zero over ACL-U.
+    #[must_use]
+    pub const fn request_timeouts(self) -> Self {
+        Self {
+            retransmission_timeout: 0,
+            monitor_timeout: 0,
+            ..self
+        }
+    }
+
+    /// Returns a copy carrying the effective local timeouts for a positive
+    /// Configure Response.
+    ///
+    /// Core Vol 3 Part A §5.4 requires the response to carry the values the
+    /// responder will actually use.
+    #[must_use]
+    pub const fn response_timeouts(self) -> Self {
+        Self {
+            retransmission_timeout: self.effective_retransmission_timeout(),
+            monitor_timeout: self.effective_monitor_timeout(),
+            ..self
+        }
     }
 }
 

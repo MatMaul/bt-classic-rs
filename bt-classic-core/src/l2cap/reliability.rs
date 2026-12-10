@@ -210,8 +210,13 @@ impl ErtmChannel {
             // therefore sets our retransmission limit, while our own preference
             // only describes the limit the peer must honour for its own sends.
             max_transmit: remote.max_transmit,
-            retransmission_timeout: Duration::from_millis(u64::from(local.retransmission_timeout)),
-            monitor_timeout: Duration::from_millis(u64::from(local.monitor_timeout)),
+            // §8.6.2.1: over ACL-U the Retransmission and Monitor timers have
+            // locally-derived floors. The peer's request carries zeros (the
+            // required wire value) and is never used as a timer budget.
+            retransmission_timeout: Duration::from_millis(u64::from(
+                local.effective_retransmission_timeout(),
+            )),
+            monitor_timeout: Duration::from_millis(u64::from(local.effective_monitor_timeout())),
             tx_active: false,
             seg_count: 0,
             seg_base: 0,
@@ -1405,6 +1410,39 @@ mod tests {
         remote.max_transmit = ERTM_INFINITE_MAX_TRANSMIT;
         let channel = ErtmChannel::new(&local, &remote);
         assert_eq!(channel.max_transmit, ERTM_INFINITE_MAX_TRANSMIT);
+    }
+
+    #[test]
+    fn acl_u_timers_use_the_no_flush_floor() {
+        // Zero is the required Configure Request value (§8.6.2.1) and must
+        // never become a zero-duration local timer.
+        let local = ErtmParams::new();
+        let remote = ErtmParams::new();
+        let channel = ErtmChannel::new(&local, &remote);
+        assert_eq!(channel.retransmission_timeout, Duration::from_millis(2_000));
+        assert_eq!(channel.monitor_timeout, Duration::from_millis(12_000));
+    }
+
+    #[test]
+    fn acl_u_timers_raise_sub_floor_values() {
+        let mut local = ErtmParams::new();
+        local.retransmission_timeout = 200;
+        local.monitor_timeout = 1_000;
+        let remote = ErtmParams::new();
+        let channel = ErtmChannel::new(&local, &remote);
+        assert_eq!(channel.retransmission_timeout, Duration::from_millis(2_000));
+        assert_eq!(channel.monitor_timeout, Duration::from_millis(12_000));
+    }
+
+    #[test]
+    fn acl_u_timers_honor_values_above_the_floor() {
+        let mut local = ErtmParams::new();
+        local.retransmission_timeout = 5_000;
+        local.monitor_timeout = 12_000;
+        let remote = ErtmParams::new();
+        let channel = ErtmChannel::new(&local, &remote);
+        assert_eq!(channel.retransmission_timeout, Duration::from_millis(5_000));
+        assert_eq!(channel.monitor_timeout, Duration::from_millis(12_000));
     }
 
     #[test]

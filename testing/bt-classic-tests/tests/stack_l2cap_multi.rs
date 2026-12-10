@@ -306,9 +306,10 @@ fn ertm_channels_have_independent_transmit_windows() {
 fn ertm_channels_have_independent_timers() {
     let mut pair = new_pair(1024);
 
-    // The first channel retransmits after 200 ms, the second after 500 ms.
-    let (cid_a1, cid_b1) = open_channel(&mut pair, ertm(672, ertm_params(2, 200)));
-    let (cid_a2, cid_b2) = open_channel(&mut pair, ertm(672, ertm_params(2, 500)));
+    // The first channel gets the 2 s ACL-U floor for its zero request value;
+    // the second asks for a longer 5 s timeout.
+    let (cid_a1, cid_b1) = open_channel(&mut pair, ertm(672, ertm_params(2, 0)));
+    let (cid_a2, cid_b2) = open_channel(&mut pair, ertm(672, ertm_params(2, 5_000)));
 
     let sdu1 = [0x33u8; 32];
     let sdu2 = [0x44u8; 32];
@@ -319,8 +320,8 @@ fn ertm_channels_have_independent_timers() {
     let _ = pair.poll_pdu(true).expect("first channel did not send");
     let _ = pair.poll_pdu(true).expect("second channel did not send");
 
-    // 250 ms: only the first channel's retransmission timer has expired.
-    pair.now = pair.now.wrapping_add(Duration::from_millis(250));
+    // 2.5 s: only the first channel's retransmission timer has expired.
+    pair.now = pair.now.wrapping_add(Duration::from_millis(2_500));
     pair.a.handle_timeout(pair.now);
     let retransmission = pair
         .poll_pdu(true)
@@ -347,8 +348,8 @@ fn ertm_channels_have_independent_timers() {
     );
     drain(&mut pair.a);
 
-    // 550 ms: the second channel's timer expires independently.
-    pair.now = pair.now.wrapping_add(Duration::from_millis(300));
+    // 5.5 s: the second channel's timer expires independently.
+    pair.now = pair.now.wrapping_add(Duration::from_millis(3_000));
     pair.a.handle_timeout(pair.now);
     let retransmission = pair
         .poll_pdu(true)

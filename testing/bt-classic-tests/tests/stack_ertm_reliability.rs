@@ -129,7 +129,9 @@ fn establish_pair_with(
     assert_eq!(info.state, ChannelState::Open);
     assert_eq!(info.mode, L2capMode::EnhancedRetransmission);
     assert_eq!(info.ertm, Some(a_params));
-    assert_eq!(info.remote_ertm, Some(b_params));
+    // The peer's Configure Request carries zero timeouts by specification
+    // (§8.6.2.1), so the stored remote parameters keep those wire values.
+    assert_eq!(info.remote_ertm, Some(b_params.request_timeouts()));
 
     (pair, cid_a, cid_b)
 }
@@ -244,7 +246,7 @@ fn loss_triggers_retransmission_and_recovers() {
     assert_eq!(counters.retransmissions, 0);
 
     // The retransmission timer recovers the dropped frame.
-    pair.now = pair.now.wrapping_add(Duration::from_millis(250));
+    pair.now = pair.now.wrapping_add(Duration::from_millis(2_500));
     pair.a.handle_timeout(pair.now);
     pair.b.handle_timeout(pair.now);
     pair.pump();
@@ -260,6 +262,40 @@ fn loss_triggers_retransmission_and_recovers() {
 
     let counters = pair.a.l2cap_ertm_counters(cid_a).unwrap();
     assert!(counters.retransmissions > 0, "no retransmission counted");
+}
+
+#[test]
+fn retransmission_timer_uses_the_two_second_acl_u_floor() {
+    let sdu = [0x66u8; 40];
+    // Zero is the required Configure Request wire value on ACL-U; the runtime
+    // timer is derived locally with the §8.6.2.1 no-flush floor.
+    let (mut pair, cid_a, _) = establish_pair(1024, params(1, 64, 3, 0, 0));
+    pair.a.l2cap_send(cid_a, &sdu).unwrap();
+    let _ = pair.poll_pdu(true).expect("no I-frame");
+
+    // One second is below the 2 s floor: no poll and no retransmission.
+    pair.now = pair.now.wrapping_add(Duration::from_millis(1_000));
+    pair.a.handle_timeout(pair.now);
+    assert!(
+        poll_all(&mut pair, true).is_empty(),
+        "the retransmission timer fired below the 2 s ACL-U floor"
+    );
+    assert_eq!(
+        pair.a.l2cap_ertm_counters(cid_a).unwrap().retransmissions,
+        0
+    );
+
+    // Crossing the floor starts the poll handshake.
+    pair.now = pair.now.wrapping_add(Duration::from_millis(1_100));
+    pair.a.handle_timeout(pair.now);
+    let frames = poll_all(&mut pair, true);
+    assert_eq!(
+        frames.len(),
+        1,
+        "expected one poll once the 2 s floor elapsed: {frames:?}"
+    );
+    assert!(ertm::is_supervisory(&frames[0].2));
+    assert!(ertm::poll(&frames[0].2), "the retry was not a poll");
 }
 
 #[test]
@@ -448,7 +484,7 @@ fn retransmission_timeout_sends_a_poll_and_defers_i_frames_until_final() {
     }
 
     // None of the frames reached the peer, so the Retransmission Timer expires.
-    pair.now = pair.now.wrapping_add(Duration::from_millis(250));
+    pair.now = pair.now.wrapping_add(Duration::from_millis(2_500));
     pair.a.handle_timeout(pair.now);
 
     // §8.6.5.7: the expiry sends RR(P=1) and enters WAIT_F. No I-frame may be
@@ -535,7 +571,7 @@ fn maximum_transmit_limit_closes_the_channel() {
     while pair.poll_pdu(true).is_some() {}
 
     // The Retransmission Timer expiry sends the first poll (RetryCount := 1).
-    pair.now = pair.now.wrapping_add(Duration::from_millis(250));
+    pair.now = pair.now.wrapping_add(Duration::from_millis(2_500));
     pair.a.handle_timeout(pair.now);
     let polls = poll_all(&mut pair, true);
     assert_eq!(polls.len(), 1);
@@ -545,7 +581,7 @@ fn maximum_transmit_limit_closes_the_channel() {
     // §8.6.5.8: every Monitor expiry resends the poll until RetryCount reaches
     // MaxTransmit (3).
     for expected in 1..3 {
-        pair.now = pair.now.wrapping_add(Duration::from_millis(1_000));
+        pair.now = pair.now.wrapping_add(Duration::from_millis(12_100));
         pair.a.handle_timeout(pair.now);
         let polls = poll_all(&mut pair, true);
         assert_eq!(polls.len(), 1, "the poll was not resent");
@@ -558,7 +594,7 @@ fn maximum_transmit_limit_closes_the_channel() {
     }
 
     // RetryCount reached MaxTransmit: the next expiry closes the channel.
-    pair.now = pair.now.wrapping_add(Duration::from_millis(1_000));
+    pair.now = pair.now.wrapping_add(Duration::from_millis(12_100));
     pair.a.handle_timeout(pair.now);
 
     assert!(
@@ -579,7 +615,7 @@ fn zero_max_transmit_never_closes_the_channel() {
     while pair.poll_pdu(true).is_some() {}
 
     // The Retransmission Timer expiry sends the first poll (RetryCount := 1).
-    pair.now = pair.now.wrapping_add(Duration::from_millis(250));
+    pair.now = pair.now.wrapping_add(Duration::from_millis(2_500));
     pair.a.handle_timeout(pair.now);
     let polls = poll_all(&mut pair, true);
     assert_eq!(polls.len(), 1);
@@ -588,7 +624,7 @@ fn zero_max_transmit_never_closes_the_channel() {
     // Exceed the finite retry limit that would close a MaxTransmit=3 channel:
     // every Monitor expiry resends the poll and the channel stays open.
     for expected in 1..=6 {
-        pair.now = pair.now.wrapping_add(Duration::from_millis(1_000));
+        pair.now = pair.now.wrapping_add(Duration::from_millis(12_100));
         pair.a.handle_timeout(pair.now);
         let polls = poll_all(&mut pair, true);
         assert_eq!(polls.len(), 1, "the poll was not resent");
@@ -615,7 +651,7 @@ fn peer_max_transmit_overrides_the_local_preference() {
     while pair.poll_pdu(true).is_some() {}
 
     // The Retransmission Timer expiry sends the first poll (RetryCount := 1).
-    pair.now = pair.now.wrapping_add(Duration::from_millis(250));
+    pair.now = pair.now.wrapping_add(Duration::from_millis(2_500));
     pair.a.handle_timeout(pair.now);
     let polls = poll_all(&mut pair, true);
     assert_eq!(polls.len(), 1);
@@ -624,7 +660,7 @@ fn peer_max_transmit_overrides_the_local_preference() {
     // Four Monitor expiries resend the poll and keep the channel open. With the
     // local preference (1) it would already have closed on the first one.
     for expected in 1..5 {
-        pair.now = pair.now.wrapping_add(Duration::from_millis(1_000));
+        pair.now = pair.now.wrapping_add(Duration::from_millis(12_100));
         pair.a.handle_timeout(pair.now);
         let polls = poll_all(&mut pair, true);
         assert_eq!(polls.len(), 1, "the poll was not resent");
@@ -638,7 +674,7 @@ fn peer_max_transmit_overrides_the_local_preference() {
     }
 
     // RetryCount reached the peer's MaxTransmit (5): the next expiry closes.
-    pair.now = pair.now.wrapping_add(Duration::from_millis(1_000));
+    pair.now = pair.now.wrapping_add(Duration::from_millis(12_100));
     pair.a.handle_timeout(pair.now);
     assert!(
         pair.a.l2cap_channel(cid_a).is_none(),
@@ -660,7 +696,7 @@ fn peer_zero_max_transmit_overrides_a_finite_local_preference() {
     pair.a.l2cap_send(cid_a, &sdu).unwrap();
     while pair.poll_pdu(true).is_some() {}
 
-    pair.now = pair.now.wrapping_add(Duration::from_millis(250));
+    pair.now = pair.now.wrapping_add(Duration::from_millis(2_500));
     pair.a.handle_timeout(pair.now);
     let polls = poll_all(&mut pair, true);
     assert_eq!(polls.len(), 1);
@@ -668,7 +704,7 @@ fn peer_zero_max_transmit_overrides_a_finite_local_preference() {
 
     // Exceed the local finite limit (2): the peer's zero keeps it infinite.
     for expected in 1..=6 {
-        pair.now = pair.now.wrapping_add(Duration::from_millis(1_000));
+        pair.now = pair.now.wrapping_add(Duration::from_millis(12_100));
         pair.a.handle_timeout(pair.now);
         let polls = poll_all(&mut pair, true);
         assert_eq!(polls.len(), 1, "the poll was not resent");
@@ -917,7 +953,7 @@ fn corrupted_i_frame_is_dropped_and_recovered() {
     );
 
     // The retransmission timer recovers the dropped frame.
-    pair.now = pair.now.wrapping_add(Duration::from_millis(250));
+    pair.now = pair.now.wrapping_add(Duration::from_millis(2_500));
     pair.a.handle_timeout(pair.now);
     pair.pump();
 
@@ -961,7 +997,7 @@ fn corrupted_supervisory_frame_does_not_acknowledge() {
     );
 
     // The timer retransmits; the receiver discards the duplicate and acks.
-    pair.now = pair.now.wrapping_add(Duration::from_millis(250));
+    pair.now = pair.now.wrapping_add(Duration::from_millis(2_500));
     pair.a.handle_timeout(pair.now);
     pair.pump();
 

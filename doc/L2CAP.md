@@ -328,6 +328,9 @@ media when configured.
   duplicate discard, reordering recovery, RR/RNR, retransmission/monitor timers,
   maximum transmit (`MaxTransmit = 0` means unlimited), flush recovery, and
   per-channel counters.
+- ERTM Configure Requests send zero for the Retransmission and Monitor timeout
+  fields (Core Vol 3 Part A §8.6.2.1); the effective timers are derived locally
+  with the ACL-U no-flush floors of 2 s and 12 s (see Known pitfalls).
 - Several channels may share a PSM; each negotiates its own mode, parameters,
   windows, and timers.
 - The signaling channel remains in basic mode.
@@ -410,10 +413,22 @@ media when configured.
   state uses the same union; negotiating each direction independently makes us
   omit the FCS that such a peer still expects. The extended-features mask uses
   the specification bit positions: ERTM is bit 3 and FCS is bit 5 (`0x28`).
-- **ERTM zero timeouts:** some peers (CSR-based headsets, for example) leave the
-  retransmission and monitor timeout fields zero in their Configure Request.
-  `parse_config_options` reads zero as "use the default" instead of rejecting the
-  request; rejecting it stalls the configuration procedure.
+- **ERTM timers on ACL-U:** the Retransmission and Monitor timeout fields in a
+  Configure Request are zero over ACL-U (Core Vol 3 Part A §8.6.2.1), and the
+  stack always encodes them that way via `encode_rfc_request_option`. The
+  runtime timers are derived locally from `ErtmParams`: with no flush timeout
+  the floor is 2 s for Retransmission and 12 s for Monitor, so a zero or a
+  sub-floor configured value is raised to that floor (`effective_*`), and a
+  peer's wire zeros can never become a zero-duration timer. A positive
+  Configure Response carries the effective values (`encode_rfc_response_option`),
+  as §5.4 requires. The stack does not configure a controller-level ACL flush
+  timeout or mark ERTM packets as non-flushable, so the no-flush rule always
+  applies; deriving the 3× flush (clamped to 1–2 s) and 6× flush rules would
+  require plumbing the ACL link's flush timeout into `ErtmParams`.
+- **ERTM zero timeouts in a peer request:** some peers (CSR-based headsets, for
+  example) leave the retransmission and monitor timeout fields zero. Zero is the
+  required ACL-U value, so `parse_config_options` accepts it unchanged instead
+  of rejecting the request; rejecting it stalls the configuration procedure.
 - **ERTM MaxTransmit direction:** the sender of the Retransmission and Flow
   Control option in a Configure Request specifies the value its peer must use,
   and MaxTransmit values in a Configure Response are ignored (Vol 3 Part A

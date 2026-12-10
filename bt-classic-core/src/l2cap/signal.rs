@@ -12,9 +12,7 @@
 use crate::collections::Vec;
 use crate::wire::Reader;
 
-use super::{
-    ERTM_DEFAULT_MONITOR_TIMEOUT, ERTM_DEFAULT_RETRANSMISSION_TIMEOUT, ErtmParams, MIN_MTU,
-};
+use super::{ErtmParams, MIN_MTU};
 use crate::error::Error;
 
 /// The signaling PDU header length.
@@ -262,6 +260,9 @@ pub(crate) struct ConfigOptions {
 }
 
 /// Encodes a Retransmission and Flow Control option (type `0x04`).
+///
+/// The timeout fields are encoded verbatim; use [`encode_rfc_request_option`]
+/// or [`encode_rfc_response_option`] so they follow the §8.6.2.1 wire rules.
 #[must_use]
 pub(crate) fn encode_rfc_option(params: &ErtmParams) -> [u8; 11] {
     let retransmission = params.retransmission_timeout.to_le_bytes();
@@ -282,6 +283,26 @@ pub(crate) fn encode_rfc_option(params: &ErtmParams) -> [u8; 11] {
     ]
 }
 
+/// Encodes the Retransmission and Flow Control option for a Configure Request.
+///
+/// Over ACL-U the Retransmission and Monitor timeout fields shall be zero
+/// (Core Vol 3 Part A §8.6.2.1); the effective timers are derived locally from
+/// the link's flush timeout, or from the no-flush floor.
+#[must_use]
+pub(crate) fn encode_rfc_request_option(params: &ErtmParams) -> [u8; 11] {
+    encode_rfc_option(&params.request_timeouts())
+}
+
+/// Encodes the Retransmission and Flow Control option for a positive Configure
+/// Response.
+///
+/// The timeout fields carry the effective local values the responder will use
+/// (Core Vol 3 Part A §5.4), never a peer's wire zeros.
+#[must_use]
+pub(crate) fn encode_rfc_response_option(params: &ErtmParams) -> [u8; 11] {
+    encode_rfc_option(&params.response_timeouts())
+}
+
 /// Encodes the FCS option (type `0x05`).
 #[must_use]
 pub(crate) fn encode_fcs_option(fcs: bool) -> [u8; 3] {
@@ -292,8 +313,9 @@ pub(crate) fn encode_fcs_option(fcs: bool) -> [u8; 3] {
 ///
 /// Basic mode carries a zeroed parameter block; the peer ignores the values
 /// after the mode octet. Enhanced Retransmission mode carries the supplied
-/// parameters, which the caller must have validated with
-/// [`ErtmParams::is_valid`].
+/// parameters with the effective local timeout values, as required in a
+/// positive response (Core Vol 3 Part A §5.4). The caller must have validated
+/// the parameters with [`ErtmParams::is_valid`].
 #[must_use]
 pub(crate) fn encode_mode_option(mode: super::L2capMode, params: &ErtmParams) -> [u8; 11] {
     match mode {
@@ -310,7 +332,7 @@ pub(crate) fn encode_mode_option(mode: super::L2capMode, params: &ErtmParams) ->
             0,
             0,
         ],
-        super::L2capMode::EnhancedRetransmission => encode_rfc_option(params),
+        super::L2capMode::EnhancedRetransmission => encode_rfc_response_option(params),
     }
 }
 
@@ -388,7 +410,7 @@ pub(crate) fn parse_config_options(data: &[u8]) -> Result<ConfigOptions, Error> 
                         options.mode = Some(super::L2capMode::Basic);
                     }
                     Some(super::L2capMode::EnhancedRetransmission) => {
-                        let mut params = ErtmParams {
+                        let params = ErtmParams {
                             tx_window: value.u8()?,
                             max_transmit: value.u8()?,
                             retransmission_timeout: value.le_u16()?,
@@ -402,14 +424,9 @@ pub(crate) fn parse_config_options(data: &[u8]) -> Result<ConfigOptions, Error> 
                         };
                         // Some stacks (CSR-based headsets, for example) leave
                         // the timeout fields zero in their Configure Request.
-                        // Read zero as "use the default" rather than rejecting
-                        // an otherwise usable request.
-                        if params.retransmission_timeout == 0 {
-                            params.retransmission_timeout = ERTM_DEFAULT_RETRANSMISSION_TIMEOUT;
-                        }
-                        if params.monitor_timeout == 0 {
-                            params.monitor_timeout = ERTM_DEFAULT_MONITOR_TIMEOUT;
-                        }
+                        // Zero is in fact the required ACL-U value (§8.6.2.1),
+                        // so accept it as-is; the local timers are derived
+                        // independently and never from the peer's zeros.
                         if params.is_valid() {
                             options.mode = Some(super::L2capMode::EnhancedRetransmission);
                             options.ertm = Some(params);
@@ -675,9 +692,10 @@ mod tests {
     }
 
     #[test]
-    fn config_options_default_zeroed_ertm_timeouts() {
-        // CSR-based peers leave the timeout fields zero in their Configure
-        // Request; read zero as "use the default".
+    fn config_options_accept_zeroed_ertm_timeouts_as_the_acl_u_wire_value() {
+        // Core Vol 3 Part A §8.6.2.1 requires zero in an ACL-U Configure
+        // Request; keep the parsed zeros instead of turning them into a
+        // (locally meaningless) default.
         let mut data = ERTM_OPTION;
         data[5] = 0;
         data[6] = 0; // retransmission timeout
@@ -686,11 +704,8 @@ mod tests {
         let options = parse_config_options(&data).unwrap();
         assert_eq!(options.result, config_result::SUCCESS);
         let params = options.ertm.expect("ERTM parameters");
-        assert_eq!(
-            params.retransmission_timeout,
-            ERTM_DEFAULT_RETRANSMISSION_TIMEOUT
-        );
-        assert_eq!(params.monitor_timeout, ERTM_DEFAULT_MONITOR_TIMEOUT);
+        assert_eq!(params.retransmission_timeout, 0);
+        assert_eq!(params.monitor_timeout, 0);
     }
 
     #[test]
@@ -792,6 +807,48 @@ mod tests {
         );
         assert_eq!(encode_fcs_option(true), [0x05, 0x01, 0x01]);
         assert_eq!(encode_fcs_option(false), [0x05, 0x01, 0x00]);
+    }
+
+    #[test]
+    fn configure_request_option_zeroes_the_acl_u_timeouts() {
+        let params = ErtmParams {
+            tx_window: 8,
+            max_transmit: 3,
+            retransmission_timeout: 500,
+            monitor_timeout: 5_000,
+            mps: 672,
+            fcs: true,
+        };
+        // Core Vol 3 Part A §8.6.2.1: both timeout fields shall be zero over
+        // ACL-U, regardless of the local configuration.
+        assert_eq!(
+            encode_rfc_request_option(&params),
+            [
+                0x04, 0x09, 0x03, 0x08, 0x03, 0x00, 0x00, 0x00, 0x00, 0xa0, 0x02
+            ]
+        );
+    }
+
+    #[test]
+    fn configure_response_option_carries_the_effective_acl_u_timeouts() {
+        // Zero is the request wire value, not a runtime budget: the response
+        // advertises (and the channel uses) the no-flush ACL-U floors.
+        let params = ErtmParams {
+            tx_window: 8,
+            max_transmit: 3,
+            retransmission_timeout: 0,
+            monitor_timeout: 0,
+            mps: 672,
+            fcs: true,
+        };
+        assert_eq!(
+            encode_rfc_response_option(&params),
+            [
+                0x04, 0x09, 0x03, 0x08, 0x03, 0xd0, 0x07, // 2000 ms
+                0xe0, 0x2e, // 12000 ms
+                0xa0, 0x02
+            ]
+        );
     }
 
     #[test]
@@ -912,8 +969,9 @@ mod tests {
             &local,
             &mut response,
         );
-        // The proposal carries the local mode and parameters, not the peer's.
-        assert_eq!(response.as_slice(), &encode_rfc_option(&local));
+        // The proposal carries the local mode and effective parameters, not
+        // the peer's.
+        assert_eq!(response.as_slice(), &encode_rfc_response_option(&local));
         assert_ne!(response.as_slice(), &data[..]);
     }
 

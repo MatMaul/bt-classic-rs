@@ -192,7 +192,11 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
             let _ = request.extend_from_slice(&flush_timeout.to_le_bytes());
         }
         if params.mode.is_ertm() {
-            let _ = request.extend_from_slice(&signal::encode_rfc_option(&params.ertm));
+            // Over ACL-U the Retransmission and Monitor timeout fields in a
+            // Configure Request shall be zero (§8.6.2.1); the effective local
+            // timers are derived from the link's flush timeout, or the
+            // no-flush floor.
+            let _ = request.extend_from_slice(&signal::encode_rfc_request_option(&params.ertm));
             let _ = request.extend_from_slice(&signal::encode_fcs_option(params.ertm.fcs));
         }
 
@@ -283,7 +287,9 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                 ertm.mps = ertm.mps.min(remote.mps);
                 ertm.fcs |= remote.fcs;
             }
-            let _ = options.extend_from_slice(&signal::encode_rfc_option(&ertm));
+            // §5.4: a positive response carries the timeout values the sender
+            // will use, never the zero placeholders from the peer's request.
+            let _ = options.extend_from_slice(&signal::encode_rfc_response_option(&ertm));
             let _ = options.extend_from_slice(&signal::encode_fcs_option(ertm.fcs));
         }
 
