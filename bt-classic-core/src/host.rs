@@ -196,6 +196,24 @@ pub struct HostConfig {
     /// Clamped to at least one when synchronous flow control is active. Zero
     /// tells the controller the host does not support SCO over HCI.
     pub host_sco_packets: u16,
+    /// Keep SCO/eSCO audio flowing on a controller that accepts `Write
+    /// Synchronous Flow Control Enable` but never reports completions for
+    /// synchronous handles.
+    ///
+    /// When `false` (the default, and the conformant behaviour), the
+    /// `Total_Num_Synchronous_Data_Packets` reported by `Read Buffer Size` is a
+    /// hard host-to-controller credit limit from the first packet (Vol 4 Part E
+    /// §4.1.1): the host does not submit a synchronous packet once the free
+    /// buffer count reaches zero. A controller that accepts synchronous flow
+    /// control but never sends `Number Of Completed Packets` for synchronous
+    /// handles would then silence the link after that many packets.
+    ///
+    /// Enabling this quirk lets the host exceed the advertised count on such a
+    /// controller until the first completion proves that it accounts for the
+    /// link. That can overrun the controller's synchronous buffers, so only
+    /// enable it for a specific controller known to have this defect. Once a
+    /// completion arrives, the normal credit limit applies again.
+    pub sco_missing_completion_quirk: bool,
     /// Voice setting written during initialization.
     ///
     /// When `None`, the controller keeps its default voice setting.
@@ -243,6 +261,7 @@ impl Default for HostConfig {
             host_acl_packets: 8,
             host_sco_mtu: 64,
             host_sco_packets: 4,
+            sco_missing_completion_quirk: false,
             voice_setting: None,
             accept_incoming_sco: false,
             command_timeout: Duration::from_secs(5),
@@ -704,10 +723,27 @@ impl<
     /// This is true only when the combined ACL + synchronous value was
     /// accepted during initialization. A controller that rejects it falls back
     /// to ACL-only flow control, and this stays false while ACL flow control
-    /// remains enabled.
+    /// remains enabled. It covers the inbound direction only: whether the
+    /// controller returns completions for synchronous packets the host sends is
+    /// reported by [`Self::sco_host_to_controller_flow_control`].
     #[must_use]
     pub const fn sco_controller_to_host_flow_control(&self) -> bool {
         self.hci.sco_host_flow_control
+    }
+
+    /// Returns whether the controller reports completions for synchronous
+    /// packets sent from the host.
+    ///
+    /// This is true only when `Write Synchronous Flow Control Enable` was sent
+    /// during initialization and completed with success. It is independent of
+    /// [`Self::sco_controller_to_host_flow_control`], which covers the opposite
+    /// direction. When this is false, the controller will not return the
+    /// host-to-controller synchronous buffers, so the advertised
+    /// `Total_Num_Synchronous_Data_Packets` is the link's entire credit budget
+    /// unless [`HostConfig::sco_missing_completion_quirk`] is enabled.
+    #[must_use]
+    pub const fn sco_host_to_controller_flow_control(&self) -> bool {
+        self.hci.sco_flow_control_enabled
     }
 
     /// Returns the HCI command credits currently reported by the controller.
@@ -827,6 +863,11 @@ struct HciState {
     /// Whether the controller rejected the combined flow-control value and the
     /// stage fell back to ACL-only (`0x01`).
     sco_flow_control_fallback: bool,
+    /// Whether `Write Synchronous Flow Control Enable` succeeded, so the
+    /// controller reports completions for synchronous packets sent from the
+    /// host. This is the state that replenishes the advertised
+    /// `Total_Num_Synchronous_Data_Packets`.
+    sco_flow_control_enabled: bool,
     /// Whether the missing-synchronous-completion diagnostic has been logged.
     sco_missing_completions_logged: bool,
     command_credits: u8,
@@ -850,6 +891,7 @@ impl HciState {
             host_flow_control: false,
             sco_host_flow_control: false,
             sco_flow_control_fallback: false,
+            sco_flow_control_enabled: false,
             sco_missing_completions_logged: false,
             // The host starts with one command credit until the controller
             // reports the real value.

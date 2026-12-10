@@ -464,6 +464,16 @@ impl<
                 self.hci.sco_host_flow_control =
                     self.config.sco_over_hci && !self.hci.sco_flow_control_fallback;
             }
+            InitStage::WriteSynchronousFlowControlEnable => {
+                // `apply_init_return` only runs for a successful command. This
+                // is the state that makes the controller report completions
+                // for synchronous packets sent from the host, which replenish
+                // the `Total_Num_Synchronous_Data_Packets` credit. A rejected
+                // command leaves it false, so the host keeps the credit budget
+                // fixed and exposes the reduced capability through
+                // `Host::sco_host_to_controller_flow_control`.
+                self.hci.sco_flow_control_enabled = true;
+            }
             _ => {}
         }
 
@@ -675,5 +685,51 @@ mod tests {
             host_buffer_size_params(&stack),
             [0x00, 0x04, 60, 0xFF, 0xFF, 0xFF, 0xFF]
         );
+    }
+
+    #[test]
+    fn write_synchronous_flow_control_success_is_recorded() {
+        let config = HostConfig {
+            controller_to_host_flow_control: true,
+            sco_over_hci: true,
+            ..HostConfig::default()
+        };
+        let mut stack: Host<4, 8, 1024, 672, 16, 64> = Host::new(config);
+        stack.hci.sco_host_flow_control = true;
+        assert!(!stack.sco_host_to_controller_flow_control());
+
+        stack
+            .complete_init_stage(
+                InitStage::WriteSynchronousFlowControlEnable,
+                Status::SUCCESS,
+                &[Status::SUCCESS.raw()],
+            )
+            .unwrap();
+
+        assert!(stack.sco_host_to_controller_flow_control());
+    }
+
+    #[test]
+    fn rejected_synchronous_flow_control_stays_off() {
+        let config = HostConfig {
+            controller_to_host_flow_control: true,
+            sco_over_hci: true,
+            ..HostConfig::default()
+        };
+        let mut stack: Host<4, 8, 1024, 672, 16, 64> = Host::new(config);
+        stack.hci.sco_host_flow_control = true;
+
+        // The stage is optional, so a rejection continues initialization while
+        // leaving host-to-controller synchronous flow control off.
+        stack
+            .complete_init_stage(
+                InitStage::WriteSynchronousFlowControlEnable,
+                Status::COMMAND_DISALLOWED,
+                &[Status::COMMAND_DISALLOWED.raw()],
+            )
+            .unwrap();
+
+        assert!(!stack.sco_host_to_controller_flow_control());
+        assert!(stack.sco_controller_to_host_flow_control());
     }
 }

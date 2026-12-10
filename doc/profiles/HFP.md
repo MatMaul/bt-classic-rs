@@ -273,4 +273,5 @@ accepts an optional `name: b"..."` override; `SERVICE_NAME` and
   means the frames are valid and the headset, the negotiation, or the air mode
   is the difference. The harness drains `Host::poll_sco` because the per-link
   synchronous queue is two packets deep; without the drain a test can only
-  submit two frames.
+  submit two frames. It also reports each drained packet as completed so the
+  controller's advertised synchronous buffer credits are replenished.

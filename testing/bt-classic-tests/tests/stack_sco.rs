@@ -7,7 +7,7 @@ use bt_classic_core::{
     ScoHeader, ScoLinkType, ScoParams, Status, VoiceSetting, hci::codes::op,
 };
 use support::fake_controller::FakeController;
-use support::stack::{PEER_A, establish_link, initialized, service_sco_commands};
+use support::stack::{PEER_A, establish_link, initialized, initialized_with, service_sco_commands};
 
 const ACL_HANDLE: u16 = 1;
 const SCO_HANDLE: u16 = 2;
@@ -235,15 +235,21 @@ fn controller_packet_limit_is_enforced() {
     establish_sco(&mut stack, &controller, now, ScoParams::default());
     while stack.poll_event().is_some() {}
 
-    // The controller's buffer count applies once it has reported a completion.
+    // `Total_Num_Synchronous_Data_Packets` is a credit limit from the first
+    // packet: without a completion the advertised single buffer is all the
+    // link may use.
     let mut out = [0u8; 64];
     stack.sco_send(sco_handle(), &[0]).unwrap();
-    assert!(stack.poll_sco(&mut out).is_some());
-    controller.completed_packets(&mut stack, now, sco_handle(), 1);
+    assert_eq!(stack.poll_sco(&mut out).map(|tx| tx.data), Some(&[0u8][..]));
 
     stack.sco_send(sco_handle(), &[1]).unwrap();
     stack.sco_send(sco_handle(), &[2]).unwrap();
+    assert!(
+        stack.poll_sco(&mut out).is_none(),
+        "the second packet must wait for a completion"
+    );
 
+    controller.completed_packets(&mut stack, now, sco_handle(), 1);
     assert_eq!(stack.poll_sco(&mut out).map(|tx| tx.data), Some(&[1u8][..]));
     assert!(stack.poll_sco(&mut out).is_none());
 
@@ -252,16 +258,55 @@ fn controller_packet_limit_is_enforced() {
 }
 
 #[test]
-fn missing_synchronous_completions_do_not_silence_the_link() {
-    // Some controllers accept the synchronous flow-control bit but never report
-    // completions for synchronous packets. The link must keep flowing instead
-    // of stalling after the advertised buffer count.
+fn missing_synchronous_completions_stall_by_default() {
+    // A controller that accepts synchronous flow control but never reports
+    // completions leaves the advertised buffers permanently outstanding. The
+    // conformant default therefore stops emitting once the count is used up.
     let now = Instant::from_micros(0);
     let mut controller = FakeController::default();
     controller.sco_packets = 1;
-    let mut stack = connected(&controller, now);
+    let config = HostConfig {
+        controller_to_host_flow_control: true,
+        sco_over_hci: true,
+        ..HostConfig::default()
+    };
+    let mut stack = initialized_with(&controller, config, now);
+    establish_link(&mut stack, &controller, now, acl_handle(), PEER_A);
     establish_sco(&mut stack, &controller, now, ScoParams::default());
     while stack.poll_event().is_some() {}
+
+    let mut out = [0u8; 64];
+    stack.sco_send(sco_handle(), &[0]).unwrap();
+    assert_eq!(stack.poll_sco(&mut out).map(|tx| tx.data), Some(&[0u8][..]));
+
+    stack.sco_send(sco_handle(), &[1]).unwrap();
+    assert!(
+        stack.poll_sco(&mut out).is_none(),
+        "the quirk is off, so the advertised count is a hard limit"
+    );
+}
+
+#[test]
+fn missing_synchronous_completions_do_not_silence_the_link_with_the_quirk() {
+    // Some controllers accept synchronous flow control but never report
+    // completions for synchronous packets. The opt-in per-controller quirk
+    // keeps the link flowing instead of stalling after the advertised buffer
+    // count.
+    let now = Instant::from_micros(0);
+    let mut controller = FakeController::default();
+    controller.sco_packets = 1;
+    let config = HostConfig {
+        controller_to_host_flow_control: true,
+        sco_over_hci: true,
+        sco_missing_completion_quirk: true,
+        ..HostConfig::default()
+    };
+    let mut stack = initialized_with(&controller, config, now);
+    establish_link(&mut stack, &controller, now, acl_handle(), PEER_A);
+    establish_sco(&mut stack, &controller, now, ScoParams::default());
+    while stack.poll_event().is_some() {}
+
+    assert!(stack.sco_host_to_controller_flow_control());
 
     let mut out = [0u8; 64];
     for byte in 0..8u8 {
@@ -269,7 +314,7 @@ fn missing_synchronous_completions_do_not_silence_the_link() {
         assert_eq!(
             stack.poll_sco(&mut out).map(|tx| tx.data),
             Some(&[byte][..]),
-            "the link must keep flowing without controller completions"
+            "the quirk must keep the link flowing without controller completions"
         );
     }
 }

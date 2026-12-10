@@ -70,13 +70,17 @@ impl<
     /// section 5.4.3). Use [`Self::max_sco_packet`] to size `out`. Packets are
     /// not fragmented.
     ///
-    /// Submission follows the controller's synchronous buffer count only once
-    /// the controller has reported a completion for the link. Some controllers
-    /// accept the synchronous flow-control bit in `Set Controller To Host Flow
-    /// Control` but never send `NumberOfCompletedPackets` for SCO/eSCO packets;
-    /// gating on their initial count would silence the audio link after a few
-    /// packets. Until that first completion, the codec pacing of the profile
-    /// facade is the only limit.
+    /// Submission follows the controller's synchronous buffer count from the
+    /// first packet: `Total_Num_Synchronous_Data_Packets` from `Read Buffer
+    /// Size` is a host-to-controller credit limit (Vol 4 Part E §4.1.1), and
+    /// `Write Synchronous Flow Control Enable` only controls whether the
+    /// controller reports the completions that replenish it. A known controller
+    /// defect (it accepts that command but never sends `Number Of Completed
+    /// Packets` for SCO/eSCO) can make the limit silence the link; the opt-in
+    /// [`HostConfig::sco_missing_completion_quirk`] keeps audio flowing past the
+    /// advertised count until the first completion. It is off by default, so
+    /// the host never overruns the controller's synchronous buffers unless the
+    /// caller accepts that risk for a specific controller.
     pub fn poll_sco<'a>(&'a mut self, out: &'a mut [u8]) -> Option<ScoTx<'a>> {
         let max = self.max_sco_packet().min(out.len());
         if max == 0 {
@@ -104,6 +108,11 @@ impl<
 
     fn take_pending_sco(&mut self, out: &mut [u8], max: usize) -> Option<(ConnHandle, usize)> {
         let limit = self.hci.sco_total_packets;
+        // `Total_Num_Synchronous_Data_Packets` is a single controller budget
+        // shared by every synchronous link, so the gate uses the global count.
+        let outstanding = self.hci.sco_outstanding;
+        let quirk = self.config.sco_missing_completion_quirk;
+        let completions_enabled = self.hci.sco_flow_control_enabled;
         let count = self.sco.links.len();
         if count == 0 {
             return None;
@@ -112,14 +121,29 @@ impl<
         for offset in 0..count {
             let index = (start + offset) % count;
 
-            let (handle, len, paced_by_host) = {
+            let (handle, len, exceeded_credit) = {
                 let Some(link) = self.sco.links[index].as_mut() else {
                     continue;
                 };
-                // The controller's buffer count only applies once it has shown
-                // that it accounts for synchronous data.
-                if link.credits_reported && limit != 0 && link.outstanding >= limit {
-                    continue;
+                // `Total_Num_Synchronous_Data_Packets` is the controller's
+                // host-to-controller buffer count. Vol 4 Part E §4.1.1 forbids
+                // sending while the free count is zero, so it applies from the
+                // first packet and is independent of whether synchronous flow
+                // control was enabled to report completions.
+                let mut exceeded_credit = false;
+                if limit != 0 && outstanding >= limit {
+                    // The opt-in quirk covers controllers that accept `Write
+                    // Synchronous Flow Control Enable` but never report a
+                    // completion for synchronous handles. Until the first
+                    // completion proves the controller accounts for the link,
+                    // keep the audio flowing past the advertised count instead
+                    // of stalling it. This deliberately overruns the controller
+                    // buffers and is off by default.
+                    if quirk && completions_enabled && !link.credits_reported {
+                        exceeded_credit = true;
+                    } else {
+                        continue;
+                    }
                 }
                 let Some(packet) = link.tx.front() else {
                     continue;
@@ -132,12 +156,10 @@ impl<
                 let handle = link.handle;
                 link.tx.pop_front();
                 link.outstanding = link.outstanding.saturating_add(1);
-                let paced_by_host =
-                    !link.credits_reported && limit != 0 && link.outstanding > limit;
-                (handle, len, paced_by_host)
+                (handle, len, exceeded_credit)
             };
 
-            if paced_by_host && !self.hci.sco_missing_completions_logged {
+            if exceeded_credit && !self.hci.sco_missing_completions_logged {
                 // The controller announced synchronous buffers but has not
                 // reported a single completion for the link. Keep the audio
                 // flowing and surface the condition once.
@@ -619,6 +641,154 @@ impl<
             } else {
                 index += 1;
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::hci::codes::event_code;
+
+    type TestHost = Host<4, 8, 1024, 672, 16, 64>;
+
+    fn link(handle: ConnHandle, packets: &[&[u8]]) -> ScoLink<64> {
+        let mut tx = Deque::new();
+        for bytes in packets {
+            let mut packet = Vec::new();
+            packet.extend_from_slice(bytes).unwrap();
+            tx.push_back(packet).unwrap();
+        }
+        ScoLink {
+            handle,
+            acl_handle: ConnHandle::new(1).unwrap(),
+            addr: BdAddr::NULL,
+            link_type: ScoLinkType::Sco,
+            params: ScoParams::default(),
+            transmission_interval: 0x0c,
+            retransmission_window: 4,
+            rx_packet_length: 60,
+            tx_packet_length: 60,
+            air_mode: 2,
+            outstanding: 0,
+            credits_reported: false,
+            host_completions: 0,
+            disconnecting: false,
+            tx,
+            rx: None,
+            delivered: None,
+            rx_status: 0,
+            rx_queued: false,
+        }
+    }
+
+    fn complete(stack: &mut TestHost, handle: ConnHandle, count: u16) {
+        let mut params: Vec<u8, 16> = Vec::new();
+        params.push(1).unwrap();
+        params.push(handle.raw() as u8).unwrap();
+        params.push((handle.raw() >> 8) as u8).unwrap();
+        params.push(count as u8).unwrap();
+        params.push((count >> 8) as u8).unwrap();
+        stack
+            .handle_hci_event(
+                Instant::from_micros(0),
+                event_code::NUMBER_OF_COMPLETED_PACKETS,
+                &params,
+            )
+            .unwrap();
+    }
+
+    fn push_packet(stack: &mut TestHost, handle: ConnHandle, bytes: &[u8]) {
+        let mut packet = Vec::new();
+        packet.extend_from_slice(bytes).unwrap();
+        stack
+            .sco
+            .link_mut(handle)
+            .expect("SCO link")
+            .tx
+            .push_back(packet)
+            .unwrap();
+    }
+
+    #[test]
+    fn synchronous_credit_limit_applies_from_the_first_packet() {
+        let handle = ConnHandle::new(2).unwrap();
+        let mut stack = TestHost::new(HostConfig::default());
+        stack.hci.sco_total_packets = 1;
+        stack.hci.sco_flow_control_enabled = true;
+        stack
+            .sco
+            .insert(link(handle, &[&[0], &[1]]))
+            .expect("free SCO slot");
+
+        let mut out = [0u8; 64];
+        {
+            let tx = stack.poll_sco(&mut out).expect("first packet");
+            assert_eq!(tx.data, &[0]);
+        }
+        assert!(
+            stack.poll_sco(&mut out).is_none(),
+            "the second packet must wait for a completion"
+        );
+        assert_eq!(stack.outstanding_sco_packets(), 1);
+
+        complete(&mut stack, handle, 1);
+        assert_eq!(stack.outstanding_sco_packets(), 0);
+        {
+            let tx = stack
+                .poll_sco(&mut out)
+                .expect("credit restored by completion");
+            assert_eq!(tx.data, &[1]);
+        }
+    }
+
+    #[test]
+    fn missing_completion_quirk_allows_overrun_until_a_completion_is_seen() {
+        let handle = ConnHandle::new(2).unwrap();
+        let config = HostConfig {
+            sco_missing_completion_quirk: true,
+            ..HostConfig::default()
+        };
+        let mut stack = TestHost::new(config);
+        stack.hci.sco_total_packets = 1;
+        stack.hci.sco_flow_control_enabled = true;
+        stack
+            .sco
+            .insert(link(handle, &[&[0], &[1]]))
+            .expect("free SCO slot");
+
+        let mut out = [0u8; 64];
+        {
+            let tx = stack.poll_sco(&mut out).expect("first packet");
+            assert_eq!(tx.data, &[0]);
+        }
+        {
+            let tx = stack
+                .poll_sco(&mut out)
+                .expect("quirk keeps the link flowing past the advertised count");
+            assert_eq!(tx.data, &[1]);
+        }
+        assert_eq!(stack.outstanding_sco_packets(), 2);
+
+        // A completion proves the controller accounts for the link; the
+        // advertised count is enforced again once credit is restored.
+        complete(&mut stack, handle, 2);
+        assert_eq!(stack.outstanding_sco_packets(), 0);
+        push_packet(&mut stack, handle, &[2]);
+        {
+            let tx = stack.poll_sco(&mut out).expect("credit restored");
+            assert_eq!(tx.data, &[2]);
+        }
+        push_packet(&mut stack, handle, &[3]);
+        assert!(
+            stack.poll_sco(&mut out).is_none(),
+            "after a completion the advertised count is a hard limit again"
+        );
+
+        complete(&mut stack, handle, 1);
+        {
+            let tx = stack.poll_sco(&mut out).expect("credit restored");
+            assert_eq!(tx.data, &[3]);
         }
     }
 }

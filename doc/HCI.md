@@ -198,18 +198,27 @@ SCO/eSCO support belongs to the core. Profiles use it as follows:
   set; otherwise it sends the ACL-only value (`0x01`). If a controller rejects
   the combined value with `Command Disallowed` (`0x0c`), initialization retries
   with `0x01`, advertises zero synchronous buffers, and leaves
-  `Write Synchronous Flow Control Enable` off. Some controllers (Intel parts,
-  for example) accept the synchronous bit but then never send
-  `NumberOfCompletedPackets` for SCO/eSCO packets. The
-  advertised synchronous buffer count would then stop submission after a few
-  packets, which looks like a live link with silent audio and `NoResources`
-  from the profile action once the per-link TX queue fills. `Host::poll_sco`
-  therefore gates on the controller count only after the controller has reported
-  a completion for the link (`ScoLink::credits_reported`); until then the codec
-  pacing of the profile facade is the only limit. A `controller does not report
-  synchronous completions` warning is logged once when that happens, and
-  `synchronous completions in use` when the first completion arrives. Do not
-  reintroduce a hard gate on `Host::outstanding_sco_packets` before `poll_sco`.
+  `Write Synchronous Flow Control Enable` off. That command only controls whether
+  the controller *reports* completions for synchronous packets sent from the
+  host; the `Total_Num_Synchronous_Data_Packets` from `Read Buffer Size` is a
+  host-to-controller credit limit shared by every synchronous link from the
+  first packet regardless of it (Vol 4 Part E §4.1.1). `Host::poll_sco` therefore enforces that count from the
+  first packet and `Host::sco_host_to_controller_flow_control` reports whether
+  the completions that replenish it are enabled. The init stage records its
+  success in `HciState::sco_flow_control_enabled`; a rejection leaves it off and
+  the advertised count becomes the link's entire credit budget.
+  Some controllers (Intel parts, for example) accept synchronous flow control
+  but then never send `NumberOfCompletedPackets` for SCO/eSCO packets. The
+  advertised count would then stop submission after a few packets, which looks
+  like a live link with silent audio and `NoResources` from the profile action
+  once the per-link TX queue fills. The opt-in
+  `HostConfig::sco_missing_completion_quirk` (default off) keeps such a link
+  flowing by exceeding the advertised count until the first completion proves
+  the controller accounts for it; a `controller does not report synchronous
+  completions` warning is logged once and `synchronous completions in use` when
+  the first completion arrives. Do not enable that quirk for a conformant
+  controller: it deliberately overruns the controller's synchronous buffers.
+  Do not reintroduce the old blanket `credits_reported` bypass.
 - **ACL flow control:** the controller's advertised ACL buffer count from `Read
   Buffer Size` is a credit limit only after `Set Controller To Host Flow
   Control` succeeds, because that is the stage after which the stack trusts

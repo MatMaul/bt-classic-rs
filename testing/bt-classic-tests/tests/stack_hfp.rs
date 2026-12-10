@@ -455,11 +455,14 @@ impl Harness {
         );
         // The runner drains the controller's synchronous queue; here the
         // payloads are mirrored to the peer by `PendingSco`, so take them out
-        // of the stack without delivering them again. Without this drain the
-        // per-link queue stops accepting packets after its two-packet
-        // capacity, which caps a test at two frames of audio.
+        // of the stack without delivering them again. Report each completion so
+        // the host's advertised synchronous buffer credits are replenished;
+        // without that the conformant credit gate stops the link after the
+        // controller's buffer count.
         let mut buffer = [0u8; 1024];
-        while stack.poll_sco(&mut buffer).is_some() {}
+        while let Some(handle) = stack.poll_sco(&mut buffer).map(|tx| tx.header.handle) {
+            controller.completed_packets(stack, now, handle, 1);
+        }
     }
 
     /// Records the AT lines carried by an RFCOMM data channel.

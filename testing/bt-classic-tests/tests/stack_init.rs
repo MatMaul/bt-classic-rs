@@ -161,6 +161,36 @@ fn sco_over_hci_routes_synchronous_audio_on_a_broadcom_controller() {
 }
 
 #[test]
+fn rejected_synchronous_flow_control_reports_reduced_capability() {
+    let now = Instant::from_micros(0);
+    let config = HostConfig {
+        controller_to_host_flow_control: true,
+        sco_over_hci: true,
+        ..HostConfig::default()
+    };
+    let mut stack = DefaultHost::new(config);
+    let mut controller = FakeController::default();
+    controller.set_status(
+        op::WRITE_SYNCHRONOUS_FLOW_CONTROL_ENABLE,
+        Status::COMMAND_DISALLOWED.raw(),
+    );
+
+    stack.init(now);
+    controller
+        .run_until_ready(&mut stack, now)
+        .expect("a rejected optional stage still reaches Ready");
+
+    assert!(
+        stack.sco_controller_to_host_flow_control(),
+        "the combined Set Controller To Host Flow Control value was accepted"
+    );
+    assert!(
+        !stack.sco_host_to_controller_flow_control(),
+        "a rejected Write Synchronous Flow Control Enable keeps the credit budget fixed"
+    );
+}
+
+#[test]
 fn synchronous_flow_control_falls_back_to_acl_only() {
     let now = Instant::from_micros(0);
     let config = HostConfig {
