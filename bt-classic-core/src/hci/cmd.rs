@@ -346,6 +346,8 @@ pub enum Command {
         /// Whether encryption should be enabled.
         enable: bool,
     },
+    /// Read the current encryption key size for an encrypted link.
+    ReadEncryptionKeySize(ConnHandle),
     /// Reply to a link key request.
     LinkKeyRequestReply {
         /// Remote address.
@@ -490,6 +492,7 @@ impl Command {
             Self::RoleDiscovery(_) => codes::op::ROLE_DISCOVERY,
             Self::AuthenticationRequested(_) => codes::op::AUTHENTICATION_REQUESTED,
             Self::SetConnectionEncryption { .. } => codes::op::SET_CONNECTION_ENCRYPTION,
+            Self::ReadEncryptionKeySize(_) => codes::op::READ_ENCRYPTION_KEY_SIZE,
             Self::LinkKeyRequestReply { .. } => codes::op::LINK_KEY_REQUEST_REPLY,
             Self::LinkKeyRequestNegativeReply(_) => codes::op::LINK_KEY_REQUEST_NEGATIVE_REPLY,
             Self::PinCodeRequestReply { .. } => codes::op::PIN_CODE_REQUEST_REPLY,
@@ -564,7 +567,8 @@ impl Command {
             | Self::ReadRemoteVersionInformation(_)
             | Self::ReadClockOffset(_)
             | Self::RoleDiscovery(_)
-            | Self::AuthenticationRequested(_) => 2,
+            | Self::AuthenticationRequested(_)
+            | Self::ReadEncryptionKeySize(_) => 2,
             Self::ReadRemoteExtendedFeatures { .. } => 3,
             Self::SetConnectionEncryption { .. } => 3,
             Self::LinkKeyRequestReply { .. } => 22,
@@ -755,7 +759,8 @@ impl Command {
             | Self::ReadRemoteVersionInformation(handle)
             | Self::ReadClockOffset(handle)
             | Self::RoleDiscovery(handle)
-            | Self::AuthenticationRequested(handle) => out.le_u16(handle.raw())?,
+            | Self::AuthenticationRequested(handle)
+            | Self::ReadEncryptionKeySize(handle) => out.le_u16(handle.raw())?,
             Self::ReadRemoteExtendedFeatures {
                 handle,
                 page_number,
@@ -903,6 +908,17 @@ mod tests {
         assert_eq!(
             encoded(&command, &mut buffer),
             &[0x37, 0x0c, 0x04, 0x23, 0x01, 0x00, 0x20]
+        );
+    }
+
+    #[test]
+    fn read_encryption_key_size_encoding() {
+        let mut buffer = [0u8; 8];
+        let command = Command::ReadEncryptionKeySize(ConnHandle::new(0x0123).unwrap());
+        // Opcode 0x1408 (OGF Status Parameters, OCF 0x08), parameter length 2.
+        assert_eq!(
+            encoded(&command, &mut buffer),
+            &[0x08, 0x14, 0x02, 0x23, 0x01]
         );
     }
 
@@ -1145,6 +1161,7 @@ mod tests {
                 addr: BdAddr::NULL,
                 params: ScoParams::default(),
             },
+            Command::ReadEncryptionKeySize(ConnHandle::new(1).unwrap()),
         ];
 
         for command in commands {

@@ -149,6 +149,11 @@ impl FakeController {
                 op::READ_LOCAL_SUPPORTED_FEATURES => {
                     params.extend_from_slice(&self.local_features);
                 }
+                op::READ_ENCRYPTION_KEY_SIZE => {
+                    // Echo the handle and report a full-strength key by default.
+                    params.extend_from_slice(&command.packet[3..5]);
+                    params.push(16);
+                }
                 _ => {}
             }
         }
@@ -736,6 +741,22 @@ impl FakeController {
         params.push(encryption.raw());
         params.push(key_size);
         self.event(stack, now, codes::event_code::ENCRYPTION_CHANGE_V2, &params);
+    }
+
+    /// Sends a `Read Encryption Key Size` command completion.
+    pub fn read_encryption_key_size_complete(
+        &self,
+        stack: &mut DefaultHost,
+        now: Instant,
+        status: Status,
+        handle: ConnHandle,
+        key_size: u8,
+    ) {
+        let mut params = Vec::with_capacity(4);
+        params.push(status.raw());
+        params.extend_from_slice(&handle.raw().to_le_bytes());
+        params.push(key_size);
+        self.command_complete(stack, now, op::READ_ENCRYPTION_KEY_SIZE, &params);
     }
 
     /// Sends a `Keypress Notification` event.

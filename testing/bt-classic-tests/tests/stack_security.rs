@@ -639,6 +639,133 @@ fn authenticate_and_encrypt_commands_update_state() {
 }
 
 #[test]
+fn v1_encryption_change_queries_and_applies_key_size() {
+    let now = Instant::from_micros(0);
+    let controller = FakeController::default();
+    let mut stack = initialized_with(&controller, HostConfig::default(), now);
+    let handle = ConnHandle::new(15).unwrap();
+    establish_link(&mut stack, &controller, now, handle, PEER);
+
+    // A v1 event reports the cipher but no key size, so the stack keeps the
+    // size unknown and asks the controller for it.
+    controller.encryption_change(
+        &mut stack,
+        now,
+        Status::SUCCESS,
+        handle,
+        EncryptionEnabled::OnE0,
+    );
+    assert!(matches!(
+        stack.poll_event(),
+        Some(Event::EncryptionChanged {
+            handle: event_handle,
+            encryption: EncryptionEnabled::OnE0,
+            key_size: None,
+            ..
+        }) if event_handle == handle
+    ));
+    assert_eq!(stack.security(handle).unwrap().key_size, 0);
+
+    let command = poll_one(&mut stack);
+    assert_eq!(command.opcode(), op::READ_ENCRYPTION_KEY_SIZE);
+    let packet = encode(&command);
+    assert_eq!(&packet[3..5], &handle.raw().to_le_bytes());
+
+    // The query occupies the single in-flight slot; another request waits.
+    assert_eq!(stack.poll_command(), None);
+    assert_eq!(
+        stack.read_encryption_key_size(now, handle),
+        Err(Error::WouldBlock)
+    );
+
+    controller.read_encryption_key_size_complete(&mut stack, now, Status::SUCCESS, handle, 7);
+    assert!(matches!(
+        stack.poll_event(),
+        Some(Event::EncryptionChanged {
+            handle: event_handle,
+            encryption: EncryptionEnabled::OnE0,
+            key_size: Some(7),
+            ..
+        }) if event_handle == handle
+    ));
+    let security = stack.security(handle).unwrap();
+    assert!(security.encrypted);
+    assert_eq!(security.encryption, EncryptionEnabled::OnE0);
+    assert_eq!(security.key_size, 7);
+}
+
+#[test]
+fn failed_key_size_query_keeps_the_size_unknown() {
+    let now = Instant::from_micros(0);
+    let controller = FakeController::default();
+    let mut stack = initialized_with(&controller, HostConfig::default(), now);
+    let handle = ConnHandle::new(16).unwrap();
+    establish_link(&mut stack, &controller, now, handle, PEER);
+
+    controller.encryption_change(
+        &mut stack,
+        now,
+        Status::SUCCESS,
+        handle,
+        EncryptionEnabled::OnAesCcm,
+    );
+    assert!(matches!(
+        stack.poll_event(),
+        Some(Event::EncryptionChanged { key_size: None, .. })
+    ));
+    assert_eq!(poll_one(&mut stack).opcode(), op::READ_ENCRYPTION_KEY_SIZE);
+
+    // The controller may omit the handle and key size on failure.
+    controller.command_complete(
+        &mut stack,
+        now,
+        op::READ_ENCRYPTION_KEY_SIZE,
+        &[Status::INSUFFICIENT_SECURITY.raw()],
+    );
+    assert_eq!(stack.poll_event(), None, "a failed query emits no update");
+    assert_eq!(stack.security(handle).unwrap().key_size, 0);
+    assert_eq!(stack.poll_command(), None, "the command slot is free again");
+}
+
+#[test]
+fn encryption_key_size_can_be_queried_on_demand() {
+    let now = Instant::from_micros(0);
+    let controller = FakeController::default();
+    let mut stack = initialized_with(&controller, HostConfig::default(), now);
+    let handle = ConnHandle::new(17).unwrap();
+    establish_link(&mut stack, &controller, now, handle, PEER);
+
+    controller.encryption_change_v2(
+        &mut stack,
+        now,
+        Status::SUCCESS,
+        handle,
+        EncryptionEnabled::OnAesCcm,
+        16,
+    );
+    while stack.poll_event().is_some() {}
+
+    stack.read_encryption_key_size(now, handle).unwrap();
+    assert_eq!(
+        stack.read_encryption_key_size(now, handle),
+        Err(Error::WouldBlock)
+    );
+    assert_eq!(poll_one(&mut stack).opcode(), op::READ_ENCRYPTION_KEY_SIZE);
+    controller.read_encryption_key_size_complete(&mut stack, now, Status::SUCCESS, handle, 16);
+    assert_eq!(
+        stack.poll_event(),
+        None,
+        "an unchanged size is not re-emitted"
+    );
+    assert_eq!(stack.security(handle).unwrap().key_size, 16);
+
+    assert_eq!(
+        stack.read_encryption_key_size(now, ConnHandle::new(0x0eff).unwrap()),
+        Err(Error::NotFound)
+    );
+}
+
+#[test]
 fn encryption_change_v1_reports_cipher_without_key_size() {
     let now = Instant::from_micros(0);
     let controller = FakeController::default();

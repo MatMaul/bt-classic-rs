@@ -154,6 +154,15 @@ Encryption:
 - `Encryption Change` (v1/v2) updates state and emits
   `Event::EncryptionChanged`, preserving the raw `Encryption_Enabled` value
   (E0 versus AES-CCM) and an optional key size.
+- A v1 `Encryption Change` carries no key size, so when it reports encryption
+  on the host sends `Read Encryption Key Size` (Vol 4 Part E §7.5.7) instead of
+  guessing. A v2 event whose size is outside the mandated `0x07..=0x10` range is
+  treated the same way. The query is appended to the command queue, so it never
+  displaces an in-flight or already-queued security command. The completion
+  updates `SecurityState.key_size` and emits a second `Event::EncryptionChanged`
+  with the resolved size; a failed or out-of-range completion leaves the size
+  unknown (`0`). `Host::read_encryption_key_size(handle)` issues the same query
+  on demand.
 
 Security requirements:
 

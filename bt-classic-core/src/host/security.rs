@@ -62,6 +62,34 @@ impl<
         Ok(())
     }
 
+    /// Queries the controller for the current encryption key size of `handle`.
+    ///
+    /// `Read Encryption Key Size` is mandatory for BR/EDR controllers (Vol 4
+    /// Part E §7.5.7). The result arrives as a `Command Complete`; the stack
+    /// updates [`SecurityState::key_size`] and emits
+    /// [`Event::EncryptionChanged`] when the value changes. The query is queued
+    /// behind outstanding commands, so it never displaces a security-sensitive
+    /// command from the single in-flight slot.
+    ///
+    /// A v1 `Encryption Change` (or a v2 event without a usable key size)
+    /// already triggers this query automatically. This method lets an
+    /// application refresh the value on demand.
+    ///
+    /// Returns [`Error::NotFound`] for an unknown handle and
+    /// [`Error::WouldBlock`] when a query for the handle is already pending.
+    pub fn read_encryption_key_size(
+        &mut self,
+        now: Instant,
+        handle: ConnHandle,
+    ) -> Result<(), Error> {
+        self.now = now;
+        self.require_ready()?;
+        if self.gap.connection(handle).is_none() {
+            return Err(Error::NotFound);
+        }
+        self.enqueue_encryption_key_size_query(handle)
+    }
+
     /// Replies to [`Event::IoCapabilityRequest`].
     pub fn reply_io_capability(&mut self, addr: BdAddr, caps: IoCapabilities) -> Result<(), Error> {
         self.require_ready()?;
@@ -554,16 +582,21 @@ impl<
         let Some(connection) = self.gap.connection_mut(handle) else {
             return;
         };
+        let mut query_key_size = false;
         if status.is_success() {
+            // The v1 event has no key size, and a v2 key size outside the
+            // mandated range is not trustworthy. Keep the state's unknown
+            // marker (zero) instead of guessing that a 16-octet key was
+            // negotiated, and ask the controller for the real value.
+            let usable_key_size = key_size.filter(|size| (0x07..=0x10).contains(size));
             connection.security.encryption = encryption;
             connection.security.encrypted = encryption.is_enabled();
-            // The v1 event has no key size. Keep the state's unknown marker
-            // (zero) instead of guessing that a 16-octet key was negotiated.
             connection.security.key_size = if encryption.is_enabled() {
-                key_size.unwrap_or(0)
+                usable_key_size.unwrap_or(0)
             } else {
                 0
             };
+            query_key_size = encryption.is_enabled() && usable_key_size.is_none();
         }
         connection.security_procedure = None;
         let security = connection.security;
@@ -589,6 +622,70 @@ impl<
             key_size: key_size_or_unknown(security.key_size),
             security,
         });
+        if query_key_size {
+            // Append to the command queue; the scheduler keeps the single
+            // in-flight slot and any security-sensitive command ahead of it.
+            let _ = self.enqueue_encryption_key_size_query(handle);
+        }
+    }
+
+    /// Applies a `Read Encryption Key Size` command completion.
+    pub(super) fn handle_read_encryption_key_size_complete(
+        &mut self,
+        expected: ConnHandle,
+        params: &[u8],
+    ) -> Result<(), Error> {
+        let complete = event::ReadEncryptionKeySizeComplete::parse(params)?;
+        if !complete.status.is_success() {
+            debug!(
+                "security",
+                "read encryption key size failed",
+                u16("handle", expected.raw()),
+                u8("status", complete.status.raw())
+            );
+            return Ok(());
+        }
+        if complete.handle != expected {
+            warn!(
+                "security",
+                "read encryption key size handle mismatch",
+                u16("expected", expected.raw()),
+                u16("returned", complete.handle.raw())
+            );
+            return Ok(());
+        }
+        let Some(key_size) = complete.key_size else {
+            warn!(
+                "security",
+                "read encryption key size out of range",
+                u16("handle", expected.raw())
+            );
+            return Ok(());
+        };
+        let Some(connection) = self.gap.connection_mut(expected) else {
+            return Ok(());
+        };
+        // A completion that races a later "encryption off" must not resurrect
+        // a key size on an unencrypted link.
+        if !connection.security.encrypted || connection.security.key_size == key_size {
+            return Ok(());
+        }
+        connection.security.key_size = key_size;
+        let security = connection.security;
+        self.sync_l2cap_security(expected);
+        info!(
+            "security",
+            "encryption key size",
+            u16("handle", expected.raw()),
+            u8("key_size", key_size)
+        );
+        self.push_event(EventMeta::EncryptionChanged {
+            handle: expected,
+            encryption: security.encryption,
+            key_size: Some(key_size),
+            security,
+        });
+        Ok(())
     }
 
     pub(super) fn expire_security_procedures(&mut self, now: Instant) {

@@ -69,6 +69,51 @@ impl EncryptionEnabled {
     }
 }
 
+/// The `Read Encryption Key Size` command complete return parameters.
+///
+/// Vol 4 Part E §7.5.7 defines the return parameters as `Status`,
+/// `Connection_Handle`, and `Key_Size`. The key size is valid only when the
+/// command succeeds and falls in the mandated `0x07..=0x10` range; anything
+/// else is reported as unknown rather than trusted.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub struct ReadEncryptionKeySizeComplete {
+    /// Completion status.
+    pub status: Status,
+    /// Connection handle, or the null handle when a failure omitted it.
+    pub handle: ConnHandle,
+    /// Encryption key size in octets, or `None` when unknown or out of range.
+    pub key_size: Option<u8>,
+}
+
+impl ReadEncryptionKeySizeComplete {
+    /// Decodes the `Command Complete` return parameters, including the leading
+    /// status octet.
+    ///
+    /// Error completions may carry only the status (Vol 4 Part E §4.5.1), so a
+    /// missing handle is mapped to the null handle and the key size stays
+    /// unknown.
+    pub fn parse(params: &[u8]) -> Result<Self, Error> {
+        let mut reader = Reader::new(params);
+        let status = reader.status()?;
+        if !status.is_success() {
+            return Ok(Self {
+                status,
+                handle: reader.handle().unwrap_or_else(|_| ConnHandle::from_bits(0)),
+                key_size: None,
+            });
+        }
+
+        let handle = reader.handle()?;
+        let key_size = reader.u8()?;
+        Ok(Self {
+            status,
+            handle,
+            key_size: (0x07..=0x10).contains(&key_size).then_some(key_size),
+        })
+    }
+}
+
 /// A parsed HCI event.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum HciEvent<'a> {
@@ -938,6 +983,43 @@ mod tests {
         let params = [0x01, 0x03];
         assert_eq!(
             parse(codes::event_code::COMMAND_COMPLETE, &params),
+            Err(Error::Malformed)
+        );
+    }
+
+    #[test]
+    fn read_encryption_key_size_complete_parses_key_size() {
+        let complete = ReadEncryptionKeySizeComplete::parse(&[0x00, 0x23, 0x01, 0x10]).unwrap();
+        assert_eq!(
+            complete,
+            ReadEncryptionKeySizeComplete {
+                status: Status::SUCCESS,
+                handle: ConnHandle::new(0x0123).unwrap(),
+                key_size: Some(16),
+            }
+        );
+    }
+
+    #[test]
+    fn read_encryption_key_size_complete_rejects_out_of_range_size() {
+        // The mandated range is 0x07..=0x10; do not trust anything else.
+        for key_size in [0x00, 0x06, 0x11, 0xff] {
+            let complete =
+                ReadEncryptionKeySizeComplete::parse(&[0x00, 0x23, 0x01, key_size]).unwrap();
+            assert_eq!(complete.status, Status::SUCCESS);
+            assert_eq!(complete.key_size, None, "key size {key_size:#04x}");
+        }
+    }
+
+    #[test]
+    fn read_encryption_key_size_complete_accepts_error_short_form() {
+        let complete = ReadEncryptionKeySizeComplete::parse(&[0x2f]).unwrap();
+        assert_eq!(complete.status, Status::INSUFFICIENT_SECURITY);
+        assert_eq!(complete.handle, ConnHandle::from_bits(0));
+        assert_eq!(complete.key_size, None);
+        // A success still requires the handle and key size.
+        assert_eq!(
+            ReadEncryptionKeySizeComplete::parse(&[0x00, 0x23]),
             Err(Error::Malformed)
         );
     }

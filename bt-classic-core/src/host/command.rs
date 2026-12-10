@@ -110,7 +110,10 @@ impl<
             | CommandContext::GapLinkSupervision(handle)
             | CommandContext::GapDisconnect(handle)
             | CommandContext::GapAuthenticate(handle)
-            | CommandContext::GapEncrypt { handle, .. } => self.gap.connection(handle).is_none(),
+            | CommandContext::GapEncrypt { handle, .. }
+            | CommandContext::GapReadEncryptionKeySize(handle) => {
+                self.gap.connection(handle).is_none()
+            }
             CommandContext::GapAccept(addr) => !self
                 .gap
                 .pending_incoming
@@ -133,6 +136,43 @@ impl<
         self.commands
             .push_back(QueuedCommand { context, command })
             .map_err(|_| Error::NoResources)
+    }
+
+    /// Returns whether a key-size query for `handle` is already queued or in
+    /// flight.
+    pub(super) fn key_size_query_pending(&self, handle: ConnHandle) -> bool {
+        if let Some(in_flight) = self.in_flight
+            && matches!(
+                in_flight.context,
+                CommandContext::GapReadEncryptionKeySize(pending) if pending == handle
+            )
+        {
+            return true;
+        }
+        self.commands.iter().any(|queued| {
+            matches!(
+                queued.context,
+                CommandContext::GapReadEncryptionKeySize(pending) if pending == handle
+            )
+        })
+    }
+
+    /// Queues a `Read Encryption Key Size` query behind any outstanding work.
+    ///
+    /// The single in-flight command slot is preserved: this only appends to the
+    /// command queue, so a security-sensitive command already queued ahead of
+    /// it keeps its order.
+    pub(super) fn enqueue_encryption_key_size_query(
+        &mut self,
+        handle: ConnHandle,
+    ) -> Result<(), Error> {
+        if self.key_size_query_pending(handle) {
+            return Err(Error::WouldBlock);
+        }
+        self.enqueue_command(
+            CommandContext::GapReadEncryptionKeySize(handle),
+            Command::ReadEncryptionKeySize(handle),
+        )
     }
 
     pub(super) fn expire_command(&mut self, context: CommandContext) {
@@ -185,7 +225,7 @@ impl<
                 self.clear_security_procedure(handle);
                 self.emit_encryption_state(handle);
             }
-            CommandContext::GapSecurity => {}
+            CommandContext::GapSecurity | CommandContext::GapReadEncryptionKeySize(_) => {}
             CommandContext::ScoSetup { acl_handle } => {
                 if let Some(index) = self.sco.pending_setup_for_acl(acl_handle) {
                     let pending = self.sco.pending_setups.swap_remove(index);
@@ -279,7 +319,7 @@ impl<
                 self.clear_security_procedure(handle);
                 self.emit_encryption_state(handle);
             }
-            CommandContext::GapSecurity => {}
+            CommandContext::GapSecurity | CommandContext::GapReadEncryptionKeySize(_) => {}
             CommandContext::ScoSetup { acl_handle } => {
                 if let Some(index) = self.sco.pending_setup_for_acl(acl_handle) {
                     let pending = self.sco.pending_setups.swap_remove(index);
@@ -348,6 +388,9 @@ impl<
 
         match in_flight.context {
             CommandContext::HciInit(stage) => self.complete_init_stage(stage, status, params)?,
+            CommandContext::GapReadEncryptionKeySize(expected) => {
+                self.handle_read_encryption_key_size_complete(expected, params)?;
+            }
             context => self.handle_command_result(context, status),
         }
         Ok(())
@@ -426,6 +469,7 @@ pub(super) enum CommandContext {
         enable: bool,
     },
     GapSecurity,
+    GapReadEncryptionKeySize(ConnHandle),
     ScoSetup {
         acl_handle: ConnHandle,
     },

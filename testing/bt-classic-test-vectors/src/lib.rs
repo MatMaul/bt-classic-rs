@@ -5086,7 +5086,8 @@ fn command_argument_keys(command: &str) -> Option<&'static [&'static str]> {
         | "ReadRemoteVersionInformation"
         | "ReadClockOffset"
         | "RoleDiscovery"
-        | "AuthenticationRequested" => &["handle"],
+        | "AuthenticationRequested"
+        | "ReadEncryptionKeySize" => &["handle"],
         "ReadRemoteExtendedFeatures" => &["handle", "page_number"],
         "SetConnectionEncryption" => &["handle", "enable"],
         "LinkKeyRequestReply" => &["address", "key"],

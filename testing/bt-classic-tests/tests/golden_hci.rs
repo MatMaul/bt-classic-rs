@@ -225,6 +225,7 @@ fn command_from(vector: &bt_classic_test_vectors::HciCommandVector) -> Command {
             handle: handle(),
             enable: vector.arg_bool("enable"),
         },
+        "ReadEncryptionKeySize" => Command::ReadEncryptionKeySize(handle()),
         "LinkKeyRequestReply" => Command::LinkKeyRequestReply {
             addr: address(),
             key: LinkKey::new(vector.arg_array("key")),

@@ -39,6 +39,12 @@ stage is optional, so a controller that rejects the command still reaches
 `Host::set_link_supervision_timeout` changes an established link. Both are
 opt-in, so the controller keeps its own value unless the application configures
 one.
+`Read Encryption Key Size` (opcode `0x1408`, OGF Status Parameters, Vol 4 Part E
+§7.5.7) is implemented. The host issues it automatically after a v1
+`Encryption Change` (or a v2 event without a usable key size) reports encryption
+on, and the application can call `Host::read_encryption_key_size`. The
+completion is decoded as `Status + Connection_Handle + Key_Size`, with the size
+accepted only in `0x07..=0x10`.
 
 Use `Command` variants with fixed-size inline parameter data. Keep the command
 queue small; do not hide allocations.

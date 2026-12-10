@@ -164,6 +164,11 @@ pub mod op {
     /// The `IO Capability Request Negative Reply` command opcode.
     pub const IO_CAPABILITY_REQUEST_NEGATIVE_REPLY: u16 = opcode(ogf::LINK_CONTROL, 0x0034);
 
+    // Status Parameters.
+    /// The `Read Encryption Key Size` command opcode (OCF `0x0008`, Vol 4 Part E
+    /// §7.5.7).
+    pub const READ_ENCRYPTION_KEY_SIZE: u16 = opcode(ogf::STATUS_PARAMETERS, 0x0008);
+
     // Link Policy.
     /// The `Role Discovery` command opcode.
     pub const ROLE_DISCOVERY: u16 = opcode(ogf::LINK_POLICY, 0x0009);
