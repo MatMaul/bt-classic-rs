@@ -357,12 +357,13 @@ fn idle_channel_survives_past_the_monitor_timeout() {
     // Transmit but never deliver the frames, leaving data unacknowledged.
     while pair.poll_pdu(true).is_some() {}
 
-    // The Monitor Timer detects lost P=1 polls, not ordinary outstanding data,
-    // so a long idle period must not close the channel. The Retransmission
-    // Timer still drives recovery (here one retransmission).
+    // The Monitor Timer only detects a lost S-frame with P=1, so before a poll
+    // is outstanding no amount of idling may close the channel. The
+    // Retransmission Timer expiring after the jump starts the poll handshake
+    // instead of retransmitting I-frames.
     pair.now = pair.now.wrapping_add(Duration::from_millis(13_000));
     pair.a.handle_timeout(pair.now);
-    while pair.poll_pdu(true).is_some() {}
+    let frames = poll_all(&mut pair, true);
 
     assert!(
         pair.a.l2cap_channel(cid_a).is_some(),
@@ -383,7 +384,14 @@ fn idle_channel_survives_past_the_monitor_timeout() {
     let totals = pair.a.l2cap_ertm_totals();
     assert_eq!(totals.monitor_timeouts, 0);
     assert_eq!(totals.max_transmit_exceeded, 0);
-    assert!(totals.retransmissions > 0);
+    assert_eq!(
+        totals.retransmissions, 0,
+        "I-frames were retransmitted without an F=1 response"
+    );
+    assert_eq!(frames.len(), 1, "expected only the poll, got {frames:?}");
+    assert!(ertm::is_supervisory(&frames[0].2));
+    assert!(ertm::poll(&frames[0].2), "the retry was not a poll");
+    assert!(!ertm::final_bit(&frames[0].2));
 }
 
 #[test]
@@ -401,8 +409,9 @@ fn remote_busy_channel_survives_past_the_monitor_timeout() {
     let info = pair.a.l2cap_channel(cid_a).unwrap();
     assert!(info.ertm_stalled, "remote-busy was not observable");
 
-    // Remote-busy only postpones the Retransmission Timer; no P=1 poll is
-    // outstanding, so the Monitor Timer must not tear the channel down.
+    // Remote-busy does not suppress the retransmission timeout: the pending
+    // data triggers a poll, and the poll's Monitor Timer waits for the F=1
+    // response. A single expiry must not close a busy-but-alive channel.
     pair.now = pair.now.wrapping_add(Duration::from_millis(13_000));
     pair.a.handle_timeout(pair.now);
 
@@ -425,17 +434,132 @@ fn remote_busy_channel_survives_past_the_monitor_timeout() {
 }
 
 #[test]
+fn retransmission_timeout_sends_a_poll_and_defers_i_frames_until_final() {
+    let sdu: Vec<u8> = (0..150u8).collect();
+    let (mut pair, cid_a, cid_b) = establish_pair(1024, params(4, 64, 3, 200, 12_000));
+    pair.a.l2cap_send(cid_a, &sdu).unwrap();
+
+    let frames = poll_all(&mut pair, true);
+    assert_eq!(frames.len(), 3, "expected three I-frames");
+    for frame in &frames {
+        assert!(!ertm::is_supervisory(&frame.2));
+        assert!(!ertm::poll(&frame.2));
+        assert!(!ertm::final_bit(&frame.2));
+    }
+
+    // None of the frames reached the peer, so the Retransmission Timer expires.
+    pair.now = pair.now.wrapping_add(Duration::from_millis(250));
+    pair.a.handle_timeout(pair.now);
+
+    // §8.6.5.7: the expiry sends RR(P=1) and enters WAIT_F. No I-frame may be
+    // retransmitted until the F=1 response arrives.
+    let poll = poll_all(&mut pair, true);
+    assert_eq!(poll.len(), 1, "expected only the poll, got {poll:?}");
+    assert!(ertm::is_supervisory(&poll[0].2));
+    assert_eq!(
+        ertm::supervisory_function(&poll[0].2),
+        Some(ertm::Supervisory::Rr)
+    );
+    assert!(ertm::poll(&poll[0].2), "the S-frame did not carry P=1");
+    assert!(!ertm::final_bit(&poll[0].2));
+    assert_eq!(
+        pair.a.l2cap_ertm_counters(cid_a).unwrap().retransmissions,
+        0,
+        "I-frames were retransmitted before the F=1 response"
+    );
+
+    // The receiver answers a poll with F=1 and P=0 (§8.6.1.5).
+    pair.deliver(true, poll[0].clone());
+    let answer = poll_all(&mut pair, false);
+    assert_eq!(answer.len(), 1, "expected one poll answer, got {answer:?}");
+    assert!(ertm::is_supervisory(&answer[0].2));
+    assert_eq!(
+        ertm::supervisory_function(&answer[0].2),
+        Some(ertm::Supervisory::Rr)
+    );
+    assert!(
+        ertm::final_bit(&answer[0].2),
+        "the answer did not carry F=1"
+    );
+    assert!(!ertm::poll(&answer[0].2));
+
+    // §8.6.5.8: the F=1 response releases the retransmission of every
+    // unacknowledged I-frame starting at ReqSeq.
+    pair.deliver(false, answer[0].clone());
+    let retransmitted = poll_all(&mut pair, true);
+    assert_eq!(retransmitted.len(), 3, "unacked I-frames were not resent");
+    for (index, frame) in retransmitted.iter().enumerate() {
+        assert!(!ertm::is_supervisory(&frame.2));
+        assert_eq!(ertm::tx_seq(&frame.2), index as u8);
+        assert!(!ertm::final_bit(&frame.2));
+    }
+    assert_eq!(
+        pair.a.l2cap_ertm_counters(cid_a).unwrap().retransmissions,
+        3,
+        "each unacknowledged frame should be retransmitted once"
+    );
+
+    for frame in &retransmitted {
+        pair.deliver(true, frame.clone());
+    }
+    pair.pump();
+    assert_eq!(
+        received_on_b(&mut pair, cid_b).as_deref(),
+        Some(sdu.as_slice()),
+        "the poll-driven retransmission did not reassemble the SDU"
+    );
+}
+
+#[test]
+fn peer_polls_are_answered_with_the_final_bit() {
+    let (mut pair, cid_a, _) = establish_pair(1024, params(4, 64, 3, 200, 12_000));
+
+    let poll = ertm::s_frame(cid_a.raw(), ertm::Supervisory::Rr, 0, true, false, true);
+    inject(&mut pair, false, &poll);
+
+    let answer = poll_all(&mut pair, true);
+    assert_eq!(answer.len(), 1, "expected one poll answer, got {answer:?}");
+    assert!(ertm::is_supervisory(&answer[0].2));
+    assert!(
+        ertm::final_bit(&answer[0].2),
+        "the poll was not answered with F=1"
+    );
+    assert!(!ertm::poll(&answer[0].2));
+}
+
+#[test]
 fn maximum_transmit_limit_closes_the_channel() {
     let sdu = [0x55u8; 150];
-    let (mut pair, cid_a, _) = establish_pair(1024, params(1, 64, 2, 200, 12_000));
+    let (mut pair, cid_a, _) = establish_pair(1024, params(4, 64, 3, 200, 1_000));
     pair.a.l2cap_send(cid_a, &sdu).unwrap();
     while pair.poll_pdu(true).is_some() {}
 
-    for _ in 0..3 {
-        pair.now = pair.now.wrapping_add(Duration::from_millis(250));
+    // The Retransmission Timer expiry sends the first poll (RetryCount := 1).
+    pair.now = pair.now.wrapping_add(Duration::from_millis(250));
+    pair.a.handle_timeout(pair.now);
+    let polls = poll_all(&mut pair, true);
+    assert_eq!(polls.len(), 1);
+    assert!(ertm::poll(&polls[0].2));
+    assert_eq!(pair.a.l2cap_ertm_totals().monitor_timeouts, 0);
+
+    // §8.6.5.8: every Monitor expiry resends the poll until RetryCount reaches
+    // MaxTransmit (3).
+    for expected in 1..3 {
+        pair.now = pair.now.wrapping_add(Duration::from_millis(1_000));
         pair.a.handle_timeout(pair.now);
-        while pair.poll_pdu(true).is_some() {}
+        let polls = poll_all(&mut pair, true);
+        assert_eq!(polls.len(), 1, "the poll was not resent");
+        assert!(ertm::poll(&polls[0].2));
+        assert_eq!(pair.a.l2cap_ertm_totals().monitor_timeouts, expected);
+        assert!(
+            pair.a.l2cap_channel(cid_a).is_some(),
+            "the channel closed before MaxTransmit was reached"
+        );
     }
+
+    // RetryCount reached MaxTransmit: the next expiry closes the channel.
+    pair.now = pair.now.wrapping_add(Duration::from_millis(1_000));
+    pair.a.handle_timeout(pair.now);
 
     assert!(
         pair.a.l2cap_channel(cid_a).is_none(),
@@ -443,7 +567,7 @@ fn maximum_transmit_limit_closes_the_channel() {
     );
     let totals = pair.a.l2cap_ertm_totals();
     assert_eq!(totals.max_transmit_exceeded, 1);
-    assert_eq!(totals.monitor_timeouts, 0);
+    assert_eq!(totals.monitor_timeouts, 3);
 }
 
 #[test]

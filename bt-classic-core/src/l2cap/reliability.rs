@@ -72,12 +72,14 @@ impl ErtmTxFrame {
     }
 }
 
-/// The outcome of a retransmission-timer expiry.
+/// The outcome of a retransmission or monitor-timer expiry.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ErtmTimeout {
-    /// No deadline expired, or a retransmission was scheduled or suppressed.
+    /// No deadline expired, or the expiry was suppressed.
     None,
-    /// A retransmission was scheduled.
+    /// A poll (supervisory frame with P=1) was queued, either for the first
+    /// time (XMIT, `RetransTimer-Expires`) or as a retry (WAIT_F,
+    /// `MonitorTimer-Expires`).
     Retransmit,
     /// The channel must be closed.
     Fatal,
@@ -143,10 +145,6 @@ pub(crate) struct ErtmChannel {
     rx_window: u8,
     max_transmit: u8,
     retransmission_timeout: Duration,
-    // Kept for the P=1 poll handshake (CORE-ERTM-002). The Monitor Timer only
-    // detects lost S-frames sent with P=1, so it is not armed until polls are
-    // implemented; ordinary unacknowledged data must never start it.
-    #[allow(dead_code)]
     monitor_timeout: Duration,
 
     // Transmit state.
@@ -162,6 +160,14 @@ pub(crate) struct ErtmChannel {
     selective: Option<u8>,
     retransmission_deadline: Option<Instant>,
     monitor_deadline: Option<Instant>,
+    // WAIT_F: an S-frame with P=1 is outstanding, so no new I-frame may be
+    // sent until a frame with F=1 (or a REJ/SREJ) arrives (§8.6.5.8).
+    wait_f: bool,
+    // Number of times the outstanding poll has been transmitted
+    // (`RetryCount` in §8.6.5.3). It bounds the Monitor Timer retries.
+    retry_count: u8,
+    // A poll (RRorRNR with P=1) is queued for the next transmit opportunity.
+    send_poll: bool,
     stalled: bool,
 
     // Receive state.
@@ -213,6 +219,9 @@ impl ErtmChannel {
             selective: None,
             retransmission_deadline: None,
             monitor_deadline: None,
+            wait_f: false,
+            retry_count: 0,
+            send_poll: false,
             stalled: false,
             rx_expected: 0,
             rx_highest: None,
@@ -272,10 +281,11 @@ impl ErtmChannel {
     /// Returns whether the channel has a control or information frame ready.
     #[must_use]
     pub(crate) fn has_tx(&self) -> bool {
-        if self.pending_ack || self.pending_rnr || self.pending_srej.is_some() {
+        if self.send_poll || self.pending_ack || self.pending_rnr || self.pending_srej.is_some() {
             return true;
         }
-        if !self.tx_active {
+        // WAIT_F forbids new I-frames until the outstanding poll is answered.
+        if !self.tx_active || self.wait_f {
             return false;
         }
         if self.selective.is_some() {
@@ -319,6 +329,9 @@ impl ErtmChannel {
         // A remote-busy condition persists across SDUs until the peer sends RR.
         self.retransmission_deadline = None;
         self.monitor_deadline = None;
+        self.wait_f = false;
+        self.retry_count = 0;
+        self.send_poll = false;
         self.stalled = false;
         self.tx_counts = [0; SEQ_MODULUS as usize];
         self.tx_active = true;
@@ -338,6 +351,29 @@ impl ErtmChannel {
                 req_seq,
                 poll: false,
                 final_bit,
+            });
+        }
+        if self.send_poll {
+            // §8.6.5.7: `RetransTimer-Expires` in XMIT sends RRorRNR with P=1
+            // (RNR while the local receiver is busy) and waits for F=1. The
+            // poll's ReqSeq acknowledges everything received so far.
+            self.send_poll = false;
+            self.wait_f = true;
+            let function = if self.pending_rnr {
+                Supervisory::Rnr
+            } else {
+                Supervisory::Rr
+            };
+            self.pending_rnr = false;
+            // The poll answers any outstanding peer poll through its ReqSeq,
+            // except that an F=1 must travel in its own frame (§8.6.1.5), so
+            // leave `respond_poll` set to emit a trailing RR(F=1) when owed.
+            self.pending_ack = self.respond_poll;
+            return Some(ErtmTxFrame::S {
+                function,
+                req_seq: self.rx_expected,
+                poll: true,
+                final_bit: false,
             });
         }
         if self.pending_rnr {
@@ -361,7 +397,9 @@ impl ErtmChannel {
             });
         }
 
-        if !self.tx_active {
+        // New I-frames are pending data in WAIT_F: they stay queued until the
+        // outstanding poll is answered (§8.6.5.8, `Pend-Data`).
+        if !self.tx_active || self.wait_f {
             return None;
         }
 
@@ -427,10 +465,8 @@ impl ErtmChannel {
             self.retransmission_deadline = Some(now.wrapping_add(self.retransmission_timeout));
         }
         // The Monitor Timer is deliberately not armed here: it only detects a
-        // lost S-frame carrying P=1 (Core v5.4 Vol 3 Part A §8.6.1.5 and
-        // §8.6.2) and polls are not transmitted yet (CORE-ERTM-002). Arming it
-        // for ordinary unacknowledged I-frames would close idle or remote-busy
-        // channels that the peer is still able to acknowledge.
+        // lost S-frame carrying P=1 (§8.6.1.5 and §8.6.2), and `handle_timeout`
+        // arms it when the Retransmission Timer turns into a poll.
         self.update_stall();
 
         Some(ErtmTxFrame::I {
@@ -489,11 +525,16 @@ impl ErtmChannel {
 
         if self.unacked == 0 {
             self.retransmission_deadline = None;
-            self.monitor_deadline = None;
-        } else {
+            // While a poll is outstanding the Monitor Timer keeps running even
+            // if the peer acknowledges in an F=0 frame: the F=1 response is
+            // still owed (§8.6.5.8, `Recv ReqSeqAndFbit` with F=0).
+            if !self.wait_f {
+                self.monitor_deadline = None;
+            }
+        } else if !self.wait_f {
+            // Start-RetransTimer never runs while a poll is outstanding: the
+            // two timers are mutually exclusive (§8.6.5.6).
             self.retransmission_deadline = Some(now.wrapping_add(self.retransmission_timeout));
-            // As in `build_i_frame`, the Monitor Timer is only for an
-            // outstanding P=1 poll, which this implementation does not send.
         }
 
         if self.tx_active && self.seg_base >= self.seg_count {
@@ -507,6 +548,30 @@ impl ErtmChannel {
     /// Handles a retransmission or monitor timer expiry.
     #[must_use]
     pub(crate) fn handle_timeout(&mut self, now: Instant) -> ErtmTimeout {
+        if self.wait_f {
+            // §8.6.5.8 WAIT_F, `MonitorTimer-Expires`: retry the poll up to
+            // MaxTransmit, then close the channel.
+            if !self
+                .monitor_deadline
+                .is_some_and(|deadline| Instant::reached(now, deadline))
+            {
+                return ErtmTimeout::None;
+            }
+            self.counters.monitor_timeouts = self.counters.monitor_timeouts.saturating_add(1);
+            // MaxTransmit = 0 means infinite retransmissions (CORE-ERTM-003);
+            // never turn it into an immediate close here.
+            if self.max_transmit != 0 && self.retry_count >= self.max_transmit {
+                self.counters.max_transmit_exceeded =
+                    self.counters.max_transmit_exceeded.saturating_add(1);
+                self.monitor_deadline = None;
+                return ErtmTimeout::Fatal;
+            }
+            self.retry_count = self.retry_count.saturating_add(1);
+            self.send_poll = true;
+            self.monitor_deadline = Some(now.wrapping_add(self.monitor_timeout));
+            return ErtmTimeout::Retransmit;
+        }
+
         if self.unacked == 0 {
             self.retransmission_deadline = None;
             self.monitor_deadline = None;
@@ -515,29 +580,36 @@ impl ErtmChannel {
         if !self.tx_active {
             return ErtmTimeout::None;
         }
-        // The Monitor Timer is never armed until a frame with P=1 can be sent
-        // (CORE-ERTM-002), so it cannot expire here. In particular a remote
-        // busy peer must only push out the Retransmission Timer below, not tear
-        // the channel down as if a lost poll had been retried too often.
         if !self
             .retransmission_deadline
             .is_some_and(|deadline| Instant::reached(now, deadline))
         {
             return ErtmTimeout::None;
         }
-        if self.remote_busy {
-            self.retransmission_deadline = Some(now.wrapping_add(self.retransmission_timeout));
-            return ErtmTimeout::None;
-        }
-        if self.tx_counts[usize::from(self.base_seq)] >= self.max_transmit {
+        if self.max_transmit != 0 && self.tx_counts[usize::from(self.base_seq)] >= self.max_transmit
+        {
             self.counters.max_transmit_exceeded =
                 self.counters.max_transmit_exceeded.saturating_add(1);
             return ErtmTimeout::Fatal;
         }
 
-        self.send_seq = self.base_seq;
-        self.retransmission_deadline = Some(now.wrapping_add(self.retransmission_timeout));
+        // §8.6.5.7 XMIT, `RetransTimer-Expires`: Send RRorRNR(P=1),
+        // RetryCount := 1, Start-MonitorTimer, and enter WAIT_F. The I-frames
+        // are retransmitted only once an F=1 response arrives (§8.6.5.8), so
+        // the two timers never run together.
+        self.retransmission_deadline = None;
+        self.retry_count = 1;
+        self.send_poll = true;
+        self.wait_f = true;
+        self.monitor_deadline = Some(now.wrapping_add(self.monitor_timeout));
         ErtmTimeout::Retransmit
+    }
+
+    /// Leaves WAIT_F after the outstanding poll is answered or superseded.
+    fn exit_wait_f(&mut self) {
+        self.wait_f = false;
+        self.retry_count = 0;
+        self.monitor_deadline = None;
     }
 
     /// Releases the transmit SDU after a controller flush.
@@ -562,6 +634,9 @@ impl ErtmChannel {
         self.remote_busy = false;
         self.retransmission_deadline = None;
         self.monitor_deadline = None;
+        self.wait_f = false;
+        self.retry_count = 0;
+        self.send_poll = false;
         self.stalled = false;
         self.tx_counts = [0; SEQ_MODULUS as usize];
 
@@ -706,6 +781,9 @@ impl ErtmChannel {
         let req_seq = match control {
             Control::I { req_seq, .. } | Control::S { req_seq, .. } => req_seq,
         };
+        let final_bit = match control {
+            Control::I { final_bit, .. } | Control::S { final_bit, .. } => final_bit,
+        };
         let tx_complete = self.acknowledge(req_seq, now);
         let mut result = ErtmRxResult {
             data: false,
@@ -786,6 +864,10 @@ impl ErtmChannel {
                     }
                     Supervisory::Rej => {
                         self.remote_busy = false;
+                        // A REJ is the peer's own recovery request. It
+                        // supersedes a poll we are still waiting on, so the
+                        // retransmission is not delayed to a later F=1.
+                        self.exit_wait_f();
                         if self.unacked > 0 {
                             self.send_seq = self.base_seq;
                             self.retransmission_deadline =
@@ -794,6 +876,7 @@ impl ErtmChannel {
                     }
                     Supervisory::Srej => {
                         self.remote_busy = false;
+                        self.exit_wait_f();
                         if distance(self.base_seq, req_seq) < self.unacked {
                             self.selective = Some(req_seq);
                         } else {
@@ -810,9 +893,21 @@ impl ErtmChannel {
             RxAction::Pending | RxAction::Discard => {}
         }
 
-        // Receiving a partially-acknowledging frame no longer restarts the
-        // Monitor Timer: only a transmitted P=1 poll may arm it (§8.6.2), and
-        // polls are not implemented yet (CORE-ERTM-002).
+        // §8.6.5.8 WAIT_F, `Recv ReqSeqAndFbit` with F=1: the outstanding poll
+        // is answered. Leave WAIT_F, stop the Monitor Timer, and retransmit the
+        // I-frames still unacknowledged after ReqSeq was processed. An F=1 is
+        // only meaningful while a poll of our own is unanswered (§8.6.5.5).
+        if final_bit && self.wait_f {
+            self.exit_wait_f();
+            if self.unacked > 0 {
+                // An SREJ already selected the single frame to resend.
+                if self.selective.is_none() {
+                    self.send_seq = self.base_seq;
+                }
+                self.retransmission_deadline = Some(now.wrapping_add(self.retransmission_timeout));
+            }
+        }
+
         self.update_stall();
         result
     }

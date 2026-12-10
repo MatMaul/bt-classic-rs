@@ -140,6 +140,16 @@ pub fn req_seq(pdu: &[u8]) -> u8 {
     ((control(pdu) >> 8) & 0x003f) as u8
 }
 
+/// Returns the poll (P) bit of an encoded PDU.
+pub fn poll(pdu: &[u8]) -> bool {
+    control(pdu) & 0x0010 != 0
+}
+
+/// Returns the final (F) bit of an encoded PDU.
+pub fn final_bit(pdu: &[u8]) -> bool {
+    control(pdu) & 0x0080 != 0
+}
+
 /// Returns the information-field length of an encoded PDU.
 pub fn information_len(pdu: &[u8], fcs_enabled: bool) -> usize {
     let length = usize::from(u16::from_le_bytes([pdu[0], pdu[1]]));

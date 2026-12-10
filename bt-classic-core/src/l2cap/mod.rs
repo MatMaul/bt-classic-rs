@@ -724,7 +724,7 @@ pub struct ErtmCounters {
     pub sequence_errors: u32,
     /// Times sending stalled because the negotiated transmit window was full.
     pub window_stalls: u32,
-    /// Monitor timeouts that terminated the channel.
+    /// Monitor Timer expiries, each of which retried the outstanding P=1 poll.
     pub monitor_timeouts: u32,
     /// Times the maximum-transmit limit terminated the channel.
     pub max_transmit_exceeded: u32,
