@@ -560,9 +560,11 @@ fn echo_and_information_requests_are_answered() {
     assert_eq!(&fixed[4..8], &[0x0b, 3, 0x0c, 0x00]);
     assert_eq!(&fixed[8..10], &[0x03, 0x00]); // info type
     assert_eq!(&fixed[10..12], &[0x00, 0x00]); // success
+    // Fixed Channels Supported: bit 1 is the mandatory signaling channel;
+    // bit 0 (null identifier) must be clear (Core Vol 3 Part A, Table 4.13).
     assert_eq!(
         &fixed[12..20],
-        &[0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]
+        &[0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]
     );
 
     inject_signaling(

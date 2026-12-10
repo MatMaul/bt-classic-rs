@@ -895,9 +895,10 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
             }
             info_type::FIXED_CHANNELS_SUPPORTED => {
                 let _ = response.extend_from_slice(&info_result::SUCCESS.to_le_bytes());
-                // Bit 0: the signaling channel. Fixed Channels Supported is a
-                // 64-bit mask.
-                let _ = response.extend_from_slice(&1u64.to_le_bytes());
+                // Fixed Channels Supported is a 64-bit mask indexed by CID:
+                // bit 0 is the null identifier and must be clear; bit 1 is the
+                // mandatory L2CAP signaling channel.
+                let _ = response.extend_from_slice(&(1u64 << 1).to_le_bytes());
             }
             _ => {
                 let _ = response.extend_from_slice(&info_result::NOT_SUPPORTED.to_le_bytes());

@@ -1,5 +1,7 @@
 target/
 
+/conformance/
+
 /testing/bt-classic-interop-tests/interop/.*
 
 __pycache__/
