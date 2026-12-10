@@ -154,6 +154,10 @@ Encryption:
 - `Encryption Change` (v1/v2) updates state and emits
   `Event::EncryptionChanged`, preserving the raw `Encryption_Enabled` value
   (E0 versus AES-CCM) and an optional key size.
+- `Encryption Change` only completes an outstanding `Encrypt` request. The
+  controller generates the event on both devices, so a peer-triggered change
+  does not clear an outstanding `Authentication Requested` procedure; that
+  procedure keeps its own completion or the security timeout.
 - A v1 `Encryption Change` carries no key size, so when it reports encryption
   on the host sends `Read Encryption Key Size` (Vol 4 Part E §7.5.7) instead of
   guessing. A v2 event whose size is outside the mandated `0x07..=0x10` range is

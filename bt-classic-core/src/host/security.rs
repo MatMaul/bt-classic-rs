@@ -598,7 +598,17 @@ impl<
             };
             query_key_size = encryption.is_enabled() && usable_key_size.is_none();
         }
-        connection.security_procedure = None;
+        // Only the encryption procedure completes here. `Encryption Change` is
+        // generated on both devices, so a peer-triggered change can arrive while
+        // an `Authentication Requested` procedure is still outstanding; that
+        // procedure keeps its own completion and deadline (mirroring the guards
+        // in the authentication and pairing handlers).
+        if matches!(
+            connection.security_procedure,
+            Some(SecurityProcedure::Encrypt { .. })
+        ) {
+            connection.security_procedure = None;
+        }
         let security = connection.security;
         self.sync_l2cap_security(handle);
         if status.is_success() {
@@ -792,5 +802,136 @@ fn negative_security_reply(kind: SecurityRequestKind, addr: BdAddr, reason: Stat
             Command::UserConfirmationRequestNegativeReply(addr)
         }
         SecurityRequestKind::UserPasskey => Command::UserPasskeyRequestNegativeReply(addr),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn link_handle() -> ConnHandle {
+        ConnHandle::new(1).expect("valid handle")
+    }
+
+    /// Builds a host with a single established connection whose outstanding
+    /// security procedure is `procedure`.
+    fn host_with_procedure(procedure: Option<SecurityProcedure>) -> Host {
+        let mut host = Host::new(HostConfig::default());
+        assert!(
+            host.gap
+                .insert_connection(Connection {
+                    handle: link_handle(),
+                    addr: BdAddr::new([0x01, 0x02, 0x03, 0x04, 0x05, 0x06]),
+                    role: Role::Central,
+                    encryption_enabled: false,
+                    security: SecurityState::NONE,
+                    security_procedure: procedure,
+                    pairing_authorized: false,
+                    remote_io_capability: None,
+                    remote_oob_data_present: 0,
+                    remote_authentication_requirements: 0,
+                    features: None,
+                    extended_features: [None; 2],
+                    max_feature_page: 0,
+                    version: None,
+                    link_info: None,
+                    disconnecting: false,
+                    outstanding_acl: 0,
+                    host_completions: 0,
+                })
+                .is_some()
+        );
+        host
+    }
+
+    fn assert_encryption_event(host: &mut Host) {
+        assert!(matches!(
+            host.poll_event(),
+            Some(Event::EncryptionChanged {
+                handle,
+                encryption: EncryptionEnabled::OnAesCcm,
+                key_size: Some(16),
+                ..
+            }) if handle == link_handle()
+        ));
+    }
+
+    #[test]
+    fn encryption_change_completes_an_encrypt_procedure() {
+        let mut host = host_with_procedure(Some(SecurityProcedure::Encrypt {
+            enable: true,
+            deadline: Instant::from_micros(1),
+        }));
+
+        host.handle_encryption_change(
+            Status::SUCCESS,
+            link_handle(),
+            EncryptionEnabled::OnAesCcm,
+            Some(16),
+        );
+
+        assert!(
+            host.gap
+                .connection(link_handle())
+                .expect("connection")
+                .security_procedure
+                .is_none()
+        );
+        let security = host.security(link_handle()).expect("security");
+        assert!(security.encrypted);
+        assert_eq!(security.encryption, EncryptionEnabled::OnAesCcm);
+        assert_eq!(security.key_size, 16);
+        assert_encryption_event(&mut host);
+    }
+
+    #[test]
+    fn encryption_change_keeps_an_outstanding_authenticate_procedure() {
+        let deadline = Instant::from_micros(42);
+        let mut host = host_with_procedure(Some(SecurityProcedure::Authenticate { deadline }));
+
+        // `Encryption Change` is generated on both devices, so this event may be
+        // unrelated to any encryption request this host issued.
+        host.handle_encryption_change(
+            Status::SUCCESS,
+            link_handle(),
+            EncryptionEnabled::OnAesCcm,
+            Some(16),
+        );
+
+        assert!(matches!(
+            host.gap
+                .connection(link_handle())
+                .expect("connection")
+                .security_procedure,
+            Some(SecurityProcedure::Authenticate { deadline: kept }) if kept == deadline
+        ));
+        let security = host.security(link_handle()).expect("security");
+        assert!(security.encrypted);
+        assert_eq!(security.key_size, 16);
+        assert_encryption_event(&mut host);
+    }
+
+    #[test]
+    fn encryption_change_without_a_procedure_leaves_none_outstanding() {
+        let mut host = host_with_procedure(None);
+
+        host.handle_encryption_change(
+            Status::SUCCESS,
+            link_handle(),
+            EncryptionEnabled::OnAesCcm,
+            Some(16),
+        );
+
+        assert!(
+            host.gap
+                .connection(link_handle())
+                .expect("connection")
+                .security_procedure
+                .is_none()
+        );
+        let security = host.security(link_handle()).expect("security");
+        assert!(security.encrypted);
+        assert_eq!(security.key_size, 16);
+        assert_encryption_event(&mut host);
     }
 }

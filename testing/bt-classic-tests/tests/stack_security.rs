@@ -966,6 +966,67 @@ fn encryption_timeout_clears_the_procedure() {
 }
 
 #[test]
+fn peer_encryption_change_keeps_the_authentication_procedure() {
+    let now = Instant::from_micros(0);
+    let controller = FakeController::default();
+    let config = HostConfig {
+        security_timeout: Duration::from_millis(1_000),
+        ..HostConfig::default()
+    };
+    let mut stack = initialized_with(&controller, config, now);
+    let handle = ConnHandle::new(11).unwrap();
+    establish_link(&mut stack, &controller, now, handle, PEER);
+
+    stack.authenticate(now, handle).unwrap();
+    assert_eq!(poll_one(&mut stack).opcode(), op::AUTHENTICATION_REQUESTED);
+    controller.command_status(
+        &mut stack,
+        now,
+        op::AUTHENTICATION_REQUESTED,
+        Status::SUCCESS,
+    );
+
+    // `Encryption Change` is generated on both devices, so the peer can report
+    // one while this host's `Authentication Requested` is still outstanding.
+    controller.encryption_change_v2(
+        &mut stack,
+        now,
+        Status::SUCCESS,
+        handle,
+        EncryptionEnabled::OnAesCcm,
+        16,
+    );
+    assert!(matches!(
+        stack.poll_event(),
+        Some(Event::EncryptionChanged {
+            handle: event_handle,
+            encryption: EncryptionEnabled::OnAesCcm,
+            key_size: Some(16),
+            ..
+        }) if event_handle == handle
+    ));
+
+    // The encryption event must not cancel the authentication procedure: it
+    // still owns the link's security slot.
+    assert_eq!(stack.encrypt(now, handle, true), Err(Error::WouldBlock));
+
+    // The authentication deadline is still armed, so the lost `Authentication
+    // Complete` surfaces through the security timeout and frees the link.
+    let expired = now.wrapping_add(Duration::from_millis(1_001));
+    stack.handle_timeout(expired);
+    assert!(matches!(
+        stack.poll_event(),
+        Some(Event::AuthenticationComplete {
+            handle: Some(event_handle),
+            status: Status::HOST_TIMEOUT,
+            ..
+        }) if event_handle == handle
+    ));
+    stack.encrypt(expired, handle, true).unwrap();
+    assert_eq!(poll_one(&mut stack).opcode(), op::SET_CONNECTION_ENCRYPTION);
+}
+
+#[test]
 fn authentication_failure_is_reported_from_the_command() {
     let now = Instant::from_micros(0);
     let controller = FakeController::default();
