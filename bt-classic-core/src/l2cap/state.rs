@@ -317,6 +317,12 @@ struct Channel<const L2CAP_MTU: usize> {
     /// Whether the local configuration was already retried in the other mode
     /// after the peer rejected it.
     local_cfg_retried: bool,
+    /// The local Configure Request was superseded by a state-1 downgrade to
+    /// Basic mode while it was still outstanding.
+    ///
+    /// Its eventual response describes the mode this channel no longer uses, so
+    /// it is ignored and a replacement request is sent in the current mode.
+    local_cfg_superseded: bool,
     /// The identifier of a Configure Request from the peer whose response is
     /// deferred until the local Configure Request completes.
     ///
@@ -381,6 +387,7 @@ impl<const L2CAP_MTU: usize> Channel<L2CAP_MTU> {
             local_cfg_sent: false,
             local_cfg_rsp_received: false,
             local_cfg_retried: false,
+            local_cfg_superseded: false,
             deferred_config_response: None,
             remote_cfg_received: false,
             remote_cfg_rsp_sent: false,

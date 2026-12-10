@@ -227,6 +227,49 @@ fn ertm_falls_back_to_basic_when_the_peer_is_basic_only() {
 }
 
 #[test]
+fn ertm_responder_follows_a_basic_only_peer() {
+    // The responder prefers ERTM and accepts both modes, but the initiator
+    // requires Basic (state 2). Basic has the highest precedence in state 1, so
+    // the responder must accept the peer's Basic Configure Request and re-issue
+    // its own request in Basic instead of answering with Unacceptable
+    // Parameters. Both requests cross on the wire, so this also covers a
+    // downgrade while the responder's ERTM request is still outstanding.
+    let mut pair = Pair::new(1024);
+    pair.b
+        .register_psm(
+            bt_classic_core::Psm::new(PSM).unwrap(),
+            PsmPolicy::accepting_ertm(672, ertm_params(8)),
+        )
+        .unwrap();
+    let cid_a = pair
+        .a
+        .l2cap_connect_with_params(
+            pair.now,
+            pair.handle,
+            bt_classic_core::Psm::new(PSM).unwrap(),
+            L2capChannelParams::basic(672).with_accept_modes(L2capModeMask::BASIC),
+        )
+        .unwrap();
+    pair.pump();
+
+    let a = pair
+        .a
+        .l2cap_channel(cid_a)
+        .expect("initiator closed the channel instead of settling on Basic");
+    assert_eq!(a.state, ChannelState::Open);
+    assert_eq!(a.mode, L2capMode::Basic);
+    let cid_b = pair
+        .b
+        .l2cap_channels()
+        .next()
+        .expect("responder closed the channel")
+        .local_cid;
+    let b = pair.b.l2cap_channel(cid_b).unwrap();
+    assert_eq!(b.state, ChannelState::Open);
+    assert_eq!(b.mode, L2capMode::Basic);
+}
+
+#[test]
 fn ertm_retries_in_basic_after_a_rejection() {
     let now = Instant::from_micros(0);
     let controller = FakeController::default();

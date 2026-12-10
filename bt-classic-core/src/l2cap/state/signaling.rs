@@ -417,6 +417,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
         channel.local_cfg_sent = false;
         channel.local_cfg_rsp_received = false;
         channel.local_cfg_retried = false;
+        channel.local_cfg_superseded = false;
         channel.deferred_config_response = None;
         channel.remote_cfg_received = false;
         channel.remote_cfg_rsp_sent = false;
@@ -550,7 +551,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
             return Ok(());
         }
 
-        let (local_mode, local_params, state, direction, accept_modes, local_cfg_sent, deferred) = {
+        let (local_mode, local_params, state, accept_modes, deferred) = {
             let Some(channel) = self.channels[index].as_ref() else {
                 return Ok(());
             };
@@ -558,9 +559,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                 channel.mode,
                 channel.params,
                 channel.state,
-                channel.direction,
                 channel.accept_modes,
-                channel.local_cfg_sent,
                 channel.deferred_config_response.is_some(),
             )
         };
@@ -571,11 +570,11 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
         // are additionally bounded by our MTU.
 
         if requested_mode != local_mode {
-            // Follow the peer when the requested mode is allowed. Enhanced
-            // Retransmission takes precedence over Basic, and a Basic request
-            // only overrides a connection this side initiated. A responder
-            // keeps its preferred mode, so two endpoints that prefer different
-            // modes cannot keep swapping modes on every reconfiguration.
+            // §5.4 state 1: when the channel accepts the requested mode, the
+            // peer's mode takes precedence over the local preference. Follow it
+            // in either direction and re-issue our Configure Request in that
+            // mode so both directions agree. Only a genuinely required mode
+            // (state 2, `accept_modes` excludes the request) is refused.
             //
             // A mode switch requires a replacement Configure Request. Send it
             // before answering the peer so the peer is still configuring when
@@ -586,7 +585,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                 .as_ref()
                 .and_then(|conn| conn.pending);
             let signaling_free = pending.is_none();
-            let pending_is_own_config = matches!(
+            let own_config_pending = matches!(
                 pending,
                 Some(PendingRequest {
                     kind: PendingKind::Configure(pending_index),
@@ -594,19 +593,14 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                 }) if pending_index == index
             );
             // Requests may cross on the wire: both sides send a Configure
-            // Request before seeing the other's. If our outstanding request
-            // asks for ERTM while the peer asks for Basic, following the Basic
-            // request here and the ERTM request there leaves the two sides on
-            // different modes, each waiting for a response that carries the
-            // other mode. Keep ERTM until our own request is answered; the
-            // peer follows the ERTM request instead.
-            let own_ertm_request_outstanding =
-                local_mode.is_ertm() && local_cfg_sent && pending_is_own_config;
-            let may_switch = state == ChannelState::Config
-                && !deferred
-                && accept_modes.contains(requested_mode)
-                && (requested_mode.is_ertm()
-                    || (direction == ChannelDirection::Outbound && !own_ertm_request_outstanding));
+            // Request before seeing the other's. A downgrade to Basic cannot
+            // wait for our own request to be answered, because a peer that also
+            // follows the request would wait for ours: answer it now and
+            // supersede the outstanding request instead. Its response describes
+            // the old mode and is replaced when it arrives.
+            let supersede_outstanding = own_config_pending && local_mode.is_ertm();
+            let may_switch =
+                state == ChannelState::Config && !deferred && accept_modes.contains(requested_mode);
             if may_switch {
                 if let Some(channel) = self.channels[index].as_mut() {
                     let mut params = channel.params;
@@ -619,6 +613,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                     channel.local_cfg_sent = false;
                     channel.local_cfg_rsp_received = false;
                     channel.local_cfg_retried = true;
+                    channel.local_cfg_superseded |= supersede_outstanding;
                     channel.remote_mtu = Some(parsed.mtu.unwrap_or(DEFAULT_MTU));
                     channel.remote_mode = Some(requested_mode);
                     channel.remote_ertm = if requested_mode.is_ertm() {
@@ -645,12 +640,28 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                         channel.remote_cfg_rsp_sent = true;
                     }
                     self.try_open(index, effects);
+                } else if supersede_outstanding || !requested_mode.is_ertm() {
+                    // Basic has the highest precedence in state 1, so answer the
+                    // peer now. Either its answer supersedes our outstanding
+                    // request (re-issued when that request completes), or this
+                    // channel has not sent a request yet and cannot be opened by
+                    // the peer until it does. Holding the response would
+                    // deadlock two peers that both follow each other.
+                    self.send_configure_accept(index, conn_index, command.identifier)?;
+                    if let Some(channel) = self.channels[index].as_mut() {
+                        channel.remote_cfg_rsp_sent = true;
+                    }
+                    debug!(
+                        "l2cap",
+                        "configuration response sent early",
+                        text("replacement request still pending")
+                    );
                 } else {
                     // The connection's single outstanding signaling request
-                    // belongs either to this channel or to a sibling. Either
-                    // way the replacement request cannot be sent yet. Hold the
-                    // response until the signaling channel is free again, then
-                    // send the replacement before answering the peer.
+                    // belongs to a sibling. The replacement request cannot be
+                    // sent yet, so hold the response until the signaling channel
+                    // is free again, then send the replacement before answering
+                    // the peer.
                     if let Some(channel) = self.channels[index].as_mut() {
                         channel.deferred_config_response = Some(command.identifier);
                     }
@@ -761,23 +772,38 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
             .ok_or(Error::NotFound)?
             .pending = None;
 
-        // The peer asked for another mode while our previous Configure Request
-        // was still outstanding. Its response describes the old mode, so ignore
-        // the result and finish the renegotiation: send the replacement request
-        // first, then answer the peer while it is still configuring.
-        let deferred = self.channels[index]
-            .as_ref()
-            .and_then(|channel| channel.deferred_config_response);
-        if let Some(identifier) = deferred {
+        // A Configure Request from the peer may have switched this channel's
+        // mode while our own Configure Request was still outstanding. Its
+        // response describes the superseded mode, so ignore the result and
+        // finish the renegotiation: send the replacement request first, then
+        // answer the peer while it is still configuring.
+        let (deferred, superseded) =
+            self.channels[index]
+                .as_ref()
+                .map_or((None, false), |channel| {
+                    (
+                        channel.deferred_config_response,
+                        channel.local_cfg_superseded,
+                    )
+                });
+        if deferred.is_some() || superseded {
+            let reissue = self.channels[index]
+                .as_ref()
+                .is_some_and(|channel| !channel.local_cfg_sent);
             if let Some(channel) = self.channels[index].as_mut() {
                 channel.deferred_config_response = None;
+                channel.local_cfg_superseded = false;
             }
-            self.send_configure_request(index, conn_index, now)?;
-            self.send_configure_accept(index, conn_index, identifier)?;
-            if let Some(channel) = self.channels[index].as_mut() {
-                channel.remote_cfg_rsp_sent = true;
+            if reissue {
+                self.send_configure_request(index, conn_index, now)?;
             }
-            self.try_open(index, effects);
+            if let Some(identifier) = deferred {
+                self.send_configure_accept(index, conn_index, identifier)?;
+                if let Some(channel) = self.channels[index].as_mut() {
+                    channel.remote_cfg_rsp_sent = true;
+                }
+                self.try_open(index, effects);
+            }
             return Ok(());
         }
 
@@ -1147,4 +1173,245 @@ fn disconnection_data(destination_cid: u16, source_cid: u16) -> [u8; 4] {
     let destination = destination_cid.to_le_bytes();
     let source = source_cid.to_le_bytes();
     [destination[0], destination[1], source[0], source[1]]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const TEST_PSM: u16 = 0x1001;
+    const PEER_CID: u16 = 0x0042;
+
+    fn configure_state(
+        direction: ChannelDirection,
+        accept_modes: L2capModeMask,
+    ) -> (L2capState<2, 4, 64>, ConnHandle, u16, u8) {
+        let now = Instant::from_micros(0);
+        let mut state =
+            L2capState::<2, 4, 64>::new(Duration::from_secs(30), Duration::from_secs(300));
+        let handle = ConnHandle::new(1).unwrap();
+        state.add_connection(handle).unwrap();
+
+        let configure = match direction {
+            ChannelDirection::Inbound => {
+                let policy = PsmPolicy::accepting(MIN_MTU)
+                    .with_ertm(ErtmParams::new())
+                    .with_accept_modes(accept_modes);
+                state.register_psm(TEST_PSM, policy).unwrap();
+                let mut data = std::vec::Vec::new();
+                data.extend_from_slice(&TEST_PSM.to_le_bytes());
+                data.extend_from_slice(&PEER_CID.to_le_bytes());
+                state
+                    .receive(
+                        handle,
+                        PbFlag::Complete,
+                        &signal_pdu(&command(code::CONNECTION_REQUEST, 1, &data)),
+                        now,
+                    )
+                    .unwrap();
+                let response = poll_signaling(&mut state, now);
+                assert_eq!(response[4], code::CONNECTION_RESPONSE);
+                poll_signaling(&mut state, now)
+            }
+            ChannelDirection::Outbound => {
+                let params =
+                    L2capChannelParams::enhanced_retransmission(MIN_MTU, ErtmParams::new())
+                        .with_accept_modes(accept_modes);
+                let cid = state.connect_with(handle, TEST_PSM, params, now).unwrap();
+                let request = poll_signaling(&mut state, now);
+                assert_eq!(request[4], code::CONNECTION_REQUEST);
+                let mut data = std::vec::Vec::new();
+                data.extend_from_slice(&PEER_CID.to_le_bytes());
+                data.extend_from_slice(&cid.raw().to_le_bytes());
+                data.extend_from_slice(&0u16.to_le_bytes());
+                data.extend_from_slice(&0u16.to_le_bytes());
+                state
+                    .receive(
+                        handle,
+                        PbFlag::Complete,
+                        &signal_pdu(&command(code::CONNECTION_RESPONSE, request[5], &data)),
+                        now,
+                    )
+                    .unwrap();
+                poll_signaling(&mut state, now)
+            }
+        };
+        assert_eq!(configure[4], code::CONFIGURE_REQUEST);
+        assert_eq!(
+            configure[16],
+            option::RETRANSMISSION_AND_FLOW_CONTROL,
+            "the local preference must be ERTM"
+        );
+
+        let channel = state.channels.iter().flatten().next().unwrap();
+        assert_eq!(channel.mode, L2capMode::EnhancedRetransmission);
+        assert!(channel.local_cfg_sent);
+        let local_cid = channel.local_cid;
+        (state, handle, local_cid, configure[5])
+    }
+
+    fn poll_signaling(state: &mut L2capState<2, 4, 64>, now: Instant) -> std::vec::Vec<u8> {
+        let mut out = [0u8; 64];
+        let capacity = out.len();
+        let tx = state
+            .poll_tx(&mut out, capacity, now)
+            .expect("expected an outgoing signaling PDU");
+        assert_eq!(tx.pb, PbFlag::Complete);
+        out[..tx.len].to_vec()
+    }
+
+    fn signal_pdu(command: &[u8]) -> std::vec::Vec<u8> {
+        let mut pdu = std::vec::Vec::new();
+        pdu.extend_from_slice(&(command.len() as u16).to_le_bytes());
+        pdu.extend_from_slice(&SIGNALING_CID.to_le_bytes());
+        pdu.extend_from_slice(command);
+        pdu
+    }
+
+    fn command(command_code: u8, identifier: u8, data: &[u8]) -> std::vec::Vec<u8> {
+        let mut command = std::vec::Vec::new();
+        command.push(command_code);
+        command.push(identifier);
+        command.extend_from_slice(&(data.len() as u16).to_le_bytes());
+        command.extend_from_slice(data);
+        command
+    }
+
+    fn basic_configure_request(destination_cid: u16, identifier: u8) -> std::vec::Vec<u8> {
+        let mut data = std::vec::Vec::new();
+        data.extend_from_slice(&destination_cid.to_le_bytes());
+        data.extend_from_slice(&0u16.to_le_bytes());
+        data.extend_from_slice(&[option::MTU, 2]);
+        data.extend_from_slice(&MIN_MTU.to_le_bytes());
+        signal_pdu(&command(code::CONFIGURE_REQUEST, identifier, &data))
+    }
+
+    fn configure_response(source_cid: u16, identifier: u8, result: u16) -> std::vec::Vec<u8> {
+        let mut data = std::vec::Vec::new();
+        data.extend_from_slice(&source_cid.to_le_bytes());
+        data.extend_from_slice(&0u16.to_le_bytes());
+        data.extend_from_slice(&result.to_le_bytes());
+        signal_pdu(&command(code::CONFIGURE_RESPONSE, identifier, &data))
+    }
+
+    /// A state-1 channel that prefers ERTM accepts the peer's Basic request
+    /// immediately, even while its own ERTM request is outstanding, and then
+    /// re-issues its Configure Request in Basic.
+    fn state1_downgrade_is_accepted(direction: ChannelDirection) {
+        let now = Instant::from_micros(0);
+        let (mut state, handle, local_cid, our_request) =
+            configure_state(direction, L2capModeMask::ALL);
+
+        state
+            .receive(
+                handle,
+                PbFlag::Complete,
+                &basic_configure_request(local_cid, 9),
+                now,
+            )
+            .unwrap();
+
+        // Basic wins in state 1: answer positively instead of deferring behind
+        // the outstanding request or rejecting the peer's mode.
+        let response = poll_signaling(&mut state, now);
+        assert_eq!(response[4], code::CONFIGURE_RESPONSE);
+        assert_eq!(response[5], 9, "the response keeps the request identifier");
+        assert_eq!(
+            u16::from_le_bytes([response[12], response[13]]),
+            config_result::SUCCESS
+        );
+        assert_eq!(
+            &response[14..],
+            &[],
+            "a Basic accept must not carry an RFC option"
+        );
+
+        let channel = state.channels.iter().flatten().next().unwrap();
+        assert_eq!(channel.mode, L2capMode::Basic);
+        assert_eq!(channel.remote_mode, Some(L2capMode::Basic));
+        assert!(channel.local_cfg_superseded);
+
+        // The answer to the superseded ERTM request is ignored; it triggers the
+        // replacement request, which now proposes Basic.
+        state
+            .receive(
+                handle,
+                PbFlag::Complete,
+                &configure_response(
+                    local_cid,
+                    our_request,
+                    config_result::UNACCEPTABLE_PARAMETERS,
+                ),
+                now,
+            )
+            .unwrap();
+        let replacement = poll_signaling(&mut state, now);
+        assert_eq!(replacement[4], code::CONFIGURE_REQUEST);
+        assert_eq!(
+            &replacement[12..],
+            &[
+                option::MTU,
+                2,
+                MIN_MTU.to_le_bytes()[0],
+                MIN_MTU.to_le_bytes()[1],
+            ],
+            "the replacement request must propose Basic"
+        );
+
+        let channel = state.channels.iter().flatten().next().unwrap();
+        assert_eq!(channel.mode, L2capMode::Basic);
+        assert_eq!(channel.remote_mode, Some(L2capMode::Basic));
+        assert!(!channel.local_cfg_superseded);
+        assert!(!channel.local_cfg_rsp_received);
+    }
+
+    /// A mode the channel genuinely requires (state 2) is still refused, with
+    /// the local mode proposed in the negative response.
+    fn required_mode_is_rejected(direction: ChannelDirection) {
+        let now = Instant::from_micros(0);
+        let (mut state, handle, local_cid, _) =
+            configure_state(direction, L2capModeMask::ENHANCED_RETRANSMISSION);
+
+        state
+            .receive(
+                handle,
+                PbFlag::Complete,
+                &basic_configure_request(local_cid, 9),
+                now,
+            )
+            .unwrap();
+
+        let response = poll_signaling(&mut state, now);
+        assert_eq!(response[4], code::CONFIGURE_RESPONSE);
+        assert_eq!(response[5], 9);
+        assert_eq!(
+            u16::from_le_bytes([response[12], response[13]]),
+            config_result::UNACCEPTABLE_PARAMETERS
+        );
+        assert_eq!(
+            &response[14..16],
+            &[option::RETRANSMISSION_AND_FLOW_CONTROL, 9],
+            "the rejection must propose the retransmission option"
+        );
+        assert_eq!(response[16], L2capMode::EnhancedRetransmission.as_raw());
+
+        // No replacement request is sent for a mode conflict that no retry can
+        // settle; the channel stays configurable until the peer answers.
+        let mut out = [0u8; 64];
+        assert!(state.poll_tx(&mut out, 64, now).is_none());
+        let channel = state.channels.iter().flatten().next().unwrap();
+        assert_eq!(channel.mode, L2capMode::EnhancedRetransmission);
+    }
+
+    #[test]
+    fn state1_downgrade_is_accepted_in_both_directions() {
+        state1_downgrade_is_accepted(ChannelDirection::Inbound);
+        state1_downgrade_is_accepted(ChannelDirection::Outbound);
+    }
+
+    #[test]
+    fn required_mode_is_rejected_in_both_directions() {
+        required_mode_is_rejected(ChannelDirection::Inbound);
+        required_mode_is_rejected(ChannelDirection::Outbound);
+    }
 }

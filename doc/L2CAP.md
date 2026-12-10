@@ -210,12 +210,13 @@ RX:
 ## ERTM
 
 Basic mode remains the preferred mode for signaling, SDP, RFCOMM, AVCTP, and
-application channels. The configuration procedure follows a peer that requests
-ERTM: `L2capChannelParams::accept_modes` and `PsmPolicy::accept_modes` default
-to both modes, so a channel upgrades when the peer asks for it and falls back to
-Basic when the peer rejects ERTM. ERTM is implemented as a generic L2CAP feature
-in `l2cap/ertm.rs` and `l2cap/reliability.rs` and is used by A2DP media when
-configured.
+application channels. The configuration procedure follows the peer in either
+direction: `L2capChannelParams::accept_modes` and `PsmPolicy::accept_modes`
+default to both modes, so a channel adopts the mode the peer requests — upgrading
+to ERTM, or downgrading to Basic, which has the highest precedence in state 1 —
+and only refuses a mode it does not accept. ERTM is implemented as a generic
+L2CAP feature in `l2cap/ertm.rs` and `l2cap/reliability.rs` and is used by A2DP
+media when configured.
 
 - Mode negotiation uses the Retransmission and Flow Control option (`0x04`),
   FCS option (`0x05`), and extended-feature advertisement.
@@ -237,52 +238,59 @@ configured.
 - **L2CAP mode negotiation:** `L2capChannelParams::mode` is the preferred mode
   and `accept_modes` (default `L2capModeMask::ALL`) is what the channel may
   settle on. `PsmPolicy::accept_modes` also defaults to both modes, so a service
-  follows the peer without extra configuration. After an `Unacceptable
-  Parameters` response the channel retries once in its other accepted mode
-  (`local_cfg_retried`). A second rejection closes the channel. Narrow
-  `accept_modes` to enforce a mode.
+  follows the peer's requested mode without extra configuration, in either role.
+  The retry after an `Unacceptable Parameters` response is a fallback for peers
+  that answer negatively instead of sending their own request: the channel
+  retries once in its other accepted mode (`local_cfg_retried`), and a second
+  rejection closes the channel. Narrow `accept_modes` to enforce a mode.
 - **Mode switch ordering:** when a Configure Request changes the mode, the
   replacement Configure Request must reach the peer before the Configure
   Response. The peer may open the channel as soon as it has the response, and
   a Configure Request on an open channel is a reconfiguration that many peers
   ignore (BTstack) or reject by closing the channel (Bose sinks). Queue the
-  replacement request before answering; while our own Configure Request is
-  still outstanding, hold the response in `deferred_config_response` and send
-  it only after the replacement request is queued.
+  replacement request before answering; while a sibling channel owns the
+  signaling transaction, hold the response in `deferred_config_response` and
+  send it only after the replacement request is queued. A state-1 downgrade to
+  Basic while our own Configure Request is outstanding is the exception: answer
+  at once and supersede the outstanding request, because waiting for it would
+  deadlock a peer that follows our request in turn.
 - **Positive ERTM configuration responses:** a successful Configure Response
   must carry the Retransmission and Flow Control option (capped by the values
   the peer offered) and the FCS option. A bare `Success` leaves the peer
   without our receive window and MPS and is not accepted by all peers.
 - **Simultaneous mode negotiation:** both sides may send Configure Requests with
-  different modes before either sees the other. If the outbound side followed a
-  peer's Basic request (downgrade) while the responder followed the outbound
-  side's ERTM request (upgrade), the two sides settle on different modes, each
-  waiting for a response that carries the other mode. Keep ERTM when our own
-  ERTM request is still outstanding, answer the peer's Basic request with
-  `Unacceptable Parameters`, and let the peer follow the ERTM request. The
-  rejecting side keeps the channel configurable and retries once, because the
-  rejection may be an ordering artifact rather than a real parameter mismatch.
-- **Deferred Configure Request responses:** a mode switch can be blocked by the
-  channel's own Configure Request *or* by a sibling channel that owns the
-  connection's single signaling transaction. In both cases hold the response
-  until the signaling channel is free, then send the replacement Configure
-  Request before the response. Never reject a mode the channel accepts merely
-  because a sibling is configuring. `start_next_configuration` handles the
-  sibling case and must surface any `ChannelOpened` effect it produces.
+  different modes before either sees the other. A state-1 downgrade to Basic is
+  answered immediately even while our own ERTM request is outstanding or a
+  sibling owns the signaling transaction; an outstanding request of our own is
+  marked superseded (`local_cfg_superseded`), its eventual response is ignored,
+  and a replacement Configure Request in Basic is sent when the transaction
+  completes. Holding the response, or rejecting the peer's Basic request to keep
+  ERTM, either deadlocks two peers that both follow each other or makes a
+  conformant state-1 peer disconnect. The crossed exchange still settles on a
+  single mode because both sides end up following Basic.
+- **Deferred Configure Request responses:** an upgrade to ERTM can be blocked by
+  a sibling channel that owns the connection's single signaling transaction.
+  Hold the response in `deferred_config_response` until the signaling channel is
+  free, then send the replacement Configure Request before the response. A
+  downgrade to Basic is answered immediately instead: the peer cannot open the
+  channel until it receives our own Configure Request, and the replacement is
+  sent when the signaling channel frees. Never reject a mode the channel accepts
+  merely because a sibling is configuring. `start_next_configuration` handles
+  the sibling case and must surface any `ChannelOpened` effect it produces.
 - **Unknown and unacceptable configuration options:** `Unknown Options` and
   `Unacceptable Parameters` both leave the channel in the configuration state so
   the requester can retry. Only structurally malformed options, a `Rejected`
   result, or a failed retry close the channel.
-- **Mode switch precedence:** an ERTM Configure Request upgrades a Basic
-  channel in either role, but a Basic request only downgrades a connection this
-  side initiated (`ChannelDirection::Outbound`) and only when that side has no
-  ERTM Configure Request outstanding. A responder keeps its preferred mode and
-  answers a mismatched request with `Unacceptable Parameters`. Do not make the
-  responder downgrade on a request while the initiator can upgrade, or the two
-  sides keep swapping modes on every reconfiguration. Ignoring a Basic request
-  while our own ERTM request is in flight is what breaks the crossed-request
-  deadlock: otherwise each side follows the other's stale request and they end
-  on different modes.
+- **Mode switch precedence (§5.4 state 1):** when the peer's requested mode is
+  in `accept_modes`, follow it in either role and re-issue our Configure Request
+  in the same mode so both directions agree. Basic is mandatory and has the
+  highest precedence, so it is never refused when accepted; an ERTM request is
+  followed too when the channel accepts it. Only a mode the channel genuinely
+  requires (state 2, `accept_modes` excludes the request) is refused, and the
+  negative response proposes the local mode (§7.1.4). Do not make a responder
+  keep its preferred mode: a conformant peer that requested Basic either
+  disconnects on the negative response or waits out RTX. The one-switch
+  `local_cfg_retried` guard bounds the fallback after a negative response.
 - **ERTM peer MPS:** a peer may segment with a smaller MPS than the one you
   advertised; only the upper bound is enforceable. Validate that Start and
   Continue payloads are at most the local MPS rather than equal to it. Zephyr

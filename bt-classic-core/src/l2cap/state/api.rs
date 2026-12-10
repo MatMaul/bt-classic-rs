@@ -256,6 +256,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
             channel.local_cfg_sent = false;
             channel.local_cfg_rsp_received = false;
             channel.local_cfg_retried = false;
+            channel.local_cfg_superseded = false;
             channel.deferred_config_response = None;
             channel.remote_cfg_received = false;
             channel.remote_cfg_rsp_sent = false;
