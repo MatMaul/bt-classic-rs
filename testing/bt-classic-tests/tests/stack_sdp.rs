@@ -41,6 +41,34 @@ static RECORDS_TWO: &[ServiceRecord] = &[
     },
 ];
 
+const BULK_TEXT: &[u8] = b"0123456789abcdefghij";
+
+static BULK_ATTRIBUTES: &[Attribute] = &[
+    Attribute {
+        id: 0x0001,
+        value: Value::Sequence(SERVICE_CLASSES),
+    },
+    Attribute {
+        id: 0x0100,
+        value: Value::Text(BULK_TEXT),
+    },
+    Attribute {
+        id: 0x0101,
+        value: Value::Text(BULK_TEXT),
+    },
+    Attribute {
+        id: 0x0102,
+        value: Value::Text(BULK_TEXT),
+    },
+];
+
+/// A record too large for one response at the requested byte count, so the
+/// server splits its attribute list across continuation PDUs.
+static BULK_RECORD: ServiceRecord = ServiceRecord {
+    handle: 0x000b_0201,
+    attributes: BULK_ATTRIBUTES,
+};
+
 /// An AVRCP target record whose AVCTP UUID is only in the protocol descriptor
 /// list, which is how AVCTP peers search for the service.
 static AVCTP_PROTOCOLS: &[Value<'static>] = &[
@@ -276,6 +304,57 @@ fn continuation_retrieves_a_large_attribute_list() {
             .iter()
             .any(|event| matches!(event, TestEvent::Complete { total_records: 1 }))
     );
+}
+
+#[test]
+fn search_attributes_split_attribute_list_is_delivered_once() {
+    let mut pair = connected_pair(sdp_services_from_records![BULK_RECORD], 1024);
+    pair.a
+        .sdp_search_attributes(
+            pair.handle,
+            &[well_known::SERIAL_PORT],
+            &[
+                AttributeRange::single(0x0000),
+                AttributeRange::single(0x0001),
+                AttributeRange::single(0x0100),
+                AttributeRange::single(0x0101),
+                AttributeRange::single(0x0102),
+            ],
+            40,
+        )
+        .unwrap();
+
+    let mut records = Vec::new();
+    let mut rounds = 0;
+    loop {
+        pair.pump();
+        let events = drain(&mut pair.a);
+        rounds += 1;
+        records.extend(record_events(&events));
+        if events
+            .iter()
+            .any(|event| matches!(event, TestEvent::Complete { .. }))
+        {
+            break;
+        }
+        assert!(
+            events.iter().any(|event| matches!(event, TestEvent::More)),
+            "split response should ask for a continuation: {events:?}"
+        );
+        assert!(rounds < 8, "continuation never completed");
+        pair.a.sdp_continue(pair.handle).unwrap();
+    }
+
+    assert!(rounds > 1, "the response was not split");
+    assert_eq!(records.len(), 1, "the record is delivered exactly once");
+    assert_eq!(records[0].0, BULK_RECORD.handle);
+    let ids: Vec<u16> = records[0].1.iter().map(|(id, _, _)| *id).collect();
+    assert_eq!(ids, [0x0000, 0x0001, 0x0100, 0x0101, 0x0102]);
+    for (_, kind, data) in &records[0].1 {
+        if *kind == ElementType::Text {
+            assert_eq!(data, BULK_TEXT);
+        }
+    }
 }
 
 #[test]

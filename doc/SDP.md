@@ -180,6 +180,11 @@ discovery at a time per link.
 - Never emit a truncated data element; use continuation instead.
 - Choose the default maximum response size to fit the default 672-byte L2CAP
   MTU.
+- A client reassembles an attribute list that spans continuation responses in
+  its `L2CAP_MTU`-sized response buffer. The first response's declared sequence
+  length must fit that buffer; a larger sequence is rejected as `Malformed`
+  rather than growing the buffer. Continuation payloads are appended raw, as
+  Appendix B.3 specifies (no repeated outer data-element header).
 
 ## Robustness
 

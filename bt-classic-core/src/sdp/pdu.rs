@@ -619,23 +619,33 @@ pub fn parse_response(pdu_id: u8, parameters: &[u8]) -> Result<Response<'_>, Sdp
 }
 
 fn parse_attribute_response(parameters: &[u8]) -> Result<(AttributeList<'_>, &[u8]), SdpError> {
-    if parameters.len() < 2 {
-        return Err(SdpError::InvalidPduSize);
-    }
-    let count = usize::from(u16::from_be_bytes([parameters[0], parameters[1]]));
-    let end = 2 + count;
-    if end > parameters.len() {
-        return Err(SdpError::InvalidPduSize);
-    }
-    let data = sequence_payload(&parameters[2..end]);
+    let region = attribute_region(parameters)?;
+    let data = sequence_payload(region);
     validate_attribute_pairs(data)?;
-    let continuation = parse_continuation(&parameters[end..])?;
+    let continuation = parse_continuation(&parameters[2 + region.len()..])?;
     Ok((AttributeList::new(data), continuation))
 }
 
 fn parse_attribute_lists_response(
     parameters: &[u8],
 ) -> Result<(AttributeLists<'_>, &[u8]), SdpError> {
+    let region = attribute_region(parameters)?;
+    let records = AttributeLists::new(sequence_payload(region));
+    for list in records.iter() {
+        validate_attribute_pairs(list.as_bytes())?;
+    }
+    let continuation = parse_continuation(&parameters[2 + region.len()..])?;
+    Ok((records, continuation))
+}
+
+/// Returns the raw attribute bytes of a `ServiceAttributeResponse` or
+/// `ServiceSearchAttributeResponse` parameter block.
+///
+/// The region starts with the data-element sequence header and covers exactly
+/// `AttributeListByteCount` bytes. On a continuation response it does not carry
+/// an additional outer header (Core Spec Vol 3 Part B Appendix B.3), so the
+/// caller appends it verbatim to the sequence started by the first response.
+pub(crate) fn attribute_region(parameters: &[u8]) -> Result<&[u8], SdpError> {
     if parameters.len() < 2 {
         return Err(SdpError::InvalidPduSize);
     }
@@ -644,12 +654,29 @@ fn parse_attribute_lists_response(
     if end > parameters.len() {
         return Err(SdpError::InvalidPduSize);
     }
-    let records = AttributeLists::new(sequence_payload(&parameters[2..end]));
-    for list in records.iter() {
-        validate_attribute_pairs(list.as_bytes())?;
+    Ok(&parameters[2..end])
+}
+
+/// Splits an attribute response's parameter block into its raw attribute bytes
+/// and continuation state.
+pub(crate) fn attribute_continuation(parameters: &[u8]) -> Result<(&[u8], &[u8]), SdpError> {
+    let region = attribute_region(parameters)?;
+    let continuation = parse_continuation(&parameters[2 + region.len()..])?;
+    Ok((region, continuation))
+}
+
+/// Returns the header length and declared payload length when `input` starts
+/// with a sequence element whose declared length exceeds the bytes present.
+///
+/// A partial response advertises the sequence length of the complete assembled
+/// list even though only a prefix is included (Core Spec Vol 3 Part B §4.3).
+pub(crate) fn incomplete_sequence(input: &[u8]) -> Option<(usize, usize)> {
+    let (element_type, header_len, declared) = super::element::header(input)?;
+    if element_type != ElementType::Sequence {
+        return None;
     }
-    let continuation = parse_continuation(&parameters[end..])?;
-    Ok((records, continuation))
+    let available = input.len().checked_sub(header_len)?;
+    (declared > available).then_some((header_len, declared))
 }
 
 /// Returns the payload of the outer SEQUENCE element.

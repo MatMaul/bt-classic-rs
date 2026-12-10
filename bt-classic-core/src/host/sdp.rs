@@ -146,9 +146,11 @@ impl<
     /// Returns the most recent raw SDP response PDU received for `handle`.
     ///
     /// The bytes include a response that failed to parse, which makes this a
-    /// diagnostic aid when a peer sends an unexpected encoding. The slice is
-    /// cleared when the next response arrives or the SDP channel closes, and
-    /// it is `None` when the connection has no SDP client.
+    /// diagnostic aid when a peer sends an unexpected encoding. When an
+    /// attribute list spans continuation responses, the slice is the
+    /// reassembled PDU rather than the last fragment. The slice is cleared
+    /// when the next response arrives or the SDP channel closes, and it is
+    /// `None` when the connection has no SDP client.
     pub fn sdp_last_response(&self, handle: ConnHandle) -> Option<&[u8]> {
         self.sdp.client_response(handle)
     }

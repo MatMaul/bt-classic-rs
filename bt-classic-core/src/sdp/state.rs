@@ -73,6 +73,14 @@ struct Client<const L2CAP_MTU: usize> {
     records_seen: u16,
     rounds: u8,
     deadline: Option<Instant>,
+    /// Declared payload length of an attribute-list sequence that spans
+    /// continuation responses. Zero when no sequence is being accumulated.
+    accum_declared: usize,
+    /// Payload bytes of that sequence accumulated in `response` so far.
+    accum_have: usize,
+    /// Header length of the sequence element at the start of `response`'s
+    /// attribute region.
+    accum_header_len: usize,
 }
 
 impl<const L2CAP_MTU: usize> Client<L2CAP_MTU> {
@@ -88,6 +96,9 @@ impl<const L2CAP_MTU: usize> Client<L2CAP_MTU> {
             records_seen: 0,
             rounds: 0,
             deadline: None,
+            accum_declared: 0,
+            accum_have: 0,
+            accum_header_len: 0,
         }
     }
 
@@ -104,7 +115,133 @@ impl<const L2CAP_MTU: usize> Client<L2CAP_MTU> {
         self.records_seen = 0;
         self.rounds = 0;
         self.deadline = Some(now.wrapping_add(timeout));
+        self.clear_accumulation();
     }
+
+    fn clear_accumulation(&mut self) {
+        self.accum_declared = 0;
+        self.accum_have = 0;
+        self.accum_header_len = 0;
+    }
+
+    /// Appends a continuation response's raw attribute bytes to the sequence
+    /// started by the first response.
+    ///
+    /// Returns whether the declared sequence is complete and, when it is not,
+    /// the continuation state from this response.
+    fn append_continuation<'a>(
+        &mut self,
+        data: &'a [u8],
+        kind: RequestKind,
+    ) -> Result<ContinuationStep<'a>, SdpError> {
+        let expected = match kind {
+            RequestKind::Attribute => pdu::PDU_SERVICE_ATTRIBUTE_RESPONSE,
+            RequestKind::SearchAttributes => pdu::PDU_SERVICE_SEARCH_ATTRIBUTE_RESPONSE,
+            RequestKind::Search => return Err(SdpError::Malformed),
+        };
+        let (header, parameters) = pdu::parse_pdu(data)?;
+        if header.transaction_id != self.transaction_id {
+            return Err(SdpError::Malformed);
+        }
+        if header.pdu_id == pdu::PDU_ERROR_RESPONSE {
+            return match pdu::parse_response(header.pdu_id, parameters)? {
+                pdu::Response::Error(error) => Err(error.error),
+                _ => Err(SdpError::Malformed),
+            };
+        }
+        if header.pdu_id != expected {
+            return Err(SdpError::Malformed);
+        }
+        let (payload, continuation) = pdu::attribute_continuation(parameters)?;
+
+        let attribute_start = pdu::HEADER_LEN + 2;
+        let attribute_len = self
+            .accum_header_len
+            .checked_add(self.accum_have)
+            .ok_or(SdpError::Malformed)?;
+        let write_at = attribute_start
+            .checked_add(attribute_len)
+            .ok_or(SdpError::Malformed)?;
+        let new_attribute_len = attribute_len
+            .checked_add(payload.len())
+            .ok_or(SdpError::Malformed)?;
+        let new_payload = self
+            .accum_have
+            .checked_add(payload.len())
+            .ok_or(SdpError::Malformed)?;
+        if new_payload > self.accum_declared {
+            return Err(SdpError::Malformed);
+        }
+        // Reserve room for the empty continuation state that ends the
+        // reassembled response.
+        let needed = attribute_start
+            .checked_add(new_attribute_len)
+            .and_then(|end| end.checked_add(1))
+            .ok_or(SdpError::Malformed)?;
+        if needed > self.response.capacity() {
+            return Err(SdpError::Malformed);
+        }
+
+        self.response
+            .resize(attribute_start + new_attribute_len, 0)
+            .map_err(|_| SdpError::Malformed)?;
+        self.response[write_at..write_at + payload.len()].copy_from_slice(payload);
+        self.accum_have = new_payload;
+
+        // The sequence ends when the declared length is reached or the server
+        // stops offering continuation. A peer that truncates without a token
+        // keeps the prefix it sent; the sequence reader clamps it.
+        if self.accum_have == self.accum_declared || continuation.is_empty() {
+            self.finish_assembled_response(expected, &[])?;
+            Ok(ContinuationStep::Complete)
+        } else {
+            self.finish_assembled_response(expected, continuation)?;
+            Ok(ContinuationStep::More(continuation))
+        }
+    }
+
+    /// Rewrites the reassembled response header, attribute-list byte count, and
+    /// continuation state in `response`.
+    fn finish_assembled_response(
+        &mut self,
+        pdu_id: u8,
+        continuation: &[u8],
+    ) -> Result<(), SdpError> {
+        let attribute_start = pdu::HEADER_LEN + 2;
+        let attribute_len = self
+            .accum_header_len
+            .checked_add(self.accum_have)
+            .ok_or(SdpError::Malformed)?;
+        let attribute_len_u16 = u16::try_from(attribute_len).map_err(|_| SdpError::Malformed)?;
+        let attribute_end = attribute_start
+            .checked_add(attribute_len)
+            .ok_or(SdpError::Malformed)?;
+        let total = attribute_end
+            .checked_add(1 + continuation.len())
+            .ok_or(SdpError::Malformed)?;
+        if total > self.response.capacity() {
+            return Err(SdpError::Malformed);
+        }
+        self.response
+            .resize(total, 0)
+            .map_err(|_| SdpError::Malformed)?;
+        self.response[attribute_end] =
+            u8::try_from(continuation.len()).map_err(|_| SdpError::Malformed)?;
+        self.response[attribute_end + 1..total].copy_from_slice(continuation);
+        let parameter_len =
+            u16::try_from(total - pdu::HEADER_LEN).map_err(|_| SdpError::Malformed)?;
+        self.response[0] = pdu_id;
+        self.response[1..3].copy_from_slice(&self.transaction_id.to_be_bytes());
+        self.response[3..5].copy_from_slice(&parameter_len.to_be_bytes());
+        self.response[pdu::HEADER_LEN..pdu::HEADER_LEN + 2]
+            .copy_from_slice(&attribute_len_u16.to_be_bytes());
+        Ok(())
+    }
+}
+
+enum ContinuationStep<'a> {
+    Complete,
+    More(&'a [u8]),
 }
 
 /// The SDP state owned by the stack.
@@ -207,7 +344,10 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
             .map(|client| client.cid)
     }
 
-    /// Returns the most recent raw response retained for the client on `handle`.
+    /// Returns the most recent response retained for the client on `handle`.
+    ///
+    /// An attribute list split across continuations is reported as the
+    /// reassembled PDU.
     pub(crate) fn client_response(&self, handle: ConnHandle) -> Option<&[u8]> {
         let index = self.client_index(handle)?;
         self.clients[index]
@@ -500,6 +640,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
         client.request = None;
         client.state = ClientState::WaitingRaw;
         client.deadline = Some(now.wrapping_add(timeout));
+        client.clear_accumulation();
         Ok(cid)
     }
 
@@ -509,6 +650,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
             client.state = ClientState::Idle;
             client.request = None;
             client.deadline = None;
+            client.clear_accumulation();
         }
     }
 
@@ -557,6 +699,36 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
         if client.cid != cid {
             return effects;
         }
+
+        // An attribute-list sequence started by an earlier response is being
+        // reassembled. Appendix B.3 continuation PDUs carry the remainder of
+        // that sequence without another outer header, so append the raw bytes
+        // instead of parsing this PDU in isolation.
+        if client.accum_declared != 0 {
+            let Some(context) = client.request.clone() else {
+                client.clear_accumulation();
+                client.state = ClientState::Idle;
+                client.deadline = None;
+                let _ = effects.push(ClientEvent::Error {
+                    handle,
+                    error: SdpError::Malformed,
+                });
+                return effects;
+            };
+            if client.state != ClientState::WaitingResponse {
+                client.clear_accumulation();
+                client.state = ClientState::Idle;
+                client.request = None;
+                client.deadline = None;
+                let _ = effects.push(ClientEvent::Error {
+                    handle,
+                    error: SdpError::Malformed,
+                });
+                return effects;
+            }
+            return receive_continuation(client, handle, data, now, timeout, &context);
+        }
+
         client.response.clear();
         if client.response.extend_from_slice(data).is_err() {
             warn!(
@@ -565,6 +737,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                 u16("handle", handle.raw()),
                 u16("len", data.len().min(u16::MAX as usize) as u16)
             );
+            client.clear_accumulation();
             client.state = ClientState::Idle;
             client.request = None;
             client.deadline = None;
@@ -592,6 +765,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                 handle,
                 error: SdpError::Malformed,
             });
+            client.clear_accumulation();
             client.state = ClientState::Idle;
             client.request = None;
             client.deadline = None;
@@ -600,6 +774,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
 
         let transaction_id = client.transaction_id;
         let Some(context) = client.request.clone() else {
+            client.clear_accumulation();
             client.state = ClientState::Idle;
             client.deadline = None;
             let _ = effects.push(ClientEvent::Error {
@@ -612,45 +787,46 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
         let parsed = parse_response(handle, client.response.as_slice(), transaction_id, &context);
         match parsed {
             Ok(parsed) => {
-                for effect in parsed.effects {
-                    let _ = effects.push(effect);
-                }
-                match context.kind {
-                    RequestKind::Search => client.records_seen = parsed.total_records,
-                    RequestKind::Attribute => client.records_seen = 1,
-                    RequestKind::SearchAttributes => {
-                        client.records_seen = client
-                            .records_seen
-                            .saturating_add(parsed.records_in_response);
+                if let Some(partial) = parsed.partial {
+                    // The sequence spans future continuations. Keep the bytes
+                    // received so far and append the rest as it arrives; emit
+                    // records only once the declared length is complete.
+                    let needed = pdu::HEADER_LEN
+                        .checked_add(2)
+                        .and_then(|value| value.checked_add(partial.header_len))
+                        .and_then(|value| value.checked_add(partial.declared))
+                        .and_then(|value| value.checked_add(1));
+                    if parsed.continuation_len == 0
+                        || !needed.is_some_and(|value| value <= client.response.capacity())
+                    {
+                        warn!(
+                            "sdp",
+                            "partial response rejected",
+                            u16("handle", handle.raw())
+                        );
+                        client.clear_accumulation();
+                        client.state = ClientState::Idle;
+                        client.request = None;
+                        client.deadline = None;
+                        let _ = effects.push(ClientEvent::Error {
+                            handle,
+                            error: SdpError::Malformed,
+                        });
+                        return effects;
                     }
+                    client.accum_header_len = partial.header_len;
+                    client.accum_declared = partial.declared;
+                    client.accum_have = partial.available;
                 }
-
-                if parsed.continuation_len == 0 {
-                    debug!(
-                        "sdp",
-                        "response complete",
-                        u16("handle", handle.raw()),
-                        u16("records", client.records_seen)
-                    );
-                    let _ = effects.push(ClientEvent::Complete {
-                        handle,
-                        total_records: client.records_seen,
-                    });
-                    client.state = ClientState::Idle;
-                    client.request = None;
-                    client.deadline = None;
-                } else {
-                    let continuation = parsed.continuation;
-                    let len = parsed.continuation_len;
-                    if let Some(context) = client.request.as_mut() {
-                        context.continuation.clear();
-                        let _ = context.continuation.extend_from_slice(&continuation[..len]);
-                    }
-                    client.state = ClientState::WaitingForContinue;
-                    client.deadline = Some(now.wrapping_add(timeout));
-                    debug!("sdp", "continuation pending", u16("handle", handle.raw()));
-                    let _ = effects.push(ClientEvent::More { handle });
-                }
+                apply_parsed_response(
+                    client,
+                    handle,
+                    parsed,
+                    context.kind,
+                    now,
+                    timeout,
+                    &mut effects,
+                );
             }
             Err(error) => {
                 warn!(
@@ -659,6 +835,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                     u16("handle", handle.raw()),
                     u16("len", client.response.len().min(u16::MAX as usize) as u16)
                 );
+                client.clear_accumulation();
                 client.state = ClientState::Idle;
                 client.request = None;
                 client.deadline = None;
@@ -721,6 +898,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
             client.state = ClientState::Idle;
             client.request = None;
             client.deadline = None;
+            client.clear_accumulation();
             if active {
                 warn!("sdp", "response timeout", u16("handle", handle.raw()));
                 let _ = effects.push(ClientEvent::Error {
@@ -751,12 +929,33 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct PartialSequence {
+    header_len: usize,
+    declared: usize,
+    available: usize,
+}
+
 struct ParsedResponse {
     effects: Vec<ClientEvent, SDP_EFFECTS>,
     continuation: [u8; MAX_CONTINUATION_STATE],
     continuation_len: usize,
     total_records: u16,
     records_in_response: u16,
+    partial: Option<PartialSequence>,
+}
+
+/// Returns the sequence progress when the response carries an attribute-list
+/// sequence that continues in a later PDU.
+fn partial_attribute_sequence(parameters: &[u8]) -> Option<PartialSequence> {
+    let region = pdu::attribute_region(parameters).ok()?;
+    let (header_len, declared) = pdu::incomplete_sequence(region)?;
+    let available = region.len().checked_sub(header_len)?;
+    Some(PartialSequence {
+        header_len,
+        declared,
+        available,
+    })
 }
 
 fn parse_response(
@@ -780,6 +979,12 @@ fn parse_response(
     let total_records;
     let mut records_in_response = 0u16;
     let continuation_len;
+    let mut partial = match context.kind {
+        RequestKind::Attribute | RequestKind::SearchAttributes => {
+            partial_attribute_sequence(parameters)
+        }
+        RequestKind::Search => None,
+    };
 
     let parsed = pdu::parse_response(header.pdu_id, parameters)?;
     match parsed {
@@ -805,15 +1010,25 @@ fn parse_response(
             if header.pdu_id != expected {
                 return Err(SdpError::Malformed);
             }
-            total_records = 1;
-            records_in_response = 1;
-            let offset = offset_in(response.attributes.as_bytes(), raw)?;
-            let _ = effects.push(ClientEvent::ServiceRecord {
-                handle,
-                record_handle: context.record_handle,
-                offset,
-                len: response.attributes.as_bytes().len(),
-            });
+            // Without a continuation token there is nothing to append; keep
+            // the behaviour of delivering the attributes that are present and
+            // letting the sequence reader clamp a truncated element.
+            if response.continuation.is_empty() {
+                partial = None;
+            }
+            if partial.is_none() {
+                total_records = 1;
+                records_in_response = 1;
+                let offset = offset_in(response.attributes.as_bytes(), raw)?;
+                let _ = effects.push(ClientEvent::ServiceRecord {
+                    handle,
+                    record_handle: context.record_handle,
+                    offset,
+                    len: response.attributes.as_bytes().len(),
+                });
+            } else {
+                total_records = 0;
+            }
             continuation_len = response.continuation.len();
             copy_continuation(&mut continuation, response.continuation)?;
         }
@@ -821,16 +1036,21 @@ fn parse_response(
             if header.pdu_id != expected {
                 return Err(SdpError::Malformed);
             }
-            for list in response.records.iter() {
-                let offset = offset_in(list.as_bytes(), raw)?;
-                let record_handle = list.service_record_handle().unwrap_or(0);
-                let _ = effects.push(ClientEvent::ServiceRecord {
-                    handle,
-                    record_handle,
-                    offset,
-                    len: list.as_bytes().len(),
-                });
-                records_in_response = records_in_response.saturating_add(1);
+            if response.continuation.is_empty() {
+                partial = None;
+            }
+            if partial.is_none() {
+                for list in response.records.iter() {
+                    let offset = offset_in(list.as_bytes(), raw)?;
+                    let record_handle = list.service_record_handle().unwrap_or(0);
+                    let _ = effects.push(ClientEvent::ServiceRecord {
+                        handle,
+                        record_handle,
+                        offset,
+                        len: list.as_bytes().len(),
+                    });
+                    records_in_response = records_in_response.saturating_add(1);
+                }
             }
             total_records = records_in_response;
             continuation_len = response.continuation.len();
@@ -844,7 +1064,121 @@ fn parse_response(
         continuation_len,
         total_records,
         records_in_response,
+        partial,
     })
+}
+
+fn apply_parsed_response<const L2CAP_MTU: usize>(
+    client: &mut Client<L2CAP_MTU>,
+    handle: ConnHandle,
+    parsed: ParsedResponse,
+    kind: RequestKind,
+    now: Instant,
+    timeout: Duration,
+    effects: &mut Vec<ClientEvent, SDP_EFFECTS>,
+) {
+    for effect in parsed.effects {
+        let _ = effects.push(effect);
+    }
+    match kind {
+        RequestKind::Search => client.records_seen = parsed.total_records,
+        RequestKind::Attribute => client.records_seen = 1,
+        RequestKind::SearchAttributes => {
+            client.records_seen = client
+                .records_seen
+                .saturating_add(parsed.records_in_response);
+        }
+    }
+
+    if parsed.continuation_len == 0 {
+        debug!(
+            "sdp",
+            "response complete",
+            u16("handle", handle.raw()),
+            u16("records", client.records_seen)
+        );
+        let _ = effects.push(ClientEvent::Complete {
+            handle,
+            total_records: client.records_seen,
+        });
+        client.state = ClientState::Idle;
+        client.request = None;
+        client.deadline = None;
+        client.clear_accumulation();
+    } else {
+        let continuation = parsed.continuation;
+        let len = parsed.continuation_len;
+        if let Some(context) = client.request.as_mut() {
+            context.continuation.clear();
+            let _ = context.continuation.extend_from_slice(&continuation[..len]);
+        }
+        client.state = ClientState::WaitingForContinue;
+        client.deadline = Some(now.wrapping_add(timeout));
+        debug!("sdp", "continuation pending", u16("handle", handle.raw()));
+        let _ = effects.push(ClientEvent::More { handle });
+    }
+}
+
+fn receive_continuation<const L2CAP_MTU: usize>(
+    client: &mut Client<L2CAP_MTU>,
+    handle: ConnHandle,
+    data: &[u8],
+    now: Instant,
+    timeout: Duration,
+    context: &RequestContext,
+) -> Vec<ClientEvent, SDP_EFFECTS> {
+    let mut effects = Vec::new();
+    match client.append_continuation(data, context.kind) {
+        Ok(ContinuationStep::Complete) => {
+            let transaction_id = client.transaction_id;
+            let parsed =
+                parse_response(handle, client.response.as_slice(), transaction_id, context);
+            match parsed {
+                Ok(parsed) => {
+                    apply_parsed_response(
+                        client,
+                        handle,
+                        parsed,
+                        context.kind,
+                        now,
+                        timeout,
+                        &mut effects,
+                    );
+                }
+                Err(error) => {
+                    warn!(
+                        "sdp",
+                        "assembled response rejected",
+                        u16("handle", handle.raw())
+                    );
+                    client.clear_accumulation();
+                    client.state = ClientState::Idle;
+                    client.request = None;
+                    client.deadline = None;
+                    let _ = effects.push(ClientEvent::Error { handle, error });
+                }
+            }
+        }
+        Ok(ContinuationStep::More(continuation)) => {
+            if let Some(context) = client.request.as_mut() {
+                context.continuation.clear();
+                let _ = context.continuation.extend_from_slice(continuation);
+            }
+            client.state = ClientState::WaitingForContinue;
+            client.deadline = Some(now.wrapping_add(timeout));
+            debug!("sdp", "continuation pending", u16("handle", handle.raw()));
+            let _ = effects.push(ClientEvent::More { handle });
+        }
+        Err(error) => {
+            warn!("sdp", "continuation rejected", u16("handle", handle.raw()));
+            client.clear_accumulation();
+            client.state = ClientState::Idle;
+            client.request = None;
+            client.deadline = None;
+            let _ = effects.push(ClientEvent::Error { handle, error });
+        }
+    }
+    effects
 }
 
 fn copy_continuation(
@@ -869,4 +1203,293 @@ fn offset_in(attributes: &[u8], response: &[u8]) -> Result<usize, SdpError> {
                 .is_some_and(|end| end <= response.len())
         })
         .ok_or(SdpError::Malformed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const HANDLE: ConnHandle = match ConnHandle::new(1) {
+        Some(handle) => handle,
+        None => unreachable!(),
+    };
+
+    fn attribute_pair(id: u16, value: &[u8]) -> std::vec::Vec<u8> {
+        let mut pair = std::vec::Vec::new();
+        pair.push(0x09);
+        pair.extend_from_slice(&id.to_be_bytes());
+        pair.extend_from_slice(value);
+        pair
+    }
+
+    fn uint32_value(value: u32) -> std::vec::Vec<u8> {
+        let mut bytes = std::vec::Vec::new();
+        bytes.push(0x0a);
+        bytes.extend_from_slice(&value.to_be_bytes());
+        bytes
+    }
+
+    fn text_value(text: &[u8]) -> std::vec::Vec<u8> {
+        let mut bytes = std::vec::Vec::new();
+        bytes.push(0x25);
+        bytes.push(text.len() as u8);
+        bytes.extend_from_slice(text);
+        bytes
+    }
+
+    fn sequence(payload: &[u8]) -> std::vec::Vec<u8> {
+        let mut bytes = sequence_header(payload.len());
+        bytes.extend_from_slice(payload);
+        bytes
+    }
+
+    /// Builds a sequence header that advertises `declared` payload bytes; the
+    /// caller supplies only a prefix of that payload for a partial response.
+    fn sequence_header(declared: usize) -> std::vec::Vec<u8> {
+        let mut bytes = std::vec::Vec::new();
+        bytes.push(0x36);
+        bytes.extend_from_slice(&(declared as u16).to_be_bytes());
+        bytes
+    }
+
+    fn response_pdu(
+        pdu_id: u8,
+        transaction_id: u16,
+        attribute_bytes: &[u8],
+        continuation: &[u8],
+    ) -> std::vec::Vec<u8> {
+        let mut pdu = std::vec::Vec::new();
+        pdu.push(pdu_id);
+        pdu.extend_from_slice(&transaction_id.to_be_bytes());
+        let parameter_len = 2 + attribute_bytes.len() + 1 + continuation.len();
+        pdu.extend_from_slice(&(parameter_len as u16).to_be_bytes());
+        pdu.extend_from_slice(&(attribute_bytes.len() as u16).to_be_bytes());
+        pdu.extend_from_slice(attribute_bytes);
+        pdu.push(continuation.len() as u8);
+        pdu.extend_from_slice(continuation);
+        pdu
+    }
+
+    fn client_state() -> (SdpState<1, 1, 672>, ChannelId) {
+        let cid = ChannelId::new(0x40).expect("channel id");
+        let mut state = SdpState::<1, 1, 672>::new(SdpConfig::default());
+        state.start_connect(HANDLE, cid).expect("connect");
+        state.on_channel_opened(HANDLE, cid);
+        (state, cid)
+    }
+
+    fn records(
+        state: &SdpState<1, 1, 672>,
+        effects: &[ClientEvent],
+    ) -> std::vec::Vec<(u32, std::vec::Vec<u8>)> {
+        effects
+            .iter()
+            .filter_map(|effect| match effect {
+                ClientEvent::ServiceRecord {
+                    record_handle,
+                    offset,
+                    len,
+                    ..
+                } => Some((
+                    *record_handle,
+                    state
+                        .attributes(HANDLE, *offset, *len)
+                        .expect("attributes")
+                        .to_vec(),
+                )),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn complete(effects: &[ClientEvent]) -> bool {
+        effects
+            .iter()
+            .any(|effect| matches!(effect, ClientEvent::Complete { .. }))
+    }
+
+    #[test]
+    fn search_attribute_continuation_resumes_mid_record() {
+        let (mut state, cid) = client_state();
+        state
+            .prepare_search_attributes(
+                HANDLE,
+                &[Uuid::Uuid16(0x1101)],
+                &[AttributeRange::range(0, 0xffff).unwrap()],
+                672,
+                Instant::ZERO,
+            )
+            .expect("request");
+
+        let first_pair = attribute_pair(0x0000, &uint32_value(1));
+        let second_pair = attribute_pair(0x0100, &text_value(b"ab"));
+        let mut record_payload = first_pair.clone();
+        record_payload.extend_from_slice(&second_pair);
+        let record = sequence(&record_payload);
+
+        // The outer sequence spans the complete record; only the record header
+        // and its first attribute pair arrive in the first response.
+        let mut first_region = sequence_header(record.len());
+        first_region.extend_from_slice(&record[..3 + first_pair.len()]);
+        let first = response_pdu(0x07, 1, &first_region, &[0xaa]);
+        let effects = state.client_receive(HANDLE, cid, &first, Instant::ZERO);
+        assert!(
+            effects
+                .iter()
+                .any(|effect| matches!(effect, ClientEvent::More { .. })),
+            "first partial response asks for continuation"
+        );
+        assert!(records(&state, &effects).is_empty());
+        assert!(!complete(&effects));
+
+        state
+            .prepare_continue(HANDLE, Instant::ZERO)
+            .expect("continue");
+        let second = response_pdu(0x07, 2, &second_pair, &[]);
+        let effects = state.client_receive(HANDLE, cid, &second, Instant::ZERO);
+        let records = records(&state, &effects);
+        assert_eq!(records.len(), 1, "the record is emitted exactly once");
+        assert_eq!(records[0].1, record_payload);
+        assert!(complete(&effects));
+    }
+
+    #[test]
+    fn search_attribute_continuation_starts_with_a_record_header() {
+        let (mut state, cid) = client_state();
+        state
+            .prepare_search_attributes(
+                HANDLE,
+                &[Uuid::Uuid16(0x1101)],
+                &[AttributeRange::range(0, 0xffff).unwrap()],
+                672,
+                Instant::ZERO,
+            )
+            .expect("request");
+
+        let first_payload = attribute_pair(0x0000, &uint32_value(1));
+        let second_payload = attribute_pair(0x0000, &uint32_value(2));
+        let first_record = sequence(&first_payload);
+        let second_record = sequence(&second_payload);
+
+        let mut outer_payload = first_record.clone();
+        outer_payload.extend_from_slice(&second_record);
+        let mut first_region = sequence_header(outer_payload.len());
+        first_region.extend_from_slice(&first_record);
+        let first = response_pdu(0x07, 1, &first_region, &[0xbb]);
+        let effects = state.client_receive(HANDLE, cid, &first, Instant::ZERO);
+        assert!(
+            effects
+                .iter()
+                .any(|effect| matches!(effect, ClientEvent::More { .. }))
+        );
+        assert!(records(&state, &effects).is_empty());
+
+        state
+            .prepare_continue(HANDLE, Instant::ZERO)
+            .expect("continue");
+        // The continuation begins with the next record's own sequence header.
+        let second = response_pdu(0x07, 2, &second_record, &[]);
+        let effects = state.client_receive(HANDLE, cid, &second, Instant::ZERO);
+        let records = records(&state, &effects);
+        assert_eq!(records.len(), 2, "both records are emitted exactly once");
+        assert_eq!(records[0].0, 1);
+        assert_eq!(records[1].0, 2);
+        assert_eq!(records[0].1, first_payload);
+        assert_eq!(records[1].1, second_payload);
+        assert!(complete(&effects));
+    }
+
+    #[test]
+    fn service_attribute_continuation_assembles_the_sequence() {
+        let (mut state, cid) = client_state();
+        state
+            .prepare_get_attributes(
+                HANDLE,
+                0x0001_2345,
+                &[AttributeRange::range(0, 0xffff).unwrap()],
+                672,
+                Instant::ZERO,
+            )
+            .expect("request");
+
+        let first_pair = attribute_pair(0x0000, &uint32_value(1));
+        let second_pair = attribute_pair(0x0100, &text_value(b"ab"));
+        let mut payload = first_pair.clone();
+        payload.extend_from_slice(&second_pair);
+
+        let mut first_region = sequence_header(payload.len());
+        first_region.extend_from_slice(&payload[..first_pair.len()]);
+        let first = response_pdu(0x05, 1, &first_region, &[0xcc]);
+        let effects = state.client_receive(HANDLE, cid, &first, Instant::ZERO);
+        assert!(
+            effects
+                .iter()
+                .any(|effect| matches!(effect, ClientEvent::More { .. }))
+        );
+        assert!(records(&state, &effects).is_empty());
+
+        state
+            .prepare_continue(HANDLE, Instant::ZERO)
+            .expect("continue");
+        let second = response_pdu(0x05, 2, &second_pair, &[]);
+        let effects = state.client_receive(HANDLE, cid, &second, Instant::ZERO);
+        let records = records(&state, &effects);
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].0, 0x0001_2345);
+        assert_eq!(records[0].1, payload);
+        assert!(complete(&effects));
+    }
+
+    #[test]
+    fn truncated_sequence_without_continuation_keeps_the_prefix() {
+        // A peer that cuts the attribute list and stops without a continuation
+        // token gets the same treatment as the existing truncated-attribute
+        // path: the complete prefix is delivered and the sequence is clamped.
+        let (mut state, cid) = client_state();
+        state
+            .prepare_search_attributes(
+                HANDLE,
+                &[Uuid::Uuid16(0x1101)],
+                &[AttributeRange::range(0, 0xffff).unwrap()],
+                672,
+                Instant::ZERO,
+            )
+            .expect("request");
+
+        let pair = attribute_pair(0x0000, &uint32_value(1));
+        let record = sequence(&pair);
+        let mut region = sequence_header(record.len() + 7);
+        region.extend_from_slice(&record);
+        let response = response_pdu(0x07, 1, &region, &[]);
+        let effects = state.client_receive(HANDLE, cid, &response, Instant::ZERO);
+        let records = records(&state, &effects);
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].1, pair);
+        assert!(complete(&effects));
+    }
+
+    #[test]
+    fn oversized_assembled_sequence_is_rejected() {
+        let (mut state, cid) = client_state();
+        state
+            .prepare_search_attributes(
+                HANDLE,
+                &[Uuid::Uuid16(0x1101)],
+                &[AttributeRange::range(0, 0xffff).unwrap()],
+                672,
+                Instant::ZERO,
+            )
+            .expect("request");
+
+        let region = [0x36, 0xff, 0xff];
+        let response = response_pdu(0x07, 1, &region, &[0x01]);
+        let effects = state.client_receive(HANDLE, cid, &response, Instant::ZERO);
+        assert!(effects.iter().any(|effect| matches!(
+            effect,
+            ClientEvent::Error {
+                error: SdpError::Malformed,
+                ..
+            }
+        )));
+    }
 }
