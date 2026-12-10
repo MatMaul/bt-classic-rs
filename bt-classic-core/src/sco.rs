@@ -49,6 +49,16 @@ impl ScoLinkType {
 
 /// An HCI `Voice_Setting` value.
 ///
+/// Vol 4 Part E §6.12 defines the 10 meaningful bits:
+///
+/// | Bits | Field |
+/// |---|---|
+/// | 0–1 | Air coding format (0 CVSD, 1 µ-law, 2 A-law, 3 transparent) |
+/// | 2–4 | Linear PCM bit position |
+/// | 5 | Input sample size (0: 8 bits, 1: 16 bits) |
+/// | 6–7 | Input data format (0 one's complement, 1 two's complement, 2 sign and magnitude, 3 unsigned) |
+/// | 8–9 | Input coding format (0 linear, 1 µ-law, 2 A-law, 3 reserved) |
+///
 /// The raw 16-bit field is preserved so applications can express any
 /// controller-supported combination of input coding, sample size, and air
 /// coding. [`Self::CVSD`] is the controller default for narrowband speech and
@@ -61,22 +71,28 @@ pub struct VoiceSetting(u16);
 
 impl VoiceSetting {
     /// The controller default for CVSD narrowband speech (`0x0060`).
+    ///
+    /// CVSD air coding (bits 0–1 = 0), linear PCM input (bits 8–9 = 0), and
+    /// 16-bit two's-complement samples (bit 5 = 1, bits 6–7 = 1).
     pub const CVSD: Self = Self(0x0060);
 
     /// The value used for transparent host-side codecs such as mSBC
     /// (`0x0063`).
+    ///
+    /// Transparent air coding (bits 0–1 = 3), linear PCM input (bits 8–9 = 0),
+    /// and 16-bit two's-complement samples (bit 5 = 1, bits 6–7 = 1).
     pub const TRANSPARENT: Self = Self(0x0063);
 
-    /// Transparent audio for a basic SCO/eSCO setup (`0x0303`).
+    /// Transparent audio for the legacy basic setup command (`0x0063`).
     ///
-    /// The basic setup command carries no coding-format parameters, so the
-    /// voice setting selects both the host input coding and the air coding.
-    /// Transparent input coding alone (`0x0003`) leaves the air mode at CVSD,
-    /// which makes the controller re-encode host-side mSBC frames as narrowband
-    /// speech: the link comes up and carries data, but the peer only hears
-    /// noise or silence. Setting the air coding bits to transparent as well
-    /// (`0x0300`) is what makes a host-side codec work over the legacy command.
-    pub const TRANSPARENT_SCO: Self = Self(0x0303);
+    /// `Setup Synchronous Connection` carries no coding-format parameters, so
+    /// the voice setting selects both the air coding (bits 0–1) and the input
+    /// coding (bits 8–9). Transparent air coding is bit pattern 3, but the input
+    /// coding must stay spec-valid (0 linear), so this is the same wire value as
+    /// [`Self::TRANSPARENT`]. Do not set bits 8–9 to 3: §6.12 reserves that
+    /// input-coding value, and a strict controller rejects the setup with
+    /// `Invalid HCI Command Parameters`.
+    pub const TRANSPARENT_SCO: Self = Self::TRANSPARENT;
 
     /// Creates a voice setting from its raw 16-bit value.
     #[must_use]
@@ -88,6 +104,39 @@ impl VoiceSetting {
     #[must_use]
     pub const fn raw(self) -> u16 {
         self.0
+    }
+
+    /// Returns the air coding format (bits 0–1).
+    ///
+    /// 0 CVSD, 1 µ-law, 2 A-law, 3 transparent.
+    #[must_use]
+    pub const fn air_coding_format(self) -> u8 {
+        (self.0 & 0x0003) as u8
+    }
+
+    /// Returns the input coding format (bits 8–9).
+    ///
+    /// 0 linear, 1 µ-law, 2 A-law, 3 reserved.
+    #[must_use]
+    pub const fn input_coding_format(self) -> u8 {
+        ((self.0 >> 8) & 0x0003) as u8
+    }
+
+    /// Returns the input data format (bits 6–7).
+    ///
+    /// 0 one's complement, 1 two's complement, 2 sign and magnitude,
+    /// 3 unsigned.
+    #[must_use]
+    pub const fn input_data_format(self) -> u8 {
+        ((self.0 >> 6) & 0x0003) as u8
+    }
+
+    /// Returns whether linear PCM input samples are 16 bits (bit 5).
+    ///
+    /// `false` means 8-bit samples.
+    #[must_use]
+    pub const fn input_sample_size_16(self) -> bool {
+        self.0 & 0x0020 != 0
     }
 }
 
@@ -358,8 +407,9 @@ impl ScoParams {
     /// Some controllers reject `Enhanced Setup Synchronous Connection` with
     /// `Invalid HCI Command Parameters` but still accept an eSCO link through
     /// the basic command: the packet-type mask carries the eSCO types and the
-    /// voice setting selects transparent input coding. This mirrors the Linux
-    /// kernel's fallback and the path BTstack and Zephyr use for mSBC.
+    /// voice setting selects transparent air coding with linear 16-bit input.
+    /// This mirrors the Linux kernel's fallback and the path BTstack and Zephyr
+    /// use for mSBC.
     #[must_use]
     pub const fn transparent_basic(esco: EscoParams) -> Self {
         Self {
@@ -678,13 +728,52 @@ mod tests {
     }
 
     #[test]
-    fn transparent_basic_selects_transparent_air_coding() {
-        // Bits 1..0 are the input coding and bits 9..8 the air coding. Both
-        // must be transparent for a host-side codec: with CVSD air coding the
-        // controller re-encodes the host's coded frames as speech.
-        assert_eq!(VoiceSetting::TRANSPARENT_SCO.raw() & 0x0003, 0x0003);
-        assert_eq!(VoiceSetting::TRANSPARENT_SCO.raw() & 0x0300, 0x0300);
-        assert_eq!(VoiceSetting::TRANSPARENT_SCO.raw(), 0x0303);
+    fn transparent_basic_sends_a_spec_valid_voice_setting() {
+        use crate::hci::Command;
+
+        // Vol 4 Part E 6.12: bits 0-1 are the air coding format and bits 8-9
+        // the input coding format. Transparent air coding is 3, but input
+        // coding 3 is reserved, so the legacy command must keep linear input.
+        let params = ScoParams::transparent_basic(EscoParams::transparent(8_000, 60, 8, 0x02));
+        assert_eq!(params.voice_setting.air_coding_format(), 3);
+        assert_eq!(params.voice_setting.input_coding_format(), 0);
+
+        let command = Command::SetupSynchronousConnection {
+            handle: ConnHandle::new(0x0001).unwrap(),
+            transmit_bandwidth: 8_000,
+            receive_bandwidth: 8_000,
+            max_latency: params.max_latency,
+            voice_setting: params.voice_setting,
+            retransmission_effort: params.retransmission_effort,
+            packet_type: params.packet_type,
+        };
+        let mut packet = [0u8; 32];
+        let len = command.encode(&mut packet).unwrap();
+        assert_eq!(len, 20);
+        // Handle, bandwidths, and latency occupy 3..15, then the 2-octet
+        // Voice_Setting.
+        assert_eq!(&packet[15..17], &[0x63, 0x00], "wire voice setting");
+    }
+
+    #[test]
+    fn voice_setting_bit_groups_match_the_spec() {
+        // CVSD narrowband speech: CVSD air coding, linear input, 16-bit
+        // two's-complement samples.
+        assert_eq!(VoiceSetting::CVSD.air_coding_format(), 0);
+        assert_eq!(VoiceSetting::CVSD.input_coding_format(), 0);
+        assert_eq!(VoiceSetting::CVSD.input_data_format(), 1);
+        assert!(VoiceSetting::CVSD.input_sample_size_16());
+        assert_eq!(VoiceSetting::CVSD.raw(), 0x0060);
+
+        // Transparent host-side codec: transparent air coding with linear
+        // 16-bit input. The legacy and enhanced paths share the encoding.
+        for setting in [VoiceSetting::TRANSPARENT, VoiceSetting::TRANSPARENT_SCO] {
+            assert_eq!(setting.air_coding_format(), 3);
+            assert_eq!(setting.input_coding_format(), 0);
+            assert_eq!(setting.input_data_format(), 1);
+            assert!(setting.input_sample_size_16());
+            assert_eq!(setting.raw(), 0x0063);
+        }
     }
 
     #[test]
@@ -692,6 +781,7 @@ mod tests {
         assert_eq!(VoiceSetting::new(0x1234).raw(), 0x1234);
         assert_eq!(VoiceSetting::CVSD.raw(), 0x0060);
         assert_eq!(VoiceSetting::TRANSPARENT.raw(), 0x0063);
+        assert_eq!(VoiceSetting::TRANSPARENT_SCO.raw(), 0x0063);
     }
 
     #[test]

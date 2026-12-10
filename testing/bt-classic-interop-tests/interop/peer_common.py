@@ -299,11 +299,10 @@ def classic_controller_class(
                 )
                 return None
 
-            # bytes 12..14 are the voice setting. Either the air coding
-            # format (bits 9:8) or the input coding format (bits 1:0) equal
-            # to 0b11 means transparent data. BTstack uses 0x0043 (input
-            # coding transparent) for mSBC, while Zephyr sets the air coding
-            # format.
+            # bytes 12..14 are the voice setting. The air coding format
+            # (bits 1:0) equal to 0b11 means transparent data; some peers
+            # instead set the reserved input coding (bits 9:8), so accept
+            # either. BTstack uses 0x0043, which sets the air coding bits.
             voice_setting = (
                 struct.unpack_from('<H', command.parameters, 12)[0]
                 if len(command.parameters) >= 14

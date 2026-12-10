@@ -164,8 +164,9 @@ fn pump_recording(
 /// The legacy `Setup Synchronous Connection` command is checked for the CVSD
 /// voice setting, 8 kHz bandwidth in both directions, and HV3 packets. A
 /// profile that opens a transparent eSCO link through the legacy command uses
-/// the eSCO packet-type mask and transparent input coding; the completion then
-/// uses `enhanced_link_type`. Plain SCO (CVSD) completes as SCO.
+/// the eSCO packet-type mask and transparent air coding with linear input; the
+/// completion then uses `enhanced_link_type`. Plain SCO (CVSD) completes as
+/// SCO.
 pub fn service_sco_commands(
     stack: &mut DefaultHost,
     controller: &FakeController,

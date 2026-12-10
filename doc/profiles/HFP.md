@@ -158,7 +158,8 @@ accepts an optional `name: b"..."` override; `SERVICE_NAME` and
 - **HSP PCM:** the facade rings hold 8 kHz, 8-bit mono samples. The controller
   applies CVSD; do not feed 16-bit PCM without converting it and do not add a
   host-side CVSD codec for the standard HCI path. `ScoParams::cvsd()` selects
-  `VoiceSetting::CVSD` (`0x0060`: 8-bit linear PCM input, CVSD air coding);
+  `VoiceSetting::CVSD` (`0x0060`: linear 16-bit two's-complement PCM input,
+  CVSD air coding);
   mSBC uses the transparent voice setting and a host codec instead.
   `poll_action` produces `SendSco` when the pacing deadline expires, and the
   packet is removed from the ring at that point. Call `poll_sco` to keep the

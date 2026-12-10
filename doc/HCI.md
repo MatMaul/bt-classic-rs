@@ -325,13 +325,15 @@ SCO/eSCO support belongs to the core. Profiles use it as follows:
   Keep that fallback: `ScoLinkType::Sco` plus an eSCO mask is deliberate, the
   controller still reports an eSCO link.
 - **Legacy transparent voice setting:** the basic setup command has no coding
-  format parameters, so its `Voice_Setting` selects both the input coding
-  (bits 1..0) and the air coding (bits 9..8). `0x0003` sets only transparent
-  input coding and leaves the air mode at CVSD, so the controller re-encodes
-  host-side mSBC frames as narrowband speech: the link comes up and carries
-  data, but the peer hears nothing. `VoiceSetting::TRANSPARENT_SCO` is `0x0303`
-  for that reason. The enhanced command does not use the voice setting; it
-  takes the air mode from its input/output coding formats.
+  format parameters, so its `Voice_Setting` selects both the air coding
+  (bits 0..1) and the input coding (bits 8..9). Transparent air coding is
+  `0b11`; input coding `0b11` is reserved, so it must stay `0b00` (linear).
+  `VoiceSetting::TRANSPARENT_SCO` is therefore `0x0063`: transparent air
+  coding on linear 16-bit two's-complement input. `0x0003` would use 8-bit
+  one's-complement input, and the older `0x0303` encoding set the reserved
+  input coding, which strict controllers reject with `Invalid HCI Command
+  Parameters` (`0x12`). The enhanced command does not use the voice setting;
+  it takes the air mode from its input/output coding formats.
 - **eSCO setup is not gated by the ACL role on this hardware:** an Intel
   controller completes `Enhanced Setup Synchronous Connection` while the host
   is the Peripheral. BlueZ's working trace accepts the inbound link as Central
@@ -347,4 +349,5 @@ SCO/eSCO support belongs to the core. Profiles use it as follows:
   (`0x20`), so `audio_source --cvsd` never opens a link with that headset and
   cannot be used to bisect the wideband path against it. The same headset
   accepts a transparent eSCO link through the legacy command (packet-type mask
-  `0x0380`, voice setting `0x0303`).
+  `0x0380`; older builds sent the reserved voice setting `0x0303`, the current
+  encoding is `0x0063`).

@@ -159,6 +159,40 @@ fn setup_uses_enhanced_command_for_esco() {
 }
 
 #[test]
+fn transparent_basic_setup_sends_transparent_air_and_linear_input() {
+    let now = Instant::from_micros(0);
+    let controller = FakeController::default();
+    let mut stack = connected(&controller, now);
+
+    let params = ScoParams::transparent_basic(EscoParams::transparent(8_000, 60, 8, 0x02));
+    stack.setup_sco(now, acl_handle(), params).unwrap();
+
+    let commands = controller.poll_commands(&mut stack);
+    assert_eq!(commands.len(), 1);
+    assert_eq!(commands[0].opcode, op::SETUP_SYNCHRONOUS_CONNECTION);
+    assert_eq!(commands[0].packet[2], 17, "legacy setup parameter length");
+
+    // Vol 4 Part E 6.12: bits 0-1 are the air coding format (3 =
+    // transparent) and bits 8-9 the input coding format (0 = linear; 3 is
+    // reserved). The 2-octet Voice_Setting follows the handle, bandwidths,
+    // and max latency.
+    let voice_setting = u16::from_le_bytes([commands[0].packet[15], commands[0].packet[16]]);
+    assert_eq!(voice_setting & 0x0003, 0x0003, "transparent air coding");
+    assert_eq!((voice_setting >> 8) & 0x0003, 0x0000, "linear input coding");
+    assert_eq!(
+        (voice_setting >> 6) & 0x0003,
+        0x0001,
+        "two's-complement input"
+    );
+    assert_eq!(
+        (voice_setting >> 5) & 0x0001,
+        0x0001,
+        "16-bit input samples"
+    );
+    assert_eq!(voice_setting, 0x0063);
+}
+
+#[test]
 fn synchronous_link_change_updates_the_link() {
     let now = Instant::from_micros(0);
     let controller = FakeController::default();
