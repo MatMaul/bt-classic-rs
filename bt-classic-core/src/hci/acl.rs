@@ -51,29 +51,38 @@ impl PbFlag {
 }
 
 /// The ACL broadcast flag.
+///
+/// Core spec, Vol 4, Part E, section 5.4.2 defines only [`Self::PointToPoint`]
+/// (`0b00`) and [`Self::ActivePeripheral`] (`0b01`); `0b10` and `0b11` are
+/// reserved for future use. The reserved values are kept as distinct variants
+/// so a received packet can still be decoded and round-tripped, but they must
+/// not be transmitted.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 #[repr(u8)]
 pub enum BroadcastFlag {
-    /// Point-to-point.
+    /// Point-to-point (ACL-U or LE-U).
     PointToPoint = 0b00,
-    /// Active peripheral broadcast.
+    /// BR/EDR broadcast (APB-U).
     ActivePeripheral = 0b01,
-    /// Piconet broadcast.
-    Piconet = 0b10,
-    /// Reserved.
-    Reserved = 0b11,
+    /// Reserved for future use; must not be transmitted.
+    Reserved10 = 0b10,
+    /// Reserved for future use; must not be transmitted.
+    Reserved11 = 0b11,
 }
 
 impl BroadcastFlag {
     /// Decodes the two broadcast bits.
+    ///
+    /// Reserved values decode to [`Self::Reserved10`] or [`Self::Reserved11`]
+    /// rather than mapping onto a usable broadcast mode.
     #[must_use]
     pub const fn from_bits(bits: u8) -> Self {
         match bits & 0b11 {
             0b00 => Self::PointToPoint,
             0b01 => Self::ActivePeripheral,
-            0b10 => Self::Piconet,
-            _ => Self::Reserved,
+            0b10 => Self::Reserved10,
+            _ => Self::Reserved11,
         }
     }
 
@@ -81,6 +90,15 @@ impl BroadcastFlag {
     #[must_use]
     pub const fn to_bits(self) -> u8 {
         self as u8
+    }
+
+    /// Returns whether this value is reserved by the specification.
+    ///
+    /// Reserved values are only meaningful for decoding; a packet must not be
+    /// sent with them.
+    #[must_use]
+    pub const fn is_reserved(self) -> bool {
+        matches!(self, Self::Reserved10 | Self::Reserved11)
     }
 }
 
@@ -246,5 +264,32 @@ mod tests {
         let mut out = [0u8; 4];
         header.write(&mut out, 0x1234).unwrap();
         assert_eq!(out, [0x23, 0x21, 0x34, 0x12]);
+    }
+
+    #[test]
+    fn reserved_broadcast_values_are_flagged() {
+        assert_eq!(BroadcastFlag::from_bits(0b00), BroadcastFlag::PointToPoint);
+        assert_eq!(
+            BroadcastFlag::from_bits(0b01),
+            BroadcastFlag::ActivePeripheral
+        );
+        assert_eq!(BroadcastFlag::from_bits(0b10), BroadcastFlag::Reserved10);
+        assert_eq!(BroadcastFlag::from_bits(0b11), BroadcastFlag::Reserved11);
+
+        assert!(!BroadcastFlag::PointToPoint.is_reserved());
+        assert!(!BroadcastFlag::ActivePeripheral.is_reserved());
+        assert!(BroadcastFlag::Reserved10.is_reserved());
+        assert!(BroadcastFlag::Reserved11.is_reserved());
+    }
+
+    #[test]
+    fn reserved_broadcast_values_round_trip_bits() {
+        // Core spec, Vol 4, Part E, 5.4.2: `0b10` and `0b11` are reserved, but a
+        // received packet still has to decode without being relabelled as a
+        // usable broadcast mode.
+        for bc in [BroadcastFlag::Reserved10, BroadcastFlag::Reserved11] {
+            let header = AclHeader::new(ConnHandle::new(0x0abc).unwrap(), PbFlag::Continuing, bc);
+            assert_eq!(AclHeader::from_raw(header.to_raw()).bc, bc);
+        }
     }
 }

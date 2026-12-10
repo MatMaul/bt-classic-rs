@@ -51,8 +51,8 @@ fn bc_flag(value: BcName) -> BroadcastFlag {
     match value {
         BcName::PointToPoint => BroadcastFlag::PointToPoint,
         BcName::ActivePeripheral => BroadcastFlag::ActivePeripheral,
-        BcName::Piconet => BroadcastFlag::Piconet,
-        BcName::Reserved => BroadcastFlag::Reserved,
+        BcName::Piconet => BroadcastFlag::Reserved10,
+        BcName::Reserved => BroadcastFlag::Reserved11,
     }
 }
 

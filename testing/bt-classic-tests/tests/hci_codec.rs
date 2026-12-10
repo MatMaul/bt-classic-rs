@@ -67,6 +67,21 @@ fn acl_packets_parse_through_the_public_api() {
 }
 
 #[test]
+fn acl_reserved_broadcast_values_are_flagged() {
+    // Core spec, Vol 4, Part E, 5.4.2: BC 0b10 and 0b11 are reserved for
+    // future use, so decoding must not label either one as a usable mode.
+    let reserved10 = [0x23, 0xa1, 0x00, 0x00];
+    let parsed = AclPacket::parse(&reserved10).unwrap();
+    assert_eq!(parsed.header.bc, BroadcastFlag::Reserved10);
+    assert!(parsed.header.bc.is_reserved());
+
+    let reserved11 = [0x23, 0xc1, 0x00, 0x00];
+    let parsed = AclPacket::parse(&reserved11).unwrap();
+    assert_eq!(parsed.header.bc, BroadcastFlag::Reserved11);
+    assert!(parsed.header.bc.is_reserved());
+}
+
+#[test]
 fn addresses_are_displayed_in_conventional_order() {
     let address = BdAddr::new([0x66, 0x55, 0x44, 0x33, 0x22, 0x11]);
     assert_eq!(address.to_string(), "11:22:33:44:55:66");
