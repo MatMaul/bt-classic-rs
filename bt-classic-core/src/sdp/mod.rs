@@ -18,7 +18,7 @@
 //! L2CAP PSMs and RFCOMM channels encoded in that record. The same
 //! [`ServiceSet`] can therefore drive the SDP database and the stack's bearer
 //! registration. Each profile crate exports `*_SERVICE` values, and
-//! [`sdp_services!`] materializes the combined set in one place:
+//! [`crate::sdp_services!`] materializes the combined set in one place:
 //!
 //! ```
 //! use bt_classic_core::{
@@ -45,7 +45,7 @@
 //! # let _ = config;
 //! ```
 //!
-//! [`sdp_services_from_records!`] wraps record expressions for callers that do
+//! [`crate::sdp_services_from_records!`] wraps record expressions for callers that do
 //! not need the explicit [`Service`] values.
 //!
 //! The registry is validated when the stack is created: handles must be unique,
@@ -209,7 +209,7 @@ macro_rules! sdp_services {
 
 /// Builds a [`ServiceSet`] from `ServiceRecord` expressions.
 ///
-/// This is a convenience over [`sdp_services`] for callers that already have
+/// This is a convenience over [`crate::sdp_services`] for callers that already have
 /// records rather than [`Service`] values: each record is wrapped in
 /// [`Service::new`].
 #[macro_export]
@@ -258,7 +258,7 @@ macro_rules! sdp_discovery_attributes {
 ///
 /// This is the value form of `sdp_record!`, whose expansion is a
 /// `&'static [ServiceRecord; 1]`. Use it when composing a database with
-/// [`sdp_services_from_records!`] or [`sdp_services!`]:
+/// [`crate::sdp_services_from_records!`] or [`crate::sdp_services!`]:
 ///
 /// ```
 /// use bt_classic_core::{

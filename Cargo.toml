@@ -49,7 +49,8 @@ bt-classic-pbap = { version = "0.0.5", path = "bt-classic-pbap" }
 bt-classic-map = { version = "0.0.5", path = "bt-classic-map" }
 bt-classic-hid = { version = "0.0.5", path = "bt-classic-hid" }
 bt-classic-pan = { version = "0.0.5", path = "bt-classic-pan" }
-bt-classic-stack = { version = "0.0.5", path = "bt-classic-stack" }
+# default-feature=false can be removed with a greater MSRV
+bt-classic-stack = { version = "0.0.5", path = "bt-classic-stack", default-features = false }
 bt-classic = { version = "0.0.5", path = "bt-classic" }
 bt-classic-embassy = { version = "0.0.5", path = "bt-classic-embassy" }
 # Test-only crates are unpublished, so they only need a path.

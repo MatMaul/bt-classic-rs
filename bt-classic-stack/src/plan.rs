@@ -423,11 +423,13 @@ mod tests {
         use bt_classic_hfp::HfpConfig;
         use bt_classic_spp::SppConfig;
 
-        let mut config = Config::default();
-        config.hfp = Some(HfpRoleConfig::AudioGateway(HfpConfig::audio_gateway(
-            channel(5),
-        )));
-        config.spp = Some(SppConfig::server(channel(5)));
+        let config = Config {
+            hfp: Some(HfpRoleConfig::AudioGateway(HfpConfig::audio_gateway(
+                channel(5),
+            ))),
+            spp: Some(SppConfig::server(channel(5))),
+            ..Config::default()
+        };
 
         assert_eq!(
             ServicePlan::from_config(&config),
@@ -444,11 +446,13 @@ mod tests {
     fn config_rejects_a_profile_that_claims_the_sdp_psm() {
         use bt_classic_map::MapConfig;
 
-        let mut config = Config::default();
-        config.obex_server = Some(ObexServerConfig::Map(MapConfig {
-            mas_psm: Psm::SDP,
-            ..MapConfig::DEFAULT
-        }));
+        let config = Config {
+            obex_server: Some(ObexServerConfig::Map(MapConfig {
+                mas_psm: Psm::SDP,
+                ..MapConfig::DEFAULT
+            })),
+            ..Config::default()
+        };
 
         assert_eq!(
             ServicePlan::from_config(&config),
@@ -502,12 +506,14 @@ mod tests {
         use bt_classic_map::MapConfig;
         use bt_classic_pbap::PbapConfig;
 
-        let mut config = Config::default();
-        config.obex_server = Some(ObexServerConfig::Pbap(PbapConfig::DEFAULT));
-        config.map_notification = Some(MapConfig {
-            mns_psm: Psm::OBEX,
-            ..MapConfig::DEFAULT
-        });
+        let config = Config {
+            obex_server: Some(ObexServerConfig::Pbap(PbapConfig::DEFAULT)),
+            map_notification: Some(MapConfig {
+                mns_psm: Psm::OBEX,
+                ..MapConfig::DEFAULT
+            }),
+            ..Config::default()
+        };
 
         assert_eq!(
             ServicePlan::from_config(&config),
