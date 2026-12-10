@@ -102,8 +102,17 @@ stateDiagram-v2
 - Parse MTU, flush timeout, QoS, and Retransmission/Flow Control options.
   Basic-mode peers keep working unchanged; ERTM is requested only by callers
   that need it.
-- Unknown option types receive an "Unknown Options" response containing the
-  unknown bytes.
+- Unknown option types (`0x00`-`0x7F`) receive an "Unknown Options" response
+  containing only those offending option bytes. Hint options (`0x80`-`0xFF`)
+  are ignored and never echoed.
+- A negative Configure Response proposes values this device accepts rather than
+  echoing the rejected ones (§7.1.4 rule 2): a rejected MTU is answered with the
+  local receive MTU (at least 48), and a rejected mode with the local
+  preferred/required Retransmission and Flow Control option and its validated
+  parameters (§5.4 part two). Accepted options are omitted, which the peer
+  treats as accepted (§7.1.4 rule 5). `ConfigOptions::echo` still records the
+  raw rejected bytes for diagnostics and the golden vectors; the response is
+  built from `mtu_rejected`/`rfc_rejected`/`fcs_rejected`/`unknown`.
 - Record the peer's MTU for TX sizing. Validate option lengths and reject
   malformed options.
 

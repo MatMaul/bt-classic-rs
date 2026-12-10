@@ -609,6 +609,118 @@ fn configuration_rejection_closes_the_channel() {
     assert!(stack.l2cap_channel(cid).is_none());
 }
 
+/// Opens an inbound channel through auto-accept and consumes the Connection
+/// Response and local Configure Request, returning the local CID.
+fn accepted_inbound(
+    controller: &FakeController,
+    now: Instant,
+    link_id: u16,
+) -> (DefaultHost, ConnHandle, u16) {
+    let mut stack = initialized(controller, now);
+    let handle = ConnHandle::new(link_id).unwrap();
+    establish_link(&mut stack, controller, now, handle, PEER_A);
+    drain(&mut stack);
+    stack
+        .register_psm(
+            bt_classic_core::Psm::new(PSM).unwrap(),
+            PsmPolicy::accepting(672),
+        )
+        .unwrap();
+
+    let psm = PSM.to_le_bytes();
+    inject_signaling(
+        &mut stack,
+        now,
+        handle,
+        &signal_command(0x02, 1, &[psm[0], psm[1], 0x42, 0x00]),
+    );
+    let connection_response = poll_pdu(&mut stack, controller, now);
+    assert_eq!(
+        connection_response[4], 0x03,
+        "expected a Connection Response"
+    );
+    let local_cid = u16::from_le_bytes([connection_response[8], connection_response[9]]);
+    let configure_request = poll_pdu(&mut stack, controller, now);
+    assert_eq!(
+        configure_request[4], 0x04,
+        "expected the local Configure Request"
+    );
+    (stack, handle, local_cid)
+}
+
+#[test]
+fn negative_configure_response_proposes_acceptable_values() {
+    let now = Instant::from_micros(0);
+
+    // A rejected MTU is answered with the local receive MTU (>= 48), not the
+    // peer's below-minimum value (§7.1.4 rule 2, §5.1).
+    {
+        let controller = FakeController::default();
+        let (mut stack, handle, local_cid) = accepted_inbound(&controller, now, 12);
+        drain(&mut stack);
+
+        let mut request = Vec::new();
+        request.extend_from_slice(&local_cid.to_le_bytes());
+        request.extend_from_slice(&0u16.to_le_bytes());
+        request.extend_from_slice(&[0x01, 0x02, 32, 0]); // MTU 32 < 48
+        inject_signaling(&mut stack, now, handle, &signal_command(0x04, 21, &request));
+
+        let response = poll_pdu(&mut stack, &controller, now);
+        assert_eq!(
+            &response[4..6],
+            &[0x05, 21],
+            "expected a Configure Response"
+        );
+        assert_eq!(
+            &response[12..14],
+            &[0x01, 0x00],
+            "result must be unacceptable parameters"
+        );
+        let options = &response[14..];
+        assert_eq!(&options[..2], &[0x01, 0x02], "expected an MTU proposal");
+        let proposed = u16::from_le_bytes([options[2], options[3]]);
+        assert!(
+            proposed >= 48,
+            "proposed MTU {proposed} is below the minimum"
+        );
+        assert_ne!(proposed, 32, "the response echoed the rejected MTU");
+        // The accepted peer channel stays configurable for a retry.
+        assert_eq!(
+            stack
+                .l2cap_channel(ChannelId::new(local_cid).unwrap())
+                .map(|info| info.state),
+            Some(ChannelState::Config)
+        );
+    }
+
+    // A rejected mode is answered with the local desired mode (§5.4 part two).
+    {
+        let controller = FakeController::default();
+        let (mut stack, handle, local_cid) = accepted_inbound(&controller, now, 13);
+        drain(&mut stack);
+
+        let mut request = Vec::new();
+        request.extend_from_slice(&local_cid.to_le_bytes());
+        request.extend_from_slice(&0u16.to_le_bytes());
+        // Retransmission and Flow Control option with unsupported mode 0x01.
+        request.extend_from_slice(&[0x04, 0x09, 0x01, 0, 0, 0, 0, 0, 0, 0, 0]);
+        inject_signaling(&mut stack, now, handle, &signal_command(0x04, 22, &request));
+
+        let response = poll_pdu(&mut stack, &controller, now);
+        assert_eq!(&response[4..6], &[0x05, 22]);
+        assert_eq!(
+            &response[12..14],
+            &[0x01, 0x00],
+            "result must be unacceptable parameters"
+        );
+        let options = &response[14..];
+        assert_eq!(&options[..2], &[0x04, 0x09], "expected an RFC proposal");
+        // The local channel prefers Basic mode, so the proposal is mode 0x00.
+        assert_eq!(options[2], 0x00, "proposal must carry the local mode");
+        assert_ne!(options[2], 0x01, "the response echoed the rejected mode");
+    }
+}
+
 #[test]
 fn echo_and_information_requests_are_answered() {
     let now = Instant::from_micros(0);

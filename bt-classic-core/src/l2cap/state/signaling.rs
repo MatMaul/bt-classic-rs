@@ -511,7 +511,24 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                     text("peer refused; closing channel")
                 );
             }
-            let response = configure_response_data(remote_cid, parsed.result, &parsed.echo);
+            let (local_mtu, local_mode, local_ertm) = {
+                let Some(channel) = self.channels[index].as_ref() else {
+                    return Ok(());
+                };
+                (channel.local_mtu, channel.mode, channel.params.ertm)
+            };
+            // §7.1.4 rule 2: the rejected parameters must carry values that
+            // are acceptable to this device, so propose the local MTU/mode
+            // instead of echoing the peer's rejected options.
+            let mut response_options = Vec::<u8, MAX_PDU>::new();
+            signal::append_negative_response_options(
+                &parsed,
+                local_mtu,
+                local_mode,
+                &local_ertm,
+                &mut response_options,
+            );
+            let response = configure_response_data(remote_cid, parsed.result, &response_options);
             self.send_response(
                 conn_index,
                 command.identifier,
@@ -533,12 +550,13 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
             return Ok(());
         }
 
-        let (local_mode, state, direction, accept_modes, local_cfg_sent, deferred) = {
+        let (local_mode, local_params, state, direction, accept_modes, local_cfg_sent, deferred) = {
             let Some(channel) = self.channels[index].as_ref() else {
                 return Ok(());
             };
             (
                 channel.mode,
+                channel.params,
                 channel.state,
                 channel.direction,
                 channel.accept_modes,
@@ -650,10 +668,11 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                 "mode not acceptable",
                 text("keeping local preference; peer may retry")
             );
+            // §5.4 part two: reject by proposing this device's desired mode
+            // with valid parameters instead of echoing the peer's option.
             let mut echo = Vec::<u8, 11>::new();
-            if let Some(rfc) = parsed.rfc_bytes {
-                let _ = echo.extend_from_slice(&rfc);
-            }
+            let _ =
+                echo.extend_from_slice(&signal::encode_mode_option(local_mode, &local_params.ertm));
             let response =
                 configure_response_data(remote_cid, config_result::UNACCEPTABLE_PARAMETERS, &echo);
             self.send_response(

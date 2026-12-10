@@ -217,11 +217,24 @@ pub(crate) struct ConfigOptions {
     pub fcs: Option<bool>,
     /// Result to place in the Configure Response.
     pub result: u16,
-    /// Option bytes to echo in a non-successful Configure Response.
+    /// Raw rejected option bytes, in the order they were parsed.
+    ///
+    /// This mirrors the offending request options for diagnostics and the
+    /// golden vectors; a negative response must not echo it because the values
+    /// were rejected. Use [`append_negative_response_options`] to build the
+    /// response option list from locally acceptable values instead.
     pub echo: Vec<u8, MAX_PDU>,
-    /// Raw Retransmission and Flow Control option bytes, for negotiation
-    /// failures detected by the channel state machine.
-    pub rfc_bytes: Option<[u8; 11]>,
+    /// Whether the peer's MTU option was rejected.
+    pub mtu_rejected: bool,
+    /// Whether the peer's Retransmission and Flow Control option was rejected.
+    pub rfc_rejected: bool,
+    /// Whether the peer's FCS option was rejected.
+    pub fcs_rejected: bool,
+    /// Raw unknown non-hint options (types `0x00`-`0x7F`) to echo back.
+    ///
+    /// Hint options (`0x80`-`0xFF`) are ignored during parsing and never
+    /// appear here.
+    pub unknown: Vec<u8, MAX_PDU>,
     /// Raw FCS option bytes, for negotiation failures detected by the channel
     /// state machine.
     pub fcs_bytes: Option<[u8; 3]>,
@@ -254,6 +267,32 @@ pub(crate) fn encode_fcs_option(fcs: bool) -> [u8; 3] {
     [option::FCS, FCS_OPTION_LEN as u8, u8::from(fcs)]
 }
 
+/// Encodes a Retransmission and Flow Control option proposing `mode`.
+///
+/// Basic mode carries a zeroed parameter block; the peer ignores the values
+/// after the mode octet. Enhanced Retransmission mode carries the supplied
+/// parameters, which the caller must have validated with
+/// [`ErtmParams::is_valid`].
+#[must_use]
+pub(crate) fn encode_mode_option(mode: super::L2capMode, params: &ErtmParams) -> [u8; 11] {
+    match mode {
+        super::L2capMode::Basic => [
+            option::RETRANSMISSION_AND_FLOW_CONTROL,
+            RFC_OPTION_LEN as u8,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+        ],
+        super::L2capMode::EnhancedRetransmission => encode_rfc_option(params),
+    }
+}
+
 /// Parses configuration options.
 ///
 /// The MTU is accepted, flush timeout and QoS are stored or accepted, and the
@@ -271,7 +310,10 @@ pub(crate) fn parse_config_options(data: &[u8]) -> Result<ConfigOptions, Error> 
         fcs: None,
         result: config_result::SUCCESS,
         echo: Vec::new(),
-        rfc_bytes: None,
+        mtu_rejected: false,
+        rfc_rejected: false,
+        fcs_rejected: false,
+        unknown: Vec::new(),
         fcs_bytes: None,
     };
 
@@ -290,6 +332,7 @@ pub(crate) fn parse_config_options(data: &[u8]) -> Result<ConfigOptions, Error> 
                 }
                 let mtu = Reader::new(value).le_u16()?;
                 if mtu < MIN_MTU {
+                    options.mtu_rejected = true;
                     mark_failure(&mut options, config_result::UNACCEPTABLE_PARAMETERS, raw);
                 } else {
                     options.mtu = Some(mtu);
@@ -318,9 +361,6 @@ pub(crate) fn parse_config_options(data: &[u8]) -> Result<ConfigOptions, Error> 
                 if length != RFC_OPTION_LEN {
                     return Err(Error::Malformed);
                 }
-                let bytes: [u8; 11] = Reader::new(raw).array()?;
-                options.rfc_bytes = Some(bytes);
-
                 let mut value = Reader::new(value);
                 match super::L2capMode::from_raw(value.u8()?) {
                     Some(super::L2capMode::Basic) => {
@@ -353,10 +393,12 @@ pub(crate) fn parse_config_options(data: &[u8]) -> Result<ConfigOptions, Error> 
                             options.mode = Some(super::L2capMode::EnhancedRetransmission);
                             options.ertm = Some(params);
                         } else {
+                            options.rfc_rejected = true;
                             mark_failure(&mut options, config_result::UNACCEPTABLE_PARAMETERS, raw);
                         }
                     }
                     None => {
+                        options.rfc_rejected = true;
                         mark_failure(&mut options, config_result::UNACCEPTABLE_PARAMETERS, raw);
                     }
                 }
@@ -371,6 +413,7 @@ pub(crate) fn parse_config_options(data: &[u8]) -> Result<ConfigOptions, Error> 
                     0 => options.fcs = Some(false),
                     1 => options.fcs = Some(true),
                     _ => {
+                        options.fcs_rejected = true;
                         mark_failure(&mut options, config_result::UNACCEPTABLE_PARAMETERS, raw);
                     }
                 }
@@ -380,6 +423,7 @@ pub(crate) fn parse_config_options(data: &[u8]) -> Result<ConfigOptions, Error> 
                 // (0x80-0xFF) must be ignored, not echoed or used as the sole
                 // reason to reject the request (Core Vol 3 Part A §4.5/§5).
                 if kind & 0x80 == 0 {
+                    let _ = options.unknown.extend_from_slice(raw);
                     mark_failure(&mut options, config_result::UNKNOWN_OPTIONS, raw);
                 }
             }
@@ -396,6 +440,7 @@ pub(crate) fn parse_config_options(data: &[u8]) -> Result<ConfigOptions, Error> 
             _ => {
                 // The FCS option is only valid in ERTM and Streaming mode.
                 if options.fcs.is_some() {
+                    options.fcs_rejected = true;
                     let raw = options
                         .fcs_bytes
                         .unwrap_or([option::FCS, FCS_OPTION_LEN as u8, 0]);
@@ -406,6 +451,44 @@ pub(crate) fn parse_config_options(data: &[u8]) -> Result<ConfigOptions, Error> 
     }
 
     Ok(options)
+}
+
+/// Appends the option list for a negative Configure Response.
+///
+/// §7.1.4 rule 2 requires the rejected parameters in a negative response to
+/// carry values that are acceptable to the responder. The peer's rejected
+/// values therefore must not be echoed:
+///
+/// * a rejected MTU is answered with `local_mtu`, clamped to at least
+///   [`MIN_MTU`];
+/// * a rejected Retransmission and Flow Control option is answered with the
+///   local mode and its validated parameters;
+/// * a rejected FCS option is answered with the local FCS preference when the
+///   local mode is ERTM, or with the local Basic-mode mode proposal otherwise
+///   (FCS is not valid in Basic mode);
+/// * unknown non-hint options are echoed unchanged so the peer learns which
+///   option types to drop before retrying.
+///
+/// Negotiable options that were accepted are omitted, which §7.1.4 rule 5
+/// makes equivalent to accepting them.
+pub(crate) fn append_negative_response_options(
+    options: &ConfigOptions,
+    local_mtu: u16,
+    local_mode: super::L2capMode,
+    local_ertm: &ErtmParams,
+    out: &mut Vec<u8, MAX_PDU>,
+) {
+    if options.mtu_rejected {
+        let _ = out.extend_from_slice(&[option::MTU, 2]);
+        let _ = out.extend_from_slice(&local_mtu.max(MIN_MTU).to_le_bytes());
+    }
+    if options.rfc_rejected || (options.fcs_rejected && !local_mode.is_ertm()) {
+        let _ = out.extend_from_slice(&encode_mode_option(local_mode, local_ertm));
+    }
+    if options.fcs_rejected && local_mode.is_ertm() {
+        let _ = out.extend_from_slice(&encode_fcs_option(local_ertm.fcs));
+    }
+    let _ = out.extend_from_slice(&options.unknown);
 }
 
 fn mark_failure(options: &mut ConfigOptions, result: u16, raw: &[u8]) {
@@ -724,6 +807,131 @@ mod tests {
             Err(Error::Malformed)
         );
         assert_eq!(parse_config_options(&[option::MTU]), Err(Error::Malformed));
+    }
+
+    #[test]
+    fn rejected_mtu_is_answered_with_a_local_proposal() {
+        // Peer receive MTU of 32 is below the 48-octet minimum.
+        let data = [option::MTU, 2, 32, 0];
+        let options = parse_config_options(&data).unwrap();
+        assert_eq!(options.result, config_result::UNACCEPTABLE_PARAMETERS);
+        assert!(options.mtu_rejected);
+        assert_eq!(options.echo.as_slice(), &data[..]);
+
+        let local_ertm = ErtmParams::new();
+        let mut response = Vec::<u8, MAX_PDU>::new();
+        append_negative_response_options(
+            &options,
+            672,
+            super::super::L2capMode::Basic,
+            &local_ertm,
+            &mut response,
+        );
+        // The response proposes the local receive MTU, never the rejected one.
+        assert_eq!(response.as_slice(), &[option::MTU, 2, 0xa0, 0x02]);
+        assert_ne!(response.as_slice(), &data[..]);
+    }
+
+    #[test]
+    fn rejected_mtu_proposal_is_clamped_to_the_minimum() {
+        let options = parse_config_options(&[option::MTU, 2, 0, 0]).unwrap();
+        let mut response = Vec::<u8, MAX_PDU>::new();
+        append_negative_response_options(
+            &options,
+            // A channel MTU below the minimum is still clamped for the probe.
+            16,
+            super::super::L2capMode::Basic,
+            &ErtmParams::new(),
+            &mut response,
+        );
+        assert_eq!(response.as_slice(), &[option::MTU, 2, 48, 0]);
+    }
+
+    #[test]
+    fn rejected_mode_is_answered_with_the_local_mode() {
+        // The peer requests an unsupported mode; the local preference is ERTM.
+        let mut data = ERTM_OPTION;
+        data[2] = 0x01;
+        let options = parse_config_options(&data).unwrap();
+        assert_eq!(options.result, config_result::UNACCEPTABLE_PARAMETERS);
+        assert!(options.rfc_rejected);
+
+        let local = ErtmParams {
+            tx_window: 16,
+            max_transmit: 4,
+            retransmission_timeout: 500,
+            monitor_timeout: 5_000,
+            mps: 500,
+            fcs: true,
+        };
+        assert!(local.is_valid());
+        let mut response = Vec::<u8, MAX_PDU>::new();
+        append_negative_response_options(
+            &options,
+            672,
+            super::super::L2capMode::EnhancedRetransmission,
+            &local,
+            &mut response,
+        );
+        // The proposal carries the local mode and parameters, not the peer's.
+        assert_eq!(response.as_slice(), &encode_rfc_option(&local));
+        assert_ne!(response.as_slice(), &data[..]);
+    }
+
+    #[test]
+    fn rejected_mode_with_basic_preference_proposes_basic() {
+        // Out-of-range ERTM parameters are rejected; the local mode is Basic.
+        let mut data = ERTM_OPTION;
+        data[3] = 0; // TxWindow below the minimum
+        let options = parse_config_options(&data).unwrap();
+        assert_eq!(options.result, config_result::UNACCEPTABLE_PARAMETERS);
+        assert!(options.rfc_rejected);
+
+        let mut response = Vec::<u8, MAX_PDU>::new();
+        append_negative_response_options(
+            &options,
+            672,
+            super::super::L2capMode::Basic,
+            &ErtmParams::new(),
+            &mut response,
+        );
+        assert_eq!(
+            response.as_slice(),
+            &[
+                option::RETRANSMISSION_AND_FLOW_CONTROL,
+                9,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0
+            ]
+        );
+    }
+
+    #[test]
+    fn required_option_failure_keeps_the_negative_result_code() {
+        // An unknown non-hint option is a required option: it must still be
+        // reported as "Unknown Options" even though the proposal drops hints.
+        let data = [0xff, 1, 0xaa, 0x7f, 2, 0xbb, 0xcc];
+        let options = parse_config_options(&data).unwrap();
+        assert_eq!(options.result, config_result::UNKNOWN_OPTIONS);
+        assert_eq!(options.unknown.as_slice(), &[0x7f, 2, 0xbb, 0xcc]);
+
+        let mut response = Vec::<u8, MAX_PDU>::new();
+        append_negative_response_options(
+            &options,
+            672,
+            super::super::L2capMode::Basic,
+            &ErtmParams::new(),
+            &mut response,
+        );
+        // Only the offending 0x00-0x7F option is echoed; the hint is dropped.
+        assert_eq!(response.as_slice(), &[0x7f, 2, 0xbb, 0xcc]);
     }
 
     #[test]

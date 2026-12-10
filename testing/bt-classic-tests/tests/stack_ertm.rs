@@ -674,7 +674,7 @@ fn malformed_ertm_configuration_closes_the_channel() {
 }
 
 #[test]
-fn out_of_range_ertm_configuration_is_rejected_and_echoed() {
+fn out_of_range_ertm_configuration_is_rejected_with_the_local_mode() {
     let now = Instant::from_micros(0);
     let controller = FakeController::default();
     let mut stack = initialized(&controller, now);
@@ -700,12 +700,15 @@ fn out_of_range_ertm_configuration_is_rejected_and_echoed() {
     let response = poll_pdu(&mut stack, &controller, now);
     assert_eq!(response[4], 0x05, "expected a Configure Response");
     assert_eq!(&response[12..14], &[0x01, 0x00], "result Unacceptable");
+    // §7.1.4 rule 2: the rejected parameters must be acceptable to this device,
+    // so the response proposes the local Basic mode instead of echoing the
+    // peer's out-of-range ERTM parameters (§5.4 part two).
     assert_eq!(
         &response[14..],
         &[
-            0x04, 0x09, 0x03, 0x00, 0x03, 0xc8, 0x00, 0xe0, 0x2e, 0xa0, 0x02,
+            0x04, 0x09, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00
         ],
-        "the RFC option must be echoed"
+        "the response must propose the local mode"
     );
     // The requester may retry with different parameters, so the channel stays
     // in the configuration state instead of being torn down.
