@@ -173,6 +173,14 @@ SCO/eSCO support belongs to the core. Profiles use it as follows:
 
 - The application sets up or accepts an SCO/eSCO link with `ScoParams` (link
   type, packet type, voice setting, optional eSCO parameters).
+- `Host::accept_sco` checks the parameters against the pending request. The
+  link type must match and the packet-type mask must select at least one type
+  for the requested transport: HV1/HV2/HV3 for an SCO request, EV3/EV4/EV5 for
+  an eSCO request (Vol 4 Part E §7.1.27/§7.1.46; the controller ignores the
+  other transport's bits). An SCO request therefore takes basic parameters
+  with `esco == None`, so the default `ScoParams::cvsd()` cannot accept an eSCO
+  request and `ScoParams::transparent_esco` cannot accept an SCO request; a
+  mismatch returns `Error::InvalidParameter` before any command is queued.
 - The controller performs CVSD encoding/decoding for CVSD links; the
   application/host performs mSBC encoding/decoding for mSBC links.
 - HFP/HSP facades read/write 8 kHz or 16 kHz mono PCM through bounded rings and

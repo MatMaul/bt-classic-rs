@@ -284,6 +284,13 @@ impl<
     }
 
     /// Accepts an incoming synchronous connection request for an ACL link.
+    ///
+    /// The parameters must match the transport of the incoming request: an SCO
+    /// request is accepted with basic (non-eSCO) parameters whose packet type
+    /// selects an SCO packet type, and an eSCO request needs at least one eSCO
+    /// packet type. Vol 4 Part E §7.1.27/§7.1.46 require the accept command to
+    /// carry at least one packet type for the requested transport; the
+    /// controller ignores the other transport's bits.
     pub fn accept_sco(
         &mut self,
         now: Instant,
@@ -295,11 +302,18 @@ impl<
         let Some(index) = self.sco.pending_incoming_for_acl(handle) else {
             return Err(Error::NotFound);
         };
+        let requested = self.sco.pending_incoming[index].link_type;
+        if params.link_type != requested {
+            return Err(Error::InvalidParameter);
+        }
         if let Some(esco) = params.esco {
             if params.link_type != ScoLinkType::Esco {
                 return Err(Error::InvalidParameter);
             }
             esco.validate()?;
+        }
+        if params.packet_type & ScoParams::packet_type_mask(requested) == 0 {
+            return Err(Error::InvalidParameter);
         }
 
         let addr = self.sco.pending_incoming[index].addr;
@@ -655,6 +669,7 @@ impl<
 mod tests {
     use super::*;
     use crate::hci::codes::event_code;
+    use crate::sco::EscoParams;
 
     type TestHost = Host<4, 8, 1024, 672, 16, 64>;
 
@@ -796,5 +811,109 @@ mod tests {
             let tx = stack.poll_sco(&mut out).expect("credit restored");
             assert_eq!(tx.data, &[3]);
         }
+    }
+
+    fn ready_host() -> TestHost {
+        let mut stack = TestHost::new(HostConfig::default());
+        stack.init = InitState::Complete;
+        stack.hci.command_credits = 1;
+        stack
+    }
+
+    /// Queues an incoming request on one ACL link and returns that handle.
+    fn pending_request(stack: &mut TestHost, link_type: ScoLinkType) -> ConnHandle {
+        let acl_handle = ConnHandle::new(1).unwrap();
+        stack
+            .sco
+            .pending_incoming
+            .push(PendingScoIncoming {
+                acl_handle,
+                addr: BdAddr::new([1, 2, 3, 4, 5, 6]),
+                link_type,
+                params: None,
+                deadline: Instant::from_micros(0),
+            })
+            .unwrap();
+        acl_handle
+    }
+
+    #[test]
+    fn accept_rejects_parameters_for_the_other_transport() {
+        let now = Instant::from_micros(0);
+        let mut stack = ready_host();
+        let acl_handle = pending_request(&mut stack, ScoLinkType::Esco);
+
+        // The default SCO parameters select HV3, which is not an eSCO packet
+        // type, and name the SCO transport.
+        assert_eq!(
+            stack.accept_sco(now, acl_handle, ScoParams::cvsd()),
+            Err(Error::InvalidParameter)
+        );
+        assert!(stack.commands.is_empty(), "no command may be sent");
+    }
+
+    #[test]
+    fn accept_rejects_sco_packet_type_on_an_esco_request() {
+        let now = Instant::from_micros(0);
+        let mut stack = ready_host();
+        let acl_handle = pending_request(&mut stack, ScoLinkType::Esco);
+
+        // The transport now matches, but the packet-type mask still offers no
+        // eSCO packet type (Vol 4 Part E §7.1.46).
+        let params = ScoParams {
+            link_type: ScoLinkType::Esco,
+            packet_type: ScoParams::SCO_PACKET_HV3,
+            ..ScoParams::cvsd()
+        };
+        assert_eq!(
+            stack.accept_sco(now, acl_handle, params),
+            Err(Error::InvalidParameter)
+        );
+        assert!(stack.commands.is_empty(), "no command may be sent");
+    }
+
+    #[test]
+    fn accept_rejects_esco_parameters_on_an_sco_request() {
+        let now = Instant::from_micros(0);
+        let mut stack = ready_host();
+        let acl_handle = pending_request(&mut stack, ScoLinkType::Sco);
+
+        // Enhanced parameters would select the Enhanced Accept command for an
+        // SCO request.
+        let params = ScoParams::transparent_esco(EscoParams::transparent(8_000, 60, 13, 0x02));
+        assert_eq!(
+            stack.accept_sco(now, acl_handle, params),
+            Err(Error::InvalidParameter)
+        );
+        assert!(stack.commands.is_empty(), "no command may be sent");
+    }
+
+    #[test]
+    fn accept_accepts_a_valid_sco_request() {
+        let now = Instant::from_micros(0);
+        let mut stack = ready_host();
+        let acl_handle = pending_request(&mut stack, ScoLinkType::Sco);
+
+        assert_eq!(stack.accept_sco(now, acl_handle, ScoParams::cvsd()), Ok(()));
+        assert!(matches!(
+            stack.poll_command(),
+            Some(Command::AcceptSynchronousConnectionRequest { packet_type, .. })
+                if packet_type == ScoParams::SCO_PACKET_HV3
+        ));
+    }
+
+    #[test]
+    fn accept_accepts_a_valid_esco_request() {
+        let now = Instant::from_micros(0);
+        let mut stack = ready_host();
+        let acl_handle = pending_request(&mut stack, ScoLinkType::Esco);
+
+        let params = ScoParams::transparent_esco(EscoParams::transparent(8_000, 60, 13, 0x02));
+        assert_eq!(stack.accept_sco(now, acl_handle, params), Ok(()));
+        assert!(matches!(
+            stack.poll_command(),
+            Some(Command::EnhancedAcceptSynchronousConnectionRequest { params: sent, .. })
+                if sent.packet_type == params.packet_type
+        ));
     }
 }

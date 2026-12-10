@@ -647,6 +647,86 @@ fn incoming_esco_accept_carries_zero_transport_unit_sizes() {
 }
 
 #[test]
+fn incoming_esco_request_rejects_sco_parameters() {
+    let now = Instant::from_micros(0);
+    let controller = FakeController::default();
+    let mut stack = connected(&controller, now);
+    stack.set_sco_acceptance(true);
+
+    controller.connection_request(
+        &mut stack,
+        now,
+        PEER_A,
+        bt_classic_core::ClassOfDevice::UNSPECIFIED,
+        ScoLinkType::Esco.to_hci(),
+    );
+    while stack.poll_event().is_some() {}
+
+    // The default SCO parameters carry HV3, which is not an eSCO packet type.
+    assert_eq!(
+        stack.accept_sco(now, acl_handle(), ScoParams::cvsd()),
+        Err(Error::InvalidParameter)
+    );
+    assert!(controller.poll_commands(&mut stack).is_empty());
+}
+
+#[test]
+fn incoming_esco_request_rejects_sco_packet_type() {
+    let now = Instant::from_micros(0);
+    let controller = FakeController::default();
+    let mut stack = connected(&controller, now);
+    stack.set_sco_acceptance(true);
+
+    controller.connection_request(
+        &mut stack,
+        now,
+        PEER_A,
+        bt_classic_core::ClassOfDevice::UNSPECIFIED,
+        ScoLinkType::Esco.to_hci(),
+    );
+    while stack.poll_event().is_some() {}
+
+    // The transport matches the request, but the packet-type mask still offers
+    // no eSCO packet type (Vol 4 Part E §7.1.46).
+    let params = ScoParams {
+        link_type: ScoLinkType::Esco,
+        packet_type: ScoParams::SCO_PACKET_HV3,
+        ..ScoParams::cvsd()
+    };
+    assert_eq!(
+        stack.accept_sco(now, acl_handle(), params),
+        Err(Error::InvalidParameter)
+    );
+    assert!(controller.poll_commands(&mut stack).is_empty());
+}
+
+#[test]
+fn incoming_sco_request_rejects_esco_parameters() {
+    let now = Instant::from_micros(0);
+    let controller = FakeController::default();
+    let mut stack = connected(&controller, now);
+    stack.set_sco_acceptance(true);
+
+    controller.connection_request(
+        &mut stack,
+        now,
+        PEER_A,
+        bt_classic_core::ClassOfDevice::UNSPECIFIED,
+        0x00,
+    );
+    while stack.poll_event().is_some() {}
+
+    // Enhanced parameters would send the Enhanced Accept command for an SCO
+    // request.
+    let params = ScoParams::transparent_esco(EscoParams::transparent(8_000, 60, 13, 0x02));
+    assert_eq!(
+        stack.accept_sco(now, acl_handle(), params),
+        Err(Error::InvalidParameter)
+    );
+    assert!(controller.poll_commands(&mut stack).is_empty());
+}
+
+#[test]
 fn incoming_sco_request_can_be_rejected() {
     let now = Instant::from_micros(0);
     let controller = FakeController::default();

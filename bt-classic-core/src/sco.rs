@@ -416,6 +416,32 @@ impl ScoParams {
     /// its own `Packet_Type` field.
     pub const ESCO_PACKET_MASK: u16 = Self::ESCO_PACKET_EV3 | 0x0080 | 0x0100 | 0x0200;
 
+    /// The packet-type bits that select an SCO packet type (HV1, HV2, HV3).
+    ///
+    /// Vol 4 Part E §7.1.26/§7.1.27 define bits 0–2 as the SCO packet types
+    /// that "may be used"; a link of the other transport ignores them.
+    pub const SCO_PACKET_VALID_MASK: u16 = 0x0007;
+
+    /// The packet-type bits that select an eSCO packet type (EV3, EV4, EV5).
+    ///
+    /// Bits 6–9 are the negative "shall not be used" flags for the EDR
+    /// variants, so they do not select an eSCO packet type on their own.
+    pub const ESCO_PACKET_VALID_MASK: u16 = 0x0038;
+
+    /// Returns the packet-type bits that select at least one packet type for
+    /// `link_type`.
+    ///
+    /// Vol 4 Part E §7.1.27/§7.1.46 require an accept command to include at
+    /// least one packet type for the transport named in the incoming request;
+    /// the controller ignores the bits for the other transport.
+    #[must_use]
+    pub const fn packet_type_mask(link_type: ScoLinkType) -> u16 {
+        match link_type {
+            ScoLinkType::Sco => Self::SCO_PACKET_VALID_MASK,
+            ScoLinkType::Esco => Self::ESCO_PACKET_VALID_MASK,
+        }
+    }
+
     /// Creates SCO parameters for a narrowband CVSD link.
     #[must_use]
     pub const fn cvsd() -> Self {
@@ -720,6 +746,26 @@ mod tests {
         // Packet_Type is a bitmask, not an index.
         assert_eq!(ScoParams::SCO_PACKET_HV3, 0x0004);
         assert_eq!(ScoParams::ESCO_PACKET_EV3, 0x0008);
+    }
+
+    #[test]
+    fn packet_type_masks_select_the_transport_bits() {
+        // Bits 0-2 are the SCO types and bits 3-5 the eSCO types; the
+        // "shall not be used" flags in bits 6-9 do not select a type.
+        assert_eq!(ScoParams::packet_type_mask(ScoLinkType::Sco), 0x0007);
+        assert_eq!(ScoParams::packet_type_mask(ScoLinkType::Esco), 0x0038);
+        assert_eq!(
+            ScoParams::SCO_PACKET_HV3 & ScoParams::packet_type_mask(ScoLinkType::Sco),
+            ScoParams::SCO_PACKET_HV3
+        );
+        assert_eq!(
+            ScoParams::SCO_PACKET_HV3 & ScoParams::packet_type_mask(ScoLinkType::Esco),
+            0
+        );
+        assert_eq!(
+            ScoParams::ESCO_PACKET_MASK & ScoParams::packet_type_mask(ScoLinkType::Esco),
+            ScoParams::ESCO_PACKET_EV3
+        );
     }
 
     #[test]
