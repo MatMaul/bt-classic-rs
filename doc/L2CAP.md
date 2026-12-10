@@ -154,10 +154,10 @@ stateDiagram-v2
     does not (discarding during ERTM configuration is allowed).
   - `WaitDisconnect`, `WaitConnect`, `WaitConnectRsp`: data is silently
     discarded.
-- A malformed PDU (an MTU/MPS violation or a bad ERTM frame) increments the
-  protocol-error counter and may emit `RxOverrun`, but never tears the channel
-  down on its own. Other protocol violations close/reject the channel and emit
-  an error.
+- A malformed Basic-mode PDU (an MTU/MPS violation) increments the protocol-error
+  counter and emits `RxOverrun` without tearing the channel down (§6.1: L2CAP
+  data never closes a channel). ERTM framing violations are fatal instead (see
+  ERTM below).
 - Deadlines follow the two signaling timers in Vol 3 Part A §6.2:
 
 | Timer | Guards | `HostConfig` field | Range | Default |
@@ -350,6 +350,23 @@ media when configured.
   is counted in `invalid_tx_seq`; when `TxWindow > MaxTxWin/2` it closes the
   channel, and when `TxWindow <= MaxTxWin/2` the ambiguous frame is ignored so a
   wrapped sequence does not tear down a small-window channel.
+- The Vol 3 Part A §3.3.7 invalid-frame checks close the channel through the
+  same Section 4.6 disconnection procedure (`CONNECTION_TERMINATED_BY_LOCAL_HOST`):
+  - step 3a: an I-frame information field larger than the local MPS;
+  - step 3b: a PDU too short to hold the control field and FCS;
+  - step 3c: an S-frame whose PDU Length is not 2 without FCS or 4 with FCS
+    (an S-frame carrying an information field);
+  - step 4a/4b: a Start frame without the two-octet L2CAP SDU Length, a
+    continuation/end without a matching Start, or any other invalid SAR
+    sequence for the channel (`decide`);
+  - step 4c: a Start L2CAP SDU Length larger than the receive buffer.
+  These frames are never acknowledged, reassembled, or delivered, and are
+  counted in `framing_errors` (not `sequence_errors`). Only an FCS error
+  (step 2) and an unknown CID (step 1) remain rollback-and-ignore: the channel
+  stays open and `fcs_errors` records the FCS error. ERTM fixed channels do not
+  exist in this stack (only the signaling channel is fixed and it never uses
+  ERTM), so the ACL-disconnection alternative in the specification is
+  unreachable; connection-oriented channels use the channel disconnection.
 - ERTM Configure Requests send zero for the Retransmission and Monitor timeout
   fields (Core Vol 3 Part A §8.6.2.1); the effective timers are derived locally
   with the ACL-U no-flush floors of 2 s and 12 s (see Known pitfalls).

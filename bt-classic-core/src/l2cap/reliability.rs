@@ -94,7 +94,8 @@ pub(crate) struct ErtmRxResult {
     pub tx_complete: bool,
     /// The frame carried a protocol error that requires the channel to be
     /// closed through the normal disconnection procedure (§8.6.5.5
-    /// `With-Invalid-ReqSeq` / `With-Invalid-TxSeq`, §8.6.5.9).
+    /// `With-Invalid-ReqSeq` / `With-Invalid-TxSeq`, §8.6.5.9, or a §3.3.7
+    /// step 3/4 invalid-frame condition).
     pub fatal: bool,
 }
 
@@ -710,6 +711,13 @@ impl ErtmChannel {
         self.respond_poll = false;
     }
 
+    /// Records a PDU rejected by the §3.3.7 invalid-frame checks (steps 3 and
+    /// 4) that do not require the frame to be reassembled, such as a PDU whose
+    /// declared length is too small or too large. The caller closes the channel.
+    pub(crate) fn note_framing_error(&mut self) {
+        self.counters.framing_errors = self.counters.framing_errors.saturating_add(1);
+    }
+
     /// Marks the receive buffer as consumed and acknowledges it on the next
     /// opportunity.
     pub(crate) fn rx_consumed(&mut self) {
@@ -837,14 +845,19 @@ impl ErtmChannel {
         };
 
         if pdu.malformed {
+            // §3.3.7 steps 3 and 4: a bad PDU length, an S-frame with an
+            // information field, or an invalid SAR sequence is a fatal framing
+            // error. The frame is rolled back, never acknowledged or delivered,
+            // and the channel is closed by the caller.
             if pdu.action == RxAction::Deliver {
                 self.rollback(sdu, &pdu);
             }
-            self.counters.sequence_errors = self.counters.sequence_errors.saturating_add(1);
-            if matches!(control, Control::I { .. }) {
-                self.pending_ack = true;
-            }
-            return ErtmRxResult::default();
+            self.counters.framing_errors = self.counters.framing_errors.saturating_add(1);
+            return ErtmRxResult {
+                data: false,
+                tx_complete: false,
+                fatal: true,
+            };
         }
 
         // §8.6.5.9: an I-frame whose TxSeq is outside the receive window is
@@ -1710,5 +1723,205 @@ mod tests {
         assert!(!result.data);
         assert!(sdu.is_empty());
         assert_eq!(channel.counters().invalid_tx_seq, 1);
+    }
+
+    fn s_frame(function: Supervisory) -> Control {
+        Control::S {
+            function,
+            req_seq: 0,
+            poll: false,
+            final_bit: false,
+        }
+    }
+
+    /// Feeds a complete ERTM PDU whose FCS octets are deliberately wrong.
+    fn receive_corrupt_fcs(
+        channel: &mut ErtmChannel,
+        sdu: &mut Vec<u8, 1024>,
+        control: Control,
+        info: &[u8],
+    ) -> ErtmRxResult {
+        let fcs_len = 2;
+        let info_len = info.len();
+        let length = (info_len + fcs_len) as u16;
+        let header = [length.to_le_bytes()[0], length.to_le_bytes()[1], 0x40, 0x00];
+        channel.begin_pdu(&header, info_len, fcs_len);
+
+        let raw = control.encode().unwrap().to_le_bytes();
+        let mut bytes = Vec::<u8, 700>::new();
+        bytes.extend_from_slice(&raw).unwrap();
+        bytes.extend_from_slice(info).unwrap();
+        let mut crc = ertm::compute_fcs(&header);
+        for byte in &bytes {
+            crc = ertm::update_fcs(crc, *byte);
+        }
+        let mut fcs = crc.to_le_bytes();
+        fcs[0] ^= 0xff;
+        bytes.extend_from_slice(&fcs).unwrap();
+        channel.ingest(sdu, false, 0, &bytes);
+        channel.finish_pdu(sdu, Instant::ZERO)
+    }
+
+    #[test]
+    fn s_frame_with_information_closes() {
+        // §3.3.7 step 3c: an S-frame whose PDU Length is not 2/4 (i.e. that
+        // carries an information field) is a fatal framing error.
+        let local = ErtmParams::new();
+        let remote = ErtmParams::new();
+        let mut channel = ErtmChannel::new(&local, &remote);
+        let mut sdu = Vec::<u8, 1024>::new();
+
+        let result = receive(
+            &mut channel,
+            &mut sdu,
+            s_frame(Supervisory::Rr),
+            &[0x00],
+            true,
+        );
+
+        assert!(
+            result.fatal,
+            "an S-frame with a payload must close the channel"
+        );
+        assert!(!result.data);
+        assert!(!channel.pending_ack, "an invalid S-frame must not be acked");
+        assert_eq!(channel.counters().framing_errors, 1);
+        assert_eq!(channel.counters().sequence_errors, 0);
+    }
+
+    #[test]
+    fn start_without_length_closes() {
+        // §3.3.7 step 4a: a Start I-frame must carry the two-octet L2CAP SDU
+        // Length field.
+        let local = ErtmParams::new();
+        let remote = ErtmParams::new();
+        let mut channel = ErtmChannel::new(&local, &remote);
+        let mut sdu = Vec::<u8, 1024>::new();
+
+        let result = receive(
+            &mut channel,
+            &mut sdu,
+            i_frame(Sar::Start, 0),
+            &[0x03],
+            true,
+        );
+
+        assert!(result.fatal, "a Start frame without a length must close");
+        assert!(!result.data);
+        assert!(sdu.is_empty());
+        assert_eq!(channel.counters().framing_errors, 1);
+        assert_eq!(channel.counters().sequence_errors, 0);
+    }
+
+    #[test]
+    fn continuation_without_start_closes() {
+        // §3.3.7 step 4b: a continuation that does not follow a Start is an
+        // invalid SAR sequence.
+        let local = ErtmParams::new();
+        let remote = ErtmParams::new();
+        let mut channel = ErtmChannel::new(&local, &remote);
+        let mut sdu = Vec::<u8, 1024>::new();
+
+        let result = receive(
+            &mut channel,
+            &mut sdu,
+            i_frame(Sar::Continue, 0),
+            &[0x01],
+            true,
+        );
+
+        assert!(result.fatal, "a stray continuation must close");
+        assert!(!result.data);
+        assert_eq!(channel.counters().framing_errors, 1);
+        assert_eq!(channel.counters().sequence_errors, 0);
+    }
+
+    #[test]
+    fn end_without_start_closes() {
+        // §3.3.7 step 4b: an End frame that does not complete a segmented SDU is
+        // an invalid SAR sequence.
+        let local = ErtmParams::new();
+        let remote = ErtmParams::new();
+        let mut channel = ErtmChannel::new(&local, &remote);
+        let mut sdu = Vec::<u8, 1024>::new();
+
+        let result = receive(&mut channel, &mut sdu, i_frame(Sar::End, 0), &[0x01], true);
+
+        assert!(result.fatal, "an End frame without a Start must close");
+        assert!(!result.data);
+        assert_eq!(channel.counters().framing_errors, 1);
+    }
+
+    #[test]
+    fn second_start_while_segmented_closes() {
+        // §3.3.7 step 4b: a Start frame arriving while an SDU is already being
+        // reassembled is not a valid SAR sequence.
+        let local = ErtmParams::new();
+        let remote = ErtmParams::new();
+        let mut channel = ErtmChannel::new(&local, &remote);
+        let mut sdu = Vec::<u8, 1024>::new();
+
+        let start = [0x04, 0x00, 0xaa, 0xbb];
+        let first = receive(&mut channel, &mut sdu, i_frame(Sar::Start, 0), &start, true);
+        assert!(!first.fatal);
+        assert_eq!(sdu.as_slice(), &[0xaa, 0xbb]);
+
+        let result = receive(&mut channel, &mut sdu, i_frame(Sar::Start, 1), &start, true);
+
+        assert!(result.fatal, "a second Start must close the channel");
+        assert_eq!(channel.counters().framing_errors, 1);
+    }
+
+    #[test]
+    fn start_with_sdu_length_above_capacity_closes() {
+        // §3.3.7 step 4c: a Start frame whose L2CAP SDU Length exceeds the
+        // receive buffer (the negotiated MTU) is invalid.
+        let local = ErtmParams::new();
+        let remote = ErtmParams::new();
+        let mut channel = ErtmChannel::new(&local, &remote);
+        let mut sdu = Vec::<u8, 1024>::new();
+
+        let mut info = Vec::<u8, 8>::new();
+        info.extend_from_slice(&2_000u16.to_le_bytes()).unwrap();
+        info.extend_from_slice(&[0xaa; 4]).unwrap();
+        let result = receive(&mut channel, &mut sdu, i_frame(Sar::Start, 0), &info, true);
+
+        assert!(result.fatal, "an oversized SDU Length must close");
+        assert!(!result.data);
+        assert!(sdu.is_empty());
+        assert_eq!(channel.counters().framing_errors, 1);
+    }
+
+    #[test]
+    fn fcs_error_is_ignored() {
+        // §3.3.7 step 2: an FCS error is ignored and the channel stays open.
+        let local = ErtmParams::new();
+        let remote = ErtmParams::new();
+        let mut channel = ErtmChannel::new(&local, &remote);
+        let mut sdu = Vec::<u8, 1024>::new();
+
+        let result = receive_corrupt_fcs(
+            &mut channel,
+            &mut sdu,
+            i_frame(Sar::Complete, 0),
+            &[0x11, 0x22],
+        );
+
+        assert!(!result.fatal, "an FCS error must not close the channel");
+        assert!(!result.data);
+        assert!(sdu.is_empty());
+        assert_eq!(channel.counters().fcs_errors, 1);
+        assert_eq!(channel.counters().framing_errors, 0);
+
+        // The retransmitted frame is accepted, so the channel is still usable.
+        let retry = receive(
+            &mut channel,
+            &mut sdu,
+            i_frame(Sar::Complete, 0),
+            &[0x11, 0x22],
+            true,
+        );
+        assert!(retry.data);
+        assert_eq!(sdu.as_slice(), &[0x11, 0x22]);
     }
 }

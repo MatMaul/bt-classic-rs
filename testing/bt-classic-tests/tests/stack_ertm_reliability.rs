@@ -698,6 +698,34 @@ fn corrupt_req_seq_closes_with_a_disconnection_request() {
 }
 
 #[test]
+fn malformed_i_frame_closes_with_a_disconnection_request() {
+    let (mut pair, cid_a, _) = establish_pair(1024, params(4, 64, 3, 200, 12_000));
+
+    // A Start I-frame without the two-octet L2CAP SDU Length field is a
+    // §3.3.7 step 4a invalid-frame condition: the channel must be closed, not
+    // merely dropped. The payload must not reach the application.
+    let malformed = ertm::i_frame(cid_a.raw(), 0b01, 0, 0, false, &[0x99], true);
+    inject(&mut pair, false, &malformed);
+
+    let events = drain(&mut pair.a);
+    assert!(
+        !events.iter().any(|event| matches!(
+            event,
+            TestEvent::Data { cid, .. } if *cid == cid_a
+        )),
+        "a malformed I-frame delivered data"
+    );
+
+    let reason = complete_fatal_disconnection(&mut pair, true, cid_a);
+    assert_eq!(reason, Status::CONNECTION_TERMINATED_BY_LOCAL_HOST);
+
+    let totals = pair.a.l2cap_ertm_totals();
+    assert_eq!(totals.framing_errors, 1);
+    assert_eq!(totals.sequence_errors, 0);
+    assert_eq!(totals.fcs_errors, 0);
+}
+
+#[test]
 fn zero_max_transmit_never_closes_the_channel() {
     let sdu = [0x77u8; 150];
     // MaxTransmit 0 means infinite retransmissions in ERTM (§5.4).

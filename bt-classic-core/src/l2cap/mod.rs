@@ -875,6 +875,10 @@ pub struct ErtmCounters {
     pub max_transmit_exceeded: u32,
     /// Frames discarded because their FCS did not match.
     pub fcs_errors: u32,
+    /// PDUs rejected by the §3.3.7 invalid-frame checks (steps 3 and 4): a bad
+    /// PDU length, an S-frame with an information field, or an invalid SAR
+    /// sequence. Each of these closes the channel.
+    pub framing_errors: u32,
     /// Controller flushes that affected this channel.
     pub flushes: u32,
 }
@@ -892,6 +896,7 @@ impl ErtmCounters {
             .max_transmit_exceeded
             .saturating_add(other.max_transmit_exceeded);
         self.fcs_errors = self.fcs_errors.saturating_add(other.fcs_errors);
+        self.framing_errors = self.framing_errors.saturating_add(other.framing_errors);
         self.flushes = self.flushes.saturating_add(other.flushes);
     }
 }

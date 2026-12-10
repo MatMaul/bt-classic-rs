@@ -97,6 +97,10 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
             let expected = signal::HEADER_LEN + length;
 
             let mut target = RxTarget::Discard;
+            // Set when the frame violates the §3.3.7 step 3 length rules. The
+            // payload is still discarded below, then the channel is closed
+            // through the normal disconnection procedure.
+            let mut fatal_ertm: Option<usize> = None;
             if cid == SIGNALING_CID {
                 if length <= signal::MAX_PDU {
                     target = RxTarget::Signaling;
@@ -148,15 +152,15 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                     );
                 } else if state != ChannelState::Open {
                     // Vol 3 Part A §6.1.4 Table 6.6 and §6.1.6 Table 6.8:
-                    // L2CAP_Data never closes the channel. In CONFIG the PDU
-                    // must be processed: Basic SDUs are buffered and delivered
-                    // when the channel opens, ERTM S-frames run their normal
-                    // processing, and ERTM I-frames are held when a receive
-                    // state already exists (a reconfiguration) or discarded
-                    // when it does not (discarding during ERTM configuration is
-                    // allowed). WAIT_DISCONNECT and the pre-configuration
-                    // states ignore data. Only an MTU/MPS violation is a
-                    // protocol error, and even then the channel is kept.
+                    // Basic-mode L2CAP_Data never closes the channel. In CONFIG
+                    // the PDU must be processed: Basic SDUs are buffered and
+                    // delivered when the channel opens, ERTM S-frames run their
+                    // normal processing, and ERTM I-frames are held when a
+                    // receive state already exists (a reconfiguration) or
+                    // discarded when it does not (discarding during ERTM
+                    // configuration is allowed). WAIT_DISCONNECT and the
+                    // pre-configuration states ignore data. An ERTM framing
+                    // violation is still fatal (§3.3.7 step 3).
                     if state == ChannelState::Config {
                         if mode.is_ertm() {
                             let fcs_len = if fcs { 2 } else { 0 };
@@ -171,6 +175,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                                         owner,
                                     },
                                 );
+                                fatal_ertm = Some(index);
                             } else {
                                 let info_len = length - 2 - fcs_len;
                                 let header = self.connections[conn_index]
@@ -216,6 +221,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                                 owner,
                             },
                         );
+                        fatal_ertm = Some(index);
                     } else {
                         let info_len = length - 2 - fcs_len;
                         let header = self.connections[conn_index]
@@ -262,6 +268,29 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                 conn.rx.cid = cid;
                 conn.rx.expected = expected;
                 conn.rx.target = target;
+            }
+
+            if let Some(index) = fatal_ertm {
+                // §3.3.7 steps 3a/3b/3c: a PDU that is too small or larger than
+                // the local MPS (or an S-frame with the wrong length) closes the
+                // channel, or disconnects the ACL for fixed channels. Fixed
+                // channels do not use ERTM in this stack, so the ERTM path is
+                // always a connection-oriented channel and its normal §4.6
+                // disconnection is used. The frame was routed to Discard, so it
+                // is not reassembled or delivered.
+                if let Some(ertm) = self.channels[index]
+                    .as_mut()
+                    .and_then(|channel| channel.ertm.as_mut())
+                {
+                    ertm.note_framing_error();
+                }
+                self.close_after_ertm_fatal(
+                    index,
+                    Some(conn_index),
+                    now,
+                    Status::CONNECTION_TERMINATED_BY_LOCAL_HOST,
+                    &mut effects,
+                );
             }
 
             match target {
@@ -581,6 +610,62 @@ mod tests {
         (state, handle, local_cid)
     }
 
+    /// Creates a link with a single ERTM channel with an active reliability
+    /// state and the given local MPS.
+    fn state_with_ertm_channel(
+        channel_state: ChannelState,
+        mps: u16,
+    ) -> (L2capState<2, 4, 64>, ConnHandle, u16) {
+        let (mut state, handle) = state_with_link();
+        let local_cid = MIN_DYNAMIC_CID;
+        let params = L2capChannelParams::enhanced_retransmission(
+            64,
+            ErtmParams {
+                mps,
+                fcs: true,
+                ..ErtmParams::new()
+            },
+        );
+        let index = state.free_channel_slot().expect("free channel slot");
+        let mut channel = Channel::new(
+            handle,
+            local_cid,
+            Some(0x0042),
+            0x1001,
+            OwnerId::UNOWNED,
+            ChannelDirection::Inbound,
+            channel_state,
+            params,
+            params.accept_modes,
+            None,
+        );
+        channel.ertm = Some(ErtmChannel::new(&params.ertm, &params.ertm));
+        state.channels[index] = Some(channel);
+        (state, handle, local_cid)
+    }
+
+    /// Asserts that a framing error closed the channel once through the §4.6
+    /// disconnection procedure and counted it as such.
+    fn assert_closed_after_framing_error(state: &mut L2capState<2, 4, 64>, cid: u16, now: Instant) {
+        assert_eq!(
+            state.channels().next().map(|channel| channel.state),
+            Some(ChannelState::WaitDisconnect),
+            "the channel was not handed to the disconnection procedure"
+        );
+        let counters = state
+            .ertm_counters(ChannelId::from_raw(cid))
+            .expect("ERTM counters");
+        assert_eq!(counters.framing_errors, 1);
+        assert_eq!(counters.sequence_errors, 0);
+
+        let request = poll_signaling(state, now).expect("expected a Disconnection Request");
+        assert_eq!(request[4], code::DISCONNECTION_REQUEST);
+        assert!(
+            poll_signaling(state, now).is_none(),
+            "the channel closed more than once"
+        );
+    }
+
     #[test]
     fn oversized_single_command_gets_mtu_exceeded_reject() {
         let now = Instant::from_micros(0);
@@ -763,5 +848,80 @@ mod tests {
             !state.has_rx(ChannelId::from_raw(cid)),
             "nothing is queued for the application"
         );
+    }
+
+    #[test]
+    fn oversized_ertm_pdu_closes_the_channel() {
+        // §3.3.7 step 3a: an I-frame payload larger than the local MPS closes
+        // the channel through the disconnection procedure.
+        let now = Instant::from_micros(0);
+        let (mut state, handle, cid) = state_with_ertm_channel(ChannelState::Open, 16);
+
+        let info = [0xaau8; 20];
+        let mut payload = std::vec::Vec::new();
+        payload.extend_from_slice(&0x0000u16.to_le_bytes()); // I-frame, SAR=Complete
+        payload.extend_from_slice(&info);
+        payload.extend_from_slice(&[0x00, 0x00]); // FCS is irrelevant here
+        let packet = channel_pdu(cid, &payload);
+        assert_eq!(usize::from(u16::from_le_bytes([packet[0], packet[1]])), 24);
+
+        let effects = state
+            .receive(handle, PbFlag::Complete, &packet, now)
+            .unwrap();
+        assert!(effects.as_slice().iter().any(|event| matches!(
+            event,
+            L2capEvent::RxOverrun { cid: Some(event_cid), .. } if event_cid.raw() == cid
+        )));
+        assert!(state.protocol_errors() >= 1);
+        assert!(
+            !state.has_rx(ChannelId::from_raw(cid)),
+            "the oversized frame was reassembled"
+        );
+
+        assert_closed_after_framing_error(&mut state, cid, now);
+    }
+
+    #[test]
+    fn undersized_ertm_pdu_closes_the_channel() {
+        // §3.3.7 step 3b: an ERTM PDU with FCS needs at least 8 octets total
+        // (PDU Length 4). Two octets cannot even hold the control field.
+        let now = Instant::from_micros(0);
+        let (mut state, handle, cid) = state_with_ertm_channel(ChannelState::Open, 16);
+
+        let packet = channel_pdu(cid, &[0x00, 0x00]);
+        assert_eq!(usize::from(u16::from_le_bytes([packet[0], packet[1]])), 2);
+
+        state
+            .receive(handle, PbFlag::Complete, &packet, now)
+            .unwrap();
+
+        assert_closed_after_framing_error(&mut state, cid, now);
+    }
+
+    #[test]
+    fn unknown_cid_is_ignored() {
+        // §3.3.7 step 1: an unknown CID is ignored, never fatal.
+        let now = Instant::from_micros(0);
+        let (mut state, handle, cid) = state_with_ertm_channel(ChannelState::Open, 16);
+
+        let packet = channel_pdu(0x0099, &[0x00, 0x00, 0x00, 0x00]);
+        let effects = state
+            .receive(handle, PbFlag::Complete, &packet, now)
+            .unwrap();
+
+        assert!(effects.as_slice().iter().any(|event| matches!(
+            event,
+            L2capEvent::RxOverrun { cid: Some(event_cid), owner, .. } if event_cid.raw() == 0x0099 && *owner == OwnerId::UNOWNED
+        )));
+        assert_eq!(
+            state.channels().next().map(|channel| channel.state),
+            Some(ChannelState::Open),
+            "an unknown CID must not close a channel"
+        );
+        let counters = state
+            .ertm_counters(ChannelId::from_raw(cid))
+            .expect("ERTM counters");
+        assert_eq!(counters.framing_errors, 0);
+        assert!(poll_signaling(&mut state, now).is_none());
     }
 }
