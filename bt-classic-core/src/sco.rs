@@ -315,16 +315,16 @@ impl ScoParams {
 
     /// The eSCO packet-type mask used by the mSBC setup.
     ///
-    /// This is the Linux kernel's T2 setting: 3-EV3, 2-EV5, and 3-EV5 (the EDR
-    /// eSCO types, without 2-EV3). It negotiates at least a 60-octet payload,
-    /// which one mSBC packet needs. The T1 mask (EV3 plus the EDR types) can
-    /// settle on EV3's 30-octet payload, which cannot carry an mSBC frame.
+    /// `Packet_Type` bits 0-5 positively select packet types, while bits 6-9
+    /// are negative "shall not be used" flags. HFP's wideband T1/T2 settings
+    /// use EV3 and 2-EV3, so this mask selects EV3 and leaves the 2-EV3 flag
+    /// clear; bits 7-9 exclude 3-EV3, 2-EV5, and 3-EV5.
     ///
     /// Both enhanced setup commands carry this mask as `Packet_Type` between
     /// `Max_Latency` and `Retransmission_Effort`; the legacy `Setup Synchronous
     /// Connection` fallback built by [`Self::transparent_basic`] carries it in
     /// its own `Packet_Type` field.
-    pub const ESCO_PACKET_MASK: u16 = 0x0080 | 0x0100 | 0x0200;
+    pub const ESCO_PACKET_MASK: u16 = Self::ESCO_PACKET_EV3 | 0x0080 | 0x0100 | 0x0200;
 
     /// Creates SCO parameters for a narrowband CVSD link.
     #[must_use]
@@ -648,11 +648,15 @@ mod tests {
     }
 
     #[test]
-    fn transparent_esco_offers_the_kernel_packet_types() {
-        // The Linux kernel's T1 eSCO setting offers EV3 plus the EDR types.
+    fn transparent_esco_offers_the_hfp_wideband_packet_types() {
+        // Packet_Type bits 0-5 select types; bits 6-9 forbid them. HFP T1/T2
+        // use EV3 and 2-EV3, so EV3 is selected and the 2-EV3 forbid bit stays
+        // clear; 3-EV3, 2-EV5 and 3-EV5 are forbidden.
         let params = ScoParams::transparent_esco(EscoParams::transparent(8_000, 60, 8, 0x02));
         assert_eq!(params.packet_type, ScoParams::ESCO_PACKET_MASK);
-        assert_eq!(ScoParams::ESCO_PACKET_MASK, 0x0380);
+        assert_eq!(ScoParams::ESCO_PACKET_MASK, 0x0388);
+        assert_eq!(ScoParams::ESCO_PACKET_MASK & 0x0008, 0x0008);
+        assert_eq!(ScoParams::ESCO_PACKET_MASK & 0x0040, 0x0000);
     }
 
     #[test]

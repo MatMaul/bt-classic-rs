@@ -1069,7 +1069,7 @@ mod tests {
         assert_eq!(&packet[5..9], &8_000u32.to_le_bytes());
         assert_eq!(&packet[13..18], &[0x03, 0x00, 0x00, 0x00, 0x00]);
         // Max_Latency, Packet_Type, then Retransmission_Effort.
-        assert_eq!(&packet[57..62], &[0xff, 0xff, 0x80, 0x03, 0x02]);
+        assert_eq!(&packet[57..62], &[0xff, 0xff, 0x88, 0x03, 0x02]);
     }
 
     #[test]
