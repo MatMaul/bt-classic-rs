@@ -1,10 +1,10 @@
 mod support;
 
 use bt_classic_core::{
-    BdAddr, ChannelState, ConnHandle, DefaultHost, Duration, EncryptionEnabled, Error, Event,
-    HostConfig, Instant, IoCapabilities, LinkKey, LinkKeyType, OobData, PbFlag, PinCode, PsmPolicy,
-    SecurityLevel, SecurityManager, SecurityNotice, SecurityRequirements, SecurityStage,
-    SecurityState, Status, hci::codes::op,
+    AUTH_REQUIREMENT_MITM, BdAddr, ChannelState, ConnHandle, DefaultHost, Duration,
+    EncryptionEnabled, Error, Event, HostConfig, Instant, IoCapabilities, LinkKey, LinkKeyType,
+    OobData, PbFlag, PinCode, PsmPolicy, SecurityLevel, SecurityManager, SecurityNotice,
+    SecurityRequirements, SecurityStage, SecurityState, Status, hci::codes::op,
 };
 use support::{
     fake_controller::FakeController,
@@ -425,6 +425,95 @@ fn security_manager_uses_the_stack_io_capability() {
         IoCapabilities::KeyboardDisplay.to_hci(),
         "the manager replies with the stack's configured capability"
     );
+}
+
+#[test]
+fn security_manager_rejects_an_insufficient_link_key_and_requests_mitm() {
+    let now = Instant::from_micros(0);
+    let controller = FakeController::default();
+    let mut stack = initialized_with(&controller, HostConfig::default(), now);
+    let handle = ConnHandle::new(21).unwrap();
+    establish_link(&mut stack, &controller, now, handle, PEER);
+
+    let mut security =
+        SecurityManager::new(PinCode::new(b"1234").unwrap()).with_level(SecurityLevel::Level3);
+
+    // The controller reports a Just Works (unauthenticated) key, which cannot
+    // satisfy the Level 3 requirement.
+    controller.link_key_notification(
+        &mut stack,
+        now,
+        PEER,
+        &LinkKey::new([0x33; 16]),
+        LinkKeyType::UnauthenticatedCombination,
+    );
+    let event = stack.poll_event().expect("link key notification");
+    security.handle_event(&event);
+
+    controller.link_key_request(&mut stack, now, PEER);
+    let event = stack.poll_event().expect("link key request");
+    assert_eq!(event, Event::LinkKeyRequest { addr: PEER });
+    security.handle_event(&event);
+    security.service(now, &mut stack);
+
+    // §7.7.23: the host answers negatively so the controller falls back to
+    // pairing instead of using the weaker key.
+    assert_eq!(
+        poll_one(&mut stack).opcode(),
+        op::LINK_KEY_REQUEST_NEGATIVE_REPLY
+    );
+    controller.command_status(
+        &mut stack,
+        now,
+        op::LINK_KEY_REQUEST_NEGATIVE_REPLY,
+        Status::SUCCESS,
+    );
+
+    // Pairing starts; the IO capability reply asks for MITM protection so the
+    // new key can satisfy Level 3.
+    controller.io_capability_request(&mut stack, now, PEER);
+    let event = stack.poll_event().expect("io capability request");
+    security.handle_event(&event);
+    security.service(now, &mut stack);
+
+    let command = poll_one(&mut stack);
+    assert_eq!(command.opcode(), op::IO_CAPABILITY_REQUEST_REPLY);
+    let packet = encode(&command);
+    assert_ne!(packet[11] & AUTH_REQUIREMENT_MITM, 0, "{packet:?}");
+}
+
+#[test]
+fn security_manager_returns_a_link_key_that_meets_the_level() {
+    let now = Instant::from_micros(0);
+    let controller = FakeController::default();
+    let mut stack = initialized_with(&controller, HostConfig::default(), now);
+    let handle = ConnHandle::new(22).unwrap();
+    establish_link(&mut stack, &controller, now, handle, PEER);
+
+    let mut security =
+        SecurityManager::new(PinCode::new(b"1234").unwrap()).with_level(SecurityLevel::Level3);
+    let key = LinkKey::new([0x44; 16]);
+    controller.link_key_notification(
+        &mut stack,
+        now,
+        PEER,
+        &key,
+        LinkKeyType::AuthenticatedCombination,
+    );
+    let event = stack.poll_event().expect("link key notification");
+    security.handle_event(&event);
+
+    controller.link_key_request(&mut stack, now, PEER);
+    let event = stack.poll_event().expect("link key request");
+    assert_eq!(event, Event::LinkKeyRequest { addr: PEER });
+    security.handle_event(&event);
+    security.service(now, &mut stack);
+
+    let command = poll_one(&mut stack);
+    assert_eq!(command.opcode(), op::LINK_KEY_REQUEST_REPLY);
+    let packet = encode(&command);
+    assert_eq!(&packet[3..9], &PEER.octets());
+    assert_eq!(&packet[9..25], key.as_bytes());
 }
 
 #[test]

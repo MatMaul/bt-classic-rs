@@ -199,6 +199,10 @@ strongest level the link can prove; a stored key that is reused without a new
 `Link Key Notification` leaves `key_type` unknown and therefore caps the
 reported/required level.
 
+`link_key_meets_level(key_type, level)` exposes the same Table 5.8 key-type
+ranking before a link exists, so a host can decide whether a stored key is
+good enough for a service.
+
 `bt_classic_core::SecurityManager` is the bounded application-facing state
 machine that answers pairing prompts and drives authentication/encryption.
 It answers `Event::IoCapabilityRequest` with
@@ -224,6 +228,25 @@ opt-in for SDP-only/Level 0 traffic. Levels 1-4 keep requiring encryption;
 link-key-type and key-size constraints remain enforced by
 `SecurityState::satisfies` and the per-PSM requirements.
 
+Link-key replies follow Vol 4 Part E §7.7.23. The manager stores the
+`LinkKeyType` reported by `Link Key Notification` next to the session key and
+answers a `Link Key Request` with the key only when
+`link_key_meets_level` accepts that type for the active level. The active level
+is the configured `SecurityLevel`, raised by the most recent
+`Event::SecurityRequired` requirements (a MITM requirement implies Level 3).
+When the stored key is too weak, the manager sends `Link Key Request Negative
+Reply` so the controller falls back to pairing and, if the active requirement
+needs an authenticated key, calls `Host::request_mitm_protection` so the next
+IO capability reply reports a `MITM Protection Required` authentication
+requirement.
+
+`SecurityManager::set_link_key` seeds a key with an unknown type, so it only
+satisfies Level 0/1 (the levels that do not constrain the key type). Use
+`SecurityManager::set_link_key_with_type` when a persisted bond's reported type
+is known; `SecurityManager::link_key_type()` exposes the stored type. A
+`Changed Combination` notification keeps the type it replaces, matching
+`SecurityState`.
+
 Pairing authorization:
 
 - `SecurityConfig::pairing_authorization` defaults to
@@ -241,6 +264,8 @@ Pairing authorization:
   IO capability stage after the application accepts.
 - `SecurityManager::clear_link_key()` and `forget(addr)` drop a session key
   without discarding the configured policy. `reset()` already keeps the key.
+  Such a request is answered with `Link Key Request Negative Reply` when the
+  active level constrains the key type.
 
 ## Events and accessors
 

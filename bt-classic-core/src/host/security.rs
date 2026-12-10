@@ -1,4 +1,5 @@
 use super::*;
+use crate::gap::AUTH_REQUIREMENT_MITM;
 use crate::{debug, info, warn};
 
 impl<
@@ -95,19 +96,37 @@ impl<
         self.require_ready()?;
         self.ensure_security_request(addr, SecurityRequestKind::IoCapability)?;
 
+        let authentication_requirements = self.authentication_requirements_for(addr);
         self.enqueue_command(
             CommandContext::GapSecurity,
             Command::IoCapabilityRequestReply {
                 addr,
                 io_capability: caps,
                 oob_data_present: self.config.security.oob_data_present,
-                authentication_requirements: self.config.security.authentication_requirements,
+                authentication_requirements,
             },
         )?;
+        self.consume_pairing_authentication_requirements(addr);
         let _ = self
             .gap
             .take_security_request(addr, SecurityRequestKind::IoCapability);
         Ok(())
+    }
+
+    /// Requests MITM-protected authentication for the next pairing of `addr`.
+    ///
+    /// Vol 4 Part E §7.7.23: when the host rejects a stored link key because
+    /// the requested service needs an authenticated key, it should report one
+    /// of the `MITM Protection Required` options in the following
+    /// `IO Capability Request Reply`. The override is merged with the
+    /// configured [`SecurityConfig::authentication_requirements`] and consumed
+    /// by the next IO capability reply for `addr`, whether it is answered
+    /// automatically or through [`Self::reply_io_capability`].
+    pub fn request_mitm_protection(&mut self, addr: BdAddr) {
+        self.pairing_authentication_requirements = Some((
+            addr,
+            self.config.security.authentication_requirements | AUTH_REQUIREMENT_MITM,
+        ));
     }
 
     /// Accepts or rejects [`Event::UserConfirmationRequest`].
@@ -291,12 +310,13 @@ impl<
                 addr,
                 io_capability: self.config.security.io_capability,
                 oob_data_present: self.config.security.oob_data_present,
-                authentication_requirements: self.config.security.authentication_requirements,
+                authentication_requirements: self.authentication_requirements_for(addr),
             };
             if self
                 .enqueue_command(CommandContext::GapSecurity, command)
                 .is_ok()
             {
+                self.consume_pairing_authentication_requirements(addr);
                 debug!(
                     "security",
                     "io capability auto reply",
@@ -313,6 +333,25 @@ impl<
             kind: SecurityRequestKind::IoCapability,
         });
         self.push_event(EventMeta::IoCapabilityRequest { addr });
+    }
+
+    /// Returns the authentication requirements to report for `addr`,
+    /// preferring a pending §7.7.23 MITM override.
+    fn authentication_requirements_for(&self, addr: BdAddr) -> u8 {
+        match self.pairing_authentication_requirements {
+            Some((pending, requirements)) if pending == addr => requirements,
+            _ => self.config.security.authentication_requirements,
+        }
+    }
+
+    /// Clears the pending MITM override once it has been reported.
+    fn consume_pairing_authentication_requirements(&mut self, addr: BdAddr) {
+        if matches!(
+            self.pairing_authentication_requirements,
+            Some((pending, _)) if pending == addr
+        ) {
+            self.pairing_authentication_requirements = None;
+        }
     }
 
     /// Holds a pairing prompt for the application, returning whether it was

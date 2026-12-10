@@ -18,7 +18,7 @@ bt-classic-a2dp = { version = "0.0", features = ["alloc"] }
 Each profile crate forwards `alloc` to its dependencies, and the default build
 keeps every buffer inline except the caller-provided PCM rings.
 
-## Core (`DefaultHost` = 37,312 B, 36.4 KiB)
+## Core (`DefaultHost` = 37,320 B, 36.4 KiB)
 
 | Component | Bytes | Notes |
 |---|---:|---|
@@ -81,7 +81,7 @@ Per-unit costs:
 | `HidDevice` | 4,120 | descriptor + report + out queue |
 | SBC `Encoder` / `Decoder` | 2,432 / 1,632 | codec state |
 | `PendingActions` | 3,664 | deferred L2CAP/SCO/SDP operations |
-| `SecurityManager` | 544 | includes the readiness level and notice queue |
+| `SecurityManager` | 552 | readiness level, requirements, and key type |
 | Embassy `Buffers` | ~2,376 | RX 1,028 + command 259 + ACL 1,024 + SCO 64 |
 
 The PBAP and MAP facades own exactly one `ObexSession` regardless of bearer.
@@ -94,7 +94,7 @@ core. Use the L2CAP-only or RFCOMM-only aliases to omit the unused transport.
 ### Estimated totals
 
 Core and adapter state is `DefaultHost` + `Buffers` + `PendingActions` +
-`SecurityManager` = **43,896 B (42.9 KiB)**.
+`SecurityManager` = **43,904 B (42.9 KiB)**.
 
 | Configuration | Default | With `alloc` (object) |
 |---|---:|---:|
@@ -121,9 +121,9 @@ reports `NoResources`.
 
 | `Host` | Bounded build | `alloc` object |
 |---|---:|---:|
-| `<4, 8, 1024, 672, 16, 64>` | 37,312 | 1,136 |
-| `<16, 64, 1024, 672, 128, 64>` (alloc default) | 183,648 | 1,136 |
-| `<32, 128, 1024, 672, 256, 64>` | 356,320 | 1,136 |
+| `<4, 8, 1024, 672, 16, 64>` | 37,320 | 1,136 |
+| `<16, 64, 1024, 672, 128, 64>` (alloc default) | 183,656 | 1,136 |
+| `<32, 128, 1024, 672, 256, 64>` | 356,328 | 1,136 |
 
 The audio facades do not embed their PCM rings. A2DP borrows one `PcmRing`,
 HFP/HSP borrow a `PcmBuffers` pair, so the ring cost moves to whatever storage
@@ -140,7 +140,7 @@ are the lengths of the slices passed to the facade:
 
 | Variant | Bytes |
 |---|---:|
-| `Host<1, 4, 256, 256, 8, 64>` | 16,072 (vs 37,312) |
+| `Host<1, 4, 256, 256, 8, 64>` | 16,080 (vs 37,320) |
 | `HfpHandsFree<60, 8>` | 12,016 (vs 12,336) |
 | `HidHost<2, 128, 128, 8, 8, 2>` | 2,720 (vs 5,976) |
 | `ObexSession<256, 256, 8, 2>` | 2,648 (vs 7,552) |

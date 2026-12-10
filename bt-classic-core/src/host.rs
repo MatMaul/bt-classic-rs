@@ -468,6 +468,13 @@ pub struct Host<
     events: Deque<EventMeta, MAX_EVENTS>,
     pending_payload: Option<EventMeta>,
     events_dropped: u32,
+    /// Authentication requirements override applied to the next IO capability
+    /// reply for the stored address.
+    ///
+    /// Set by [`Host::request_mitm_protection`] after a stored link key was
+    /// rejected as too weak (Vol 4 Part E §7.7.23) and consumed by the next
+    /// `IO Capability Request Reply`, automatic or explicit.
+    pairing_authentication_requirements: Option<(BdAddr, u8)>,
     commands: Deque<QueuedCommand, MAX_PENDING_COMMANDS>,
     in_flight: Option<InFlight>,
     #[cfg(feature = "raw-acl")]
@@ -647,6 +654,7 @@ impl<
             events: Deque::new(),
             pending_payload: None,
             events_dropped: 0,
+            pairing_authentication_requirements: None,
             commands: Deque::new(),
             in_flight: None,
             #[cfg(feature = "raw-acl")]

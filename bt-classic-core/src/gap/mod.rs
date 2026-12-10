@@ -23,7 +23,7 @@ pub use eir::{
 };
 pub use security::{
     MIN_ENCRYPTION_KEY_SIZE, OobData, STRONG_ENCRYPTION_KEY_SIZE, SecurityLevel,
-    SecurityRequirements, SecurityState,
+    SecurityRequirements, SecurityState, link_key_meets_level,
 };
 
 use crate::addr::{BdAddr, ClassOfDevice, ConnHandle, Role};

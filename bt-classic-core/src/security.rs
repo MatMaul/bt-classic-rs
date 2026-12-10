@@ -8,10 +8,14 @@
 //! from its service pass.
 //!
 //! The manager keeps the link key reported by the controller for the current
-//! session so it can answer a repeated `Link Key Request`. Key persistence
-//! remains application-owned: generated keys are reported through
-//! [`SecurityNotice`]. Secret values are redacted from `Debug` output by
-//! [`LinkKey`] and [`PinCode`].
+//! session, together with the type from `Link Key Notification`, so it can
+//! answer a repeated `Link Key Request`. Key persistence remains
+//! application-owned: generated keys are reported through [`SecurityNotice`].
+//! A `Link Key Request` is answered positively only when the stored key's type
+//! proves the active [`SecurityLevel`]; otherwise the manager replies
+//! negatively so the controller falls back to pairing (Vol 4 Part E §7.7.23).
+//! Secret values are redacted from `Debug` output by [`LinkKey`] and
+//! [`PinCode`].
 //!
 //! Readiness follows GAP Security Mode 4 (Vol 3 Part C §5.2.2):
 //! [`SecurityManager::is_ready`] is only true once the link is authenticated
@@ -26,7 +30,7 @@ use crate::collections::Deque;
 use crate::addr::{BdAddr, ConnHandle, LinkKey, LinkKeyType, PinCode};
 use crate::error::Error;
 use crate::event::Event;
-use crate::gap::{SecurityLevel, SecurityRequirements};
+use crate::gap::{SecurityLevel, SecurityRequirements, link_key_meets_level};
 use crate::hci::{EncryptionEnabled, Status};
 use crate::host::Host;
 use crate::time::Instant;
@@ -81,12 +85,29 @@ pub enum SecurityAction {
         /// Whether the numeric comparison is accepted.
         accept: bool,
     },
-    /// Answer `Link Key Request` with a stored key.
+    /// Answer `Link Key Request` with a stored key that satisfies the active
+    /// security requirements.
     ReplyLinkKey {
         /// Remote address.
         addr: BdAddr,
         /// Link key reported earlier by the controller.
         key: LinkKey,
+    },
+    /// Answer `Link Key Request` negatively because no stored key proves the
+    /// active security requirements.
+    ///
+    /// The controller then falls back to pairing, which can produce a key of
+    /// the required strength.
+    RejectLinkKey {
+        /// Remote address.
+        addr: BdAddr,
+        /// Request MITM-protected authentication for the subsequent pairing.
+        ///
+        /// Set when the active requirement needs an authenticated link key, so
+        /// the following IO capability reply reports a
+        /// `MITM Protection Required` authentication requirement
+        /// (Vol 4 Part E §7.7.23).
+        require_mitm: bool,
     },
     /// Answer `PIN Code Request` with the configured legacy PIN.
     ReplyPin {
@@ -253,6 +274,14 @@ impl defmt::Format for SecurityAction {
             Self::ReplyLinkKey { addr, key } => {
                 defmt::write!(f, "ReplyLinkKey(addr={}, key={})", addr, key)
             }
+            Self::RejectLinkKey { addr, require_mitm } => {
+                defmt::write!(
+                    f,
+                    "RejectLinkKey(addr={}, require_mitm={})",
+                    addr,
+                    require_mitm
+                )
+            }
             Self::ReplyPin { addr, pin } => {
                 defmt::write!(f, "ReplyPin(addr={}, pin={})", addr, pin)
             }
@@ -315,10 +344,14 @@ pub struct SecurityManager {
     authenticated: bool,
     encrypted: bool,
     level: SecurityLevel,
+    /// Most recent per-service requirements reported by
+    /// `Event::SecurityRequired`; cleared when the link state is reset.
+    requirements: SecurityRequirements,
     actions: Deque<SecurityAction, MAX_SECURITY_ACTIONS>,
     notices: Deque<SecurityNotice, MAX_SECURITY_NOTICES>,
     policy: SecurityPolicy,
-    link_key: Option<(BdAddr, LinkKey)>,
+    /// Session link key, its owner, and the type reported by the controller.
+    link_key: Option<(BdAddr, LinkKey, Option<LinkKeyType>)>,
 }
 
 impl SecurityManager {
@@ -342,6 +375,7 @@ impl SecurityManager {
             // except Level 0. Applications that only use SDP/Level 0 links opt
             // out explicitly with [`Self::with_level`] or [`Self::set_level`].
             level: SecurityLevel::Level2,
+            requirements: SecurityRequirements::NONE,
             actions: Deque::new(),
             notices: Deque::new(),
             policy,
@@ -351,8 +385,10 @@ impl SecurityManager {
 
     /// Returns the configured GAP Security Mode 4 level.
     ///
-    /// Only the encryption requirement of the level is evaluated by the
-    /// manager; link-key-type and encryption-key-size constraints remain the
+    /// The level decides readiness (whether encryption is required) and the
+    /// minimum link-key strength accepted in a `Link Key Request`. The most
+    /// recent per-service [`SecurityRequirements`] raise the effective level
+    /// for the key-strength check. Encryption-key-size constraints remain the
     /// responsibility of [`crate::gap::SecurityState::satisfies`] and L2CAP.
     #[must_use]
     pub const fn level(&self) -> SecurityLevel {
@@ -428,15 +464,45 @@ impl SecurityManager {
     }
 
     /// Returns the link key the manager will offer for the current session.
+    ///
+    /// The reported key type is available through [`Self::link_key_type`].
     pub const fn link_key(&self) -> Option<(BdAddr, LinkKey)> {
-        self.link_key
+        match self.link_key {
+            Some((addr, key, _)) => Some((addr, key)),
+            None => None,
+        }
     }
 
-    /// Seeds the session link key for `addr`.
+    /// Returns the type of the session link key, if one is known.
+    ///
+    /// The controller reports the type with `Link Key Notification`. A key
+    /// seeded through [`Self::set_link_key`] has no type and therefore cannot
+    /// prove a link-key strength requirement; use
+    /// [`Self::set_link_key_with_type`] when the persisted type is known.
+    #[must_use]
+    pub const fn link_key_type(&self) -> Option<LinkKeyType> {
+        match self.link_key {
+            Some((_, _, key_type)) => key_type,
+            None => None,
+        }
+    }
+
+    /// Seeds the session link key for `addr` with an unknown type.
+    ///
+    /// A generated key reported by the controller replaces it. Because an
+    /// unknown type cannot prove a Table 5.8 strength requirement, this key is
+    /// only offered when the active level does not constrain the key type
+    /// (Level 0 or 1); use [`Self::set_link_key_with_type`] for a persisted
+    /// key whose type is known.
+    pub fn set_link_key(&mut self, addr: BdAddr, key: LinkKey) {
+        self.link_key = Some((addr, key, None));
+    }
+
+    /// Seeds the session link key for `addr` with its reported type.
     ///
     /// A generated key reported by the controller replaces it.
-    pub fn set_link_key(&mut self, addr: BdAddr, key: LinkKey) {
-        self.link_key = Some((addr, key));
+    pub fn set_link_key_with_type(&mut self, addr: BdAddr, key: LinkKey, key_type: LinkKeyType) {
+        self.link_key = Some((addr, key, Some(key_type)));
     }
 
     /// Clears the session link key.
@@ -453,7 +519,7 @@ impl SecurityManager {
     /// A key for another peer is kept, so forgetting one bond does not unpair a
     /// different device.
     pub fn forget(&mut self, addr: BdAddr) {
-        if matches!(self.link_key, Some((known, _)) if known == addr) {
+        if matches!(self.link_key, Some((known, _, _)) if known == addr) {
             self.link_key = None;
         }
     }
@@ -473,6 +539,7 @@ impl SecurityManager {
         self.encryption_requested = false;
         self.authenticated = false;
         self.encrypted = false;
+        self.requirements = SecurityRequirements::NONE;
         self.actions.clear();
         self.notices.clear();
     }
@@ -486,15 +553,24 @@ impl SecurityManager {
     pub fn handle_event(&mut self, event: &Event<'_>) -> Option<SecurityNotice> {
         match event {
             Event::LinkKeyRequest { addr } => {
+                let required = self.link_key_level();
+                let require_mitm = required.as_u8() >= SecurityLevel::Level3.as_u8();
                 let action = match self.link_key {
-                    Some((known_addr, key)) if known_addr == *addr => {
-                        SecurityAction::ReplyLinkKey { addr: *addr, key }
+                    Some((known_addr, key, key_type)) if known_addr == *addr => {
+                        if link_key_meets_level(key_type, required) {
+                            SecurityAction::ReplyLinkKey { addr: *addr, key }
+                        } else {
+                            SecurityAction::RejectLinkKey {
+                                addr: *addr,
+                                require_mitm,
+                            }
+                        }
                     }
                     // Without a session key for this peer, reject so the
                     // controller falls back to Secure Simple Pairing.
-                    _ => SecurityAction::Reject {
+                    _ => SecurityAction::RejectLinkKey {
                         addr: *addr,
-                        reason: Status::PIN_OR_KEY_MISSING,
+                        require_mitm,
                     },
                 };
                 self.queue(action);
@@ -505,7 +581,19 @@ impl SecurityManager {
                 key,
                 key_type,
             } => {
-                self.link_key = Some((*addr, *key));
+                // A changed combination key preserves the strength of the key
+                // it replaces, so it keeps a previously reported type. Any
+                // other type is recorded as reported.
+                let stored_type = match self.link_key {
+                    Some((known, _, previous))
+                        if known == *addr && *key_type == LinkKeyType::ChangedCombination =>
+                    {
+                        previous
+                    }
+                    _ if *key_type == LinkKeyType::ChangedCombination => None,
+                    _ => Some(*key_type),
+                };
+                self.link_key = Some((*addr, *key, stored_type));
                 Some(SecurityNotice::LinkKeyGenerated {
                     addr: *addr,
                     key_type: *key_type,
@@ -628,6 +716,7 @@ impl SecurityManager {
                 requirements,
             } => {
                 self.handle = Some(*handle);
+                self.requirements = *requirements;
                 if requirements.requires_authentication() && !self.authenticated {
                     self.stage = SecurityStage::Authenticating;
                     self.authentication_requested = false;
@@ -726,6 +815,27 @@ impl SecurityManager {
         self.drive(now, stack);
     }
 
+    /// Returns the minimum GAP level that applies to a stored link key.
+    ///
+    /// This is the configured readiness level raised by the most recent
+    /// per-service requirement. A requirement for MITM protection raises it to
+    /// Level 3 because Table 5.8 lets only an authenticated key provide MITM
+    /// protection.
+    const fn link_key_level(&self) -> SecurityLevel {
+        let requirements = self.requirements;
+        let level = if requirements.level.as_u8() > self.level.as_u8() {
+            requirements.level
+        } else {
+            self.level
+        };
+        if requirements.requires_mitm_protection() && level.as_u8() < SecurityLevel::Level3.as_u8()
+        {
+            SecurityLevel::Level3
+        } else {
+            level
+        }
+    }
+
     fn queue(&mut self, action: SecurityAction) {
         let _ = self.actions.push_back(action);
     }
@@ -782,6 +892,15 @@ impl SecurityManager {
                     stack.reply_user_confirmation(addr, accept)
                 }
                 SecurityAction::ReplyLinkKey { addr, key } => stack.reply_link_key(addr, &key),
+                SecurityAction::RejectLinkKey { addr, require_mitm } => {
+                    let result = stack.reject_pairing(addr, Status::PIN_OR_KEY_MISSING);
+                    if result.is_ok() && require_mitm {
+                        // §7.7.23: ask for MITM protection in the pairing that
+                        // follows the negative link-key reply.
+                        stack.request_mitm_protection(addr);
+                    }
+                    result
+                }
                 SecurityAction::ReplyPin { addr, pin } => stack.reply_pin(addr, pin.as_bytes()),
                 SecurityAction::ReplyPasskey { addr, passkey } => {
                     stack.reply_passkey(addr, passkey)
@@ -989,9 +1108,9 @@ mod tests {
         security.handle_event(&Event::LinkKeyRequest { addr: PEER });
         assert_eq!(
             security.pop_action(),
-            Some(SecurityAction::Reject {
+            Some(SecurityAction::RejectLinkKey {
                 addr: PEER,
-                reason: Status::PIN_OR_KEY_MISSING,
+                require_mitm: false,
             })
         );
 
@@ -1021,9 +1140,130 @@ mod tests {
         security.handle_event(&Event::LinkKeyRequest { addr: PEER });
         assert_eq!(
             security.pop_action(),
-            Some(SecurityAction::Reject {
+            Some(SecurityAction::RejectLinkKey {
                 addr: PEER,
-                reason: Status::PIN_OR_KEY_MISSING,
+                require_mitm: false,
+            })
+        );
+    }
+
+    #[test]
+    fn authenticated_link_key_meets_level_three() {
+        let mut security = manager().with_level(SecurityLevel::Level3);
+        let key = LinkKey::new([0x5a; 16]);
+        security.handle_event(&Event::LinkKeyNotification {
+            addr: PEER,
+            key,
+            key_type: LinkKeyType::AuthenticatedCombination,
+        });
+        assert_eq!(
+            security.link_key_type(),
+            Some(LinkKeyType::AuthenticatedCombination)
+        );
+
+        security.handle_event(&Event::LinkKeyRequest { addr: PEER });
+        assert_eq!(
+            security.pop_action(),
+            Some(SecurityAction::ReplyLinkKey { addr: PEER, key })
+        );
+    }
+
+    #[test]
+    fn unauthenticated_link_key_fails_level_three_but_meets_level_two() {
+        let key = LinkKey::new([0x6b; 16]);
+        let mut strict = manager().with_level(SecurityLevel::Level3);
+        strict.handle_event(&Event::LinkKeyNotification {
+            addr: PEER,
+            key,
+            key_type: LinkKeyType::UnauthenticatedCombination,
+        });
+        strict.handle_event(&Event::LinkKeyRequest { addr: PEER });
+        assert_eq!(
+            strict.pop_action(),
+            Some(SecurityAction::RejectLinkKey {
+                addr: PEER,
+                require_mitm: true,
+            })
+        );
+
+        let mut relaxed = manager().with_level(SecurityLevel::Level2);
+        relaxed.handle_event(&Event::LinkKeyNotification {
+            addr: PEER,
+            key,
+            key_type: LinkKeyType::UnauthenticatedCombination,
+        });
+        relaxed.handle_event(&Event::LinkKeyRequest { addr: PEER });
+        assert_eq!(
+            relaxed.pop_action(),
+            Some(SecurityAction::ReplyLinkKey { addr: PEER, key })
+        );
+    }
+
+    #[test]
+    fn legacy_combination_link_key_fails_level_two() {
+        let mut security = manager().with_level(SecurityLevel::Level2);
+        security.handle_event(&Event::LinkKeyNotification {
+            addr: PEER,
+            key: LinkKey::new([0x7c; 16]),
+            key_type: LinkKeyType::Combination,
+        });
+
+        security.handle_event(&Event::LinkKeyRequest { addr: PEER });
+        assert_eq!(
+            security.pop_action(),
+            Some(SecurityAction::RejectLinkKey {
+                addr: PEER,
+                require_mitm: false,
+            })
+        );
+    }
+
+    #[test]
+    fn unknown_link_key_type_fails_a_requirement_it_cannot_prove() {
+        let key = LinkKey::new([0x8d; 16]);
+        let mut strict = manager().with_level(SecurityLevel::Level2);
+        strict.set_link_key(PEER, key);
+        assert_eq!(strict.link_key_type(), None);
+        strict.handle_event(&Event::LinkKeyRequest { addr: PEER });
+        assert_eq!(
+            strict.pop_action(),
+            Some(SecurityAction::RejectLinkKey {
+                addr: PEER,
+                require_mitm: false,
+            })
+        );
+
+        // Level 1 does not constrain the key type, so an unranked key is used.
+        let mut relaxed = manager().with_level(SecurityLevel::Level1);
+        relaxed.set_link_key(PEER, key);
+        relaxed.handle_event(&Event::LinkKeyRequest { addr: PEER });
+        assert_eq!(
+            relaxed.pop_action(),
+            Some(SecurityAction::ReplyLinkKey { addr: PEER, key })
+        );
+    }
+
+    #[test]
+    fn a_per_service_requirement_raises_the_link_key_level() {
+        let mut security = manager();
+        let key = LinkKey::new([0x9e; 16]);
+        security.handle_event(&Event::LinkKeyNotification {
+            addr: PEER,
+            key,
+            key_type: LinkKeyType::UnauthenticatedCombination,
+        });
+        security.handle_event(&Event::SecurityRequired {
+            handle: handle(),
+            psm: 0x0019,
+            requirements: SecurityRequirements::at_level(SecurityLevel::Level3),
+        });
+
+        security.handle_event(&Event::LinkKeyRequest { addr: PEER });
+        assert_eq!(
+            security.pop_action(),
+            Some(SecurityAction::RejectLinkKey {
+                addr: PEER,
+                require_mitm: true,
             })
         );
     }

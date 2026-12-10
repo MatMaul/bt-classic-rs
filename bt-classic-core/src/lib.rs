@@ -122,7 +122,7 @@ pub use gap::{
     ConnectionInfo, DeviceInfo, DisconnectReason, Eir, EirAdvertisement, EirRecord, EirRecords,
     InquiryAccessCode, InquiryParams, NameKind, OobData, PairingAuthorization, RejectReason,
     RemoteFeatures, RemoteVersion, SecurityConfig, SecurityLevel, SecurityRequirements,
-    SecurityState, Uuids16, Uuids32, Uuids128,
+    SecurityState, Uuids16, Uuids32, Uuids128, link_key_meets_level,
 };
 pub use hci::{
     AclHeader, AclPacket, BroadcastFlag, Command, EncryptionEnabled, HciEvent, InquiryMode,

@@ -94,6 +94,37 @@ const fn key_rank_at_least(key_type: Option<LinkKeyType>, minimum: u8) -> bool {
     rank >= minimum
 }
 
+/// Returns whether a link key of `key_type` proves the strength required by
+/// `level`.
+///
+/// This evaluates only the Table 5.8 link-key-type constraint. It is used
+/// before a link is established (for example when answering a `Link Key
+/// Request`), when authentication, encryption, and key size are not known yet;
+/// the synthetic state therefore assumes those properties are present so the
+/// result depends only on the key type. Levels 0 and 1 do not constrain the key
+/// type, Level 2 requires at least an unauthenticated Secure Simple Pairing
+/// key, Level 3 an authenticated key, and Level 4 an authenticated P-256 key.
+/// An unknown or ambiguous key type never proves a requirement.
+#[must_use]
+pub const fn link_key_meets_level(key_type: Option<LinkKeyType>, level: SecurityLevel) -> bool {
+    SecurityState {
+        authenticated: true,
+        encrypted: true,
+        encryption: EncryptionEnabled::OnAesCcm,
+        mitm_protected: (level as u8) >= (SecurityLevel::Level3 as u8),
+        key_size: match level {
+            SecurityLevel::Level4 => STRONG_ENCRYPTION_KEY_SIZE,
+            SecurityLevel::Level0 => 0,
+            SecurityLevel::Level1 | SecurityLevel::Level2 | SecurityLevel::Level3 => {
+                MIN_ENCRYPTION_KEY_SIZE
+            }
+        },
+        bonded: true,
+        key_type,
+    }
+    .meets_level(level)
+}
+
 /// Security properties of an established ACL link.
 ///
 /// All fields are updated from HCI authentication, encryption, and pairing
@@ -392,6 +423,53 @@ impl defmt::Format for OobData {
 mod tests {
     use super::*;
     use std::format;
+
+    #[test]
+    fn link_key_type_ranks_follow_table_5_8() {
+        // Level 3 requires an authenticated key.
+        assert!(link_key_meets_level(
+            Some(LinkKeyType::AuthenticatedCombination),
+            SecurityLevel::Level3
+        ));
+        assert!(link_key_meets_level(
+            Some(LinkKeyType::AuthenticatedCombinationP256),
+            SecurityLevel::Level3
+        ));
+        assert!(!link_key_meets_level(
+            Some(LinkKeyType::UnauthenticatedCombination),
+            SecurityLevel::Level3
+        ));
+
+        // Level 2 accepts an unauthenticated SSP key but not a legacy key.
+        assert!(link_key_meets_level(
+            Some(LinkKeyType::UnauthenticatedCombination),
+            SecurityLevel::Level2
+        ));
+        assert!(!link_key_meets_level(
+            Some(LinkKeyType::Combination),
+            SecurityLevel::Level2
+        ));
+
+        // Level 4 requires an authenticated P-256 key.
+        assert!(!link_key_meets_level(
+            Some(LinkKeyType::AuthenticatedCombination),
+            SecurityLevel::Level4
+        ));
+        assert!(link_key_meets_level(
+            Some(LinkKeyType::AuthenticatedCombinationP256),
+            SecurityLevel::Level4
+        ));
+
+        // Unknown or ambiguous types never prove a requirement, but Levels 0
+        // and 1 do not constrain the key type.
+        assert!(!link_key_meets_level(None, SecurityLevel::Level2));
+        assert!(!link_key_meets_level(
+            Some(LinkKeyType::ChangedCombination),
+            SecurityLevel::Level2
+        ));
+        assert!(link_key_meets_level(None, SecurityLevel::Level0));
+        assert!(link_key_meets_level(None, SecurityLevel::Level1));
+    }
 
     #[test]
     fn requirements_check_recorded_state() {
