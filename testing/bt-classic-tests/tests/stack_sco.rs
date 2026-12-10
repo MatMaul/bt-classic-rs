@@ -3,8 +3,8 @@
 mod support;
 
 use bt_classic_core::{
-    ConnHandle, DefaultHost, Error, EscoParams, Event, HostConfig, Instant, ScoLinkType, ScoParams,
-    Status, VoiceSetting, hci::codes::op,
+    ConnHandle, DefaultHost, Error, EscoParams, Event, HostConfig, Instant, PacketStatusFlag,
+    ScoHeader, ScoLinkType, ScoParams, Status, VoiceSetting, hci::codes::op,
 };
 use support::fake_controller::FakeController;
 use support::stack::{PEER_A, establish_link, initialized, service_sco_commands};
@@ -211,7 +211,8 @@ fn packet_flow_uses_controller_credits() {
 
     let mut out = [0u8; 64];
     let tx = stack.poll_sco(&mut out).unwrap();
-    assert_eq!(tx.handle, sco_handle());
+    assert_eq!(tx.header.handle, sco_handle());
+    assert_eq!(tx.header.packet_status, PacketStatusFlag::CorrectlyReceived);
     assert_eq!(tx.data, &[1, 2, 3]);
     assert_eq!(stack.outstanding_sco_packets(), 1);
     assert_eq!(stack.outstanding_sco_packets_for(sco_handle()), Some(1));
@@ -282,7 +283,11 @@ fn received_packets_are_delivered_and_overruns_are_visible() {
     while stack.poll_event().is_some() {}
 
     stack
-        .handle_sco_data(now, sco_handle(), 0x00, &[9, 8, 7])
+        .handle_sco_data(
+            now,
+            ScoHeader::new(sco_handle(), PacketStatusFlag::CorrectlyReceived),
+            &[9, 8, 7],
+        )
         .unwrap();
 
     {
@@ -303,7 +308,11 @@ fn received_packets_are_delivered_and_overruns_are_visible() {
 
     // The previous packet has been consumed, so a new one is accepted.
     stack
-        .handle_sco_data(now, sco_handle(), 0x01, &[6, 5])
+        .handle_sco_data(
+            now,
+            ScoHeader::new(sco_handle(), PacketStatusFlag::PossiblyInvalid),
+            &[6, 5],
+        )
         .unwrap();
     assert!(matches!(
         stack.poll_event(),
@@ -315,10 +324,18 @@ fn received_packets_are_delivered_and_overruns_are_visible() {
 
     // Queue a packet and then queue another without consuming it.
     stack
-        .handle_sco_data(now, sco_handle(), 0x00, &[1])
+        .handle_sco_data(
+            now,
+            ScoHeader::new(sco_handle(), PacketStatusFlag::CorrectlyReceived),
+            &[1],
+        )
         .unwrap();
     stack
-        .handle_sco_data(now, sco_handle(), 0x00, &[2])
+        .handle_sco_data(
+            now,
+            ScoHeader::new(sco_handle(), PacketStatusFlag::CorrectlyReceived),
+            &[2],
+        )
         .unwrap();
     assert_eq!(stack.sco_rx_overruns(), 1);
     assert!(matches!(
@@ -338,7 +355,14 @@ fn unknown_synchronous_handles_are_counted_and_ignored() {
     let mut stack = connected(&controller, now);
 
     stack
-        .handle_sco_data(now, ConnHandle::new(0x0fff).unwrap(), 0x00, &[1])
+        .handle_sco_data(
+            now,
+            ScoHeader::new(
+                ConnHandle::new(0x0fff).unwrap(),
+                PacketStatusFlag::CorrectlyReceived,
+            ),
+            &[1],
+        )
         .unwrap();
     assert_eq!(stack.sco_protocol_errors(), 1);
 }

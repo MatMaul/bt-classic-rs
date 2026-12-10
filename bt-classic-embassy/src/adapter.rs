@@ -11,7 +11,9 @@
 //! packets, whose raw header has no public accessor, the header is serialized
 //! into a small scratch buffer to recover the handle and packet-status bits.
 
-use bt_classic_core::{Command, ConnHandle, Error as CoreError, Instant, PbFlag};
+use bt_classic_core::{
+    Command, ConnHandle, Error as CoreError, Instant, PacketStatusFlag, PbFlag, ScoHeader,
+};
 use bt_hci::data::{AclPacketBoundary, SyncPacket};
 use bt_hci::transport::{PacketKind, PacketToController};
 use bt_hci::{ControllerToHostPacket, WriteHci};
@@ -72,10 +74,9 @@ pub fn ingest_controller_packet<S: HostAccess>(
             host.handle_acl_data(now, handle, boundary(acl.boundary_flag()), acl.data())
         }
         ControllerToHostPacket::Sync(sync) => {
-            let raw = sync_raw_handle(&sync);
-            let handle = checked_handle(raw)?;
-            let packet_status = ((raw >> 12) & 0x03) as u8;
-            host.handle_sco_data(now, handle, packet_status, sync.data())
+            let header = ScoHeader::from_raw(sync_raw_handle(&sync))?;
+            checked_handle(header.handle.raw())?;
+            host.handle_sco_data(now, header, sync.data())
         }
         ControllerToHostPacket::Iso(_) => Ok(()),
     }
@@ -205,7 +206,7 @@ impl PacketToController for RawSync<'_> {
 
 impl RawSync<'_> {
     fn raw_header(&self) -> u16 {
-        self.handle.raw() | ((self.packet_status & 0x03) as u16) << 12
+        ScoHeader::new(self.handle, PacketStatusFlag::from_bits(self.packet_status)).to_raw()
     }
 
     fn data_len(&self) -> u8 {
@@ -334,11 +335,14 @@ mod tests {
         fn handle_sco_data(
             &mut self,
             _now: Instant,
-            handle: ConnHandle,
-            packet_status: u8,
+            header: ScoHeader,
             data: &[u8],
         ) -> Result<(), CoreError> {
-            self.sco.push((handle.raw(), packet_status, data.to_vec()));
+            self.sco.push((
+                header.handle.raw(),
+                header.packet_status.to_bits(),
+                data.to_vec(),
+            ));
             Ok(())
         }
 

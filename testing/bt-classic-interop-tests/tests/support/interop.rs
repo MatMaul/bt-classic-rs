@@ -1038,13 +1038,9 @@ impl HciLink {
                 Ok(H4Packet::Command { opcode, .. }) => {
                     return Err(format!("peer sent an HCI command 0x{opcode:04x}"));
                 }
-                Ok(H4Packet::Sco {
-                    handle,
-                    packet_status,
-                    data,
-                }) => {
+                Ok(H4Packet::Sco { header, data }) => {
                     self.stack
-                        .handle_sco_data(now, handle, packet_status.unwrap_or(0), &data)
+                        .handle_sco_data(now, header, &data)
                         .map_err(|error| format!("synchronous packet rejected: {error:?}"))?;
                 }
                 Err(error) if is_timeout(&error) => break,
@@ -1130,7 +1126,7 @@ impl HciLink {
 
         let mut sco = [0u8; 64];
         while let Some(tx) = self.stack.poll_sco(&mut sco) {
-            let handle = tx.handle;
+            let handle = tx.header.handle;
             self.writer
                 .write_sco(handle, tx.data)
                 .map_err(|error| format!("synchronous write failed: {error}"))?;

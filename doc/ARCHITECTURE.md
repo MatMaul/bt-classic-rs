@@ -171,7 +171,7 @@ The core consumes:
 
 - HCI events: `(event_code: u8, params: &[u8])`
 - HCI ACL data: `(handle: ConnHandle, pb: PbFlag, data: &[u8])`
-- HCI synchronous data: `(handle: ConnHandle, packet_status: u8, data: &[u8])`
+- HCI synchronous data: `(header: ScoHeader, data: &[u8])`
 - Time: `now: Instant`
 - Application requests through `Host` methods
 
@@ -180,7 +180,9 @@ The core produces:
 - HCI commands: typed `hci::Command` values, encodable to bytes or mappable to
   an HCI library.
 - HCI ACL fragments: `AclTx { handle, pb, data }`, borrowing a caller buffer.
-- HCI synchronous packets: `ScoTx { handle, data }`, borrowing a caller buffer.
+- HCI synchronous packets: `ScoTx { header, data }`, borrowing a caller buffer.
+  The three-octet header is written before the payload; host-originated
+  packets always carry `Packet_Status_Flag = 0b00`.
 - Application events: `Event<'_>`, borrowing stable internal storage.
 - Timer state: `next_deadline() -> Option<Instant>`.
 
@@ -405,10 +407,13 @@ packet boundary.
   - `Acl(AclPacket)` → `stack.handle_acl_data(now, handle, boundary_flag, data)`.
     The adapter reads the raw header and rejects reserved handles
     (`0xF00`–`0xFFF`) before calling `bt-hci`'s asserting accessor.
-  - `Sync(SyncPacket)` → `stack.handle_sco_data(now, handle, packet_status,
-    data)`. `SyncPacket` has no raw header accessor, so the adapter serializes
-    the header into a small scratch buffer to recover the handle and status bits
-    without triggering `bt-hci`'s handle assertion.
+  - `Sync(SyncPacket)` → `stack.handle_sco_data(now, header, data)`, where
+    `header` is decoded with `ScoHeader::from_raw`. `SyncPacket` has no raw
+    header accessor, so the adapter serializes the header into a small scratch
+    buffer to recover the handle and status bits without triggering `bt-hci`'s
+    handle assertion. Reserved header bits are rejected as malformed; a valid
+    controller `Packet_Status_Flag` of `0b01`, `0b10`, or `0b11` is surfaced
+    rather than rejected.
   - Isochronous packets are ignored because the BR/EDR core does not consume
     them.
 - Egress types implement `bt_hci_transport::PacketToController`:

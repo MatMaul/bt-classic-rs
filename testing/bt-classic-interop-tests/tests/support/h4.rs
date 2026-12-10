@@ -10,7 +10,9 @@
 
 use std::io::{self, Read, Write};
 
-use bt_classic_core::{AclHeader, BroadcastFlag, Command, ConnHandle, PbFlag};
+use bt_classic_core::{
+    AclHeader, BroadcastFlag, Command, ConnHandle, PacketStatusFlag, PbFlag, ScoHeader, ScoPacket,
+};
 
 /// HCI Command packet indicator.
 pub const HCI_COMMAND_PACKET: u8 = 0x01;
@@ -49,14 +51,11 @@ pub enum H4Packet {
     },
     /// A synchronous data packet in either direction.
     ///
-    /// The reader treats the first payload octet as the controller-to-host
-    /// `Packet_Status_Flag`; host-to-controller packets written with
-    /// [`encode_sco`] do not carry it.
+    /// Both directions share the three-octet HCI Synchronous Data header and
+    /// its `Packet_Status_Flag` (Core spec, Vol 4, Part E, section 5.4.3).
     Sco {
-        /// SCO/eSCO connection handle.
-        handle: ConnHandle,
-        /// Received packet status for controller-to-host packets.
-        packet_status: Option<u8>,
+        /// Synchronous packet header.
+        header: ScoHeader,
         /// Synchronous payload.
         data: Vec<u8>,
     },
@@ -87,26 +86,32 @@ pub fn encode_acl(handle: ConnHandle, pb: PbFlag, data: &[u8]) -> Vec<u8> {
 }
 
 /// Encodes one host-to-controller synchronous packet as a complete H4 packet.
+///
+/// The host sets `Packet_Status_Flag` to `0b00`.
 pub fn encode_sco(handle: ConnHandle, data: &[u8]) -> Vec<u8> {
-    let len = u8::try_from(data.len()).expect("synchronous packet fits in u8");
-    let mut packet = vec![0u8; 4 + data.len()];
-    packet[0] = HCI_SYNC_DATA_PACKET;
-    packet[1..3].copy_from_slice(&handle.raw().to_le_bytes());
-    packet[3] = len;
-    packet[4..].copy_from_slice(data);
-    packet
+    encode_sco_packet(
+        ScoHeader::new(handle, PacketStatusFlag::CorrectlyReceived),
+        data,
+    )
 }
 
-/// Encodes one controller-to-host synchronous packet, including the received
-/// packet-status octet.
+/// Encodes one controller-to-host synchronous packet, carrying the received
+/// `Packet_Status_Flag` in the header rather than in the payload.
 pub fn encode_sco_event(handle: ConnHandle, packet_status: u8, data: &[u8]) -> Vec<u8> {
-    let len = u8::try_from(data.len() + 1).expect("synchronous packet fits in u8");
-    let mut packet = vec![0u8; 4 + data.len() + 1];
+    encode_sco_packet(
+        ScoHeader::new(handle, PacketStatusFlag::from_bits(packet_status)),
+        data,
+    )
+}
+
+fn encode_sco_packet(header: ScoHeader, data: &[u8]) -> Vec<u8> {
+    let len = u8::try_from(data.len()).expect("synchronous packet fits in u8");
+    let mut packet = vec![0u8; 1 + ScoHeader::LEN + data.len()];
     packet[0] = HCI_SYNC_DATA_PACKET;
-    packet[1..3].copy_from_slice(&handle.raw().to_le_bytes());
-    packet[3] = len;
-    packet[4] = packet_status;
-    packet[5..].copy_from_slice(data);
+    header
+        .write(&mut packet[1..1 + ScoHeader::LEN], len)
+        .expect("header buffer has room");
+    packet[1 + ScoHeader::LEN..].copy_from_slice(data);
     packet
 }
 
@@ -257,25 +262,24 @@ fn parse(buffer: &[u8]) -> io::Result<Option<(H4Packet, usize)>> {
             )))
         }
         HCI_SYNC_DATA_PACKET => {
-            if buffer.len() < 4 {
+            if buffer.len() < 1 + ScoHeader::LEN {
                 return Ok(None);
             }
-            let raw = u16::from_le_bytes([buffer[1], buffer[2]]);
             let len = usize::from(buffer[3]);
-            let total = 4 + len;
+            let total = 1 + ScoHeader::LEN + len;
             if buffer.len() < total {
                 return Ok(None);
             }
-            let payload = &buffer[4..total];
-            let (packet_status, data) = match payload.split_first() {
-                Some((status, rest)) => (Some(*status), rest.to_vec()),
-                None => (None, Vec::new()),
-            };
+            let packet = ScoPacket::parse(&buffer[1..total]).map_err(|_| {
+                io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "synchronous packet has reserved header bits set",
+                )
+            })?;
             Ok(Some((
                 H4Packet::Sco {
-                    handle: ConnHandle::from_bits(raw),
-                    packet_status,
-                    data,
+                    header: packet.header,
+                    data: packet.data.to_vec(),
                 },
                 total,
             )))
@@ -379,16 +383,18 @@ mod tests {
     #[test]
     fn sco_framing_round_trips() {
         let handle = ConnHandle::new(0x0042).unwrap();
-        let packet = encode_sco_event(handle, 0x00, &[0xaa, 0xbb]);
+        // The status lives in the header, so the declared length is the payload
+        // length and the payload is not shifted.
+        let packet = encode_sco_event(handle, 0x01, &[0xaa, 0xbb]);
         assert_eq!(packet[0], HCI_SYNC_DATA_PACKET);
-        assert_eq!(packet[3], 3);
+        assert_eq!(packet[3], 2);
+        assert_eq!(&packet[4..], &[0xaa, 0xbb]);
 
         let mut reader = H4Reader::new(io::Cursor::new(packet));
         assert_eq!(
             reader.next_packet().unwrap(),
             H4Packet::Sco {
-                handle,
-                packet_status: Some(0x00),
+                header: ScoHeader::new(handle, PacketStatusFlag::PossiblyInvalid),
                 data: vec![0xaa, 0xbb],
             }
         );
@@ -398,10 +404,28 @@ mod tests {
         assert_eq!(
             reader.next_packet().unwrap(),
             H4Packet::Sco {
-                handle,
-                packet_status: Some(0xcc),
-                data: vec![0xdd],
+                header: ScoHeader::new(handle, PacketStatusFlag::CorrectlyReceived),
+                data: vec![0xcc, 0xdd],
             }
+        );
+    }
+
+    #[test]
+    fn sco_packet_status_is_not_a_payload_octet() {
+        let handle = ConnHandle::new(0x0042).unwrap();
+        let packet = encode_sco_event(handle, 0x00, &[1, 2, 3]);
+        // Handle octets followed by the one-octet payload length.
+        assert_eq!(&packet[1..4], &[0x42, 0x00, 3]);
+        assert_eq!(&packet[4..], &[1, 2, 3]);
+    }
+
+    #[test]
+    fn sco_reserved_header_bits_are_rejected() {
+        let bytes = [HCI_SYNC_DATA_PACKET, 0x42, 0x40, 0x00];
+        let mut reader = H4Reader::new(io::Cursor::new(bytes));
+        assert_eq!(
+            reader.next_packet().unwrap_err().kind(),
+            io::ErrorKind::InvalidData
         );
     }
 

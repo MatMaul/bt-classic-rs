@@ -8,6 +8,7 @@
 use crate::collections::{Deque, Vec};
 
 use crate::addr::{BdAddr, ConnHandle};
+use crate::hci::ScoHeader;
 use crate::time::Instant;
 
 /// The HCI link type value for an SCO link.
@@ -411,8 +412,12 @@ pub struct ScoInfo {
 /// An outbound synchronous packet.
 #[derive(Debug)]
 pub struct ScoTx<'a> {
-    /// SCO/eSCO connection handle.
-    pub handle: ConnHandle,
+    /// Synchronous packet header.
+    ///
+    /// Host-originated packets always carry
+    /// [`crate::hci::PacketStatusFlag::CorrectlyReceived`]; the transport writes
+    /// these three octets before the payload.
+    pub header: ScoHeader,
     /// Payload bytes, borrowed from the caller's output buffer.
     pub data: &'a [u8],
 }

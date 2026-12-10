@@ -272,12 +272,12 @@ where
         if pending_sco.is_none() {
             while let Some(tx) = host.poll_sco(buffers.sco()) {
                 let pending = PendingSco {
-                    handle: tx.handle,
+                    handle: tx.header.handle,
                     len: tx.data.len(),
                 };
                 match transport.write(&RawSync {
-                    handle: tx.handle,
-                    packet_status: 0,
+                    handle: tx.header.handle,
+                    packet_status: tx.header.packet_status.to_bits(),
                     data: tx.data,
                 }) {
                     Ok(()) => {}

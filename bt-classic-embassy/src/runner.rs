@@ -10,7 +10,7 @@ use bt_classic_core::{debug, info, warn};
 
 use bt_classic_core::{
     AclTx, BdAddr, Command, ConnHandle, Error as CoreError, Event, Host, Instant, OwnerId, PbFlag,
-    PendingActions, RoutedEvent, ScoTx, Status,
+    PendingActions, RoutedEvent, ScoHeader, ScoTx, Status,
 };
 use bt_hci::ControllerToHostPacket;
 use bt_hci::transport::Transport;
@@ -56,8 +56,7 @@ pub trait HostAccess {
     fn handle_sco_data(
         &mut self,
         now: Instant,
-        handle: ConnHandle,
-        packet_status: u8,
+        header: ScoHeader,
         data: &[u8],
     ) -> Result<(), CoreError>;
 
@@ -169,11 +168,10 @@ impl<
     fn handle_sco_data(
         &mut self,
         now: Instant,
-        handle: ConnHandle,
-        packet_status: u8,
+        header: ScoHeader,
         data: &[u8],
     ) -> Result<(), CoreError> {
-        Host::handle_sco_data(self, now, handle, packet_status, data)
+        Host::handle_sco_data(self, now, header, data)
     }
 
     fn handle_timeout(&mut self, now: Instant) {
@@ -784,8 +782,8 @@ where
 
             while let Some(tx) = host.poll_sco(buffers.sco()) {
                 let packet = RawSync {
-                    handle: tx.handle,
-                    packet_status: 0,
+                    handle: tx.header.handle,
+                    packet_status: tx.header.packet_status.to_bits(),
                     data: tx.data,
                 };
                 transport.write(&packet).await.map_err(Error::Transport)?;

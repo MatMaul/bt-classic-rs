@@ -1,4 +1,5 @@
 use super::*;
+use crate::hci::{PacketStatusFlag, ScoHeader};
 use crate::{trace, warn};
 
 impl<
@@ -63,8 +64,11 @@ impl<
 
     /// Returns the next synchronous packet to send.
     ///
-    /// `out` must hold the complete packet; use [`Self::max_sco_packet`] to
-    /// size it. Packets are not fragmented.
+    /// `out` holds the payload; the returned [`ScoTx::header`] must be written
+    /// as the three-octet HCI Synchronous Data header. Host-originated packets
+    /// always set `Packet_Status_Flag` to `0b00` (Core spec, Vol 4, Part E,
+    /// section 5.4.3). Use [`Self::max_sco_packet`] to size `out`. Packets are
+    /// not fragmented.
     ///
     /// Submission follows the controller's synchronous buffer count only once
     /// the controller has reported a completion for the link. Some controllers
@@ -93,7 +97,7 @@ impl<
         );
         self.push_event(EventMeta::ScoTxReady { handle });
         Some(ScoTx {
-            handle,
+            header: ScoHeader::new(handle, PacketStatusFlag::CorrectlyReceived),
             data: &out[..len],
         })
     }

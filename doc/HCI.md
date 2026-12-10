@@ -153,6 +153,12 @@ SCO/eSCO support belongs to the core. Profiles use it as follows:
   call the core's SCO send/receive APIs.
 - The core exposes SCO packet credits and a `ScoTxReady`-style event so the
   profile can pace audio without blocking.
+- HCI Synchronous Data packets use the three-octet header from Core 6.3, Vol 4,
+  Part E, section 5.4.3 (`hci::ScoHeader`): a 12-bit handle, the two-bit
+  `Packet_Status_Flag` in bits 12-13, and a one-octet `Data_Total_Length`.
+  `Host::poll_sco` returns the header with `Packet_Status_Flag = 0b00`;
+  `Host::handle_sco_data` takes the decoded header and surfaces the controller's
+  raw status in `Event::ScoData`. The status is never a payload octet.
 - The profile never reads a clock and never touches audio hardware.
 
 ## Known pitfalls

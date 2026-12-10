@@ -1,4 +1,5 @@
 use super::*;
+use crate::hci::ScoHeader;
 use crate::{debug, trace, warn};
 
 impl<
@@ -362,18 +363,22 @@ impl<
 
     /// Handles an HCI synchronous data packet.
     ///
-    /// `packet_status` is the HCI received packet-status byte. Unknown handles
-    /// are ignored and counted in [`Self::sco_protocol_errors`]. If the link's
-    /// previous RX packet has not been consumed yet, the new packet is dropped
-    /// and reported with [`Event::ScoRxOverrun`].
+    /// `header` is the decoded three-octet HCI Synchronous Data header. The
+    /// controller may report any `Packet_Status_Flag` value (Core spec, Vol 4,
+    /// Part E, section 5.4.3); the raw two bits are surfaced in
+    /// [`Event::ScoData`]. Unknown handles are ignored and counted
+    /// in [`Self::sco_protocol_errors`]. If the link's previous RX packet has not
+    /// been consumed yet, the new packet is dropped and reported with
+    /// [`Event::ScoRxOverrun`].
     pub fn handle_sco_data(
         &mut self,
         now: Instant,
-        handle: ConnHandle,
-        packet_status: u8,
+        header: ScoHeader,
         data: &[u8],
     ) -> Result<(), Error> {
         self.now = now;
+        let handle = header.handle;
+        let packet_status = header.packet_status.to_bits();
         trace!("hci", "rx sco", |line| {
             line.u16("handle", handle.raw());
             line.u8("status", packet_status);

@@ -175,7 +175,7 @@ loop {
 
     let mut sco = [0u8; 64];
     while let Some(tx) = host.poll_sco(&mut sco) {
-        controller.send_sco(tx.handle, tx.data);
+        controller.send_sco(tx.header, tx.data);
     }
 
     // 2. Deliver application events.
@@ -196,14 +196,8 @@ loop {
         Input::Acl { handle, pb, data } => {
             host.handle_acl_data(now, handle, pb, data).unwrap();
         }
-        Input::Sco {
-            handle,
-            packet_status,
-            data,
-        } => {
-            host
-                .handle_sco_data(now, handle, packet_status, data)
-                .unwrap();
+        Input::Sco { header, data } => {
+            host.handle_sco_data(now, header, data).unwrap();
         }
         Input::Timeout => host.handle_timeout(now),
         Input::None => {}
