@@ -138,9 +138,10 @@ pub struct HostConfig {
     pub connect_timeout: Duration,
     /// Configure controller-to-host flow control during initialization.
     ///
-    /// The stack advertises the [`Self::host_acl_packets`] and
-    /// [`Self::host_sco_packets`] buffers and returns them to the controller
-    /// with `Host Number Of Completed Packets` as inbound data is consumed.
+    /// The stack advertises the [`Self::host_acl_packets`] buffers and, when
+    /// [`Self::sco_over_hci`] is set, the [`Self::host_sco_packets`] buffers,
+    /// then returns them to the controller with
+    /// `Host Number Of Completed Packets` as inbound data is consumed.
     pub controller_to_host_flow_control: bool,
     /// Route synchronous (SCO/eSCO) audio over the HCI transport.
     ///
@@ -155,8 +156,10 @@ pub struct HostConfig {
     /// The routing command is only sent when the controller reports a
     /// matching manufacturer, so other controllers are unaffected. When
     /// [`Self::controller_to_host_flow_control`] is also set, the
-    /// initialization sequence additionally enables synchronous flow control
-    /// reporting.
+    /// initialization sequence enables synchronous flow control reporting and
+    /// advertises the configured synchronous buffers. A controller that rejects
+    /// the combined flow-control value falls back to ACL-only flow control and
+    /// zero synchronous buffers.
     pub sco_over_hci: bool,
     /// Host ACL buffer size advertised when controller-to-host flow control is
     /// configured.
@@ -165,10 +168,10 @@ pub struct HostConfig {
     /// configured.
     pub host_acl_packets: u16,
     /// Host synchronous data packet length advertised when controller-to-host
-    /// flow control is configured.
+    /// flow control is configured and SCO is routed over HCI.
     pub host_sco_mtu: u8,
     /// Host synchronous data packet count advertised when controller-to-host
-    /// flow control is configured.
+    /// flow control is configured and SCO is routed over HCI.
     pub host_sco_packets: u16,
     /// Voice setting written during initialization.
     ///
@@ -672,6 +675,18 @@ impl<
         self.hci.acl_flow_control
     }
 
+    /// Returns whether controller-to-host flow control covers synchronous
+    /// data.
+    ///
+    /// This is true only when the combined ACL + synchronous value was
+    /// accepted during initialization. A controller that rejects it falls back
+    /// to ACL-only flow control, and this stays false while ACL flow control
+    /// remains enabled.
+    #[must_use]
+    pub const fn sco_controller_to_host_flow_control(&self) -> bool {
+        self.hci.sco_host_flow_control
+    }
+
     /// Returns the HCI command credits currently reported by the controller.
     #[must_use]
     pub const fn command_credits(&self) -> u8 {
@@ -776,10 +791,19 @@ struct HciState {
     /// Whether controller-to-host flow control is enabled.
     ///
     /// Set once `Set Controller To Host Flow Control` succeeds. The host must
-    /// then return buffers with `Host Number Of Completed Packets`, otherwise
-    /// the controller stops delivering ACL and synchronous data after the
-    /// advertised `HostBufferSize` counts are used.
+    /// then return ACL buffers with `Host Number Of Completed Packets`,
+    /// otherwise the controller stops delivering ACL data after the advertised
+    /// `HostBufferSize` count is used.
     host_flow_control: bool,
+    /// Whether controller-to-host flow control covers synchronous data.
+    ///
+    /// Set only when the combined ACL + synchronous value (`0x03`) was
+    /// accepted. When false, the host must not report completions for SCO/eSCO
+    /// handles and advertises zero synchronous buffers.
+    sco_host_flow_control: bool,
+    /// Whether the controller rejected the combined flow-control value and the
+    /// stage fell back to ACL-only (`0x01`).
+    sco_flow_control_fallback: bool,
     /// Whether the missing-synchronous-completion diagnostic has been logged.
     sco_missing_completions_logged: bool,
     command_credits: u8,
@@ -801,6 +825,8 @@ impl HciState {
             sco_outstanding: 0,
             acl_flow_control: false,
             host_flow_control: false,
+            sco_host_flow_control: false,
+            sco_flow_control_fallback: false,
             sco_missing_completions_logged: false,
             // The host starts with one command credit until the controller
             // reports the real value.

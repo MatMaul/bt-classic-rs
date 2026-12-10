@@ -121,7 +121,11 @@ impl<
                 self.config.controller_to_host_flow_control
             }
             InitStage::WriteSynchronousFlowControlEnable => {
-                self.config.sco_over_hci && self.config.controller_to_host_flow_control
+                // Only enable the controller's synchronous completion reporting
+                // when the combined flow-control command actually enabled
+                // synchronous flow control. Falling back to ACL-only leaves it
+                // off.
+                self.hci.sco_host_flow_control
             }
             InitStage::WriteScoRouting => {
                 if !self.config.sco_over_hci {
@@ -180,14 +184,19 @@ impl<
             InitStage::WriteAuthenticationEnable => Command::WriteAuthenticationEnable(true),
             InitStage::SetControllerToHostFlowControl => {
                 // Bit 0 enables ACL flow control and bit 1 synchronous flow
-                // control. Without the synchronous bit the controller does not
-                // report `NumberOfCompletedPackets` for SCO/eSCO packets, so
-                // the host's SCO credits never return and audio stalls after a
-                // few packets. A controller may reject the combined value with
-                // `Command Disallowed`; the stage is optional, and the
-                // advertised buffer counts then stop acting as credit limits
-                // for both ACL and synchronous traffic.
-                Command::SetControllerToHostFlowControl(0x03)
+                // control (Vol 4 Part E §7.3.38). The synchronous bit is only
+                // meaningful when the host actually consumes SCO/eSCO over
+                // HCI. Asking for it otherwise makes controllers that do not
+                // route synchronous data over HCI reject the whole command,
+                // which would also disable ACL flow control. When the combined
+                // value is rejected, `sco_flow_control_fallback` makes the
+                // retry use ACL-only.
+                let enable = if self.config.sco_over_hci && !self.hci.sco_flow_control_fallback {
+                    0x03
+                } else {
+                    0x01
+                };
+                Command::SetControllerToHostFlowControl(enable)
             }
             InitStage::HostBufferSize => {
                 // Advertise host buffers no longer than the controller's own
@@ -205,11 +214,20 @@ impl<
                 } else {
                     self.hci.sco_mtu
                 };
+                // Vol 4 Part E §7.3.39: a host that does not support SCO/eSCO
+                // over HCI advertises zero synchronous buffers, and the
+                // controller then ignores the synchronous length. Keep the
+                // length clamped so the command stays valid either way.
+                let sco_packets = if self.hci.sco_host_flow_control {
+                    self.config.host_sco_packets
+                } else {
+                    0
+                };
                 Command::HostBufferSize {
                     acl_mtu: self.config.host_acl_mtu.min(acl_limit),
                     sco_mtu: self.config.host_sco_mtu.min(sco_limit),
                     acl_packets: self.config.host_acl_packets,
-                    sco_packets: self.config.host_sco_packets,
+                    sco_packets,
                 }
             }
             InitStage::WriteSynchronousFlowControlEnable => {
@@ -238,7 +256,14 @@ impl<
                 return Ok(());
             }
             self.start_init_stage(stage.next());
-        } else if Self::tolerate_init_error(stage, status) {
+            return Ok(());
+        }
+
+        if self.retry_acl_only_flow_control(stage, status) {
+            return Ok(());
+        }
+
+        if Self::tolerate_init_error(stage, status) {
             warn!(
                 "hci",
                 "optional init stage failed",
@@ -250,6 +275,33 @@ impl<
             self.fail_init(stage, status);
         }
         Ok(())
+    }
+
+    /// Re-queues `Set Controller To Host Flow Control` with ACL-only flow
+    /// control after the controller rejected the combined value.
+    ///
+    /// Returns whether a retry was queued. The caller then waits for the new
+    /// command instead of treating the rejection as a final optional-stage
+    /// failure; if the ACL-only value is rejected too, the normal optional
+    /// handling applies.
+    pub(super) fn retry_acl_only_flow_control(&mut self, stage: InitStage, status: Status) -> bool {
+        if stage != InitStage::SetControllerToHostFlowControl
+            || !self.config.sco_over_hci
+            || self.hci.sco_flow_control_fallback
+        {
+            return false;
+        }
+
+        // Without a logging backend the macro expands to nothing.
+        let _ = status;
+        warn!(
+            "hci",
+            "synchronous flow control rejected; retrying ACL only",
+            u8("status", status.raw())
+        );
+        self.hci.sco_flow_control_fallback = true;
+        self.start_init_stage(stage);
+        true
     }
 
     fn apply_init_return(&mut self, stage: InitStage, params: &[u8]) -> Result<(), Error> {
@@ -292,6 +344,10 @@ impl<
                 // host. Host-to-controller ACL credits from `Read Buffer Size`
                 // are independent and are always enforced.
                 self.hci.host_flow_control = true;
+                // Only the combined value enables synchronous completions; an
+                // ACL-only fallback leaves them off.
+                self.hci.sco_host_flow_control =
+                    self.config.sco_over_hci && !self.hci.sco_flow_control_fallback;
             }
             _ => {}
         }
@@ -347,4 +403,42 @@ pub(super) enum InitState {
     /// running, but the host has no command credit to prove it, so no command
     /// is emitted until [`super::Host::retry_init`] resets it.
     Faulted,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn flow_control_enable(config: HostConfig) -> u8 {
+        let stack: Host = Host::new(config);
+        let command = stack
+            .command_for_stage(InitStage::SetControllerToHostFlowControl)
+            .expect("the flow-control stage has a command");
+        let mut buffer = [0u8; 259];
+        let len = command
+            .encode(&mut buffer)
+            .expect("command buffer too small");
+        assert_eq!(len, 4);
+        buffer[3]
+    }
+
+    #[test]
+    fn flow_control_is_acl_only_when_sco_is_not_routed_over_hci() {
+        let config = HostConfig {
+            controller_to_host_flow_control: true,
+            sco_over_hci: false,
+            ..HostConfig::default()
+        };
+        assert_eq!(flow_control_enable(config), 0x01);
+    }
+
+    #[test]
+    fn flow_control_includes_synchronous_when_sco_is_routed_over_hci() {
+        let config = HostConfig {
+            controller_to_host_flow_control: true,
+            sco_over_hci: true,
+            ..HostConfig::default()
+        };
+        assert_eq!(flow_control_enable(config), 0x03);
+    }
 }

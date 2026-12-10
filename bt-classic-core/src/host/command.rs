@@ -71,14 +71,18 @@ impl<
                 });
             }
         }
-        for link in self.sco.links.iter_mut().flatten() {
-            if link.host_completions != 0 {
-                let count = link.host_completions;
-                link.host_completions = 0;
-                return Some(Command::HostNumberOfCompletedPackets {
-                    handle: link.handle,
-                    count,
-                });
+        // Synchronous completions are only valid when the combined flow-control
+        // value enabled them; an ACL-only fallback must not return SCO handles.
+        if self.hci.sco_host_flow_control {
+            for link in self.sco.links.iter_mut().flatten() {
+                if link.host_completions != 0 {
+                    let count = link.host_completions;
+                    link.host_completions = 0;
+                    return Some(Command::HostNumberOfCompletedPackets {
+                        handle: link.handle,
+                        count,
+                    });
+                }
             }
         }
         None
@@ -383,10 +387,12 @@ impl<
                     // complete with Command Complete, which carries the return
                     // parameters. A success status alone is a protocol error.
                     self.fail_init(stage, Status::HOST_PROTOCOL_ERROR);
-                } else if Self::tolerate_init_error(stage, status) {
-                    self.start_init_stage(stage.next());
-                } else {
-                    self.fail_init(stage, status);
+                } else if !self.retry_acl_only_flow_control(stage, status) {
+                    if Self::tolerate_init_error(stage, status) {
+                        self.start_init_stage(stage.next());
+                    } else {
+                        self.fail_init(stage, status);
+                    }
                 }
             }
             context => self.handle_command_result(context, status),

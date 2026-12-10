@@ -186,10 +186,14 @@ SCO/eSCO support belongs to the core. Profiles use it as follows:
 - **SCO buffering:** `SCO_MTU` is a `Host` const generic that bounds both the
   per-link TX queue and the RX buffer. `poll_sco` does not fragment, so the
   caller's output buffer must hold a complete `max_sco_packet()` payload.
-- **SCO flow control:** `Set Controller To Host Flow Control` enables both ACL
-  and synchronous completions (`0x03`). Some controllers (Intel parts, for
-  example) answer the synchronous bit with `Command Disallowed` (`0x0c`) and
-  then never send `NumberOfCompletedPackets` for SCO/eSCO packets. The
+- **SCO flow control:** `Set Controller To Host Flow Control` requests both ACL
+  and synchronous completions (`0x03`) only when `HostConfig::sco_over_hci` is
+  set; otherwise it sends the ACL-only value (`0x01`). If a controller rejects
+  the combined value with `Command Disallowed` (`0x0c`), initialization retries
+  with `0x01`, advertises zero synchronous buffers, and leaves
+  `Write Synchronous Flow Control Enable` off. Some controllers (Intel parts,
+  for example) accept the synchronous bit but then never send
+  `NumberOfCompletedPackets` for SCO/eSCO packets. The
   advertised synchronous buffer count would then stop submission after a few
   packets, which looks like a live link with silent audio and `NoResources`
   from the profile action once the per-link TX queue fills. `Host::poll_sco`

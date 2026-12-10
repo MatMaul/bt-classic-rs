@@ -383,8 +383,10 @@ impl<
             line.u16("len", data.len().min(u16::MAX as usize) as u16);
         });
         // As for ACL data, the controller's synchronous buffer is free as soon
-        // as the packet is copied into the link.
-        if self.hci.host_flow_control
+        // as the packet is copied into the link. Only return it when the
+        // combined flow-control value enabled synchronous completions; an
+        // ACL-only fallback must not report SCO handles.
+        if self.hci.sco_host_flow_control
             && let Some(link) = self.sco.link_mut(handle)
         {
             link.host_completions = link.host_completions.saturating_add(1);
