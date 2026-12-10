@@ -87,7 +87,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                 }
                 if let Some(identifier) = identifier
                     && self
-                        .send_configure_accept(index, conn_index, identifier)
+                        .send_configure_accept(index, conn_index, identifier, 0)
                         .is_ok()
                     && let Some(channel) = self.channels[index].as_mut()
                 {
@@ -158,18 +158,30 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
         conn_index: usize,
         now: Instant,
     ) -> Result<(), Error> {
-        let (remote_cid, local_mtu, params) = {
+        let (remote_cid, local_mtu, params, fresh) = {
             let Some(channel) = self.channels[index].as_ref() else {
                 return Ok(());
             };
             let Some(remote_cid) = channel.remote_cid else {
                 return Ok(());
             };
-            (remote_cid, channel.local_mtu, channel.params)
+            (
+                remote_cid,
+                channel.local_mtu,
+                channel.params,
+                !channel.local_cfg_sent,
+            )
         };
+        if fresh && let Some(channel) = self.channels[index].as_mut() {
+            // A new configuration transaction starts here; discard any partial
+            // options left by an earlier, abandoned response sequence.
+            channel.local_cfg_rsp_options.clear();
+            channel.local_cfg_rsp_result = config_result::SUCCESS;
+        }
 
         // MTU (4) + flush timeout (4) + RFC (11) + FCS (3) + the fixed
-        // destination CID and flags (4).
+        // destination CID and flags (4). A fresh request always ends the
+        // fragment sequence (C=0); outgoing requests are never fragmented.
         let mut request = Vec::<u8, 32>::new();
         let _ = request.extend_from_slice(&remote_cid.to_le_bytes());
         let _ = request.extend_from_slice(&0u16.to_le_bytes());
@@ -197,16 +209,52 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
         Ok(())
     }
 
+    /// Sends a null-option Configure Request that asks the peer to keep sending
+    /// its fragmented Configure Response (§4.5).
+    ///
+    /// This is sent after a response with C=1: the request names the channel and
+    /// carries no options, with C cleared, so the peer replies with its next
+    /// response fragment until it sends the final C=0 response.
+    pub(super) fn send_null_configure_request(
+        &mut self,
+        index: usize,
+        conn_index: usize,
+        now: Instant,
+    ) -> Result<(), Error> {
+        let Some(remote_cid) = self.channels[index]
+            .as_ref()
+            .and_then(|channel| channel.remote_cid)
+        else {
+            return Ok(());
+        };
+
+        let mut request = Vec::<u8, 4>::new();
+        let _ = request.extend_from_slice(&remote_cid.to_le_bytes());
+        let _ = request.extend_from_slice(&0u16.to_le_bytes());
+        self.send_request(
+            conn_index,
+            PendingKind::Configure(index),
+            code::CONFIGURE_REQUEST,
+            &request,
+        )?;
+        if let Some(channel) = self.channels[index].as_mut() {
+            channel.deadline = Some(now.wrapping_add(self.rtx));
+        }
+        Ok(())
+    }
+
     /// Sends the positive Configure Response for a peer request.
     ///
     /// A successful ERTM configuration must include the responder's
     /// Retransmission and Flow Control option; without it the peer cannot size
-    /// its I-frames and may abandon the channel.
+    /// its I-frames and may abandon the channel. `flags` mirrors the C bit of
+    /// the request being answered (§4.4).
     pub(super) fn send_configure_accept(
         &mut self,
         index: usize,
         conn_index: usize,
         identifier: u8,
+        flags: u16,
     ) -> Result<(), Error> {
         let (remote_cid, local_mtu, params, remote_ertm) = {
             let Some(channel) = self.channels[index].as_ref() else {
@@ -239,7 +287,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
             let _ = options.extend_from_slice(&signal::encode_fcs_option(ertm.fcs));
         }
 
-        let response = configure_response_data(remote_cid, config_result::SUCCESS, &options);
+        let response = configure_response_data(remote_cid, config_result::SUCCESS, flags, &options);
         self.send_response(conn_index, identifier, code::CONFIGURE_RESPONSE, &response)
     }
 
@@ -382,5 +430,154 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                 owner: channel.owner,
             },
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const TEST_PSM: u16 = 0x1001;
+    const PEER_CID: u16 = 0x0042;
+
+    fn signal_pdu(command: &[u8]) -> std::vec::Vec<u8> {
+        let mut pdu = std::vec::Vec::new();
+        pdu.extend_from_slice(&(command.len() as u16).to_le_bytes());
+        pdu.extend_from_slice(&SIGNALING_CID.to_le_bytes());
+        pdu.extend_from_slice(command);
+        pdu
+    }
+
+    fn command(command_code: u8, identifier: u8, data: &[u8]) -> std::vec::Vec<u8> {
+        let mut command = std::vec::Vec::new();
+        command.push(command_code);
+        command.push(identifier);
+        command.extend_from_slice(&(data.len() as u16).to_le_bytes());
+        command.extend_from_slice(data);
+        command
+    }
+
+    fn poll_signaling(state: &mut L2capState<2, 4, 64>, now: Instant) -> std::vec::Vec<u8> {
+        let mut out = [0u8; 64];
+        let tx = state
+            .poll_tx(&mut out, 64, now)
+            .expect("expected a signaling PDU");
+        assert_eq!(tx.pb, PbFlag::Complete);
+        out[..tx.len].to_vec()
+    }
+
+    /// Creates an inbound channel in CONFIG (Basic mode) after auto-accepting a
+    /// connection, and drains the Connection Response and Configure Request.
+    fn config_channel() -> (L2capState<2, 4, 64>, usize, usize) {
+        let now = Instant::from_micros(0);
+        let mut state =
+            L2capState::<2, 4, 64>::new(Duration::from_secs(30), Duration::from_secs(300));
+        let handle = ConnHandle::new(1).unwrap();
+        state.add_connection(handle).unwrap();
+        state
+            .register_psm(TEST_PSM, PsmPolicy::accepting(MIN_MTU))
+            .unwrap();
+
+        let mut data = std::vec::Vec::new();
+        data.extend_from_slice(&TEST_PSM.to_le_bytes());
+        data.extend_from_slice(&PEER_CID.to_le_bytes());
+        state
+            .receive(
+                handle,
+                PbFlag::Complete,
+                &signal_pdu(&command(code::CONNECTION_REQUEST, 1, &data)),
+                now,
+            )
+            .unwrap();
+
+        let connection_response = poll_signaling(&mut state, now);
+        assert_eq!(connection_response[4], code::CONNECTION_RESPONSE);
+        let configure = poll_signaling(&mut state, now);
+        assert_eq!(configure[4], code::CONFIGURE_REQUEST);
+
+        let index = state
+            .channels
+            .iter()
+            .position(|slot| slot.is_some())
+            .expect("channel created");
+        let conn_index = state.connection_index(handle).unwrap();
+        (state, index, conn_index)
+    }
+
+    #[test]
+    fn null_configure_request_keeps_accumulated_response_options() {
+        let now = Instant::from_micros(0);
+        let (mut state, index, conn_index) = config_channel();
+        // The auto-accepted channel already owns a Configure transaction;
+        // release it so the follow-up request can be sent.
+        if let Some(conn) = state.connections[conn_index].as_mut() {
+            conn.pending = None;
+        }
+
+        let partial = [option::MTU, 2, 0x58, 0x02];
+        if let Some(channel) = state.channels[index].as_mut() {
+            channel
+                .local_cfg_rsp_options
+                .extend_from_slice(&partial)
+                .unwrap();
+            channel.local_cfg_rsp_result = config_result::UNACCEPTABLE_PARAMETERS;
+        }
+
+        state
+            .send_null_configure_request(index, conn_index, now)
+            .unwrap();
+        let request = poll_signaling(&mut state, now);
+        assert_eq!(request[4], code::CONFIGURE_REQUEST);
+        assert_eq!(
+            u16::from_le_bytes([request[6], request[7]]),
+            4,
+            "a null-option request carries only DCID and flags"
+        );
+        assert_eq!(
+            u16::from_le_bytes([request[10], request[11]]),
+            0,
+            "the follow-up request has C=0"
+        );
+
+        let channel = state.channels[index].as_ref().unwrap();
+        assert_eq!(channel.local_cfg_rsp_options.as_slice(), &partial);
+        assert_eq!(
+            channel.local_cfg_rsp_result,
+            config_result::UNACCEPTABLE_PARAMETERS,
+            "the follow-up must not reset the response accumulation"
+        );
+    }
+
+    #[test]
+    fn fresh_configure_request_clears_stale_response_options() {
+        let now = Instant::from_micros(0);
+        let (mut state, index, conn_index) = config_channel();
+        if let Some(conn) = state.connections[conn_index].as_mut() {
+            conn.pending = None;
+        }
+
+        if let Some(channel) = state.channels[index].as_mut() {
+            channel.local_cfg_sent = false;
+            channel
+                .local_cfg_rsp_options
+                .extend_from_slice(&[option::MTU, 2, 0x58, 0x02])
+                .unwrap();
+            channel.local_cfg_rsp_result = config_result::UNACCEPTABLE_PARAMETERS;
+        }
+
+        state
+            .send_configure_request(index, conn_index, now)
+            .unwrap();
+        let request = poll_signaling(&mut state, now);
+        assert_eq!(request[4], code::CONFIGURE_REQUEST);
+        assert_eq!(
+            u16::from_le_bytes([request[10], request[11]]),
+            0,
+            "a fresh outgoing request ends its fragment sequence (C=0)"
+        );
+
+        let channel = state.channels[index].as_ref().unwrap();
+        assert!(channel.local_cfg_rsp_options.is_empty());
+        assert_eq!(channel.local_cfg_rsp_result, config_result::SUCCESS);
     }
 }

@@ -332,6 +332,17 @@ struct Channel<const L2CAP_MTU: usize> {
     /// configuration state; a peer that is already open would treat it as a
     /// reconfiguration and may close the channel.
     deferred_config_response: Option<u8>,
+    /// Configuration option bytes received from the peer that are not yet
+    /// complete: fragments whose Continuation flag (C) was set. They are joined
+    /// with later fragments and parsed as a whole once C=0 arrives (§4.4).
+    remote_cfg_options: Vec<u8, MAX_PDU>,
+    /// Configuration option bytes received from the peer in Configure Responses
+    /// whose Continuation flag (C) was set, joined until the final C=0 response
+    /// (§4.5).
+    local_cfg_rsp_options: Vec<u8, MAX_PDU>,
+    /// The first non-success result seen in a fragmented Configure Response, so
+    /// the result of the transaction is failure if any fragment failed (§4.4).
+    local_cfg_rsp_result: u16,
     remote_cfg_received: bool,
     remote_cfg_rsp_sent: bool,
     connect_request_id: Option<u8>,
@@ -389,6 +400,9 @@ impl<const L2CAP_MTU: usize> Channel<L2CAP_MTU> {
             local_cfg_retried: false,
             local_cfg_superseded: false,
             deferred_config_response: None,
+            remote_cfg_options: Vec::new(),
+            local_cfg_rsp_options: Vec::new(),
+            local_cfg_rsp_result: config_result::SUCCESS,
             remote_cfg_received: false,
             remote_cfg_rsp_sent: false,
             connect_request_id: None,
@@ -820,10 +834,15 @@ fn response_data(destination_cid: u16, source_cid: u16, result: u16, status: u16
     ]
 }
 
-fn configure_response_data(source_cid: u16, result: u16, echo: &[u8]) -> Vec<u8, MAX_PDU> {
+fn configure_response_data(
+    source_cid: u16,
+    result: u16,
+    flags: u16,
+    echo: &[u8],
+) -> Vec<u8, MAX_PDU> {
     let mut data = Vec::new();
     let _ = data.extend_from_slice(&source_cid.to_le_bytes());
-    let _ = data.extend_from_slice(&0u16.to_le_bytes());
+    let _ = data.extend_from_slice(&flags.to_le_bytes());
     let _ = data.extend_from_slice(&result.to_le_bytes());
     let _ = data.extend_from_slice(echo);
     data

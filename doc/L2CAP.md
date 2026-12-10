@@ -153,6 +153,16 @@ stateDiagram-v2
   built from `mtu_rejected`/`rfc_rejected`/`fcs_rejected`/`unknown`.
 - Record the peer's MTU for TX sizing. Validate option lengths and reject
   malformed options.
+- Decode the Configure Request/Response Flags continuation bit (C, §4.4/§4.5).
+  A request with `C=1` is answered with `C=1` and its option bytes are joined
+  with later fragments; only the `C=0` fragment advances the configuration
+  state machine and is parsed as a whole. A response with `C=1` keeps the
+  transaction alive: the stack sends a null-option Configure Request with
+  `C=0` and waits for the peer's final `C=0` response, applying the joined
+  response options then. The join buffers are bounded by the signaling PDU
+  limit; malformed or oversized accumulations close the channel without
+  opening it. Outgoing requests and ordinary `C=0` single-fragment exchanges
+  are unchanged.
 - Data that arrives while the channel is still in CONFIG is not a protocol
   error: it is buffered and reported with `Event::L2capData` immediately after
   `Event::L2capChannelOpened`, so a peer that sends right after its Configure

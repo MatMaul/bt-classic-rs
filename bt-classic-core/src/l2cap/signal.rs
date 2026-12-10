@@ -49,6 +49,12 @@ pub(crate) mod reject_reason {
     pub const INVALID_CID_IN_REQUEST: u16 = 0x0002;
 }
 
+/// Configuration Request/Response Flags field bits (Vol 3 Part A §4.4/§4.5).
+pub(crate) mod configure_flags {
+    /// Bit 0: more configuration fragments follow (Continuation flag).
+    pub const CONTINUATION: u16 = 0x0001;
+}
+
 /// Configuration response result codes.
 pub(crate) mod config_result {
     pub const SUCCESS: u16 = 0x0000;

@@ -1627,3 +1627,197 @@ fn data_after_config_response_is_buffered_and_delivered_on_open() {
         Some(ChannelState::Open)
     );
 }
+
+/// A peer Configure Request split over two fragments (C=1 then C=0) is
+/// reassembled: each fragment is answered with the matching C bit, only the
+/// final fragment supplies the options, and the channel opens once both
+/// directions are configured.
+#[test]
+fn fragmented_configure_request_is_reassembled_before_opening() {
+    let now = Instant::from_micros(0);
+    let controller = FakeController::default();
+    let mut stack = initialized(&controller, now);
+    let handle = ConnHandle::new(20).unwrap();
+    establish_link(&mut stack, &controller, now, handle, PEER_A);
+    drain(&mut stack);
+    stack
+        .register_psm(
+            bt_classic_core::Psm::new(PSM).unwrap(),
+            PsmPolicy::accepting(672),
+        )
+        .unwrap();
+
+    let psm = PSM.to_le_bytes();
+    inject_signaling(
+        &mut stack,
+        now,
+        handle,
+        &signal_command(0x02, 1, &[psm[0], psm[1], 0x42, 0x00]),
+    );
+    let connection_response = poll_pdu(&mut stack, &controller, now);
+    assert_eq!(connection_response[4], 0x03);
+    let local_cid = u16::from_le_bytes([connection_response[8], connection_response[9]]);
+    let configure_request = poll_pdu(&mut stack, &controller, now);
+    assert_eq!(configure_request[4], 0x04);
+    let configure_request_id = configure_request[5];
+
+    // First fragment: MTU 128, continuation set.
+    let mut fragment = Vec::new();
+    fragment.extend_from_slice(&local_cid.to_le_bytes());
+    fragment.extend_from_slice(&1u16.to_le_bytes());
+    fragment.extend_from_slice(&[0x01, 0x02, 0x80, 0x00]);
+    inject_signaling(&mut stack, now, handle, &signal_command(0x04, 2, &fragment));
+
+    let response = poll_pdu(&mut stack, &controller, now);
+    assert_eq!(response[4], 0x05, "expected a Configure Response");
+    assert_eq!(
+        u16::from_le_bytes([response[10], response[11]]),
+        0x0001,
+        "the response must mirror C=1"
+    );
+    assert_eq!(u16::from_le_bytes([response[12], response[13]]), 0);
+    let info = stack
+        .l2cap_channel(ChannelId::new(local_cid).unwrap())
+        .unwrap();
+    assert_eq!(info.remote_mtu, None, "C=1 must not apply the options yet");
+    assert_eq!(info.state, ChannelState::Config);
+
+    // Second fragment: flush timeout, continuation cleared.
+    let mut fragment = Vec::new();
+    fragment.extend_from_slice(&local_cid.to_le_bytes());
+    fragment.extend_from_slice(&0u16.to_le_bytes());
+    fragment.extend_from_slice(&[0x02, 0x02, 0xf4, 0x01]);
+    inject_signaling(&mut stack, now, handle, &signal_command(0x04, 3, &fragment));
+
+    let response = poll_pdu(&mut stack, &controller, now);
+    assert_eq!(response[4], 0x05);
+    assert_eq!(
+        u16::from_le_bytes([response[10], response[11]]),
+        0,
+        "the final response must mirror C=0"
+    );
+    assert_eq!(u16::from_le_bytes([response[12], response[13]]), 0);
+    let info = stack
+        .l2cap_channel(ChannelId::new(local_cid).unwrap())
+        .unwrap();
+    assert_eq!(
+        info.remote_mtu,
+        Some(128),
+        "the first fragment's MTU is joined"
+    );
+    assert_eq!(info.state, ChannelState::Config);
+
+    // Our own Configure Request still needs an answer; once it arrives the
+    // reassembled peer configuration and the local one complete together.
+    let mut acceptance = Vec::new();
+    acceptance.extend_from_slice(&local_cid.to_le_bytes());
+    acceptance.extend_from_slice(&0u16.to_le_bytes());
+    acceptance.extend_from_slice(&0u16.to_le_bytes());
+    inject_signaling(
+        &mut stack,
+        now,
+        handle,
+        &signal_command(0x05, configure_request_id, &acceptance),
+    );
+
+    let events = drain(&mut stack);
+    assert!(
+        events
+            .iter()
+            .any(|event| matches!(event, TestEvent::Opened { cid, .. } if *cid == ChannelId::new(local_cid).unwrap())),
+        "the reassembled channel did not open: {events:?}"
+    );
+}
+
+/// A peer Configure Response split over a C=1 fragment and a final C=0
+/// fragment keeps the transaction alive: the stack emits a null-option
+/// Configure Request and only applies the joined options on the final response.
+#[test]
+fn fragmented_configure_response_keeps_the_transaction_alive() {
+    let now = Instant::from_micros(0);
+    let controller = FakeController::default();
+    let mut stack = initialized(&controller, now);
+    let handle = ConnHandle::new(21).unwrap();
+    establish_link(&mut stack, &controller, now, handle, PEER_A);
+    drain(&mut stack);
+    stack
+        .register_psm(
+            bt_classic_core::Psm::new(PSM).unwrap(),
+            PsmPolicy::accepting(672),
+        )
+        .unwrap();
+
+    let cid = stack
+        .l2cap_connect(now, handle, bt_classic_core::Psm::new(PSM).unwrap())
+        .unwrap();
+    let connect = poll_pdu(&mut stack, &controller, now);
+    let mut response = Vec::new();
+    response.extend_from_slice(&0x0042u16.to_le_bytes());
+    response.extend_from_slice(&cid.raw().to_le_bytes());
+    response.extend_from_slice(&0u16.to_le_bytes());
+    response.extend_from_slice(&0u16.to_le_bytes());
+    inject_signaling(
+        &mut stack,
+        now,
+        handle,
+        &signal_command(0x03, connect[5], &response),
+    );
+
+    let configure = poll_pdu(&mut stack, &controller, now);
+    assert_eq!(configure[4], 0x04);
+    let configure_id = configure[5];
+
+    // C=1 response with an MTU adjustment.
+    let mut response = Vec::new();
+    response.extend_from_slice(&cid.raw().to_le_bytes());
+    response.extend_from_slice(&1u16.to_le_bytes());
+    response.extend_from_slice(&0u16.to_le_bytes());
+    response.extend_from_slice(&[0x01, 0x02, 0x40, 0x00]);
+    inject_signaling(
+        &mut stack,
+        now,
+        handle,
+        &signal_command(0x05, configure_id, &response),
+    );
+
+    let follow_up = poll_pdu(&mut stack, &controller, now);
+    assert_eq!(
+        follow_up[4], 0x04,
+        "a C=1 response must be followed by a null-option Configure Request"
+    );
+    assert_eq!(
+        u16::from_le_bytes([follow_up[6], follow_up[7]]),
+        4,
+        "the follow-up carries only DCID and flags"
+    );
+    assert_eq!(
+        u16::from_le_bytes([follow_up[10], follow_up[11]]),
+        0,
+        "the null-option follow-up has C=0"
+    );
+    let info = stack.l2cap_channel(cid).unwrap();
+    assert_eq!(info.state, ChannelState::Config);
+    assert_eq!(
+        info.local_mtu, 672,
+        "the C=1 options must not be applied yet"
+    );
+
+    // Final C=0 response completes the local transaction.
+    let mut response = Vec::new();
+    response.extend_from_slice(&cid.raw().to_le_bytes());
+    response.extend_from_slice(&0u16.to_le_bytes());
+    response.extend_from_slice(&0u16.to_le_bytes());
+    inject_signaling(
+        &mut stack,
+        now,
+        handle,
+        &signal_command(0x05, follow_up[5], &response),
+    );
+
+    let info = stack.l2cap_channel(cid).unwrap();
+    assert_eq!(
+        info.local_mtu, 64,
+        "the joined response options are applied on the final fragment"
+    );
+    assert_eq!(info.state, ChannelState::Config);
+}
