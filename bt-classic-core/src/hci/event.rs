@@ -5,10 +5,17 @@
 //! parameter bytes are rejected with [`Error::Malformed`]; extra trailing bytes
 //! are accepted.
 //!
+//! Fixed-size tails are required in full: an Extended Inquiry Result carries
+//! all 240 `Extended_Inquiry_Response` octets (Vol 4 Part E §7.7.38) and a
+//! successful Remote Name Request Complete carries all 248 `Remote_Name`
+//! octets (§7.7.7). A truncated tail is a framing error, not an empty value.
+//!
 //! Completion events that report a failure may carry only the parameters valid
 //! for that failure (Vol 4 Part E §4.5.1, Table 4.1). The parser accepts those
 //! shorter error forms and synthesizes neutral values for the omitted fields,
-//! but still requires the full parameter set when `Status` is success.
+//! but still requires the full parameter set when `Status` is success. A failed
+//! Remote Name Request Complete may therefore end after `BD_ADDR`; its name is
+//! empty in that case.
 
 use core::iter::FusedIterator;
 
@@ -113,6 +120,13 @@ impl ReadEncryptionKeySizeComplete {
         })
     }
 }
+
+/// Size of the fixed `Extended_Inquiry_Response` tail of an Extended Inquiry
+/// Result (Vol 4 Part E §7.7.38).
+const EXTENDED_INQUIRY_RESPONSE_LEN: usize = 240;
+/// Size of the fixed `Remote_Name` tail of a Remote Name Request Complete
+/// (Vol 4 Part E §7.7.7).
+const REMOTE_NAME_LEN: usize = 248;
 
 /// A parsed HCI event.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -227,7 +241,8 @@ pub enum HciEvent<'a> {
         status: Status,
         /// Remote address.
         addr: BdAddr,
-        /// Name bytes, truncated at the first NUL.
+        /// Name bytes, truncated at the first NUL; empty when a failed
+        /// completion omits the name.
         name: &'a [u8],
     },
     /// Encryption changed.
@@ -624,13 +639,20 @@ pub fn parse(code: u8, params: &[u8]) -> Result<Option<HciEvent<'_>>, Error> {
             let addr = reader.addr()?;
             let page_scan_repetition_mode = reader.u8()?;
             let _reserved = reader.u8()?;
+            let class_of_device = reader.class_of_device()?;
+            let clock_offset = reader.le_u16()?;
+            let rssi = reader.u8()? as i8;
+            // The controller zero-fills this field when it did not receive an
+            // extended inquiry response, so a short tail is never a legitimate
+            // "empty" value.
+            let eir = reader.take(EXTENDED_INQUIRY_RESPONSE_LEN)?;
             HciEvent::ExtendedInquiryResult {
                 addr,
                 page_scan_repetition_mode,
-                class_of_device: reader.class_of_device()?,
-                clock_offset: reader.le_u16()?,
-                rssi: reader.u8()? as i8,
-                eir: reader.rest(),
+                class_of_device,
+                clock_offset,
+                rssi,
+                eir,
             }
         }
         ev::CONNECTION_COMPLETE => {
@@ -724,8 +746,15 @@ pub fn parse(code: u8, params: &[u8]) -> Result<Option<HciEvent<'_>>, Error> {
         ev::REMOTE_NAME_REQUEST_COMPLETE => {
             let status = reader.status()?;
             let addr = reader.addr()?;
-            let raw = reader.rest();
-            let raw = if raw.len() > 248 { &raw[..248] } else { raw };
+            // A successful completion always carries the fixed 248-octet name
+            // field. §4.5.1 lets a failed completion stop after the parameters
+            // that identify the command, so only accept a partial tail there.
+            let raw = if status.is_success() {
+                reader.take(REMOTE_NAME_LEN)?
+            } else {
+                let len = reader.remaining().min(REMOTE_NAME_LEN);
+                reader.take(len)?
+            };
             let name = match raw.iter().position(|byte| *byte == 0) {
                 Some(end) => &raw[..end],
                 None => raw,
@@ -1128,10 +1157,12 @@ mod tests {
 
     #[test]
     fn extended_inquiry_result_parses_eir() {
-        let params = [
-            0x01, 1, 2, 3, 4, 5, 6, 0x01, 0x00, 0x34, 0x12, 0x00, 0x78, 0x56, 0xbc, 0x02, 0x01,
-            0x06,
-        ];
+        // Full event: 15 header octets plus the fixed 240-octet EIR field.
+        let mut params = [0u8; 255];
+        params[..15].copy_from_slice(&[
+            0x01, 1, 2, 3, 4, 5, 6, 0x01, 0x00, 0x34, 0x12, 0x00, 0x78, 0x56, 0xbc,
+        ]);
+        params[15..18].copy_from_slice(&[0x02, 0x01, 0x06]);
         let event = parse(codes::event_code::EXTENDED_INQUIRY_RESULT, &params)
             .unwrap()
             .unwrap();
@@ -1139,7 +1170,20 @@ mod tests {
             panic!("wrong event");
         };
         assert_eq!(rssi, -68);
-        assert_eq!(eir, &[0x02, 0x01, 0x06]);
+        assert_eq!(eir.len(), 240);
+        assert_eq!(&eir[..3], &[0x02, 0x01, 0x06]);
+        assert!(eir[3..].iter().all(|byte| *byte == 0));
+    }
+
+    #[test]
+    fn extended_inquiry_result_rejects_short_eir() {
+        // One octet short of the fixed 240-octet EIR field. The controller
+        // zero-fills an unreceived EIR, so this is a framing error.
+        let params = [0u8; 254];
+        assert_eq!(
+            parse(codes::event_code::EXTENDED_INQUIRY_RESULT, &params),
+            Err(Error::Malformed)
+        );
     }
 
     #[test]
@@ -1169,6 +1213,32 @@ mod tests {
             panic!("wrong event");
         };
         assert_eq!(name, b"phone");
+    }
+
+    #[test]
+    fn remote_name_success_requires_full_name_field() {
+        // 7 + 247 octets: the fixed 248-octet name field is one octet short.
+        let mut params = [0u8; 254];
+        params[..7].copy_from_slice(&[0x00, 1, 2, 3, 4, 5, 6]);
+        assert_eq!(
+            parse(codes::event_code::REMOTE_NAME_REQUEST_COMPLETE, &params),
+            Err(Error::Malformed)
+        );
+    }
+
+    #[test]
+    fn remote_name_failure_may_omit_name() {
+        // Vol 4 Part E §4.5.1 permits a failed completion to carry only the
+        // parameters that identify the command: Status + BD_ADDR.
+        let params = [0x04, 1, 2, 3, 4, 5, 6];
+        let event = parse(codes::event_code::REMOTE_NAME_REQUEST_COMPLETE, &params)
+            .unwrap()
+            .unwrap();
+        let HciEvent::RemoteNameRequestComplete { status, name, .. } = event else {
+            panic!("wrong event");
+        };
+        assert_eq!(status, Status::PAGE_TIMEOUT);
+        assert_eq!(name, &[][..]);
     }
 
     #[test]

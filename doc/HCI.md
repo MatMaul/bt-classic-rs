@@ -78,9 +78,12 @@ Parse rules:
   the page scan repetition mode, while `Inquiry Result with RSSI` carries one
   reserved octet and the RSSI octet after the clock offset. The extra reserved
   octet means the class of device sits one octet later in the standard event.
-- Extended inquiry results carry one reserved octet, the RSSI, and the EIR
-  bytes; parse with bounds checks.
-- Remote names are truncated at the first NUL and capped at 248 bytes.
+- Extended inquiry results carry one reserved octet, the RSSI, and the fixed
+  240-octet EIR field. All 240 octets are required: the controller zero-fills
+  the field when it did not receive an EIR, so a short tail is a framing error.
+- Remote names are a fixed 248-octet field, truncated at the first NUL. A
+  successful completion must carry all 248 octets; a failed one may end after
+  `BD_ADDR` (Vol 4 Part E §4.5.1), in which case the name is empty.
 - Connection Complete exposes the raw link type; non-ACL links are routed to the
   SCO path when supported, otherwise rejected.
 - Unknown event codes are ignored safely. Trailing bytes are accepted; missing

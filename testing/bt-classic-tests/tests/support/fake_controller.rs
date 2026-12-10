@@ -8,6 +8,7 @@
 use bt_classic_core::{
     BdAddr, ClassOfDevice, ConnHandle, DefaultHost, EncryptionEnabled, Event, Instant, LinkKey,
     LinkKeyType, Role, Status,
+    gap::MAX_EIR_LEN,
     hci::codes::{self, op},
 };
 
@@ -289,7 +290,9 @@ impl FakeController {
         rssi: i8,
         eir: &[u8],
     ) {
-        let mut params = Vec::with_capacity(15 + eir.len());
+        // The EIR field is fixed at 240 octets and zero-padded; a controller
+        // never shortens it.
+        let mut params = Vec::with_capacity(15 + MAX_EIR_LEN);
         params.push(1);
         params.extend_from_slice(&addr.octets());
         params.push(page_scan_repetition_mode);
@@ -297,7 +300,8 @@ impl FakeController {
         params.extend_from_slice(&class_of_device.to_hci_bytes());
         params.extend_from_slice(&clock_offset.to_le_bytes());
         params.push(rssi as u8);
-        params.extend_from_slice(eir);
+        params.extend_from_slice(&eir[..eir.len().min(MAX_EIR_LEN)]);
+        params.resize(15 + MAX_EIR_LEN, 0);
         self.event(
             stack,
             now,
@@ -435,13 +439,12 @@ impl FakeController {
         addr: BdAddr,
         name: &[u8],
     ) {
-        let mut params = Vec::with_capacity(7 + name.len());
+        // The name field is fixed at 248 octets and zero-padded.
+        let mut params = Vec::with_capacity(7 + 248);
         params.push(status.raw());
         params.extend_from_slice(&addr.octets());
-        params.extend_from_slice(name);
-        if name.len() < 248 {
-            params.push(0);
-        }
+        params.extend_from_slice(&name[..name.len().min(248)]);
+        params.resize(7 + 248, 0);
         self.event(
             stack,
             now,
