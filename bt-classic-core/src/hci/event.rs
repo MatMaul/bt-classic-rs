@@ -835,7 +835,8 @@ pub fn parse(code: u8, params: &[u8]) -> Result<Option<HciEvent<'_>>, Error> {
             // the link; `New_Role` is not.
             let addr = reader.addr()?;
             let new_role = if status.is_success() {
-                Role::from_hci(reader.u8()?).ok_or(Error::Malformed)?
+                let raw_role = reader.u8()?;
+                Role::from_hci(raw_role).unwrap_or(Role::Unknown(raw_role))
             } else {
                 reader
                     .u8()
@@ -872,7 +873,8 @@ pub fn parse(code: u8, params: &[u8]) -> Result<Option<HciEvent<'_>>, Error> {
             let addr = reader.addr()?;
             let key = LinkKey::new(reader.array()?);
             let raw_type = reader.u8()?;
-            let key_type = LinkKeyType::from_hci(raw_type).ok_or(Error::Malformed)?;
+            let key_type =
+                LinkKeyType::from_hci(raw_type).unwrap_or(LinkKeyType::Unknown(raw_type));
             HciEvent::LinkKeyNotification {
                 addr,
                 key,
@@ -1531,6 +1533,42 @@ mod tests {
                 status: Status::PAGE_TIMEOUT,
                 addr: BdAddr::new([0x99, 0x88, 0x77, 0x66, 0x55, 0x44]),
                 new_role: Role::Central,
+            }
+        );
+    }
+
+    #[test]
+    fn role_change_reserved_new_role_is_preserved() {
+        // A reserved `New_Role` value must not fail the event.
+        let params = [0x00, 0x99, 0x88, 0x77, 0x66, 0x55, 0x44, 0x05];
+        let event = parse(codes::event_code::ROLE_CHANGE, &params)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            event,
+            HciEvent::RoleChange {
+                status: Status::SUCCESS,
+                addr: BdAddr::new([0x99, 0x88, 0x77, 0x66, 0x55, 0x44]),
+                new_role: Role::Unknown(0x05),
+            }
+        );
+    }
+
+    #[test]
+    fn link_key_notification_reserved_key_type_is_preserved() {
+        // A reserved `Key_Type` value must not fail the event.
+        let mut params = [0xaa; 23];
+        params[..6].copy_from_slice(&[0x99, 0x88, 0x77, 0x66, 0x55, 0x44]);
+        params[22] = 0x7f;
+        let event = parse(codes::event_code::LINK_KEY_NOTIFICATION, &params)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            event,
+            HciEvent::LinkKeyNotification {
+                addr: BdAddr::new([0x99, 0x88, 0x77, 0x66, 0x55, 0x44]),
+                key: LinkKey::new([0xaa; 16]),
+                key_type: LinkKeyType::Unknown(0x7f),
             }
         );
     }

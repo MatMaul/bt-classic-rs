@@ -675,7 +675,8 @@ impl<
                 | LinkKeyType::RemoteUnit
                 | LinkKeyType::DebugCombination
                 | LinkKeyType::UnauthenticatedCombination
-                | LinkKeyType::UnauthenticatedCombinationP256 => {
+                | LinkKeyType::UnauthenticatedCombinationP256
+                | LinkKeyType::Unknown(_) => {
                     connection.security.authenticated = false;
                     connection.security.mitm_protected = false;
                 }

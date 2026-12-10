@@ -118,6 +118,8 @@ pub enum Role {
     Central,
     /// The local device is a piconet peripheral (slave).
     Peripheral,
+    /// A reserved value this host does not define.
+    Unknown(u8),
 }
 
 impl Role {
@@ -136,6 +138,7 @@ impl Role {
         match self {
             Self::Central => 0x00,
             Self::Peripheral => 0x01,
+            Self::Unknown(raw) => raw,
         }
     }
 }
@@ -260,6 +263,8 @@ pub enum LinkKeyType {
     UnauthenticatedCombinationP256 = 0x07,
     /// Authenticated combination key generated from P-256 (Secure Connections).
     AuthenticatedCombinationP256 = 0x08,
+    /// A reserved value this host does not define.
+    Unknown(u8),
 }
 
 impl LinkKeyType {
@@ -282,7 +287,18 @@ impl LinkKeyType {
     /// Returns the HCI key type value.
     #[must_use]
     pub const fn to_hci(self) -> u8 {
-        self as u8
+        match self {
+            Self::Combination => 0x00,
+            Self::LocalUnit => 0x01,
+            Self::RemoteUnit => 0x02,
+            Self::DebugCombination => 0x03,
+            Self::UnauthenticatedCombination => 0x04,
+            Self::AuthenticatedCombination => 0x05,
+            Self::ChangedCombination => 0x06,
+            Self::UnauthenticatedCombinationP256 => 0x07,
+            Self::AuthenticatedCombinationP256 => 0x08,
+            Self::Unknown(raw) => raw,
+        }
     }
 }
 
