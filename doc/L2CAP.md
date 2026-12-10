@@ -343,6 +343,16 @@ media when configured.
   payload is discarded, and the channel is closed through the same Section 4.6
   disconnection procedure as a fatal timer. `invalid_req_seq` counts it.
   `L2capChannelClosed` reports `CONNECTION_TERMINATED_BY_LOCAL_HOST`.
+- An SREJ is only an acknowledgement when its P-bit is set (Vol 3 Part A
+  §8.6.1.4): SREJ(P=1) acknowledges the I-frames up to `ReqSeq - 1`, while an
+  SREJ with P=0 (`PassToTxFbit` in the §8.6.5.9 RECV table) leaves
+  `ExpectedAckSeq`, the outstanding-frame count, and the per-frame retry
+  counters untouched and only selects the frame named by `ReqSeq` for selective
+  retransmission. A later RR, RNR, REJ, or SREJ(P=1) acknowledges that range
+  normally. An SREJ(P=0) does not process ReqSeq as an acknowledgement, but its
+  ReqSeq must still name an outstanding frame: a value outside
+  `ExpectedAckSeq..=NextTxSeq` closes the channel through `With-Invalid-ReqSeq`,
+  and one that names no outstanding frame is counted in `sequence_errors`.
 - An I-frame whose TxSeq is ahead of the receive window (`With-Invalid-TxSeq`)
   is distinguished from a behind-window duplicate using the window advertised
   to the peer (`BufferSeq .. BufferSeq + TxWindow`). A duplicate still only

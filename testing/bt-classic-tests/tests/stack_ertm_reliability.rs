@@ -1230,6 +1230,156 @@ fn srej_is_emitted_for_a_gap_and_retransmits_from_the_requested_sequence() {
 }
 
 #[test]
+fn srej_without_poll_does_not_acknowledge_but_still_retransmits() {
+    let sdu: Vec<u8> = (0..300).map(|value| value as u8).collect();
+    let (mut pair, cid_a, _) = establish_pair(1024, params(8, 64, 3, 200, 12_000));
+    pair.a.l2cap_send(cid_a, &sdu).unwrap();
+    let frames = poll_all(&mut pair, true);
+    assert_eq!(frames.len(), 5, "expected five I-frames");
+
+    // §8.6.1.4: an SREJ with P=0 names a frame to resend without acknowledging
+    // anything. Its ReqSeq must not move the sender's acknowledgement point.
+    let srej = ertm::s_frame(cid_a.raw(), ertm::Supervisory::Srej, 1, false, false, true);
+    inject(&mut pair, false, &srej);
+
+    assert!(
+        !drain(&mut pair.a)
+            .iter()
+            .any(|event| matches!(event, TestEvent::TxReady { .. })),
+        "an SREJ(P=0) acknowledged the SDU"
+    );
+
+    let retransmission = pair.poll_pdu(true).expect("no selective retransmission");
+    assert!(!ertm::is_supervisory(&retransmission.2));
+    assert_eq!(ertm::tx_seq(&retransmission.2), 1);
+    assert_eq!(
+        pair.a.l2cap_ertm_counters(cid_a).unwrap().retransmissions,
+        1
+    );
+
+    // A controller flush reports the frames lost after the acknowledgement
+    // point. Nothing was acknowledged, so the whole SDU is still outstanding.
+    pair.ca.event(
+        &mut pair.a,
+        pair.now,
+        event_code::FLUSH_OCCURRED,
+        &pair.handle.raw().to_le_bytes(),
+    );
+    let events = drain(&mut pair.a);
+    assert!(
+        events.iter().any(|event| matches!(
+            event,
+            TestEvent::Flushed {
+                cid,
+                first_seq: 0,
+                last_seq: 4,
+            } if *cid == cid_a
+        )),
+        "an SREJ(P=0) advanced ExpectedAckSeq: {events:?}"
+    );
+}
+
+#[test]
+fn srej_with_poll_acknowledges_up_to_req_seq() {
+    let sdu: Vec<u8> = (0..300).map(|value| value as u8).collect();
+    let (mut pair, cid_a, _) = establish_pair(1024, params(8, 64, 3, 200, 12_000));
+    pair.a.l2cap_send(cid_a, &sdu).unwrap();
+    let frames = poll_all(&mut pair, true);
+    assert_eq!(frames.len(), 5, "expected five I-frames");
+
+    // §8.6.1.4: with P=1 the frames up to ReqSeq-1 are acknowledged.
+    let srej = ertm::s_frame(cid_a.raw(), ertm::Supervisory::Srej, 3, true, false, true);
+    inject(&mut pair, false, &srej);
+
+    // The poll is answered with F=1, then the named frame is retransmitted.
+    let answer = poll_all(&mut pair, true);
+    assert_eq!(
+        answer.len(),
+        2,
+        "expected an F=1 response and a retransmission: {answer:?}"
+    );
+    assert!(ertm::is_supervisory(&answer[0].2));
+    assert!(
+        ertm::final_bit(&answer[0].2),
+        "the SREJ(P=1) poll was not answered with F=1"
+    );
+    assert!(!ertm::is_supervisory(&answer[1].2));
+    assert_eq!(ertm::tx_seq(&answer[1].2), 3);
+    assert!(
+        !drain(&mut pair.a)
+            .iter()
+            .any(|event| matches!(event, TestEvent::TxReady { .. })),
+        "a partial acknowledgement completed the SDU"
+    );
+
+    // Only sequences 0..=2 were acknowledged, so the flush reports 3..=4.
+    pair.ca.event(
+        &mut pair.a,
+        pair.now,
+        event_code::FLUSH_OCCURRED,
+        &pair.handle.raw().to_le_bytes(),
+    );
+    let events = drain(&mut pair.a);
+    assert!(
+        events.iter().any(|event| matches!(
+            event,
+            TestEvent::Flushed {
+                cid,
+                first_seq: 3,
+                last_seq: 4,
+            } if *cid == cid_a
+        )),
+        "an SREJ(P=1) did not acknowledge up to ReqSeq-1: {events:?}"
+    );
+}
+
+#[test]
+fn rr_after_srej_without_poll_acknowledges_normally() {
+    let sdu: Vec<u8> = (0..300).map(|value| value as u8).collect();
+    let (mut pair, cid_a, _) = establish_pair(1024, params(8, 64, 3, 200, 12_000));
+    pair.a.l2cap_send(cid_a, &sdu).unwrap();
+    let frames = poll_all(&mut pair, true);
+    assert_eq!(frames.len(), 5, "expected five I-frames");
+
+    // An SREJ(P=0) for sequence 3 leaves ExpectedAckSeq at 0.
+    let srej = ertm::s_frame(cid_a.raw(), ertm::Supervisory::Srej, 3, false, false, true);
+    inject(&mut pair, false, &srej);
+    let retransmission = pair.poll_pdu(true).expect("no selective retransmission");
+    assert_eq!(ertm::tx_seq(&retransmission.2), 3);
+
+    // An RR that acknowledges only sequence 0 is therefore still valid. If the
+    // SREJ(P=0) had moved ExpectedAckSeq to 3, this RR would be rejected as an
+    // invalid ReqSeq.
+    let rr = ertm::s_frame(cid_a.raw(), ertm::Supervisory::Rr, 1, false, false, true);
+    inject(&mut pair, false, &rr);
+    let info = pair.a.l2cap_channel(cid_a).expect("channel disappeared");
+    assert_eq!(
+        info.state,
+        ChannelState::Open,
+        "the RR after SREJ(P=0) was treated as an invalid ReqSeq"
+    );
+
+    pair.ca.event(
+        &mut pair.a,
+        pair.now,
+        event_code::FLUSH_OCCURRED,
+        &pair.handle.raw().to_le_bytes(),
+    );
+    let events = drain(&mut pair.a);
+    assert!(
+        events.iter().any(|event| matches!(
+            event,
+            TestEvent::Flushed {
+                cid,
+                first_seq: 1,
+                last_seq: 4,
+            } if *cid == cid_a
+        )),
+        "the RR after SREJ(P=0) did not acknowledge sequence 0: {events:?}"
+    );
+}
+
+#[test]
 fn rej_restarts_transmission_from_the_requested_sequence() {
     let sdu: Vec<u8> = (0..300).map(|value| value as u8).collect();
     let (mut pair, cid_a, cid_b) = establish_pair(1024, params(8, 64, 3, 200, 12_000));

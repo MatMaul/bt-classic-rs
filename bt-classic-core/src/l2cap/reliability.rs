@@ -884,26 +884,49 @@ impl ErtmChannel {
         let final_bit = match control {
             Control::I { final_bit, .. } | Control::S { final_bit, .. } => final_bit,
         };
-        let Some(tx_complete) = self.acknowledge(req_seq, now) else {
-            // §8.6.5.5 With-Invalid-ReqSeq / §8.6.5.9: the peer acknowledged
-            // frames it never sent, or acknowledged behind ExpectedAckSeq.
-            // Abort this frame without delivering or acknowledging it and hand
-            // the channel to the disconnection procedure.
-            if pdu.action == RxAction::Deliver {
-                self.rollback(sdu, &pdu);
+        // §8.6.1.4: "If the P-bit is set to 0 then the ReqSeq field in the SREJ
+        // shall not indicate acknowledgment of I-frames." The §8.6.5.9 RECV
+        // table likewise passes only the F-bit (`PassToTxFbit`) for SREJ(P=0).
+        // Every other I/S frame, including SREJ(P=1), processes ReqSeq.
+        let acknowledges = !matches!(
+            control,
+            Control::S {
+                function: Supervisory::Srej,
+                poll: false,
+                ..
             }
+        );
+        let mut result = ErtmRxResult::default();
+        if acknowledges {
+            let Some(tx_complete) = self.acknowledge(req_seq, now) else {
+                // §8.6.5.5 With-Invalid-ReqSeq / §8.6.5.9: the peer
+                // acknowledged frames it never sent, or acknowledged behind
+                // ExpectedAckSeq. Abort this frame without delivering or
+                // acknowledging it and hand the channel to the disconnection
+                // procedure.
+                if pdu.action == RxAction::Deliver {
+                    self.rollback(sdu, &pdu);
+                }
+                self.counters.invalid_req_seq = self.counters.invalid_req_seq.saturating_add(1);
+                return ErtmRxResult {
+                    data: false,
+                    tx_complete: false,
+                    fatal: true,
+                };
+            };
+            result.tx_complete = tx_complete;
+        } else if distance(self.base_seq, req_seq) > self.unacked {
+            // An SREJ(P=0) does not acknowledge, but its ReqSeq must still name
+            // a frame that could be resent. A ReqSeq outside the outstanding
+            // window remains a §8.6.5.9 `With-Invalid-ReqSeq` protocol error
+            // (CORE-ERTM-007).
             self.counters.invalid_req_seq = self.counters.invalid_req_seq.saturating_add(1);
             return ErtmRxResult {
                 data: false,
                 tx_complete: false,
                 fatal: true,
             };
-        };
-        let mut result = ErtmRxResult {
-            data: false,
-            tx_complete,
-            fatal: false,
-        };
+        }
 
         match pdu.action {
             RxAction::Deliver => {
@@ -2017,5 +2040,171 @@ mod tests {
         );
         assert!(retry.data);
         assert_eq!(sdu.as_slice(), &[0x11, 0x22]);
+    }
+
+    /// Builds a channel with five outstanding I-frames (a 38-octet SDU
+    /// segmented at an MPS of 8: 6 octets in Start, 4 x 8 in Continue/End).
+    fn channel_with_five_unacked() -> ErtmChannel {
+        let mut local = ErtmParams::new();
+        local.mps = 8;
+        local.tx_window = 8;
+        let mut remote = ErtmParams::new();
+        remote.mps = 8;
+        remote.tx_window = 8;
+        let mut channel = ErtmChannel::new(&local, &remote);
+        let payload = [0xaau8; 38];
+        channel.start_sdu(payload.len()).unwrap();
+        assert_eq!(channel.seg_count, 5);
+        for _ in 0..5 {
+            let frame = channel
+                .next_frame(Instant::ZERO, &payload)
+                .expect("no I-frame");
+            assert!(matches!(frame, ErtmTxFrame::I { .. }));
+        }
+        assert_eq!(channel.base_seq, 0);
+        assert_eq!(channel.unacked, 5);
+        channel
+    }
+
+    fn s_frame_with_req(function: Supervisory, req_seq: u8, poll: bool) -> Control {
+        Control::S {
+            function,
+            req_seq,
+            poll,
+            final_bit: false,
+        }
+    }
+
+    #[test]
+    fn srej_without_poll_does_not_acknowledge() {
+        // §8.6.1.4: an SREJ with P=0 does not acknowledge I-frames; its ReqSeq
+        // only names the frame to resend (RECV: `PassToTxFbit`).
+        let mut channel = channel_with_five_unacked();
+        let mut sdu = Vec::<u8, 1024>::new();
+
+        let result = receive(
+            &mut channel,
+            &mut sdu,
+            s_frame_with_req(Supervisory::Srej, 1, false),
+            &[],
+            true,
+        );
+
+        assert!(!result.fatal);
+        assert!(!result.tx_complete, "SREJ(P=0) acknowledged the SDU");
+        assert_eq!(channel.base_seq, 0, "SREJ(P=0) advanced ExpectedAckSeq");
+        assert_eq!(channel.unacked, 5, "SREJ(P=0) freed outstanding frames");
+        assert_eq!(channel.seg_base, 0);
+        assert_eq!(channel.tx_counts[0], 1, "a retry counter was cleared");
+        assert_eq!(channel.counters().sequence_errors, 0);
+        // The named frame is still selected for selective retransmission.
+        assert_eq!(channel.selective, Some(1));
+
+        let payload = [0xaau8; 38];
+        let frame = channel
+            .next_frame(Instant::ZERO, &payload)
+            .expect("no selective retransmission");
+        assert!(matches!(frame, ErtmTxFrame::I { seq: 1, .. }));
+        assert_eq!(channel.counters().retransmissions, 1);
+        assert_eq!(channel.tx_counts[1], 2);
+        assert_eq!(channel.send_seq, 5, "a P=0 retransmission advanced SendSeq");
+    }
+
+    #[test]
+    fn srej_with_poll_acknowledges() {
+        // §8.6.1.4: with P=1 the I-frames up to ReqSeq-1 are acknowledged.
+        let mut channel = channel_with_five_unacked();
+        let mut sdu = Vec::<u8, 1024>::new();
+
+        let result = receive(
+            &mut channel,
+            &mut sdu,
+            s_frame_with_req(Supervisory::Srej, 1, true),
+            &[],
+            true,
+        );
+
+        assert!(!result.fatal);
+        assert_eq!(
+            channel.base_seq, 1,
+            "SREJ(P=1) did not acknowledge ReqSeq-1"
+        );
+        assert_eq!(channel.unacked, 4);
+        assert_eq!(channel.seg_base, 1);
+        assert_eq!(
+            channel.tx_counts[0], 0,
+            "an acknowledged retry counter survived"
+        );
+        assert_eq!(channel.selective, Some(1));
+        assert!(channel.pending_ack, "an SREJ(P=1) must answer the poll");
+    }
+
+    #[test]
+    fn srej_without_poll_still_validates_req_seq() {
+        // The P=0 path does not acknowledge, but a ReqSeq that names no sent
+        // frame is still a §8.6.5.9 `With-Invalid-ReqSeq` protocol error.
+        let mut channel = channel_with_five_unacked();
+        let mut sdu = Vec::<u8, 1024>::new();
+
+        let result = receive(
+            &mut channel,
+            &mut sdu,
+            s_frame_with_req(Supervisory::Srej, 40, false),
+            &[],
+            true,
+        );
+
+        assert!(result.fatal, "an out-of-window SREJ ReqSeq must close");
+        assert_eq!(channel.counters().invalid_req_seq, 1);
+        assert_eq!(channel.base_seq, 0, "the invalid SREJ moved ExpectedAckSeq");
+        assert_eq!(channel.unacked, 5);
+    }
+
+    #[test]
+    fn acknowledgement_after_srej_without_poll_advances_normally() {
+        // A P=0 SREJ leaves the acknowledgement point alone, so a later RR
+        // (or SREJ(P=1)) acknowledges the whole range as usual.
+        let mut channel = channel_with_five_unacked();
+        let mut sdu = Vec::<u8, 1024>::new();
+
+        receive(
+            &mut channel,
+            &mut sdu,
+            s_frame_with_req(Supervisory::Srej, 1, false),
+            &[],
+            true,
+        );
+        assert_eq!(channel.base_seq, 0);
+        assert_eq!(channel.unacked, 5);
+
+        let result = receive(
+            &mut channel,
+            &mut sdu,
+            s_frame_with_req(Supervisory::Rr, 3, false),
+            &[],
+            true,
+        );
+        assert!(!result.fatal);
+        assert_eq!(channel.base_seq, 3, "the later RR was not processed");
+        assert_eq!(channel.unacked, 2);
+        assert_eq!(channel.tx_counts[0], 0);
+        assert_eq!(channel.tx_counts[2], 0);
+        assert_eq!(
+            channel.selective, None,
+            "a stale selection survived the ACK"
+        );
+
+        let result = receive(
+            &mut channel,
+            &mut sdu,
+            s_frame_with_req(Supervisory::Rr, 5, false),
+            &[],
+            true,
+        );
+        assert!(
+            result.tx_complete,
+            "the SDU was not acknowledged once covered"
+        );
+        assert!(!channel.tx_active());
     }
 }
