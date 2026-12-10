@@ -616,9 +616,23 @@ impl<
     // ---- state accessors ----
 
     /// Returns whether initialization completed successfully.
+    ///
+    /// This is `false` while a transport fault is active, because the host
+    /// cannot emit commands until the controller is reset.
     #[must_use]
     pub const fn is_initialized(&self) -> bool {
         matches!(self.init, InitState::Complete)
+    }
+
+    /// Returns whether a host command timed out after initialization.
+    ///
+    /// The controller never returned the command credit for the timed-out
+    /// command, so the host stops the command channel instead of inventing a
+    /// credit the controller did not grant. Queued work is not emitted until
+    /// the application resets the controller through [`Self::retry_init`].
+    #[must_use]
+    pub const fn is_faulted(&self) -> bool {
+        matches!(self.init, InitState::Faulted)
     }
 
     /// Returns the local BD_ADDR once it has been read from the controller.
@@ -697,10 +711,14 @@ impl<
     }
 
     /// Returns the stage currently running, or the stage that failed.
+    ///
+    /// Returns `None` after a runtime transport fault; use
+    /// [`Self::is_faulted`] to distinguish that state from a completed or idle
+    /// initialization.
     pub const fn init_stage(&self) -> Option<InitStage> {
         match self.init {
             InitState::Running(stage) | InitState::Failed(stage) => Some(stage),
-            InitState::Idle | InitState::Complete => None,
+            InitState::Idle | InitState::Complete | InitState::Faulted => None,
         }
     }
 
@@ -815,6 +833,9 @@ mod tests {
         stack.handle_timeout(deadline);
         assert!(stack.next_deadline().is_none());
         assert!(!stack.is_initialized());
+        // A timeout during initialization is an init failure, not a runtime
+        // transport fault: `InitFailed` plus `retry_init` already recover it.
+        assert!(!stack.is_faulted());
 
         let event = stack.poll_event().unwrap();
         assert_eq!(
@@ -843,6 +864,66 @@ mod tests {
         assert!(!stack.is_initialized());
 
         // The sequence starts over from the reset, with a credit to send it.
+        assert_eq!(stack.command_credits(), 1);
+        let command = stack.poll_command().unwrap();
+        assert_eq!(command.opcode(), crate::hci::codes::op::RESET);
+    }
+
+    #[test]
+    fn runtime_command_timeout_enters_fault_and_retry_init_recovers() {
+        let now = Instant::from_micros(0);
+        let mut stack = test_stack();
+        // Pretend initialization finished normally.
+        stack.init = InitState::Complete;
+        stack.hci.command_credits = 1;
+
+        stack
+            .enqueue_command(
+                CommandContext::GapConfig(ConfigKind::PageTimeout),
+                Command::WritePageTimeout(0x2000),
+            )
+            .unwrap();
+        let opcode = crate::hci::codes::op::WRITE_PAGE_TIMEOUT;
+        let command = stack.poll_command().unwrap();
+        assert_eq!(command.opcode(), opcode);
+        assert_eq!(stack.command_credits(), 0);
+
+        stack.handle_timeout(stack.next_deadline().unwrap());
+
+        assert!(stack.is_faulted());
+        assert!(!stack.is_initialized());
+        assert_eq!(stack.init_stage(), None);
+        assert!(stack.next_deadline().is_none());
+        assert!(stack.poll_command().is_none());
+
+        // A late completion for the timed-out command is stale: it must not
+        // restore the credit or complete the operation a second time.
+        let mut event = [0u8; 4];
+        event[0] = 1; // Num_HCI_Command_Packets
+        event[1..3].copy_from_slice(&opcode.to_le_bytes());
+        event[3] = Status::SUCCESS.raw();
+        stack
+            .handle_hci_event(now, crate::hci::codes::event_code::COMMAND_COMPLETE, &event)
+            .unwrap();
+        let mut status_event = [0u8; 4];
+        status_event[0] = Status::SUCCESS.raw();
+        status_event[1] = 1; // Num_HCI_Command_Packets
+        status_event[2..].copy_from_slice(&opcode.to_le_bytes());
+        stack
+            .handle_hci_event(
+                now,
+                crate::hci::codes::event_code::COMMAND_STATUS,
+                &status_event,
+            )
+            .unwrap();
+        assert_eq!(stack.command_credits(), 0);
+        assert!(stack.is_faulted());
+        assert!(stack.poll_command().is_none());
+
+        // Only the explicit reset path restores a credit, and it starts from
+        // the single credit the reset needs.
+        assert!(stack.retry_init(now));
+        assert!(!stack.is_faulted());
         assert_eq!(stack.command_credits(), 1);
         let command = stack.poll_command().unwrap();
         assert_eq!(command.opcode(), crate::hci::codes::op::RESET);

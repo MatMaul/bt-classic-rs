@@ -450,7 +450,17 @@ impl<
         {
             warn!("hci", "command timeout", u16("opcode", in_flight.opcode));
             self.in_flight = None;
+            // An initialization command has its own recovery path: `fail_init`
+            // records the stage and emits `InitFailed`, and `retry_init` restarts
+            // the sequence. A runtime command that timed out leaves the command
+            // channel without the credit the controller never returned, so the
+            // host enters an explicit fault rather than pretending the credit
+            // came back.
+            let is_init = matches!(in_flight.context, CommandContext::HciInit(_));
             self.expire_command(in_flight.context);
+            if !is_init {
+                self.enter_transport_fault(in_flight.opcode);
+            }
         }
 
         if self.gap.inquiry.active && Instant::reached(now, self.gap.inquiry.deadline) {

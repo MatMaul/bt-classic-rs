@@ -1,5 +1,5 @@
 use super::*;
-use crate::trace;
+use crate::{trace, warn};
 
 impl<
     const MAX_CONNECTIONS: usize,
@@ -14,6 +14,13 @@ impl<
     /// Returns the next HCI command to send, if a command slot and controller
     /// credit are available.
     pub fn poll_command(&mut self) -> Option<Command> {
+        // A timed-out command consumed a credit the controller never returned.
+        // Until an explicit reset recovers the credit, the host must not emit
+        // anything, including the out-of-band inbound-buffer returns.
+        if self.is_faulted() {
+            return None;
+        }
+
         // `Host Number Of Completed Packets` generates no completion event, so
         // it bypasses the single in-flight command slot and the command-credit
         // accounting. Return inbound buffers before the controller stalls.
@@ -306,6 +313,19 @@ impl<
         opcode: u16,
         params: &[u8],
     ) -> Result<(), Error> {
+        // While faulted the command has already timed out and no operation is
+        // waiting for this response. Ignore it instead of letting a late
+        // completion restore a credit or complete the same procedure twice.
+        // The reset path re-reads the credit from the controller.
+        if self.is_faulted() {
+            warn!(
+                "hci",
+                "ignoring stale command completion while faulted",
+                u16("opcode", opcode)
+            );
+            return Ok(());
+        }
+
         self.hci.command_credits = num_hci_command_packets;
 
         let Some(in_flight) = self.in_flight.take() else {
@@ -335,6 +355,17 @@ impl<
         num_hci_command_packets: u8,
         opcode: u16,
     ) -> Result<(), Error> {
+        // See `handle_command_complete`: a status that arrives after the
+        // timeout is stale and must not be treated as a fresh credit.
+        if self.is_faulted() {
+            warn!(
+                "hci",
+                "ignoring stale command status while faulted",
+                u16("opcode", opcode)
+            );
+            return Ok(());
+        }
+
         self.hci.command_credits = num_hci_command_packets;
 
         let Some(in_flight) = self.in_flight.take() else {

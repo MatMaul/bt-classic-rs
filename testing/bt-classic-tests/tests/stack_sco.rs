@@ -551,7 +551,7 @@ fn setup_failure_is_reported() {
 }
 
 #[test]
-fn setup_timeout_reports_failure() {
+fn setup_timeout_enters_transport_fault() {
     let now = Instant::from_micros(0);
     let controller = FakeController::default();
     let mut stack = connected(&controller, now);
@@ -572,16 +572,22 @@ fn setup_timeout_reports_failure() {
         }
     }
     assert!(failed);
+    assert!(stack.is_faulted());
+    assert_eq!(stack.command_credits(), 0);
 
-    // Deliver a late Command Status so the host regains its command credit.
+    // A late Command Status must not restore the credit outside the reset
+    // path; the host stays faulted until `retry_init`.
     controller.command_status(
         &mut stack,
         now,
         op::SETUP_SYNCHRONOUS_CONNECTION,
         Status::SUCCESS,
     );
+    assert_eq!(stack.command_credits(), 0);
+    assert!(stack.is_faulted());
 
-    // A late completion for the timed-out request is torn down.
+    // A late completion for the timed-out request is torn down locally, but a
+    // faulted host cannot emit the Disconnect command.
     controller.synchronous_connection_complete(
         &mut stack,
         now,
@@ -595,9 +601,7 @@ fn setup_timeout_reports_failure() {
         60,
         0,
     );
-    let commands = controller.poll_commands(&mut stack);
-    assert_eq!(commands.len(), 1);
-    assert_eq!(commands[0].opcode, op::DISCONNECT);
+    assert!(controller.poll_commands(&mut stack).is_empty());
 }
 
 #[test]

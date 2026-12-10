@@ -139,6 +139,62 @@ fn hardware_error_event_is_delivered() {
 }
 
 #[test]
+fn command_timeout_after_ready_recovers_after_reset() {
+    let now = Instant::from_micros(0);
+    let mut stack = DefaultHost::new(HostConfig::default());
+    let controller = FakeController::default();
+
+    stack.init(now);
+    controller
+        .run_until_ready(&mut stack, now)
+        .expect("initialization should succeed");
+    assert!(stack.is_initialized());
+
+    stack.set_page_timeout(0x2000).unwrap();
+    let commands = controller.poll_commands(&mut stack);
+    assert_eq!(commands.len(), 1);
+    assert_eq!(commands[0].opcode, op::WRITE_PAGE_TIMEOUT);
+
+    let deadline = stack
+        .next_deadline()
+        .expect("the runtime command should be timed");
+    stack.handle_timeout(deadline);
+
+    assert!(stack.is_faulted());
+    assert!(!stack.is_initialized());
+    assert_eq!(stack.command_credits(), 0);
+    assert!(stack.next_deadline().is_none());
+    assert!(
+        controller.poll_commands(&mut stack).is_empty(),
+        "a faulted host must not emit commands"
+    );
+
+    // A late completion for the timed-out command is stale: it must not
+    // restore the credit or complete the operation twice.
+    controller.command_complete(&mut stack, deadline, op::WRITE_PAGE_TIMEOUT, &[0x00]);
+    assert_eq!(stack.command_credits(), 0);
+    assert!(stack.is_faulted());
+    assert!(controller.poll_commands(&mut stack).is_empty());
+
+    // The documented recovery path restarts initialization with Reset, whose
+    // response reports the controller's command credit again.
+    assert!(stack.retry_init(deadline));
+    let outcome = controller
+        .run_until_ready(&mut stack, deadline)
+        .expect("recovery should succeed");
+    assert_eq!(outcome.commands.first().unwrap().opcode, op::RESET);
+    assert!(stack.is_initialized());
+    assert!(!stack.is_faulted());
+    assert_eq!(stack.command_credits(), 1);
+
+    // The command channel works again.
+    stack.set_page_timeout(0x2000).unwrap();
+    let commands = controller.poll_commands(&mut stack);
+    assert_eq!(commands.len(), 1);
+    assert_eq!(commands[0].opcode, op::WRITE_PAGE_TIMEOUT);
+}
+
+#[test]
 fn init_is_idempotent() {
     let now = Instant::from_micros(0);
     let mut stack = DefaultHost::new(HostConfig::default());

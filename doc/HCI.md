@@ -122,6 +122,11 @@ initialization with `Event::InitFailed`.
 - On `Command Complete`, parse the return parameters and release the slot.
 - Track `Num_HCI_Command_Packets` from both event types.
 - A command completion timeout aborts the procedure and emits an error event.
+  A timeout during initialization is a failed stage (`Event::InitFailed`).
+  A timeout after `Ready` enters a transport-fault state: the controller never
+  returned the credit for the timed-out command, so the host stops emitting
+  commands instead of fabricating one. `Host::is_faulted` reports the state and
+  `Host::retry_init` resets the controller and re-reads the credit.
 - `Read Buffer Size` supplies the controller ACL MTU, SCO MTU, ACL packet count,
   and SCO packet count. The stack retains all four.
 - `Host Buffer Size` advertises configurable ACL and SCO buffer sizes.
@@ -221,9 +226,24 @@ SCO/eSCO support belongs to the core. Profiles use it as follows:
 - **SCO RX lifetime:** a received packet is moved into the link's `delivered`
   buffer when `Event::ScoData` is produced and is not reused until the next
   `poll_event` call. Do not queue new ingress while an `ScoData` event is alive.
-- **SCO command timeouts:** a host command timeout frees the in-flight slot but
-  does not restore the controller command credit. A late `Command Status`/`Command Complete`
-  restores it; adapters must keep servicing the transport after a timeout.
+- **Command timeouts and command credits:** a host command timeout frees the
+  in-flight slot but does not restore the controller command credit, because
+  Vol 4 Part E §4.4 only permits sending while `Num_HCI_Command_Packets` is
+  non-zero and the controller never granted the credit back. A timeout during
+  initialization fails that stage; a timeout after `Ready` sets the explicit
+  fault state reported by `Host::is_faulted`. While faulted `poll_command`
+  returns nothing, queued commands are dropped, and a late `Command Status` or
+  `Command Complete` for the timed-out command is ignored rather than restoring
+  the credit or completing the operation twice. Recovery is the explicit
+  `Host::retry_init`, which clears the in-flight slot and queue, resets the
+  cached controller state (including `command_credits`), and reruns the
+  initialization sequence starting with `HCI_Reset`; the reset response reports
+  the controller's real credit. Adapters should call `retry_init` when
+  `is_faulted` is set and must keep servicing the transport during recovery.
+  `Reset` also drops the controller's links without individual `Disconnection
+  Complete` events; the core keeps its link tables across the fault, so an
+  application with live links must treat them as gone and reconnect after
+  recovery.
 - **One command in flight:** the scheduler deliberately serializes HCI
   commands. Do not assume concurrent command completion.
 - **SCO packet types are a bitmask:** HV1, HV2, and HV3 are bits 0, 1, and 2
