@@ -359,7 +359,10 @@ media when configured.
   - step 4a/4b: a Start frame without the two-octet L2CAP SDU Length, a
     continuation/end without a matching Start, or any other invalid SAR
     sequence for the channel (`decide`);
-  - step 4c: a Start L2CAP SDU Length larger than the receive buffer.
+  - step 4c: a Start L2CAP SDU Length larger than the receive MTU
+    negotiated for the channel (the local receive MTU, not the peer's). The
+    shared receive buffer capacity is kept as a secondary bound; a valid SDU
+    whose length is at most the MTU still reassembles and is delivered.
   These frames are never acknowledged, reassembled, or delivered, and are
   counted in `framing_errors` (not `sequence_errors`). Only an FCS error
   (step 2) and an unknown CID (step 1) remain rollback-and-ignore: the channel

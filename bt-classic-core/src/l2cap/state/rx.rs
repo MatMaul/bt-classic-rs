@@ -358,11 +358,16 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                     let payload_offset = received.saturating_sub(signal::HEADER_LEN);
                     if let Some(channel) = self.channels[index].as_mut() {
                         let ready = channel.rx_ready;
+                        // The SDU Length in a Start frame is bounded by the local
+                        // receive MTU negotiated for this channel, not by the
+                        // shared buffer capacity (§3.3.7 step 4c).
+                        let local_mtu = channel.local_mtu;
                         let Channel { ertm, rx_buf, .. } = channel;
                         if let Some(ertm) = ertm.as_mut() {
                             ertm.ingest(
                                 rx_buf,
                                 ready,
+                                local_mtu,
                                 payload_offset,
                                 &data[offset..offset + count],
                             );

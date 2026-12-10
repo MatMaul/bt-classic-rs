@@ -750,11 +750,14 @@ impl ErtmChannel {
     /// Consumes payload bytes of the current PDU.
     ///
     /// `offset` is the offset of the first byte within the PDU payload
-    /// (excluding the four-octet L2CAP header).
+    /// (excluding the four-octet L2CAP header). `local_mtu` is the receive MTU
+    /// negotiated for this channel; a Start frame whose L2CAP SDU Length
+    /// exceeds it is an invalid-frame condition (§3.3.7 step 4c).
     pub(crate) fn ingest<const N: usize>(
         &mut self,
         sdu: &mut Vec<u8, N>,
         rx_ready: bool,
+        local_mtu: u16,
         offset: usize,
         bytes: &[u8],
     ) {
@@ -801,6 +804,7 @@ impl ErtmChannel {
                     push_info(
                         pdu,
                         sdu,
+                        local_mtu,
                         position - 2,
                         byte,
                         &mut self.rx_sdu_len,
@@ -1128,6 +1132,7 @@ fn decide(
 fn push_info<const N: usize>(
     pdu: &mut RxPdu,
     sdu: &mut Vec<u8, N>,
+    local_mtu: u16,
     info_offset: usize,
     byte: u8,
     rx_sdu_len: &mut usize,
@@ -1144,7 +1149,15 @@ fn push_info<const N: usize>(
         if info_offset == 1 {
             let expected = usize::from(u16::from_le_bytes(pdu.start_len));
             let data_len = pdu.info_len.saturating_sub(2);
-            if expected <= data_len || expected > sdu.capacity() || rx_sdu_expected.is_some() {
+            // §3.3.3/§3.3.7 step 4c: the sender's SDU Length may not exceed the
+            // receive MTU this channel advertised. The buffer-capacity bound is
+            // kept as a secondary defence in case the MTU outgrows the shared
+            // receive buffer.
+            if expected <= data_len
+                || expected > usize::from(local_mtu)
+                || expected > sdu.capacity()
+                || rx_sdu_expected.is_some()
+            {
                 pdu.malformed = true;
                 pdu.action = RxAction::Discard;
                 return;
@@ -1376,7 +1389,7 @@ fn write_info(frame: &ErtmTxFrame, sdu: &[u8], info_offset: usize, out: &mut [u8
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::l2cap::ERTM_INFINITE_MAX_TRANSMIT;
+    use crate::l2cap::{DEFAULT_MTU, ERTM_INFINITE_MAX_TRANSMIT};
 
     #[test]
     fn segmentation_matches_the_codec_iterator() {
@@ -1459,6 +1472,19 @@ mod tests {
         info: &[u8],
         fcs: bool,
     ) -> ErtmRxResult {
+        receive_with_mtu(channel, sdu, DEFAULT_MTU, control, info, fcs)
+    }
+
+    /// Feeds one complete ERTM PDU into the reliability receive path with an
+    /// explicit channel receive MTU.
+    fn receive_with_mtu(
+        channel: &mut ErtmChannel,
+        sdu: &mut Vec<u8, 1024>,
+        local_mtu: u16,
+        control: Control,
+        info: &[u8],
+        fcs: bool,
+    ) -> ErtmRxResult {
         let fcs_len = if fcs { 2 } else { 0 };
         let info_len = info.len();
         let length = (info_len + fcs_len) as u16;
@@ -1476,7 +1502,7 @@ mod tests {
             }
             bytes.extend_from_slice(&crc.to_le_bytes()).unwrap();
         }
-        channel.ingest(sdu, false, 0, &bytes);
+        channel.ingest(sdu, false, local_mtu, 0, &bytes);
         channel.finish_pdu(sdu, Instant::ZERO)
     }
 
@@ -1758,7 +1784,7 @@ mod tests {
         let mut fcs = crc.to_le_bytes();
         fcs[0] ^= 0xff;
         bytes.extend_from_slice(&fcs).unwrap();
-        channel.ingest(sdu, false, 0, &bytes);
+        channel.ingest(sdu, false, DEFAULT_MTU, 0, &bytes);
         channel.finish_pdu(sdu, Instant::ZERO)
     }
 
@@ -1873,9 +1899,70 @@ mod tests {
     }
 
     #[test]
+    fn start_with_sdu_length_above_local_mtu_closes() {
+        // §3.3.3 / §3.3.7 step 4c: the L2CAP SDU Length must not exceed the
+        // receive MTU negotiated for the channel. The shared receive buffer is
+        // larger (1024 octets), so only the MTU bound can reject this frame.
+        let local = ErtmParams::new();
+        let remote = ErtmParams::new();
+        let mut channel = ErtmChannel::new(&local, &remote);
+        let mut sdu = Vec::<u8, 1024>::new();
+
+        let mut info = Vec::<u8, 8>::new();
+        info.extend_from_slice(&100u16.to_le_bytes()).unwrap();
+        info.extend_from_slice(&[0xaa; 4]).unwrap();
+        let result = receive_with_mtu(
+            &mut channel,
+            &mut sdu,
+            48,
+            i_frame(Sar::Start, 0),
+            &info,
+            true,
+        );
+
+        assert!(result.fatal, "an SDU Length above the local MTU must close");
+        assert!(!result.data);
+        assert!(sdu.is_empty());
+        assert_eq!(channel.counters().framing_errors, 1);
+    }
+
+    #[test]
+    fn start_with_sdu_length_equal_to_local_mtu_is_delivered() {
+        // A Start/End pair that reassembles to exactly the negotiated MTU is
+        // valid and must reach the application.
+        let local = ErtmParams::new();
+        let remote = ErtmParams::new();
+        let mut channel = ErtmChannel::new(&local, &remote);
+        let mut sdu = Vec::<u8, 1024>::new();
+
+        let mut start = Vec::<u8, 8>::new();
+        start.extend_from_slice(&64u16.to_le_bytes()).unwrap();
+        start.extend_from_slice(&[0x11; 4]).unwrap();
+        let first = receive_with_mtu(
+            &mut channel,
+            &mut sdu,
+            64,
+            i_frame(Sar::Start, 0),
+            &start,
+            true,
+        );
+        assert!(!first.fatal, "a Start at the MTU must be accepted");
+        assert_eq!(sdu.len(), 4);
+
+        let end = [0x22u8; 60];
+        let last = receive_with_mtu(&mut channel, &mut sdu, 64, i_frame(Sar::End, 1), &end, true);
+
+        assert!(!last.fatal);
+        assert!(last.data, "a complete SDU at the MTU was not delivered");
+        assert_eq!(sdu.len(), 64);
+        assert_eq!(channel.counters().framing_errors, 0);
+    }
+
+    #[test]
     fn start_with_sdu_length_above_capacity_closes() {
         // §3.3.7 step 4c: a Start frame whose L2CAP SDU Length exceeds the
-        // receive buffer (the negotiated MTU) is invalid.
+        // receive buffer is invalid even when the negotiated MTU is larger. The
+        // buffer-capacity bound is a secondary defence behind the MTU check.
         let local = ErtmParams::new();
         let remote = ErtmParams::new();
         let mut channel = ErtmChannel::new(&local, &remote);
@@ -1884,7 +1971,14 @@ mod tests {
         let mut info = Vec::<u8, 8>::new();
         info.extend_from_slice(&2_000u16.to_le_bytes()).unwrap();
         info.extend_from_slice(&[0xaa; 4]).unwrap();
-        let result = receive(&mut channel, &mut sdu, i_frame(Sar::Start, 0), &info, true);
+        let result = receive_with_mtu(
+            &mut channel,
+            &mut sdu,
+            u16::MAX,
+            i_frame(Sar::Start, 0),
+            &info,
+            true,
+        );
 
         assert!(result.fatal, "an oversized SDU Length must close");
         assert!(!result.data);

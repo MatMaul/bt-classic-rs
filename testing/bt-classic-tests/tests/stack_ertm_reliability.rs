@@ -99,11 +99,22 @@ fn establish_pair_with(
     a_params: ErtmParams,
     b_params: ErtmParams,
 ) -> (Pair, ChannelId, ChannelId) {
+    establish_pair_with_mtu(acl_mtu, 672, a_params, 672, b_params)
+}
+
+/// Establishes an ERTM pair with independent parameter sets and receive MTUs.
+fn establish_pair_with_mtu(
+    acl_mtu: u16,
+    a_mtu: u16,
+    a_params: ErtmParams,
+    b_mtu: u16,
+    b_params: ErtmParams,
+) -> (Pair, ChannelId, ChannelId) {
     let mut pair = Pair::new(acl_mtu);
     pair.b
         .register_psm(
             bt_classic_core::Psm::new(PSM).unwrap(),
-            PsmPolicy::accepting_ertm(672, b_params),
+            PsmPolicy::accepting_ertm(b_mtu, b_params),
         )
         .unwrap();
     let cid_a = pair
@@ -112,7 +123,7 @@ fn establish_pair_with(
             pair.now,
             pair.handle,
             bt_classic_core::Psm::new(PSM).unwrap(),
-            L2capChannelParams::enhanced_retransmission(672, a_params),
+            L2capChannelParams::enhanced_retransmission(a_mtu, a_params),
         )
         .unwrap();
     pair.pump();
@@ -723,6 +734,43 @@ fn malformed_i_frame_closes_with_a_disconnection_request() {
     assert_eq!(totals.framing_errors, 1);
     assert_eq!(totals.sequence_errors, 0);
     assert_eq!(totals.fcs_errors, 0);
+}
+
+#[test]
+fn start_sdu_length_above_negotiated_mtu_closes_with_a_disconnection_request() {
+    // B advertises a 48-octet receive MTU but its shared buffer holds 672
+    // octets, so a Start frame declaring a 100-octet SDU passes the buffer
+    // check. §3.3.7 step 4c still requires the channel to be closed because the
+    // SDU Length exceeds the MTU B negotiated for the channel.
+    let (mut pair, _, cid_b) = establish_pair_with_mtu(
+        1024,
+        672,
+        params(4, 64, 3, 200, 12_000),
+        48,
+        params(4, 48, 3, 200, 12_000),
+    );
+
+    let mut info = Vec::new();
+    info.extend_from_slice(&100u16.to_le_bytes());
+    info.extend_from_slice(&[0xaa; 4]);
+    let start = ertm::i_frame(cid_b.raw(), 0b01, 0, 0, false, &info, true);
+    inject(&mut pair, true, &start);
+
+    let events = drain(&mut pair.b);
+    assert!(
+        !events.iter().any(|event| matches!(
+            event,
+            TestEvent::Data { cid, .. } if *cid == cid_b
+        )),
+        "an SDU above the negotiated MTU was delivered"
+    );
+
+    let reason = complete_fatal_disconnection(&mut pair, false, cid_b);
+    assert_eq!(reason, Status::CONNECTION_TERMINATED_BY_LOCAL_HOST);
+
+    let totals = pair.b.l2cap_ertm_totals();
+    assert_eq!(totals.framing_errors, 1);
+    assert_eq!(totals.sequence_errors, 0);
 }
 
 #[test]
