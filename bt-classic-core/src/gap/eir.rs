@@ -304,6 +304,19 @@ impl<'a> Iterator for EirRecords<'a> {
 
 impl FusedIterator for EirRecords<'_> {}
 
+/// Whether an EIR local-name record is complete or shortened.
+///
+/// A shortened name (Vol 3 Part C §8) tells the receiver that a remote name
+/// request is required to obtain the full name of the device.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub enum NameKind {
+    /// The record is a complete local name (`0x09`).
+    Complete,
+    /// The record is a shortened local name (`0x08`).
+    Shortened,
+}
+
 /// A parsed view over an EIR blob.
 ///
 /// The view is cheap to copy and borrows the raw bytes. Use [`Eir::records`]
@@ -345,18 +358,51 @@ impl<'a> Eir<'a> {
             .map(|record| record.data[0])
     }
 
-    /// Returns the complete local name if present, otherwise the shortened
-    /// name.
-    pub fn local_name(self) -> Option<&'a [u8]> {
+    /// Returns the complete local-name record, if present.
+    ///
+    /// An empty slice means the tag is present but carries no octets; callers
+    /// should treat that as "no name" rather than clearing a known name.
+    pub fn complete_local_name(self) -> Option<&'a [u8]> {
+        self.records()
+            .find(|record| record.data_type == EIR_NAME_COMPLETE)
+            .map(|record| record.data)
+    }
+
+    /// Returns the shortened local-name record, if present.
+    ///
+    /// A shortened name requires a remote name request to obtain the full
+    /// name (Vol 3 Part C §8 rule 2a).
+    pub fn shortened_local_name(self) -> Option<&'a [u8]> {
+        self.records()
+            .find(|record| record.data_type == EIR_NAME_SHORT)
+            .map(|record| record.data)
+    }
+
+    /// Returns the preferred local name together with the tag that carried it.
+    ///
+    /// A complete name wins over a shortened name, matching the previous
+    /// `local_name()` behaviour. The payload may be empty when the record is
+    /// present but zero-length.
+    pub fn local_name_with_kind(self) -> Option<(NameKind, &'a [u8])> {
         let mut shortened = None;
         for record in self.records() {
             match record.data_type {
-                EIR_NAME_COMPLETE => return Some(record.data),
+                EIR_NAME_COMPLETE => return Some((NameKind::Complete, record.data)),
                 EIR_NAME_SHORT => shortened = Some(record.data),
                 _ => {}
             }
         }
-        shortened
+        shortened.map(|data| (NameKind::Shortened, data))
+    }
+
+    /// Returns the complete local name if present, otherwise the shortened
+    /// name.
+    ///
+    /// This convenience accessor does not distinguish the two tags. Use
+    /// [`Eir::local_name_with_kind`], [`Eir::complete_local_name`], or
+    /// [`Eir::shortened_local_name`] when the kind matters.
+    pub fn local_name(self) -> Option<&'a [u8]> {
+        self.local_name_with_kind().map(|(_, name)| name)
     }
 
     /// Returns the transmit power level, if present.
@@ -598,7 +644,52 @@ mod tests {
             &[EIR_NAME_SHORT, b'P'],
             &[EIR_NAME_COMPLETE, b'P', b'e', b'e', b'r'],
         ]);
-        assert_eq!(Eir::new(&raw).local_name(), Some(&b"Peer"[..]));
+        let view = Eir::new(&raw);
+        assert_eq!(view.local_name(), Some(&b"Peer"[..]));
+        assert_eq!(
+            view.local_name_with_kind(),
+            Some((NameKind::Complete, &b"Peer"[..]))
+        );
+        assert_eq!(view.complete_local_name(), Some(&b"Peer"[..]));
+        assert_eq!(view.shortened_local_name(), Some(&b"P"[..]));
+    }
+
+    #[test]
+    fn shortened_name_reports_its_kind() {
+        let raw = eir(&[&[EIR_NAME_SHORT, b'P', b'e']]);
+        let view = Eir::new(&raw);
+        assert_eq!(
+            view.local_name_with_kind(),
+            Some((NameKind::Shortened, &b"Pe"[..]))
+        );
+        assert_eq!(view.local_name(), Some(&b"Pe"[..]));
+        assert_eq!(view.complete_local_name(), None);
+        assert_eq!(view.shortened_local_name(), Some(&b"Pe"[..]));
+    }
+
+    #[test]
+    fn empty_complete_name_is_still_a_complete_tag() {
+        let raw = eir(&[&[EIR_NAME_COMPLETE]]);
+        let view = Eir::new(&raw);
+        assert_eq!(
+            view.local_name_with_kind(),
+            Some((NameKind::Complete, &[][..]))
+        );
+        assert_eq!(view.complete_local_name(), Some(&[][..]));
+        assert_eq!(view.shortened_local_name(), None);
+    }
+
+    #[test]
+    fn emptied_complete_name_does_not_hide_a_shortened_name() {
+        let raw = eir(&[&[EIR_NAME_COMPLETE], &[EIR_NAME_SHORT, b'P']]);
+        let view = Eir::new(&raw);
+        // A zero-length complete tag wins as a tag, but the stack must treat the
+        // empty payload as "no name" rather than as a name to install.
+        assert_eq!(
+            view.local_name_with_kind(),
+            Some((NameKind::Complete, &[][..]))
+        );
+        assert_eq!(view.shortened_local_name(), Some(&b"P"[..]));
     }
 
     #[test]

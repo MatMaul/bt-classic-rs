@@ -36,7 +36,14 @@ pub struct OwnedDeviceInfo {
     /// Cached name, if it is valid UTF-8.
     pub name: Option<String>,
     /// Whether the stored name was truncated to fit the cache.
+    ///
+    /// This only reports cache truncation; see
+    /// [`OwnedDeviceInfo::name_is_shortened`] for a peer-shortened name.
     pub name_truncated: bool,
+    /// Whether the current name came from a shortened EIR local-name tag.
+    ///
+    /// When `true`, a Remote Name Request is required to obtain the full name.
+    pub name_is_shortened: bool,
     /// Raw EIR data, if a later inquiry result provided it.
     pub eir: Option<Vec<u8>>,
     /// Time of the most recent inquiry result for this device.
@@ -610,6 +617,7 @@ impl From<DeviceInfo<'_>> for OwnedDeviceInfo {
             clock_offset: info.clock_offset,
             name: info.name.map(String::from),
             name_truncated: info.name_truncated,
+            name_is_shortened: info.name_is_shortened,
             eir: info.eir.map(|eir| eir.raw().to_vec()),
             last_seen: info.last_seen,
         }

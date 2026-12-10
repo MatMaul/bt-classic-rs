@@ -32,6 +32,10 @@ pub enum Event<'a> {
         status: Status,
     },
     /// A device was discovered or an existing cache entry was updated.
+    ///
+    /// When `DeviceInfo::name_is_shortened` is set, the cached name came from a
+    /// shortened EIR tag and a Remote Name Request is required for the full
+    /// name.
     DeviceDiscovered(DeviceInfo<'a>),
     /// An inquiry procedure completed.
     InquiryComplete {

@@ -219,6 +219,23 @@ impl Connection {
     }
 }
 
+/// Where a cached device name came from.
+///
+/// The declaration order is the merge precedence: a name from a lower origin
+/// never replaces one from a higher origin. An empty name from any origin is
+/// ignored, so a zero-length tag cannot clear a known name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum NameOrigin {
+    /// No name has been stored.
+    Empty,
+    /// Shortened EIR local-name tag (`0x08`).
+    ShortenedEir,
+    /// Complete EIR local-name tag (`0x09`).
+    CompleteEir,
+    /// Full name returned by a Remote Name Request.
+    RemoteNameRequest,
+}
+
 /// A cached discovery result.
 pub(crate) struct DeviceEntry {
     pub addr: BdAddr,
@@ -228,6 +245,8 @@ pub(crate) struct DeviceEntry {
     pub clock_offset: u16,
     pub name: Vec<u8, DEVICE_NAME_MAX>,
     pub name_truncated: bool,
+    pub name_is_shortened: bool,
+    name_origin: NameOrigin,
     pub eir: Vec<u8, MAX_EIR_LEN>,
     pub last_seen: Instant,
 }
@@ -242,6 +261,8 @@ impl DeviceEntry {
             clock_offset: 0,
             name: Vec::new(),
             name_truncated: false,
+            name_is_shortened: false,
+            name_origin: NameOrigin::Empty,
             eir: Vec::new(),
             last_seen,
         }
@@ -249,11 +270,20 @@ impl DeviceEntry {
 
     /// Stores a name, truncated to the cache capacity.
     ///
+    /// Names are merged by [`NameOrigin`] precedence: Remote Name Request >
+    /// complete EIR > shortened EIR > empty. A shortened EIR name therefore
+    /// never overwrites a full name obtained by a Remote Name Request, and an
+    /// empty name (for example a zero-length complete-name tag) is ignored.
+    ///
     /// When the input is valid UTF-8 and does not fit, the stored prefix ends
     /// on a character boundary. Invalid UTF-8 is retained as raw bytes so the
     /// application can still inspect it; [`DeviceInfo::name`] is `None` in
     /// that case.
-    pub fn set_name(&mut self, bytes: &[u8]) {
+    pub fn set_name(&mut self, bytes: &[u8], origin: NameOrigin) {
+        if bytes.is_empty() || origin < self.name_origin {
+            return;
+        }
+
         let mut len = bytes.len().min(DEVICE_NAME_MAX);
         if bytes.len() > DEVICE_NAME_MAX && core::str::from_utf8(bytes).is_ok() {
             while len > 0 && core::str::from_utf8(&bytes[..len]).is_err() {
@@ -264,6 +294,8 @@ impl DeviceEntry {
         self.name.clear();
         let _ = self.name.extend_from_slice(&bytes[..len]);
         self.name_truncated = bytes.len() > len;
+        self.name_is_shortened = origin == NameOrigin::ShortenedEir;
+        self.name_origin = origin;
     }
 
     /// Returns a public view of the cache entry.
@@ -279,6 +311,7 @@ impl DeviceEntry {
                 .ok()
                 .filter(|name| !name.is_empty()),
             name_truncated: self.name_truncated,
+            name_is_shortened: self.name_is_shortened,
             eir: (!self.eir.is_empty()).then(|| Eir::new(&self.eir)),
             last_seen: self.last_seen,
         }
@@ -659,12 +692,75 @@ mod tests {
         name[DEVICE_NAME_MAX - 1] = 0xc3;
         name[DEVICE_NAME_MAX] = 0xa9; // Two-octet 'é' straddling the limit.
 
-        entry.set_name(&name);
+        entry.set_name(&name, NameOrigin::RemoteNameRequest);
         assert!(entry.name_truncated);
+        assert!(!entry.name_is_shortened);
         assert_eq!(
             entry.info().name,
             Some(core::str::from_utf8(&name[..DEVICE_NAME_MAX - 1]).unwrap())
         );
+    }
+
+    #[test]
+    fn shortened_eir_name_marks_the_name_as_shortened() {
+        let mut entry = DeviceEntry::new(addr(1), Instant::ZERO);
+        entry.set_name(b"Pee", NameOrigin::ShortenedEir);
+
+        let info = entry.info();
+        assert_eq!(info.name, Some("Pee"));
+        assert!(info.name_is_shortened);
+        assert!(!info.name_truncated);
+    }
+
+    #[test]
+    fn remote_name_request_outranks_eir_names() {
+        let mut entry = DeviceEntry::new(addr(1), Instant::ZERO);
+        entry.set_name(b"Short", NameOrigin::ShortenedEir);
+        entry.set_name(b"Complete", NameOrigin::CompleteEir);
+        entry.set_name(b"Full Device Name", NameOrigin::RemoteNameRequest);
+
+        let info = entry.info();
+        assert_eq!(info.name, Some("Full Device Name"));
+        assert!(!info.name_is_shortened);
+    }
+
+    #[test]
+    fn shortened_eir_does_not_overwrite_a_full_name() {
+        let mut entry = DeviceEntry::new(addr(1), Instant::ZERO);
+        entry.set_name(b"Full Device Name", NameOrigin::RemoteNameRequest);
+
+        // A later inquiry result advertises a shortened name; it must not
+        // regress the authoritative Remote Name Request result.
+        entry.set_name(b"Full", NameOrigin::ShortenedEir);
+        assert_eq!(entry.info().name, Some("Full Device Name"));
+        assert!(!entry.info().name_is_shortened);
+
+        // A complete EIR name is likewise lower precedence.
+        entry.set_name(b"Other Name", NameOrigin::CompleteEir);
+        assert_eq!(entry.info().name, Some("Full Device Name"));
+    }
+
+    #[test]
+    fn empty_eir_name_does_not_clear_a_name() {
+        let mut entry = DeviceEntry::new(addr(1), Instant::ZERO);
+        entry.set_name(b"Full Device Name", NameOrigin::RemoteNameRequest);
+
+        // A zero-length complete-name tag is ignored rather than clearing the
+        // cached name.
+        entry.set_name(b"", NameOrigin::CompleteEir);
+        assert_eq!(entry.info().name, Some("Full Device Name"));
+        assert!(!entry.info().name_is_shortened);
+    }
+
+    #[test]
+    fn shortened_eir_does_not_overwrite_a_complete_eir_name() {
+        let mut entry = DeviceEntry::new(addr(1), Instant::ZERO);
+        entry.set_name(b"Complete", NameOrigin::CompleteEir);
+        entry.set_name(b"Short", NameOrigin::ShortenedEir);
+
+        let info = entry.info();
+        assert_eq!(info.name, Some("Complete"));
+        assert!(!info.name_is_shortened);
     }
 
     #[test]

@@ -58,7 +58,7 @@ impl<
             return;
         };
 
-        let local_name = Eir::new(eir).local_name();
+        let local_name = Eir::new(eir).local_name_with_kind();
         if let Some(entry) = self.gap.devices[slot].as_mut() {
             entry.class_of_device = class_of_device;
             entry.page_scan_repetition_mode = page_scan_repetition_mode;
@@ -70,8 +70,12 @@ impl<
             let len = eir.len().min(MAX_EIR_LEN);
             let _ = entry.eir.extend_from_slice(&eir[..len]);
 
-            if let Some(name) = local_name {
-                entry.set_name(name);
+            if let Some((kind, name)) = local_name {
+                let origin = match kind {
+                    NameKind::Complete => NameOrigin::CompleteEir,
+                    NameKind::Shortened => NameOrigin::ShortenedEir,
+                };
+                entry.set_name(name, origin);
             }
         }
 
@@ -467,7 +471,7 @@ impl<
             if let Some(slot) = self.gap.find_or_insert_device(addr, self.now, pinned)
                 && let Some(entry) = self.gap.devices[slot].as_mut()
             {
-                entry.set_name(name);
+                entry.set_name(name, NameOrigin::RemoteNameRequest);
                 entry.last_seen = self.now;
             }
         } else {

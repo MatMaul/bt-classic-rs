@@ -19,7 +19,7 @@ pub use eir::{
     EIR_CLASS_OF_DEVICE, EIR_FLAGS, EIR_MANUFACTURER_DATA, EIR_NAME_COMPLETE, EIR_NAME_SHORT,
     EIR_SERVICE_DATA, EIR_TX_POWER, EIR_UUID16_COMPLETE, EIR_UUID16_INCOMPLETE,
     EIR_UUID32_COMPLETE, EIR_UUID32_INCOMPLETE, EIR_UUID128_COMPLETE, EIR_UUID128_INCOMPLETE, Eir,
-    EirAdvertisement, EirRecord, EirRecords, Uuids16, Uuids32, Uuids128,
+    EirAdvertisement, EirRecord, EirRecords, NameKind, Uuids16, Uuids32, Uuids128,
 };
 pub use security::{OobData, SecurityRequirements, SecurityState};
 
@@ -139,7 +139,18 @@ pub struct DeviceInfo<'a> {
     /// Cached name, if it is valid UTF-8.
     pub name: Option<&'a str>,
     /// Whether the stored name was truncated to fit the cache.
+    ///
+    /// This only reports cache truncation (`DEVICE_NAME_MAX`); it does not
+    /// indicate that the peer sent a shortened name. See
+    /// [`DeviceInfo::name_is_shortened`] for that.
     pub name_truncated: bool,
+    /// Whether the current name came from a shortened EIR local-name tag.
+    ///
+    /// When `true`, the name is not authoritative and a Remote Name Request is
+    /// required to obtain the full name (Vol 3 Part C §8). A full name from a
+    /// Remote Name Request clears this flag, and is never replaced by a
+    /// shortened EIR name.
+    pub name_is_shortened: bool,
     /// Raw EIR data, if a later inquiry result provided it.
     pub eir: Option<Eir<'a>>,
     /// Time of the most recent inquiry result for this device.

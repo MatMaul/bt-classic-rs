@@ -2,7 +2,9 @@ mod support;
 
 use bt_classic_core::{
     BdAddr, ClassOfDevice, ConnHandle, DefaultHost, Duration, Eir, Error, Event, HostConfig,
-    InquiryAccessCode, InquiryParams, Instant, Role, ScanEnable, Status, hci::codes::op,
+    InquiryAccessCode, InquiryParams, Instant, Role, ScanEnable, Status,
+    gap::{EIR_NAME_COMPLETE, EIR_NAME_SHORT},
+    hci::codes::op,
 };
 use support::{
     fake_controller::{FakeController, InquiryRecord},
@@ -202,6 +204,87 @@ fn remote_name_updates_the_device_cache() {
     assert_eq!(device.name, Some("Peer Device"));
 
     assert!(stack.remote_name(now, PEER).is_ok(), "event was consumed");
+}
+
+#[test]
+fn shortened_eir_name_yields_to_a_remote_name_request() {
+    let now = Instant::from_micros(0);
+    let controller = FakeController::default();
+    let mut stack = initialized(&controller, now);
+
+    stack
+        .start_inquiry(
+            now,
+            InquiryParams {
+                lap: InquiryAccessCode::GIAC,
+                duration: Duration::from_secs(10),
+                max_responses: 0,
+            },
+        )
+        .unwrap();
+    let commands = controller.poll_commands(&mut stack);
+    assert_eq!(commands[0].opcode, op::INQUIRY);
+    controller.command_status(&mut stack, now, op::INQUIRY, Status::SUCCESS);
+
+    // The peer only advertises a shortened name, so the cache must flag it as
+    // needing a Remote Name Request.
+    let mut shortened = Vec::new();
+    shortened.extend_from_slice(&[0x04, EIR_NAME_SHORT, b'P', b'e', b'e']);
+    controller.extended_inquiry_result(&mut stack, now, PEER, 1, COD, 0x1234, -10, &shortened);
+    match stack.poll_event().unwrap() {
+        Event::DeviceDiscovered(info) => {
+            assert_eq!(info.name, Some("Pee"));
+            assert!(info.name_is_shortened, "shortened EIR name must be flagged");
+            assert!(!info.name_truncated, "cache did not truncate the name");
+        }
+        other => panic!("expected DeviceDiscovered, got {other:?}"),
+    }
+
+    stack.remote_name(now, PEER).unwrap();
+    let commands = controller.poll_commands(&mut stack);
+    assert_eq!(commands[0].opcode, op::REMOTE_NAME_REQUEST);
+    controller.command_status(&mut stack, now, op::REMOTE_NAME_REQUEST, Status::SUCCESS);
+    controller.remote_name_request_complete(&mut stack, now, Status::SUCCESS, PEER, b"Peer Device");
+    match stack.poll_event().unwrap() {
+        Event::RemoteName { addr, name, .. } => {
+            assert_eq!(addr, PEER);
+            assert_eq!(name, Some("Peer Device"));
+        }
+        other => panic!("expected RemoteName, got {other:?}"),
+    }
+
+    let device = stack
+        .devices()
+        .find(|info| info.addr == PEER)
+        .expect("remote name should cache the device");
+    assert_eq!(device.name, Some("Peer Device"));
+    assert!(
+        !device.name_is_shortened,
+        "a full Remote Name Request result clears the shortened flag"
+    );
+
+    // A later inquiry result carrying the shortened name again must not
+    // regress the authoritative full name.
+    controller.extended_inquiry_result(&mut stack, now, PEER, 1, COD, 0x1234, -10, &shortened);
+    match stack.poll_event().unwrap() {
+        Event::DeviceDiscovered(info) => {
+            assert_eq!(info.name, Some("Peer Device"));
+            assert!(!info.name_is_shortened);
+        }
+        other => panic!("expected DeviceDiscovered, got {other:?}"),
+    }
+
+    // A zero-length complete-name tag carries no name and must not clear the
+    // cached one either.
+    let empty_complete = [0x01, EIR_NAME_COMPLETE];
+    controller.extended_inquiry_result(&mut stack, now, PEER, 1, COD, 0x1234, -10, &empty_complete);
+    match stack.poll_event().unwrap() {
+        Event::DeviceDiscovered(info) => {
+            assert_eq!(info.name, Some("Peer Device"));
+            assert!(!info.name_is_shortened);
+        }
+        other => panic!("expected DeviceDiscovered, got {other:?}"),
+    }
 }
 
 #[test]
