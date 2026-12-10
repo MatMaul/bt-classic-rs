@@ -239,7 +239,7 @@ pub fn security_manager(pin_var: &str) -> SecurityManager {
     SecurityManager::new(pin_from_env(pin_var))
 }
 
-/// Prints a security notice produced by [`SecurityManager::handle_event`].
+/// Prints a security notice produced by [`SecurityManager::poll_notice`].
 pub fn print_security_notice(notice: &SecurityNotice) {
     match notice {
         SecurityNotice::LinkKeyRequest { addr } => {

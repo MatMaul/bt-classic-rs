@@ -280,9 +280,11 @@ Readiness follows Security Mode 4 (§5.2.2): `SecurityManager::is_ready()` means
 the link is authenticated **and** encrypted. An authenticated but unencrypted
 link stays in `SecurityStage::Authenticated`, so a profile gated on
 `is_ready()` cannot start on plaintext. The manager reports that state through
-`SecurityNotice::AuthenticatedUnencrypted { handle, ready }` (poll it with
-`SecurityManager::poll_notice` after `service`) and
-`SecurityManager::is_authenticated_unencrypted()`. The configured
+`SecurityNotice::AuthenticatedUnencrypted { handle, ready }` and
+`SecurityManager::is_authenticated_unencrypted()`. Every notice, including the
+one describing each security event, is delivered through the bounded
+`SecurityManager::poll_notice` queue; drain it after forwarding events and
+after `SecurityManager::service`. The configured
 `SecurityLevel` (default `Level2`) decides whether encryption is required:
 `SecurityManager::with_level(SecurityLevel::Level0)` allows `is_ready()` on an
 authenticated plaintext link and skips the encryption procedure, which is the

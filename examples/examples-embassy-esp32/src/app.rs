@@ -878,9 +878,7 @@ impl Application for App {
             _ => {}
         }
 
-        if let Some(notice) = self.security.handle_event(&event) {
-            info!("security: {}", defmt::Debug2Format(&notice));
-        }
+        self.security.handle_event(&event);
 
         // The dispatcher delivers channel-scoped L2CAP events only to the
         // facade that owns the PSM or channel; link, security, GAP, SDP, and

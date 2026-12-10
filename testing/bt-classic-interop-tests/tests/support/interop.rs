@@ -1053,7 +1053,7 @@ impl HciLink {
 
             while let Some(event) = self.stack.poll_event() {
                 if self.answer_security {
-                    let _ = self.security.handle_event(&event);
+                    self.security.handle_event(&event);
                 }
                 on_event(now, event)?;
             }

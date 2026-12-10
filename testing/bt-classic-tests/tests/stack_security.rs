@@ -1456,6 +1456,7 @@ fn security_manager_does_not_report_ready_for_an_unencrypted_peer() {
     controller.authentication_complete(&mut stack, now, Status::SUCCESS, handle);
     let event = stack.poll_event().expect("authentication event");
     security.handle_event(&event);
+    while security.poll_notice().is_some() {}
 
     security.service(now, &mut stack);
     assert_eq!(poll_one(&mut stack).opcode(), op::SET_CONNECTION_ENCRYPTION);
@@ -1480,6 +1481,14 @@ fn security_manager_does_not_report_ready_for_an_unencrypted_peer() {
     assert_eq!(security.stage(), SecurityStage::Authenticated);
     assert!(!security.is_ready());
     assert!(security.is_authenticated_unencrypted());
+    assert_eq!(
+        security.poll_notice(),
+        Some(SecurityNotice::EncryptionChanged {
+            handle,
+            encryption: EncryptionEnabled::Off,
+            key_size: None,
+        })
+    );
     assert_eq!(
         security.poll_notice(),
         Some(SecurityNotice::AuthenticatedUnencrypted {
@@ -1510,6 +1519,7 @@ fn security_manager_does_not_report_ready_when_encryption_is_rejected() {
     controller.authentication_complete(&mut stack, now, Status::SUCCESS, handle);
     let event = stack.poll_event().expect("authentication event");
     security.handle_event(&event);
+    while security.poll_notice().is_some() {}
 
     security.service(now, &mut stack);
     assert_eq!(poll_one(&mut stack).opcode(), op::SET_CONNECTION_ENCRYPTION);
@@ -1525,6 +1535,14 @@ fn security_manager_does_not_report_ready_when_encryption_is_rejected() {
     assert_eq!(security.stage(), SecurityStage::Authenticated);
     assert!(!security.is_ready());
     assert!(security.is_authenticated_unencrypted());
+    assert_eq!(
+        security.poll_notice(),
+        Some(SecurityNotice::EncryptionChanged {
+            handle,
+            encryption: EncryptionEnabled::Off,
+            key_size: None,
+        })
+    );
     assert_eq!(
         security.poll_notice(),
         Some(SecurityNotice::AuthenticatedUnencrypted {
@@ -1551,6 +1569,7 @@ fn security_manager_does_not_report_ready_when_encryption_cannot_start() {
         status: Status::SUCCESS,
         security: SecurityState::NONE,
     });
+    while security.poll_notice().is_some() {}
     assert_eq!(security.stage(), SecurityStage::Encrypting);
 
     security.service(now, &mut stack);
@@ -1592,6 +1611,14 @@ fn security_manager_level_zero_becomes_ready_without_encryption() {
     assert_eq!(security.stage(), SecurityStage::Ready);
     assert!(security.is_ready());
     assert!(security.is_authenticated_unencrypted());
+    assert_eq!(
+        security.poll_notice(),
+        Some(SecurityNotice::AuthenticationComplete {
+            handle: Some(handle),
+            addr: PEER,
+            status: Status::SUCCESS,
+        })
+    );
     assert_eq!(
         security.poll_notice(),
         Some(SecurityNotice::AuthenticatedUnencrypted {

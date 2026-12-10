@@ -1334,9 +1334,7 @@ impl Application for AudioSourceApp {
             _ => {}
         }
 
-        if let Some(notice) = self.security.handle_event(&event) {
-            print_security_notice(&notice);
-        }
+        self.security.handle_event(&event);
         // The link key is secret material and stays redacted in `Debug`/defmt.
         // Print it explicitly here so a rerun can pass it back with
         // `--link-key` instead of pairing again.

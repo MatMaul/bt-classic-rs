@@ -129,9 +129,7 @@ impl Application for HidHostApp {
             self.hid_requested = false;
             self.reconnect_at = Some(now.wrapping_add(RECONNECT_DELAY));
         }
-        if let Some(notice) = self.security.handle_event(&event) {
-            print_security_notice(&notice);
-        }
+        self.security.handle_event(&event);
 
         if let Err(error) = self.hid.handle_core_event(now, &event) {
             println!("HID event error: {error:?}");

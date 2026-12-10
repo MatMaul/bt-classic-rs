@@ -177,9 +177,7 @@ impl Application for ComposedApp {
             self.a2dp_requested = false;
             self.reconnect_at = Some(now.wrapping_add(RECONNECT_DELAY));
         }
-        if let Some(notice) = self.security.handle_event(&event) {
-            print_security_notice(&notice);
-        }
+        self.security.handle_event(&event);
 
         // The composed stack routes this event to the owning facade and drains
         // the shared RFCOMM session.

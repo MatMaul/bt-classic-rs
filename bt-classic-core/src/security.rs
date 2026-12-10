@@ -5,7 +5,9 @@
 //! hand-wire. It is a bounded, sans-IO helper: it never performs I/O, reads a
 //! clock, or calls into application code. The caller forwards events with
 //! [`SecurityManager::handle_event`] and calls [`SecurityManager::service`]
-//! from its service pass.
+//! from its service pass. Both event handling and the manager's own state
+//! transitions report through a single bounded notice queue drained with
+//! [`SecurityManager::poll_notice`].
 //!
 //! The manager keeps a bounded per-peer store of the link keys reported by the
 //! controller, together with the type from `Link Key Notification`, so it can
@@ -44,8 +46,13 @@ use crate::time::Instant;
 /// Maximum number of security actions that can be queued at once.
 const MAX_SECURITY_ACTIONS: usize = 16;
 
-/// Maximum number of manager-generated notices that can be queued at once.
-const MAX_SECURITY_NOTICES: usize = 4;
+/// Maximum number of security notices that can be queued at once.
+///
+/// The queue is bounded so a burst of controller prompts handled between
+/// service passes cannot grow without limit. It is deliberately large enough
+/// that draining it once per service pass does not drop notices in practice;
+/// a full queue discards the newest notice.
+const MAX_SECURITY_NOTICES: usize = 16;
 
 /// Maximum number of per-peer link keys the manager retains.
 ///
@@ -166,7 +173,8 @@ pub enum SecurityAction {
 ///
 /// The manager has already queued the configured reply; notices carry the
 /// values a UI needs (a numeric comparison value or a passkey) plus the
-/// progress of the authentication and encryption procedures.
+/// progress of the authentication and encryption procedures. Retrieve them
+/// from [`SecurityManager::poll_notice`].
 #[derive(Clone, Copy, PartialEq, Eq, derive_more::Debug)]
 pub enum SecurityNotice {
     /// The controller asked for a link key for `addr`.
@@ -397,9 +405,9 @@ impl StoredLinkKey {
 
 /// A bounded link-security state machine.
 ///
-/// Applications forward every core event to [`Self::handle_event`], call
-/// [`Self::service`] from their service pass, and start their profile once
-/// [`Self::is_ready`] returns true.
+/// Applications forward every core event to [`Self::handle_event`], drain
+/// [`Self::poll_notice`] and call [`Self::service`] from their service pass,
+/// and start their profile once [`Self::is_ready`] returns true.
 #[derive(Debug)]
 pub struct SecurityManager {
     stage: SecurityStage,
@@ -621,11 +629,17 @@ impl SecurityManager {
 
     /// Handles a link-security core event and queues the configured reply.
     ///
-    /// Returns a [`SecurityNotice`] for security events and `None` for unrelated
-    /// events. A full action queue drops the new reply; the stack bounds the
-    /// number of outstanding security requests, so this only happens when the
-    /// caller does not service the manager.
-    pub fn handle_event(&mut self, event: &Event<'_>) -> Option<SecurityNotice> {
+    /// A security event also queues a [`SecurityNotice`] describing it;
+    /// unrelated events produce no notice. Every notice, including the
+    /// transitions the manager derives itself such as
+    /// [`SecurityNotice::AuthenticatedUnencrypted`], is appended to the bounded
+    /// notice queue and retrieved with [`Self::poll_notice`].
+    ///
+    /// A full action queue drops the new reply; the stack bounds the number of
+    /// outstanding security requests, so this only happens when the caller does
+    /// not service the manager. A full notice queue likewise drops the new
+    /// notice, so drain it on every service pass.
+    pub fn handle_event(&mut self, event: &Event<'_>) {
         match event {
             Event::LinkKeyRequest { addr } => {
                 let required = self.link_key_level();
@@ -652,7 +666,7 @@ impl SecurityManager {
                     },
                 };
                 self.queue(action);
-                Some(SecurityNotice::LinkKeyRequest { addr: *addr })
+                self.notify(SecurityNotice::LinkKeyRequest { addr: *addr });
             }
             Event::LinkKeyNotification {
                 addr,
@@ -673,14 +687,14 @@ impl SecurityManager {
                     key: *key,
                     key_type: stored_type,
                 });
-                Some(SecurityNotice::LinkKeyGenerated {
+                self.notify(SecurityNotice::LinkKeyGenerated {
                     addr: *addr,
                     key_type: *key_type,
-                })
+                });
             }
             Event::IoCapabilityRequest { addr } => {
                 self.queue(SecurityAction::ReplyIoCapability { addr: *addr });
-                Some(SecurityNotice::IoCapabilityRequest { addr: *addr })
+                self.notify(SecurityNotice::IoCapabilityRequest { addr: *addr });
             }
             Event::UserConfirmationRequest {
                 addr,
@@ -690,10 +704,10 @@ impl SecurityManager {
                     addr: *addr,
                     accept: self.policy.accept_user_confirmation,
                 });
-                Some(SecurityNotice::UserConfirmation {
+                self.notify(SecurityNotice::UserConfirmation {
                     addr: *addr,
                     numeric_value: *numeric_value,
-                })
+                });
             }
             Event::UserPasskeyRequest { addr } => {
                 match self.policy.passkey {
@@ -706,20 +720,20 @@ impl SecurityManager {
                         reason: Status::PIN_OR_KEY_MISSING,
                     }),
                 }
-                Some(SecurityNotice::UserPasskeyRequest { addr: *addr })
+                self.notify(SecurityNotice::UserPasskeyRequest { addr: *addr });
             }
             Event::UserPasskeyNotification { addr, passkey } => {
-                Some(SecurityNotice::UserPasskeyNotification {
+                self.notify(SecurityNotice::UserPasskeyNotification {
                     addr: *addr,
                     passkey: *passkey,
-                })
+                });
             }
             Event::PinCodeRequest { addr } => {
                 self.queue(SecurityAction::ReplyPin {
                     addr: *addr,
                     pin: self.policy.pin,
                 });
-                Some(SecurityNotice::PinCodeRequest { addr: *addr })
+                self.notify(SecurityNotice::PinCodeRequest { addr: *addr });
             }
             Event::AuthenticationComplete {
                 handle,
@@ -727,6 +741,13 @@ impl SecurityManager {
                 status,
                 ..
             } => {
+                // Queue the event notice before any derived notice so a
+                // caller draining the queue sees them in event order.
+                self.notify(SecurityNotice::AuthenticationComplete {
+                    handle: *handle,
+                    addr: *addr,
+                    status: *status,
+                });
                 if let Some(handle) = *handle {
                     self.handle = Some(handle);
                 }
@@ -753,11 +774,6 @@ impl SecurityManager {
                         });
                     }
                 }
-                Some(SecurityNotice::AuthenticationComplete {
-                    handle: *handle,
-                    addr: *addr,
-                    status: *status,
-                })
             }
             Event::EncryptionChanged {
                 handle,
@@ -765,6 +781,12 @@ impl SecurityManager {
                 key_size,
                 ..
             } => {
+                // Queue the event notice before the derived plaintext notice.
+                self.notify(SecurityNotice::EncryptionChanged {
+                    handle: *handle,
+                    encryption: *encryption,
+                    key_size: *key_size,
+                });
                 self.encrypted = encryption.is_enabled();
                 if encryption.is_enabled() {
                     if self.authenticated {
@@ -783,18 +805,13 @@ impl SecurityManager {
                     }
                     self.notify_unencrypted();
                 }
-                Some(SecurityNotice::EncryptionChanged {
-                    handle: *handle,
-                    encryption: *encryption,
-                    key_size: *key_size,
-                })
             }
             Event::SecurityReplyFailed { addr, kind, status } => {
-                Some(SecurityNotice::ReplyFailed {
+                self.notify(SecurityNotice::ReplyFailed {
                     addr: *addr,
                     kind: *kind,
                     status: *status,
-                })
+                });
             }
             Event::SecurityRequired {
                 handle,
@@ -810,13 +827,13 @@ impl SecurityManager {
                     self.stage = SecurityStage::Encrypting;
                     self.encryption_requested = false;
                 }
-                Some(SecurityNotice::SecurityRequired {
+                self.notify(SecurityNotice::SecurityRequired {
                     handle: *handle,
                     psm: *psm,
                     requirements: *requirements,
-                })
+                });
             }
-            _ => None,
+            _ => {}
         }
     }
 
@@ -827,13 +844,18 @@ impl SecurityManager {
         self.actions.pop_front()
     }
 
-    /// Returns the next manager-generated notice.
+    /// Returns the next queued security notice.
     ///
-    /// Unlike [`Self::handle_event`], which reports the triggering core event,
-    /// this queue carries transitions the manager derives itself, notably
+    /// This is the only way to receive notices: [`Self::handle_event`] queues
+    /// both the notice describing the triggering core event and the transitions
+    /// the manager derives itself, notably
     /// [`SecurityNotice::AuthenticatedUnencrypted`] when encryption is
-    /// unavailable. Poll it alongside [`Self::service`] to surface the
+    /// unavailable. Drain the queue alongside [`Self::service`] to surface the
     /// distinction between an encrypted and a plaintext ready link.
+    ///
+    /// The queue is bounded by `MAX_SECURITY_NOTICES`; a caller that does not
+    /// drain it between bursts of controller prompts can lose the newest
+    /// notices.
     pub fn poll_notice(&mut self) -> Option<SecurityNotice> {
         self.notices.pop_front()
     }
@@ -1104,12 +1126,13 @@ mod tests {
     fn failed_replies_are_reported_as_notices() {
         let mut security = manager();
 
+        security.handle_event(&Event::SecurityReplyFailed {
+            addr: PEER,
+            kind: SecurityRequestKind::LinkKey,
+            status: Status::COMMAND_DISALLOWED,
+        });
         assert_eq!(
-            security.handle_event(&Event::SecurityReplyFailed {
-                addr: PEER,
-                kind: SecurityRequestKind::LinkKey,
-                status: Status::COMMAND_DISALLOWED,
-            }),
+            security.poll_notice(),
             Some(SecurityNotice::ReplyFailed {
                 addr: PEER,
                 kind: SecurityRequestKind::LinkKey,
@@ -1122,8 +1145,9 @@ mod tests {
     fn prompts_queue_the_configured_replies() {
         let mut security = manager();
 
+        security.handle_event(&Event::IoCapabilityRequest { addr: PEER });
         assert_eq!(
-            security.handle_event(&Event::IoCapabilityRequest { addr: PEER }),
+            security.poll_notice(),
             Some(SecurityNotice::IoCapabilityRequest { addr: PEER })
         );
         assert_eq!(
@@ -1612,14 +1636,14 @@ mod tests {
         security.on_connected(handle);
         assert_eq!(security.stage(), SecurityStage::Authenticating);
 
-        let notice = security.handle_event(&Event::AuthenticationComplete {
+        security.handle_event(&Event::AuthenticationComplete {
             handle: Some(handle),
             addr: PEER,
             status: Status::SUCCESS,
             security: SecurityState::NONE,
         });
         assert_eq!(
-            notice,
+            security.poll_notice(),
             Some(SecurityNotice::AuthenticationComplete {
                 handle: Some(handle),
                 addr: PEER,
@@ -1666,15 +1690,16 @@ mod tests {
             security: SecurityState::NONE,
         });
         assert_eq!(security.stage(), SecurityStage::Encrypting);
+        while security.poll_notice().is_some() {}
 
-        let notice = security.handle_event(&Event::EncryptionChanged {
+        security.handle_event(&Event::EncryptionChanged {
             handle,
             encryption: EncryptionEnabled::Off,
             key_size: None,
             security: SecurityState::NONE,
         });
         assert_eq!(
-            notice,
+            security.poll_notice(),
             Some(SecurityNotice::EncryptionChanged {
                 handle,
                 encryption: EncryptionEnabled::Off,
@@ -1711,6 +1736,14 @@ mod tests {
         assert!(security.is_authenticated_unencrypted());
         assert_eq!(
             security.poll_notice(),
+            Some(SecurityNotice::AuthenticationComplete {
+                handle: Some(handle),
+                addr: PEER,
+                status: Status::SUCCESS,
+            })
+        );
+        assert_eq!(
+            security.poll_notice(),
             Some(SecurityNotice::AuthenticatedUnencrypted {
                 handle,
                 ready: true,
@@ -1739,6 +1772,22 @@ mod tests {
         assert_eq!(security.stage(), SecurityStage::Ready);
         assert!(security.is_ready());
         assert!(!security.is_authenticated_unencrypted());
+        assert_eq!(
+            security.poll_notice(),
+            Some(SecurityNotice::AuthenticationComplete {
+                handle: Some(handle),
+                addr: PEER,
+                status: Status::SUCCESS,
+            })
+        );
+        assert_eq!(
+            security.poll_notice(),
+            Some(SecurityNotice::EncryptionChanged {
+                handle,
+                encryption: EncryptionEnabled::OnAesCcm,
+                key_size: Some(16),
+            })
+        );
         assert_eq!(security.poll_notice(), None);
     }
 
@@ -1760,6 +1809,7 @@ mod tests {
             security: SecurityState::NONE,
         });
         assert!(security.is_ready());
+        while security.poll_notice().is_some() {}
 
         // A peer-triggered disable must not leave the manager claiming that a
         // plaintext link is ready for profile traffic.
@@ -1771,6 +1821,14 @@ mod tests {
         });
         assert_eq!(security.stage(), SecurityStage::Authenticated);
         assert!(!security.is_ready());
+        assert_eq!(
+            security.poll_notice(),
+            Some(SecurityNotice::EncryptionChanged {
+                handle,
+                encryption: EncryptionEnabled::Off,
+                key_size: None,
+            })
+        );
         assert_eq!(
             security.poll_notice(),
             Some(SecurityNotice::AuthenticatedUnencrypted {
