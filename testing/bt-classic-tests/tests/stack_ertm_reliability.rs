@@ -603,6 +603,86 @@ fn zero_max_transmit_never_closes_the_channel() {
 }
 
 #[test]
+fn peer_max_transmit_overrides_the_local_preference() {
+    let sdu = [0x5au8; 150];
+    // Our local preference allows one transmission; the peer's Configure
+    // Request asks for five. §5.4 binds the receiver of the option to the
+    // sender's value, so A must allow the peer's five transmissions.
+    let a_params = params(4, 64, 1, 200, 1_000);
+    let b_params = params(4, 64, 5, 200, 1_000);
+    let (mut pair, cid_a, _) = establish_pair_with(1024, a_params, b_params);
+    pair.a.l2cap_send(cid_a, &sdu).unwrap();
+    while pair.poll_pdu(true).is_some() {}
+
+    // The Retransmission Timer expiry sends the first poll (RetryCount := 1).
+    pair.now = pair.now.wrapping_add(Duration::from_millis(250));
+    pair.a.handle_timeout(pair.now);
+    let polls = poll_all(&mut pair, true);
+    assert_eq!(polls.len(), 1);
+    assert!(ertm::poll(&polls[0].2));
+
+    // Four Monitor expiries resend the poll and keep the channel open. With the
+    // local preference (1) it would already have closed on the first one.
+    for expected in 1..5 {
+        pair.now = pair.now.wrapping_add(Duration::from_millis(1_000));
+        pair.a.handle_timeout(pair.now);
+        let polls = poll_all(&mut pair, true);
+        assert_eq!(polls.len(), 1, "the poll was not resent");
+        assert!(ertm::poll(&polls[0].2));
+        assert_eq!(pair.a.l2cap_ertm_totals().monitor_timeouts, expected);
+        assert_eq!(pair.a.l2cap_ertm_totals().max_transmit_exceeded, 0);
+        assert!(
+            pair.a.l2cap_channel(cid_a).is_some(),
+            "the channel closed before the peer's MaxTransmit was reached"
+        );
+    }
+
+    // RetryCount reached the peer's MaxTransmit (5): the next expiry closes.
+    pair.now = pair.now.wrapping_add(Duration::from_millis(1_000));
+    pair.a.handle_timeout(pair.now);
+    assert!(
+        pair.a.l2cap_channel(cid_a).is_none(),
+        "the channel outlived the peer's MaxTransmit"
+    );
+    let totals = pair.a.l2cap_ertm_totals();
+    assert_eq!(totals.max_transmit_exceeded, 1);
+    assert_eq!(totals.monitor_timeouts, 5);
+}
+
+#[test]
+fn peer_zero_max_transmit_overrides_a_finite_local_preference() {
+    let sdu = [0x66u8; 150];
+    // A finite local preference must not cap a peer that requested infinite
+    // retransmissions (§5.4, CORE-ERTM-003).
+    let a_params = params(4, 64, 2, 200, 1_000);
+    let b_params = params(4, 64, 0, 200, 1_000);
+    let (mut pair, cid_a, _) = establish_pair_with(1024, a_params, b_params);
+    pair.a.l2cap_send(cid_a, &sdu).unwrap();
+    while pair.poll_pdu(true).is_some() {}
+
+    pair.now = pair.now.wrapping_add(Duration::from_millis(250));
+    pair.a.handle_timeout(pair.now);
+    let polls = poll_all(&mut pair, true);
+    assert_eq!(polls.len(), 1);
+    assert!(ertm::poll(&polls[0].2));
+
+    // Exceed the local finite limit (2): the peer's zero keeps it infinite.
+    for expected in 1..=6 {
+        pair.now = pair.now.wrapping_add(Duration::from_millis(1_000));
+        pair.a.handle_timeout(pair.now);
+        let polls = poll_all(&mut pair, true);
+        assert_eq!(polls.len(), 1, "the poll was not resent");
+        assert!(ertm::poll(&polls[0].2));
+        assert_eq!(pair.a.l2cap_ertm_totals().monitor_timeouts, expected);
+        assert_eq!(pair.a.l2cap_ertm_totals().max_transmit_exceeded, 0);
+        assert!(
+            pair.a.l2cap_channel(cid_a).is_some(),
+            "a finite local preference capped the peer's infinite MaxTransmit"
+        );
+    }
+}
+
+#[test]
 fn flush_aborts_the_sdu_and_reports_the_lost_range() {
     let sdu = [0x66u8; 150];
     let (mut pair, cid_a, cid_b) = establish_pair(1024, params(4, 64, 3, 200, 12_000));

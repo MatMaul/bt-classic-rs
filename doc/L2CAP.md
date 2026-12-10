@@ -414,6 +414,14 @@ media when configured.
   retransmission and monitor timeout fields zero in their Configure Request.
   `parse_config_options` reads zero as "use the default" instead of rejecting the
   request; rejecting it stalls the configuration procedure.
+- **ERTM MaxTransmit direction:** the sender of the Retransmission and Flow
+  Control option in a Configure Request specifies the value its peer must use,
+  and MaxTransmit values in a Configure Response are ignored (Vol 3 Part A
+  §5.4). Our reliability state therefore adopts the peer's requested
+  `max_transmit`; the local value is only what we advertise to the peer for its
+  own transmissions. The peer's request likewise supplies our `tx_window` and
+  remote `mps`, because all three describe limits the peer asked us to honour.
+  A peer's zero still means infinite.
 - **ERTM infinite retransmissions:** in Enhanced Retransmission mode
   `MaxTransmit = 0` means unlimited retransmissions (Core Vol 3 Part A §5.4).
   `ErtmParams::is_valid` accepts it, the parser accepts it in a peer's

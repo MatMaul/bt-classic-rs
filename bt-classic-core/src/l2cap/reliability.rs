@@ -204,7 +204,12 @@ impl ErtmChannel {
             // window is the receive window we advertised.
             tx_window: remote.tx_window,
             rx_window: local.tx_window,
-            max_transmit: local.max_transmit,
+            // §5.4: the sender of the Retransmission and Flow Control option in
+            // a Configure Request specifies the value its peer must use, and
+            // MaxTransmit in a Configure Response is ignored. The peer's request
+            // therefore sets our retransmission limit, while our own preference
+            // only describes the limit the peer must honour for its own sends.
+            max_transmit: remote.max_transmit,
             retransmission_timeout: Duration::from_millis(u64::from(local.retransmission_timeout)),
             monitor_timeout: Duration::from_millis(u64::from(local.monitor_timeout)),
             tx_active: false,
@@ -1252,6 +1257,7 @@ fn write_info(frame: &ErtmTxFrame, sdu: &[u8], info_offset: usize, out: &mut [u8
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::l2cap::ERTM_INFINITE_MAX_TRANSMIT;
 
     #[test]
     fn segmentation_matches_the_codec_iterator() {
@@ -1371,6 +1377,34 @@ mod tests {
             assert_eq!(channel.tx_fcs(), expected, "tx {local_fcs}/{remote_fcs}");
             assert_eq!(channel.rx_fcs(), expected, "rx {local_fcs}/{remote_fcs}");
         }
+    }
+
+    #[test]
+    fn max_transmit_follows_the_peer_request() {
+        let mut local = ErtmParams::new();
+        local.tx_window = 3;
+        local.max_transmit = 1;
+        local.mps = 128;
+        let mut remote = ErtmParams::new();
+        remote.tx_window = 9;
+        remote.max_transmit = 7;
+        remote.mps = 512;
+
+        let channel = ErtmChannel::new(&local, &remote);
+        // §5.4: the value in the peer's Configure Request is the limit we must
+        // honour; our own value only binds the peer's transmissions.
+        assert_eq!(channel.max_transmit, remote.max_transmit);
+        // The directionality of the other parameters must not change.
+        assert_eq!(channel.tx_window, remote.tx_window);
+        assert_eq!(channel.rx_window, local.tx_window);
+        assert_eq!(channel.remote_mps, remote.mps);
+        assert_eq!(channel.local_mps, local.mps);
+
+        // A peer that requests infinite retransmissions keeps that meaning
+        // even when our local preference is finite (CORE-ERTM-003).
+        remote.max_transmit = ERTM_INFINITE_MAX_TRANSMIT;
+        let channel = ErtmChannel::new(&local, &remote);
+        assert_eq!(channel.max_transmit, ERTM_INFINITE_MAX_TRANSMIT);
     }
 
     #[test]
