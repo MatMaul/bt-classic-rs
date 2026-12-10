@@ -121,8 +121,8 @@ pub use gap::{
     AUTH_REQUIREMENT_BONDING, AUTH_REQUIREMENT_DEDICATED_BONDING, AUTH_REQUIREMENT_MITM,
     ConnectionInfo, DeviceInfo, DisconnectReason, Eir, EirAdvertisement, EirRecord, EirRecords,
     InquiryAccessCode, InquiryParams, NameKind, OobData, PairingAuthorization, RejectReason,
-    RemoteFeatures, RemoteVersion, SecurityConfig, SecurityRequirements, SecurityState, Uuids16,
-    Uuids32, Uuids128,
+    RemoteFeatures, RemoteVersion, SecurityConfig, SecurityLevel, SecurityRequirements,
+    SecurityState, Uuids16, Uuids32, Uuids128,
 };
 pub use hci::{
     AclHeader, AclPacket, BroadcastFlag, Command, EncryptionEnabled, HciEvent, InquiryMode,

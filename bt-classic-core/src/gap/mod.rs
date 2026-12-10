@@ -21,7 +21,10 @@ pub use eir::{
     EIR_UUID32_COMPLETE, EIR_UUID32_INCOMPLETE, EIR_UUID128_COMPLETE, EIR_UUID128_INCOMPLETE, Eir,
     EirAdvertisement, EirRecord, EirRecords, NameKind, Uuids16, Uuids32, Uuids128,
 };
-pub use security::{OobData, SecurityRequirements, SecurityState};
+pub use security::{
+    MIN_ENCRYPTION_KEY_SIZE, OobData, STRONG_ENCRYPTION_KEY_SIZE, SecurityLevel,
+    SecurityRequirements, SecurityState,
+};
 
 use crate::addr::{BdAddr, ClassOfDevice, ConnHandle, Role};
 use crate::hci::Status;

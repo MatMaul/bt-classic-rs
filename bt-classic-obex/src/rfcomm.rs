@@ -58,6 +58,7 @@ impl ObexRfcommConfig {
             encryption: true,
             mitm_protection: false,
             authorization: false,
+            level: bt_classic_core::SecurityLevel::Level0,
         }),
         server_channel: ServerChannel::new(1).unwrap(),
     };
@@ -1192,6 +1193,7 @@ mod tests {
                     encryption: true,
                     mitm_protection: false,
                     authorization: false,
+                    level: bt_classic_core::SecurityLevel::Level0,
                 }),
                 server_channel: ServerChannel::new(3).unwrap(),
                 ..ObexRfcommConfig::DEFAULT

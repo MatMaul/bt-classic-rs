@@ -145,7 +145,8 @@ RX:
 ## Security hook
 
 - Each PSM can require authentication, encryption, MITM protection, and/or
-  authorization.
+  authorization, plus a GAP Security Mode 4 `SecurityLevel`. The level adds the
+  Table 5.8 link-key-type and encryption-key-size (56-bit / 128-bit) checks.
 - L2CAP checks the connection's `SecurityState` before accepting/opening.
 - Security failures are reported explicitly; automatic deferred acceptance is a
   later enhancement.

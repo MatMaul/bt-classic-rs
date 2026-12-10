@@ -3,7 +3,8 @@ mod support;
 use bt_classic_core::{
     BdAddr, ChannelState, ConnHandle, DefaultHost, Duration, EncryptionEnabled, Error, Event,
     HostConfig, Instant, IoCapabilities, LinkKey, LinkKeyType, OobData, PbFlag, PinCode, PsmPolicy,
-    SecurityManager, SecurityRequirements, SecurityStage, SecurityState, Status, hci::codes::op,
+    SecurityLevel, SecurityManager, SecurityRequirements, SecurityStage, SecurityState, Status,
+    hci::codes::op,
 };
 use support::{
     fake_controller::FakeController,
@@ -1119,4 +1120,110 @@ fn security_manager_disconnects_after_authentication_failure() {
 
     security.service(now, &mut stack);
     assert_eq!(poll_one(&mut stack).opcode(), op::DISCONNECT);
+}
+
+#[test]
+fn level_four_requirement_rejects_legacy_56_bit_and_accepts_p256_128_bit() {
+    let now = Instant::from_micros(0);
+    let controller = FakeController::default();
+    let mut stack = initialized_with(&controller, HostConfig::default(), now);
+    let handle = ConnHandle::new(12).unwrap();
+    establish_link(&mut stack, &controller, now, handle, PEER);
+
+    let requirements = SecurityRequirements::at_level(SecurityLevel::Level4);
+    stack
+        .register_psm(
+            bt_classic_core::Psm::new(PSM).unwrap(),
+            PsmPolicy::accepting(672).with_security(requirements),
+        )
+        .unwrap();
+
+    // An authenticated SSP (non-P256) key over a 56-bit link only proves Level 3.
+    controller.link_key_notification(
+        &mut stack,
+        now,
+        PEER,
+        &LinkKey::new([0x11; 16]),
+        LinkKeyType::AuthenticatedCombination,
+    );
+    controller.authentication_complete(&mut stack, now, Status::SUCCESS, handle);
+    controller.encryption_change_v2(
+        &mut stack,
+        now,
+        Status::SUCCESS,
+        handle,
+        EncryptionEnabled::OnAesCcm,
+        7,
+    );
+    while stack.poll_event().is_some() {}
+
+    let security = stack.security(handle).unwrap();
+    assert_eq!(
+        security.key_type,
+        Some(LinkKeyType::AuthenticatedCombination)
+    );
+    assert_eq!(security.level(), SecurityLevel::Level3);
+
+    // Inbound auto-accept is blocked and surfaced to the application.
+    let request = l2cap_connection_request(1, PSM, 0x0040);
+    stack
+        .handle_acl_data(now, handle, PbFlag::Complete, &request)
+        .unwrap();
+    assert_eq!(
+        stack.poll_event(),
+        Some(Event::SecurityRequired {
+            handle,
+            psm: PSM,
+            requirements,
+        })
+    );
+    let mut buffer = [0u8; 1024];
+    let tx = stack
+        .poll_acl(&mut buffer)
+        .expect("expected a response PDU");
+    let response = tx.data.to_vec();
+    controller.completed_packets(&mut stack, now, handle, 1);
+    assert_eq!(&response[12..14], &0x0003u16.to_le_bytes()); // Security Block
+    assert_eq!(stack.l2cap_channels().count(), 0);
+
+    // The outbound API path applies the same level.
+    assert_eq!(
+        stack.l2cap_connect(now, handle, bt_classic_core::Psm::new(PSM).unwrap()),
+        Err(Error::InsufficientSecurity)
+    );
+    assert!(matches!(
+        stack.poll_event(),
+        Some(Event::SecurityRequired { .. })
+    ));
+
+    // Secure Connections authenticated P-256 key with a 128-bit encryption key.
+    controller.link_key_notification(
+        &mut stack,
+        now,
+        PEER,
+        &LinkKey::new([0x22; 16]),
+        LinkKeyType::AuthenticatedCombinationP256,
+    );
+    controller.authentication_complete(&mut stack, now, Status::SUCCESS, handle);
+    controller.encryption_change_v2(
+        &mut stack,
+        now,
+        Status::SUCCESS,
+        handle,
+        EncryptionEnabled::OnAesCcm,
+        16,
+    );
+    while stack.poll_event().is_some() {}
+
+    let security = stack.security(handle).unwrap();
+    assert_eq!(
+        security.key_type,
+        Some(LinkKeyType::AuthenticatedCombinationP256)
+    );
+    assert_eq!(security.level(), SecurityLevel::Level4);
+
+    let cid = stack
+        .l2cap_connect(now, handle, bt_classic_core::Psm::new(PSM).unwrap())
+        .expect("Level 4 link must accept the channel");
+    assert!(stack.l2cap_channel(cid).is_some());
 }

@@ -124,9 +124,13 @@ operations remain in the controller.
 
 Per-connection `SecurityState`: `authenticated`, `encrypted`, `encryption`
 (`EncryptionEnabled`: off, E0, AES-CCM, or a preserved reserved value),
-`mitm_protected`, `key_size`, `bonded`. The v1 `Encryption Change` event carries
-no key size, so `key_size` stays zero (unknown) rather than assuming 16 octets;
-`Event::EncryptionChanged::key_size` is `None` in that case.
+`mitm_protected`, `key_size`, `bonded`, `key_type`, and the derived
+`level()`. The v1 `Encryption Change` event carries no key size, so `key_size`
+stays zero (unknown) rather than assuming 16 octets;
+`Event::EncryptionChanged::key_size` is `None` in that case. `key_type` is
+`None` until the controller reports a `Link Key Notification`; a `Changed
+Combination` key keeps the previous type because it preserves the strength of
+the key it replaces.
 
 Link key handling:
 
@@ -153,9 +157,34 @@ Encryption:
 
 Security requirements:
 
-- Per-PSM requirements are checked by L2CAP.
+- Per-PSM requirements are checked by L2CAP, on both the inbound auto-accept
+  path and the outbound `l2cap_connect` API.
 - `Event::SecurityRequired` lets the application authenticate/encrypt and retry.
 - Automatic deferred acceptance is a later enhancement.
+- Requirements combine the legacy booleans (`authentication`, `encryption`,
+  `mitm_protection`, `authorization`) with an explicit GAP Security Mode 4
+  `SecurityLevel` (`Level0`–`Level4`, Vol 3 Part C §5.2.2.8 / Table 5.8). The
+  booleans are ANDed with the level so existing callers keep their behaviour;
+  `SecurityRequirements::at_level` sets only the level.
+
+Table 5.8 mapping used by `SecurityState::meets_level` (the SSP column is the
+conservative choice because remote SSP support is not tracked):
+
+| Level | Authentication | MITM | Encryption | Link key | Min encryption key |
+|---|---|---|---|---|---|
+| 0 | not required | not required | not required | none | — |
+| 1 | when encrypted | not required | not required | none | 56-bit when encrypted |
+| 2 | required | not required | required | unauthenticated or better | 56-bit |
+| 3 | required | required | required | authenticated or better | 56-bit |
+| 4 | required | required | required | authenticated P-256 | 128-bit |
+
+Legacy combination keys rank below unauthenticated SSP keys (§5.2.2.8 line
+1592), so they do not satisfy Level 2 or higher. An unknown key size (zero,
+for example after a v1 `Encryption Change`) or an unreported/ambiguous key type
+never satisfies a level that requires it. `SecurityState::level()` reports the
+strongest level the link can prove; a stored key that is reused without a new
+`Link Key Notification` leaves `key_type` unknown and therefore caps the
+reported/required level.
 
 `bt_classic_core::SecurityManager` is the bounded application-facing state
 machine that answers pairing prompts and drives authentication/encryption.

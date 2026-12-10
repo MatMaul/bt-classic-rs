@@ -523,10 +523,10 @@ impl SecurityManager {
                 requirements,
             } => {
                 self.handle = Some(*handle);
-                if requirements.authentication && !self.authenticated {
+                if requirements.requires_authentication() && !self.authenticated {
                     self.stage = SecurityStage::Authenticating;
                     self.authentication_requested = false;
-                } else if requirements.encryption {
+                } else if requirements.requires_encryption() {
                     self.stage = SecurityStage::Encrypting;
                     self.encryption_requested = false;
                 }

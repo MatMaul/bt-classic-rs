@@ -9,7 +9,90 @@
 //! module never stores link keys and redacts secret values from `Debug` and
 //! `defmt` output.
 
+use crate::addr::LinkKeyType;
 use crate::hci::EncryptionEnabled;
+
+/// Minimum encryption key size for Security Mode 4 levels 1-3, in octets.
+///
+/// Table 5.8 requires at least 56-bit equivalent strength (7 octets).
+pub const MIN_ENCRYPTION_KEY_SIZE: u8 = 7;
+
+/// Minimum encryption key size for Security Mode 4 Level 4, in octets.
+///
+/// Table 5.8 requires 128-bit equivalent strength (16 octets).
+pub const STRONG_ENCRYPTION_KEY_SIZE: u8 = 16;
+
+/// GAP Security Mode 4 security level.
+///
+/// The levels and their key requirements are defined in Vol 3 Part C
+/// §5.2.2.8 and Table 5.8. Levels are ordered by decreasing permissiveness:
+/// `Level0` has no requirements and `Level4` has the strongest.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+#[repr(u8)]
+pub enum SecurityLevel {
+    /// Level 0: no authentication, MITM protection, encryption, or key
+    /// strength required.
+    #[default]
+    Level0 = 0,
+    /// Level 1: authentication and at least 56-bit encryption are required
+    /// only when encryption is enabled. No link-key type is required.
+    Level1 = 1,
+    /// Level 2: the remote device is authenticated, encryption is enabled
+    /// with at least 56-bit strength, and the link key is at least an
+    /// unauthenticated Secure Simple Pairing key (the SSP column of
+    /// Table 5.8). MITM protection is not required.
+    Level2 = 2,
+    /// Level 3: authentication, MITM protection, encryption with at least
+    /// 56-bit strength, and an authenticated link key are required.
+    Level3 = 3,
+    /// Level 4: authentication, MITM protection, encryption with at least
+    /// 128-bit strength, and an authenticated P-256 link key are required.
+    Level4 = 4,
+}
+
+impl SecurityLevel {
+    /// Decodes a numeric level (0-4).
+    #[must_use]
+    pub const fn from_u8(value: u8) -> Option<Self> {
+        match value {
+            0 => Some(Self::Level0),
+            1 => Some(Self::Level1),
+            2 => Some(Self::Level2),
+            3 => Some(Self::Level3),
+            4 => Some(Self::Level4),
+            _ => None,
+        }
+    }
+
+    /// Returns the numeric level (0-4).
+    #[must_use]
+    pub const fn as_u8(self) -> u8 {
+        self as u8
+    }
+}
+
+/// Returns whether `key_type` is at least the given Table 5.8 strength rank.
+///
+/// The ranks follow Vol 3 Part C §5.2.2.8 line 1592: authenticated link keys
+/// rank above unauthenticated keys, which rank above legacy combination keys.
+/// Unknown or ambiguous key types never prove a strength requirement.
+const fn key_rank_at_least(key_type: Option<LinkKeyType>, minimum: u8) -> bool {
+    let rank = match key_type {
+        Some(LinkKeyType::AuthenticatedCombinationP256) => 4,
+        Some(LinkKeyType::AuthenticatedCombination) => 3,
+        Some(LinkKeyType::UnauthenticatedCombination)
+        | Some(LinkKeyType::UnauthenticatedCombinationP256) => 2,
+        Some(LinkKeyType::Combination)
+        | Some(LinkKeyType::LocalUnit)
+        | Some(LinkKeyType::RemoteUnit)
+        | Some(LinkKeyType::DebugCombination) => 1,
+        // The strength of a changed combination key depends on the key it
+        // replaces, and an unreported key type cannot be ranked at all.
+        Some(LinkKeyType::ChangedCombination) | None => return false,
+    };
+    rank >= minimum
+}
 
 /// Security properties of an established ACL link.
 ///
@@ -31,6 +114,13 @@ pub struct SecurityState {
     pub key_size: u8,
     /// A link key has been generated and reported by the controller.
     pub bonded: bool,
+    /// Type of the link key reported by the controller, or `None` when it has
+    /// not been reported (for example when a stored key is reused).
+    ///
+    /// The type is used to rank the link against the GAP Security Mode 4
+    /// levels. A `Changed Combination` key keeps the previously reported type
+    /// because it preserves the strength of the key it replaces.
+    pub key_type: Option<LinkKeyType>,
 }
 
 impl SecurityState {
@@ -42,6 +132,7 @@ impl SecurityState {
         mitm_protected: false,
         key_size: 0,
         bonded: false,
+        key_type: None,
     };
 
     /// Creates an empty state.
@@ -59,6 +150,75 @@ impl SecurityState {
         (!requirements.authentication || self.authenticated)
             && (!requirements.encryption || self.encrypted)
             && (!requirements.mitm_protection || self.mitm_protected)
+            && self.meets_level(requirements.level)
+    }
+
+    /// Returns whether this state satisfies a GAP Security Mode 4 level.
+    ///
+    /// Level 1 deliberately allows an unencrypted link without authentication
+    /// because §5.2.2.8 only mandates both when encryption is enabled. Levels
+    /// 2-4 require encryption and consult the reported key size and link-key
+    /// type. A zero (unknown) key size or an unreported/ambiguous key type
+    /// never satisfies a level that needs it.
+    #[must_use]
+    pub const fn meets_level(self, level: SecurityLevel) -> bool {
+        match level {
+            SecurityLevel::Level0 => true,
+            SecurityLevel::Level1 => {
+                !self.encrypted || (self.authenticated && self.key_size >= MIN_ENCRYPTION_KEY_SIZE)
+            }
+            SecurityLevel::Level2 => {
+                self.authenticated
+                    && self.encrypted
+                    && self.key_size >= MIN_ENCRYPTION_KEY_SIZE
+                    && key_rank_at_least(self.key_type, 2)
+            }
+            SecurityLevel::Level3 => {
+                self.authenticated
+                    && self.mitm_protected
+                    && self.encrypted
+                    && self.key_size >= MIN_ENCRYPTION_KEY_SIZE
+                    && key_rank_at_least(self.key_type, 3)
+            }
+            SecurityLevel::Level4 => {
+                self.authenticated
+                    && self.mitm_protected
+                    && self.encrypted
+                    && self.key_size >= STRONG_ENCRYPTION_KEY_SIZE
+                    && key_rank_at_least(self.key_type, 4)
+            }
+        }
+    }
+
+    /// Returns the highest GAP Security Mode 4 level the link can prove.
+    ///
+    /// An unauthenticated link reports `Level0`, and an authenticated but
+    /// unencrypted link reports `Level1` (Level 1 does not mandate encryption).
+    /// This is a strength report, not a policy decision: use
+    /// [`Self::satisfies`] to test specific requirements.
+    #[must_use]
+    pub const fn level(self) -> SecurityLevel {
+        if !self.authenticated {
+            return SecurityLevel::Level0;
+        }
+        if !self.encrypted {
+            return SecurityLevel::Level1;
+        }
+        if self.mitm_protected
+            && self.key_size >= STRONG_ENCRYPTION_KEY_SIZE
+            && key_rank_at_least(self.key_type, 4)
+        {
+            SecurityLevel::Level4
+        } else if self.mitm_protected
+            && self.key_size >= MIN_ENCRYPTION_KEY_SIZE
+            && key_rank_at_least(self.key_type, 3)
+        {
+            SecurityLevel::Level3
+        } else if self.key_size >= MIN_ENCRYPTION_KEY_SIZE && key_rank_at_least(self.key_type, 2) {
+            SecurityLevel::Level2
+        } else {
+            SecurityLevel::Level1
+        }
     }
 }
 
@@ -78,6 +238,15 @@ pub struct SecurityRequirements {
     /// when it is set; a manual policy lets [`crate::Host::l2cap_accept`]
     /// serve as the authorization step.
     pub authorization: bool,
+    /// Minimum GAP Security Mode 4 level, or [`SecurityLevel::Level0`] for no
+    /// level requirement.
+    ///
+    /// This is evaluated in addition to the boolean fields above. The
+    /// booleans are kept for compatibility and allow requirements that do not
+    /// map cleanly onto a GAP level; `level` adds the link-key-type and
+    /// encryption-key-size constraints of Table 5.8. See [`SecurityLevel`] for
+    /// the exact mapping.
+    pub level: SecurityLevel,
 }
 
 impl SecurityRequirements {
@@ -87,6 +256,7 @@ impl SecurityRequirements {
         encryption: false,
         mitm_protection: false,
         authorization: false,
+        level: SecurityLevel::Level0,
     };
 
     /// Creates an empty requirement set.
@@ -114,6 +284,11 @@ impl SecurityRequirements {
     }
 
     /// Requires authentication, encryption, and MITM protection.
+    ///
+    /// This is the legacy boolean requirement set. It does not impose a link
+    /// key type or a minimum encryption key size; use [`Self::at_level`] with
+    /// [`SecurityLevel::Level3`] or [`SecurityLevel::Level4`] when Table 5.8
+    /// strength must be enforced.
     #[must_use]
     pub const fn high() -> Self {
         Self {
@@ -121,7 +296,52 @@ impl SecurityRequirements {
             encryption: true,
             mitm_protection: true,
             authorization: false,
+            level: SecurityLevel::Level0,
         }
+    }
+
+    /// Requires a minimum GAP Security Mode 4 level.
+    ///
+    /// The returned set has no boolean requirements; the level itself implies
+    /// the authentication, encryption, MITM, link-key-type, and key-size
+    /// constraints listed on [`SecurityLevel`].
+    #[must_use]
+    pub const fn at_level(level: SecurityLevel) -> Self {
+        Self {
+            level,
+            ..Self::NONE
+        }
+    }
+
+    /// Sets the minimum GAP Security Mode 4 level.
+    #[must_use]
+    pub const fn with_level(mut self, level: SecurityLevel) -> Self {
+        self.level = level;
+        self
+    }
+
+    /// Returns whether authentication is needed to satisfy these requirements.
+    ///
+    /// Levels 2-4 require authentication; Level 1 requires it only when
+    /// encryption is enabled, which is expressed by the `encryption` boolean.
+    #[must_use]
+    pub const fn requires_authentication(self) -> bool {
+        self.authentication
+            || (self.level as u8) >= (SecurityLevel::Level2 as u8)
+            // Level 1 requires authentication when encryption is requested.
+            || ((self.level as u8) == (SecurityLevel::Level1 as u8) && self.encryption)
+    }
+
+    /// Returns whether encryption is needed to satisfy these requirements.
+    #[must_use]
+    pub const fn requires_encryption(self) -> bool {
+        self.encryption || (self.level as u8) >= (SecurityLevel::Level2 as u8)
+    }
+
+    /// Returns whether MITM protection is needed to satisfy these requirements.
+    #[must_use]
+    pub const fn requires_mitm_protection(self) -> bool {
+        self.mitm_protection || (self.level as u8) >= (SecurityLevel::Level3 as u8)
     }
 
     /// Returns whether `state` satisfies these requirements.
@@ -181,6 +401,7 @@ mod tests {
             encryption: true,
             mitm_protection: true,
             authorization: false,
+            level: SecurityLevel::Level0,
         };
 
         assert!(!requirements.is_satisfied_by(state));
@@ -204,5 +425,328 @@ mod tests {
         assert_eq!(format!("{oob:?}"), "OobData(***)");
         assert_eq!(oob.c(), &[0xaa; 16]);
         assert_eq!(oob.r(), &[0xbb; 16]);
+    }
+
+    fn state(
+        authenticated: bool,
+        encrypted: bool,
+        mitm_protected: bool,
+        key_size: u8,
+        key_type: Option<LinkKeyType>,
+    ) -> SecurityState {
+        SecurityState {
+            authenticated,
+            encrypted,
+            mitm_protected,
+            key_size,
+            key_type,
+            ..SecurityState::NONE
+        }
+    }
+
+    const STRONG: SecurityState = SecurityState {
+        authenticated: true,
+        encrypted: true,
+        encryption: EncryptionEnabled::OnAesCcm,
+        mitm_protected: true,
+        key_size: STRONG_ENCRYPTION_KEY_SIZE,
+        bonded: true,
+        key_type: Some(LinkKeyType::AuthenticatedCombinationP256),
+    };
+
+    #[test]
+    fn level_zero_needs_nothing() {
+        assert!(SecurityState::NONE.meets_level(SecurityLevel::Level0));
+        assert!(
+            SecurityRequirements::at_level(SecurityLevel::Level0)
+                .is_satisfied_by(SecurityState::NONE)
+        );
+    }
+
+    #[test]
+    fn level_one_requires_security_only_when_encrypted() {
+        let requirement = SecurityRequirements::at_level(SecurityLevel::Level1);
+        assert!(requirement.is_satisfied_by(SecurityState::NONE));
+        assert!(requirement.is_satisfied_by(state(
+            true,
+            false,
+            false,
+            0,
+            Some(LinkKeyType::Combination)
+        )));
+
+        // Once encryption is enabled, authentication and 56 bits are required.
+        assert!(!requirement.is_satisfied_by(state(
+            false,
+            true,
+            false,
+            MIN_ENCRYPTION_KEY_SIZE,
+            None
+        )));
+        assert!(!requirement.is_satisfied_by(state(
+            true,
+            true,
+            false,
+            MIN_ENCRYPTION_KEY_SIZE - 1,
+            Some(LinkKeyType::UnauthenticatedCombination)
+        )));
+        assert!(!requirement.is_satisfied_by(state(
+            true,
+            true,
+            false,
+            0,
+            Some(LinkKeyType::UnauthenticatedCombination)
+        )));
+        assert!(requirement.is_satisfied_by(state(
+            true,
+            true,
+            false,
+            MIN_ENCRYPTION_KEY_SIZE,
+            Some(LinkKeyType::UnauthenticatedCombination)
+        )));
+    }
+
+    #[test]
+    fn level_two_ranks_legacy_below_unauthenticated() {
+        let requirement = SecurityRequirements::at_level(SecurityLevel::Level2);
+        assert!(requirement.is_satisfied_by(state(
+            true,
+            true,
+            false,
+            MIN_ENCRYPTION_KEY_SIZE,
+            Some(LinkKeyType::UnauthenticatedCombination)
+        )));
+        assert!(requirement.is_satisfied_by(state(
+            true,
+            true,
+            false,
+            MIN_ENCRYPTION_KEY_SIZE,
+            Some(LinkKeyType::UnauthenticatedCombinationP256)
+        )));
+
+        // A legacy combination key ranks below an unauthenticated SSP key.
+        assert!(!requirement.is_satisfied_by(state(
+            true,
+            true,
+            false,
+            MIN_ENCRYPTION_KEY_SIZE,
+            Some(LinkKeyType::Combination)
+        )));
+        // An authenticated key is stronger than the Level 2 minimum.
+        assert!(requirement.is_satisfied_by(state(
+            true,
+            true,
+            false,
+            MIN_ENCRYPTION_KEY_SIZE,
+            Some(LinkKeyType::AuthenticatedCombination)
+        )));
+        assert!(!requirement.is_satisfied_by(state(
+            true,
+            true,
+            false,
+            MIN_ENCRYPTION_KEY_SIZE,
+            Some(LinkKeyType::ChangedCombination)
+        )));
+
+        // A key that was never reported cannot prove Level 2.
+        assert!(!requirement.is_satisfied_by(state(
+            true,
+            true,
+            false,
+            MIN_ENCRYPTION_KEY_SIZE,
+            None
+        )));
+        // 56 bits is a hard minimum, and an unknown size is not proof.
+        assert!(!requirement.is_satisfied_by(state(
+            true,
+            true,
+            false,
+            MIN_ENCRYPTION_KEY_SIZE - 1,
+            Some(LinkKeyType::UnauthenticatedCombination)
+        )));
+        assert!(!requirement.is_satisfied_by(state(
+            true,
+            true,
+            false,
+            0,
+            Some(LinkKeyType::UnauthenticatedCombination)
+        )));
+        // Encryption is required.
+        assert!(!requirement.is_satisfied_by(state(
+            true,
+            false,
+            false,
+            MIN_ENCRYPTION_KEY_SIZE,
+            Some(LinkKeyType::UnauthenticatedCombination)
+        )));
+    }
+
+    #[test]
+    fn level_three_requires_an_authenticated_key() {
+        let requirement = SecurityRequirements::at_level(SecurityLevel::Level3);
+        assert!(requirement.is_satisfied_by(state(
+            true,
+            true,
+            true,
+            MIN_ENCRYPTION_KEY_SIZE,
+            Some(LinkKeyType::AuthenticatedCombination)
+        )));
+        assert!(requirement.is_satisfied_by(state(
+            true,
+            true,
+            true,
+            MIN_ENCRYPTION_KEY_SIZE,
+            Some(LinkKeyType::AuthenticatedCombinationP256)
+        )));
+        assert!(!requirement.is_satisfied_by(state(
+            true,
+            true,
+            true,
+            MIN_ENCRYPTION_KEY_SIZE,
+            Some(LinkKeyType::UnauthenticatedCombination)
+        )));
+        assert!(!requirement.is_satisfied_by(state(
+            true,
+            true,
+            true,
+            MIN_ENCRYPTION_KEY_SIZE - 1,
+            Some(LinkKeyType::AuthenticatedCombination)
+        )));
+        // MITM protection is required.
+        assert!(!requirement.is_satisfied_by(state(
+            true,
+            true,
+            false,
+            MIN_ENCRYPTION_KEY_SIZE,
+            Some(LinkKeyType::AuthenticatedCombination)
+        )));
+    }
+
+    #[test]
+    fn level_four_requires_p256_and_128_bits() {
+        let requirement = SecurityRequirements::at_level(SecurityLevel::Level4);
+        assert!(requirement.is_satisfied_by(STRONG));
+        // 56-bit encryption is not enough even with a P-256 key.
+        assert!(!requirement.is_satisfied_by(state(
+            true,
+            true,
+            true,
+            MIN_ENCRYPTION_KEY_SIZE,
+            Some(LinkKeyType::AuthenticatedCombinationP256)
+        )));
+        // A 128-bit key from non-P256 authenticated pairing is not enough.
+        assert!(!requirement.is_satisfied_by(state(
+            true,
+            true,
+            true,
+            STRONG_ENCRYPTION_KEY_SIZE,
+            Some(LinkKeyType::AuthenticatedCombination)
+        )));
+        // An unauthenticated P-256 key is not an authenticated key.
+        assert!(!requirement.is_satisfied_by(state(
+            true,
+            true,
+            true,
+            STRONG_ENCRYPTION_KEY_SIZE,
+            Some(LinkKeyType::UnauthenticatedCombinationP256)
+        )));
+    }
+
+    #[test]
+    fn level_reports_the_strongest_proven_level() {
+        assert_eq!(SecurityState::NONE.level(), SecurityLevel::Level0);
+        assert_eq!(
+            state(true, false, false, 0, Some(LinkKeyType::Combination)).level(),
+            SecurityLevel::Level1
+        );
+        assert_eq!(
+            state(
+                true,
+                true,
+                false,
+                MIN_ENCRYPTION_KEY_SIZE,
+                Some(LinkKeyType::UnauthenticatedCombination)
+            )
+            .level(),
+            SecurityLevel::Level2
+        );
+        assert_eq!(
+            state(
+                true,
+                true,
+                true,
+                MIN_ENCRYPTION_KEY_SIZE,
+                Some(LinkKeyType::AuthenticatedCombination)
+            )
+            .level(),
+            SecurityLevel::Level3
+        );
+        assert_eq!(STRONG.level(), SecurityLevel::Level4);
+        // An encrypted link whose key strength cannot be proven stays at 1.
+        assert_eq!(
+            state(true, true, true, 0, None).level(),
+            SecurityLevel::Level1
+        );
+    }
+
+    #[test]
+    fn boolean_requirements_are_anded_with_the_level() {
+        let requirements = SecurityRequirements::at_level(SecurityLevel::Level2);
+        assert!(requirements.is_satisfied_by(state(
+            true,
+            true,
+            false,
+            MIN_ENCRYPTION_KEY_SIZE,
+            Some(LinkKeyType::UnauthenticatedCombination)
+        )));
+
+        let with_mitm = SecurityRequirements {
+            mitm_protection: true,
+            ..SecurityRequirements::at_level(SecurityLevel::Level2)
+        };
+        assert!(!with_mitm.is_satisfied_by(state(
+            true,
+            true,
+            false,
+            MIN_ENCRYPTION_KEY_SIZE,
+            Some(LinkKeyType::UnauthenticatedCombination)
+        )));
+    }
+
+    #[test]
+    fn requirement_helpers_follow_the_level() {
+        assert!(!SecurityRequirements::NONE.requires_authentication());
+        assert!(!SecurityRequirements::NONE.requires_encryption());
+        assert!(!SecurityRequirements::NONE.requires_mitm_protection());
+
+        let level_one_encrypted = SecurityRequirements {
+            encryption: true,
+            ..SecurityRequirements::at_level(SecurityLevel::Level1)
+        };
+        assert!(level_one_encrypted.requires_authentication());
+
+        let level_two = SecurityRequirements::at_level(SecurityLevel::Level2);
+        assert!(level_two.requires_authentication());
+        assert!(level_two.requires_encryption());
+        assert!(!level_two.requires_mitm_protection());
+
+        let level_three = SecurityRequirements::at_level(SecurityLevel::Level3);
+        assert!(level_three.requires_mitm_protection());
+
+        let level_four = SecurityRequirements::at_level(SecurityLevel::Level4);
+        assert!(level_four.requires_authentication());
+        assert!(level_four.requires_encryption());
+        assert!(level_four.requires_mitm_protection());
+    }
+
+    #[test]
+    fn security_level_round_trips_through_u8() {
+        for value in 0..=4 {
+            assert_eq!(
+                SecurityLevel::from_u8(value).map(SecurityLevel::as_u8),
+                Some(value)
+            );
+        }
+        assert_eq!(SecurityLevel::from_u8(5), None);
     }
 }

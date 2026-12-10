@@ -386,6 +386,12 @@ impl<
     ) {
         if let Some(connection) = self.gap.connection_mut_by_addr(addr) {
             connection.security.bonded = true;
+            // Record the key type so the GAP level check can rank the link.
+            // A changed combination key keeps the type it replaces because the
+            // changed key preserves that key's strength.
+            if key_type != LinkKeyType::ChangedCombination {
+                connection.security.key_type = Some(key_type);
+            }
             match key_type {
                 LinkKeyType::AuthenticatedCombination
                 | LinkKeyType::AuthenticatedCombinationP256 => {

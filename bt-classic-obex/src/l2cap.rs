@@ -37,6 +37,7 @@ impl ObexL2capConfig {
             encryption: true,
             mitm_protection: false,
             authorization: false,
+            level: bt_classic_core::SecurityLevel::Level0,
         }),
         params: L2capChannelParams::basic(bt_classic_core::DEFAULT_MTU),
     };

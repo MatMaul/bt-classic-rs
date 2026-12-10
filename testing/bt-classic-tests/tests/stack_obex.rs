@@ -9,7 +9,7 @@ mod support;
 
 use bt_classic_core::{
     ConnHandle, EncryptionEnabled, Event as CoreEvent, HostConfig, Instant, PsmPolicy, Role,
-    SdpConfig, SecurityRequirements, Status, sdp_services,
+    SdpConfig, SecurityLevel, SecurityRequirements, Status, sdp_services,
 };
 use bt_classic_obex::{
     BipClient, BipClientConfig, BipClientEvent, BipObjectType, BipRequest, BipServer,
@@ -531,6 +531,7 @@ fn security_requirements_block_connection_until_satisfied() {
                 encryption: true,
                 mitm_protection: false,
                 authorization: false,
+                level: SecurityLevel::Level0,
             }),
             ..ObexL2capConfig::DEFAULT
         },

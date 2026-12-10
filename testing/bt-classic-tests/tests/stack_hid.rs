@@ -634,6 +634,7 @@ fn security_requirements_block_discovery() {
             encryption: true,
             mitm_protection: false,
             authorization: false,
+            level: bt_classic_core::SecurityLevel::Level0,
         }),
         ..HidHostConfig::default()
     })

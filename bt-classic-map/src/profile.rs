@@ -1136,6 +1136,7 @@ impl MapConfig {
             encryption: true,
             mitm_protection: false,
             authorization: false,
+            level: bt_classic_core::SecurityLevel::Level0,
         }),
         l2cap_params: channel_params(),
         sdp_max_bytes: 512,
