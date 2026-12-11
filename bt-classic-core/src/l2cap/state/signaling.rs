@@ -520,10 +520,30 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
             return Ok(());
         }
 
+        let handle = self.connections[conn_index]
+            .as_ref()
+            .ok_or(Error::NotFound)?
+            .handle;
+        // §4.3: a successful result only establishes the channel if the DCID is
+        // in the dynamic range and is not already allocated by the peer. The
+        // peer's allocation is visible here as the remote CID of the other
+        // channels on the same link; accepting a duplicate would make both
+        // outbound endpoints share one mapping. Local and remote CID spaces are
+        // independent, so a DCID that happens to equal a local CID is valid.
+        let destination_cid_in_use = self.channels.iter().enumerate().any(|(other, slot)| {
+            other != index
+                && slot.as_ref().is_some_and(|other| {
+                    other.handle == handle && other.remote_cid == Some(destination_cid)
+                })
+        });
+
         let Some(channel) = self.channels[index].as_mut() else {
             return Ok(());
         };
-        if source_cid != channel.local_cid || ChannelId::new(destination_cid).is_none() {
+        if source_cid != channel.local_cid
+            || ChannelId::new(destination_cid).is_none()
+            || destination_cid_in_use
+        {
             self.protocol_errors = self.protocol_errors.saturating_add(1);
             self.remove_channel(index, Status::HOST_PROTOCOL_ERROR, effects);
             merge_effects(effects, self.start_next_configuration(conn_index, now));
@@ -2240,6 +2260,68 @@ mod tests {
             channel.state = ChannelState::Open;
             channel.deadline = None;
         }
+    }
+
+    /// §4.3: a successful Connection Response whose DCID is already the remote
+    /// CID of another channel on the link must not establish the new channel.
+    #[test]
+    fn connection_response_reusing_a_peer_cid_closes_only_the_new_channel() {
+        let now = Instant::from_micros(0);
+        let (mut state, handle, first_cid) = open_channel(ChannelDirection::Outbound);
+        let first = state
+            .channels
+            .iter()
+            .flatten()
+            .find(|channel| channel.local_cid == first_cid)
+            .expect("the first channel must exist");
+        let peer_cid = first.remote_cid.expect("the first channel has a peer CID");
+        let first_state = first.state;
+
+        let second_cid = state
+            .connect_with(handle, TEST_PSM, L2capChannelParams::basic(MIN_MTU), now)
+            .unwrap();
+        let request = poll_signaling(&mut state, now);
+        assert_eq!(request[4], code::CONNECTION_REQUEST);
+
+        // The peer answers the second connect with the CID it already assigned
+        // to the first channel.
+        let mut data = std::vec::Vec::new();
+        data.extend_from_slice(&peer_cid.to_le_bytes());
+        data.extend_from_slice(&second_cid.raw().to_le_bytes());
+        data.extend_from_slice(&0u16.to_le_bytes());
+        data.extend_from_slice(&0u16.to_le_bytes());
+        let effects = state
+            .receive(
+                handle,
+                PbFlag::Complete,
+                &signal_pdu(&command(code::CONNECTION_RESPONSE, request[5], &data)),
+                now,
+            )
+            .unwrap();
+
+        assert!(
+            effects.iter().any(
+                |effect| matches!(effect, L2capEvent::ChannelClosed { cid, .. } if *cid == second_cid)
+            ),
+            "the duplicate-DCID channel must be closed: {effects:?}"
+        );
+        assert!(
+            state
+                .channels
+                .iter()
+                .flatten()
+                .all(|channel| channel.local_cid != second_cid.raw())
+        );
+
+        // The first channel keeps its peer CID and state.
+        let first = state
+            .channels
+            .iter()
+            .flatten()
+            .find(|channel| channel.local_cid == first_cid)
+            .expect("the first channel must survive");
+        assert_eq!(first.remote_cid, Some(peer_cid));
+        assert_eq!(first.state, first_state);
     }
 
     fn disconnection(
