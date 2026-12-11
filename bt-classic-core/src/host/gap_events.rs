@@ -236,6 +236,13 @@ impl<
 
         let pending_incoming = self.gap.take_pending_incoming(addr);
         let pending_connect = self.gap.take_pending_connect(addr);
+        // A completion for an explicitly cancelled outbound connect is still
+        // tolerated until that procedure's original deadline.
+        let cancelled_connect = if pending_incoming.is_none() && pending_connect.is_none() {
+            self.gap.take_cancelled_connect(addr)
+        } else {
+            None
+        };
 
         if !status.is_success() {
             warn!(
@@ -268,9 +275,30 @@ impl<
             return Ok(());
         }
 
-        let role = pending_incoming
-            .and_then(|pending| pending.role)
-            .unwrap_or(Role::Central);
+        // A successful Connection Complete only belongs to an outstanding
+        // procedure: an outbound `Create Connection`, an inbound link the host
+        // already accepted, or a tolerated late completion after an explicit
+        // cancel. An inbound request the application has not accepted yet still
+        // has no recorded role, so it does not count.
+        let accepted_incoming_role = pending_incoming.and_then(|pending| pending.role);
+        if accepted_incoming_role.is_none()
+            && pending_connect.is_none()
+            && cancelled_connect.is_none()
+        {
+            let _ = self.enqueue_command(
+                CommandContext::GapDisconnectRaw(handle),
+                Command::Disconnect {
+                    handle,
+                    reason: Status::CONNECTION_REJECTED_LIMITED_RESOURCES,
+                },
+            );
+            return Ok(());
+        }
+
+        // An accepted inbound link uses the role the application requested.
+        // Otherwise the matched procedure is outbound, and the paging device is
+        // the Central.
+        let role = accepted_incoming_role.unwrap_or(Role::Central);
 
         if self.gap.connection_count() >= MAX_CONNECTIONS {
             let _ = self.enqueue_command(
@@ -660,5 +688,222 @@ impl<
         if let Some(connection) = self.gap.connection_mut_by_addr(addr) {
             connection.role = new_role;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    type TestHost = Host<4, 8, 16, 672, 16>;
+
+    fn test_host() -> TestHost {
+        let mut host = Host::new(HostConfig::default());
+        // Pretend initialization finished; these tests exercise connection
+        // completion handling directly.
+        host.init = InitState::Complete;
+        host.hci.command_credits = 1;
+        host
+    }
+
+    fn peer() -> BdAddr {
+        BdAddr::new([0x06, 0x05, 0x04, 0x03, 0x02, 0x01])
+    }
+
+    fn handle() -> ConnHandle {
+        ConnHandle::new(2).unwrap()
+    }
+
+    fn assert_disconnect(command: Command, wanted: ConnHandle) {
+        match command {
+            Command::Disconnect { handle, reason } => {
+                assert_eq!(handle, wanted);
+                assert_eq!(reason, Status::CONNECTION_REJECTED_LIMITED_RESOURCES);
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+    }
+
+    fn command_status(opcode: u16, status: Status) -> [u8; 4] {
+        let mut params = [0u8; 4];
+        params[0] = status.raw();
+        params[1] = 1; // Num_HCI_Command_Packets
+        params[2..].copy_from_slice(&opcode.to_le_bytes());
+        params
+    }
+
+    #[test]
+    fn unsolicited_successful_completion_is_disconnected() {
+        let mut host = test_host();
+        let handle = handle();
+
+        host.handle_connection_complete(
+            Status::SUCCESS,
+            handle,
+            peer(),
+            ACL_LINK_TYPE,
+            EncryptionEnabled::Off,
+        )
+        .unwrap();
+
+        assert_eq!(host.poll_event(), None);
+        assert_eq!(host.gap.connection_count(), 0);
+        assert_disconnect(host.poll_command().expect("queued disconnect"), handle);
+    }
+
+    #[test]
+    fn completion_after_reject_is_disconnected() {
+        let mut host = test_host();
+        host.config.scan_enable = ScanEnable::Both;
+        let handle = handle();
+
+        host.handle_connection_request(peer(), ClassOfDevice::UNSPECIFIED, ACL_LINK_TYPE)
+            .unwrap();
+        assert!(matches!(
+            host.poll_event(),
+            Some(Event::ConnectionRequest { .. })
+        ));
+        host.reject_connection(peer(), Status::CONNECTION_REJECTED_LIMITED_RESOURCES)
+            .unwrap();
+
+        // The controller can still complete the link after the rejection.
+        host.handle_connection_complete(
+            Status::SUCCESS,
+            handle,
+            peer(),
+            ACL_LINK_TYPE,
+            EncryptionEnabled::Off,
+        )
+        .unwrap();
+
+        assert_eq!(host.poll_event(), None);
+        assert_eq!(host.gap.connection_count(), 0);
+
+        // Discard the queued reject so the next command is the automatic
+        // disconnect for the unexpected link.
+        let reject = host.poll_command().expect("queued reject");
+        assert!(matches!(reject, Command::RejectConnectionRequest { .. }));
+        host.handle_hci_event(
+            Instant::ZERO,
+            crate::hci::codes::event_code::COMMAND_STATUS,
+            &command_status(reject.opcode(), Status::SUCCESS),
+        )
+        .unwrap();
+        assert_disconnect(host.poll_command().expect("queued disconnect"), handle);
+    }
+
+    #[test]
+    fn pending_outbound_connection_completes_as_central() {
+        let mut host = test_host();
+        let handle = handle();
+
+        host.connect(Instant::ZERO, peer()).unwrap();
+        host.handle_connection_complete(
+            Status::SUCCESS,
+            handle,
+            peer(),
+            ACL_LINK_TYPE,
+            EncryptionEnabled::Off,
+        )
+        .unwrap();
+
+        assert_eq!(
+            host.poll_event(),
+            Some(Event::Connected {
+                handle,
+                addr: peer(),
+                role: Role::Central,
+            })
+        );
+        assert_eq!(host.gap.connection_count(), 1);
+        assert_eq!(host.gap.connection(handle).unwrap().role, Role::Central);
+    }
+
+    #[test]
+    fn pending_incoming_connection_completes_with_accepted_role() {
+        let mut host = test_host();
+        host.config.scan_enable = ScanEnable::Both;
+        let handle = handle();
+
+        host.handle_connection_request(peer(), ClassOfDevice::UNSPECIFIED, ACL_LINK_TYPE)
+            .unwrap();
+        let _ = host.poll_event();
+        host.accept_connection(peer(), Role::Peripheral).unwrap();
+
+        host.handle_connection_complete(
+            Status::SUCCESS,
+            handle,
+            peer(),
+            ACL_LINK_TYPE,
+            EncryptionEnabled::Off,
+        )
+        .unwrap();
+
+        assert_eq!(
+            host.poll_event(),
+            Some(Event::Connected {
+                handle,
+                addr: peer(),
+                role: Role::Peripheral,
+            })
+        );
+        assert_eq!(host.gap.connection(handle).unwrap().role, Role::Peripheral);
+    }
+
+    #[test]
+    fn unaccepted_incoming_completion_is_disconnected() {
+        let mut host = test_host();
+        let handle = handle();
+        host.gap
+            .pending_incoming
+            .push(PendingIncoming {
+                addr: peer(),
+                class_of_device: ClassOfDevice::UNSPECIFIED,
+                role: None,
+                deadline: Instant::from_micros(0),
+            })
+            .unwrap();
+
+        host.handle_connection_complete(
+            Status::SUCCESS,
+            handle,
+            peer(),
+            ACL_LINK_TYPE,
+            EncryptionEnabled::Off,
+        )
+        .unwrap();
+
+        // An application that ignored `ConnectionRequest` has not accepted the
+        // link, so the completion is unsolicited and the link is torn down.
+        assert_eq!(host.poll_event(), None);
+        assert_eq!(host.gap.connection_count(), 0);
+        assert_disconnect(host.poll_command().expect("queued disconnect"), handle);
+    }
+
+    #[test]
+    fn cancelled_connect_still_accepts_a_late_completion() {
+        let mut host = test_host();
+        let handle = handle();
+
+        host.connect(Instant::ZERO, peer()).unwrap();
+        host.cancel_connect(peer()).unwrap();
+        host.handle_connection_complete(
+            Status::SUCCESS,
+            handle,
+            peer(),
+            ACL_LINK_TYPE,
+            EncryptionEnabled::Off,
+        )
+        .unwrap();
+
+        assert_eq!(
+            host.poll_event(),
+            Some(Event::Connected {
+                handle,
+                addr: peer(),
+                role: Role::Central,
+            })
+        );
+        assert_eq!(host.gap.connection_count(), 1);
     }
 }

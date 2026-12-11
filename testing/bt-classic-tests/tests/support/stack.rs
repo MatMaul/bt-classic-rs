@@ -3,8 +3,8 @@
 #![allow(dead_code)]
 
 use bt_classic_core::{
-    BdAddr, ConnHandle, DefaultHost, HostConfig, Instant, PbFlag, ScoLinkType, ScoParams, Status,
-    VoiceSetting, hci::codes::op,
+    BdAddr, ClassOfDevice, ConnHandle, DefaultHost, HostConfig, Instant, PbFlag, Role, ScanEnable,
+    ScoLinkType, ScoParams, Status, VoiceSetting, hci::codes::op,
 };
 
 use super::fake_controller::FakeController;
@@ -85,8 +85,32 @@ pub fn complete_link_info(
     }
 }
 
+/// Completes the commands queued while setting up a test link.
+fn complete_setup_commands(stack: &mut DefaultHost, controller: &FakeController, now: Instant) {
+    loop {
+        let commands = controller.poll_commands(stack);
+        if commands.is_empty() {
+            break;
+        }
+        for command in commands {
+            match command.opcode {
+                op::WRITE_SCAN_ENABLE => controller.complete_default(stack, now, &command),
+                op::ACCEPT_CONNECTION_REQUEST => {
+                    controller.command_status(stack, now, command.opcode, Status::SUCCESS);
+                }
+                other => panic!("unexpected setup opcode 0x{other:04x}"),
+            }
+        }
+    }
+}
+
 /// Injects an ACL connection, completes the link-information sequence, and
 /// drains the resulting application events.
+///
+/// The link is established the way a controller establishes an inbound one: a
+/// `Connection Request` is reported, the host accepts it, and only then does
+/// `Connection Complete` arrive. A successful completion with no outstanding
+/// procedure is deliberately rejected by the host.
 pub fn establish_link(
     stack: &mut DefaultHost,
     controller: &FakeController,
@@ -94,6 +118,17 @@ pub fn establish_link(
     handle: ConnHandle,
     peer: BdAddr,
 ) {
+    stack
+        .set_scan_enable(ScanEnable::Both)
+        .expect("enable page scan");
+    complete_setup_commands(stack, controller, now);
+
+    controller.connection_request(stack, now, peer, ClassOfDevice::UNSPECIFIED, 0x01);
+    stack
+        .accept_connection(peer, Role::Central)
+        .expect("accept the inbound link");
+    complete_setup_commands(stack, controller, now);
+
     controller.connection_complete(stack, now, Status::SUCCESS, handle, peer, 0x01, false);
     complete_link_info(stack, controller, now, handle);
     while stack.poll_event().is_some() {}

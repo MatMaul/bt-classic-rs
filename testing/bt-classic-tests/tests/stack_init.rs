@@ -434,9 +434,16 @@ fn maximal_inbound_acl_packet_is_accepted() {
 
     // Register an ACL link so the inbound payload reaches L2CAP reassembly.
     let handle = ConnHandle::new(1).unwrap();
+    // A pending outbound procedure is required before a successful
+    // `Connection Complete` is accepted; the peer must not be the local
+    // address read during initialization.
+    let peer = BdAddr::new([0x11, 0x22, 0x33, 0x44, 0x55, 0x66]);
+    stack
+        .connect(now, peer)
+        .expect("queue an outbound connection");
     let mut params = vec![Status::SUCCESS.raw()];
     params.extend_from_slice(&handle.raw().to_le_bytes());
-    params.extend_from_slice(&[0x66, 0x55, 0x44, 0x33, 0x22, 0x11]);
+    params.extend_from_slice(&peer.octets());
     params.push(0x01);
     params.push(0x00);
     stack

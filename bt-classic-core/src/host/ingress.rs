@@ -508,6 +508,8 @@ impl<
             }
         }
 
+        self.gap.expire_cancelled_connects(now);
+
         let mut index = 0;
         while index < self.gap.pending_incoming.len() {
             if Instant::reached(now, self.gap.pending_incoming[index].deadline) {
@@ -576,6 +578,9 @@ impl<
             deadline = Self::earlier(deadline, self.gap.inquiry.deadline);
         }
         for pending in &self.gap.pending_connects {
+            deadline = Self::earlier(deadline, pending.deadline);
+        }
+        for pending in &self.gap.cancelled_connects {
             deadline = Self::earlier(deadline, pending.deadline);
         }
         for pending in &self.gap.pending_incoming {

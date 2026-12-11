@@ -122,7 +122,12 @@ impl<
             CommandContext::GapConnectCancel(addr),
             Command::CreateConnectionCancel(addr),
         )?;
-        let _ = self.gap.take_pending_connect(addr);
+        if let Some(pending) = self.gap.take_pending_connect(addr) {
+            // The controller may still complete the link after the cancel. Keep
+            // the original deadline so that completion is accepted, but only
+            // while the procedure would have been outstanding.
+            self.gap.note_cancelled_connect(pending);
+        }
         Ok(())
     }
 

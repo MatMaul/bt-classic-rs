@@ -346,6 +346,13 @@ pub(crate) struct GapState<
 > {
     pub inquiry: InquiryState,
     pub pending_connects: Vec<PendingConnect, MAX_CONNECTIONS>,
+    /// Outbound connects the application cancelled whose late `Connection
+    /// Complete` is still tolerated.
+    ///
+    /// The entry keeps the original connect deadline, so the tolerance is
+    /// bounded instead of matching an unrelated link from the same address
+    /// much later.
+    pub cancelled_connects: Vec<PendingConnect, MAX_CONNECTIONS>,
     pub pending_incoming: Vec<PendingIncoming, MAX_CONNECTIONS>,
     pub pending_remote_name: Option<PendingRemoteName>,
     pub remote_name_result: RemoteNameResult,
@@ -368,6 +375,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_DEVICES: usize>
         Self {
             inquiry: InquiryState::idle(),
             pending_connects: Vec::new(),
+            cancelled_connects: Vec::new(),
             pending_incoming: Vec::new(),
             pending_remote_name: None,
             remote_name_result: RemoteNameResult::new(),
@@ -462,6 +470,40 @@ impl<const MAX_CONNECTIONS: usize, const MAX_DEVICES: usize>
             .iter()
             .position(|pending| pending.addr == addr)?;
         Some(self.pending_incoming.swap_remove(index))
+    }
+
+    /// Records that an outbound connect was cancelled but its late
+    /// `Connection Complete` is still tolerated.
+    pub fn note_cancelled_connect(&mut self, pending: PendingConnect) {
+        if let Some(existing) = self
+            .cancelled_connects
+            .iter_mut()
+            .find(|cancelled| cancelled.addr == pending.addr)
+        {
+            existing.deadline = pending.deadline;
+        } else {
+            let _ = self.cancelled_connects.push(pending);
+        }
+    }
+
+    pub fn take_cancelled_connect(&mut self, addr: BdAddr) -> Option<PendingConnect> {
+        let index = self
+            .cancelled_connects
+            .iter()
+            .position(|cancelled| cancelled.addr == addr)?;
+        Some(self.cancelled_connects.swap_remove(index))
+    }
+
+    /// Drops cancelled connects whose late-completion window has elapsed.
+    pub fn expire_cancelled_connects(&mut self, now: Instant) {
+        let mut index = 0;
+        while index < self.cancelled_connects.len() {
+            if Instant::reached(now, self.cancelled_connects[index].deadline) {
+                self.cancelled_connects.swap_remove(index);
+            } else {
+                index += 1;
+            }
+        }
     }
 
     // ---- security requests ----

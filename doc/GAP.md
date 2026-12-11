@@ -86,7 +86,7 @@ Outbound:
   link-information discovery.
 - On failure, release pending state and emit `Event::ConnectionFailed`.
 - `cancel_connect` sends `Create Connection Cancel` and tolerates a late
-  completion.
+  completion until the original connect deadline.
 
 Inbound:
 
@@ -97,6 +97,17 @@ Inbound:
 - If the stack is not connectable or the table is full, reject with a meaningful
   HCI reason.
 - The local role requested when auto-accepting is `HostConfig::accept_role`.
+
+Completion:
+
+- A successful `Connection Complete` is only accepted when it matches an
+  outstanding outbound connect, an inbound link the host already accepted, or
+  the tolerated late completion after `cancel_connect`.
+- An unmatched successful completion is not tracked and emits no `Connected`
+  event; the host queues a `Disconnect` for the unexpected link. An inbound
+  request the application has not accepted counts as unmatched.
+- The role of an accepted inbound link comes from the accept request; the paged
+  device is the `Peripheral` unless a role switch occurred.
 
 Disconnection:
 
