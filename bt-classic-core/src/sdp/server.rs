@@ -1379,6 +1379,11 @@ impl Iterator for SelectedAttributes<'_> {
             if !self.ranges.iter().any(|range| range.contains(item.0)) {
                 continue;
             }
+            // §4.6.2 and §4.7.2: an attribute with no value contributes neither
+            // its ID nor a value to the response AttributeList.
+            if matches!(item.1, Value::Nil) {
+                continue;
+            }
             if self.skip > 0 {
                 self.skip -= 1;
                 continue;
@@ -2157,6 +2162,123 @@ mod tests {
         );
         assert_eq!(response[0], pdu::PDU_SERVICE_SEARCH_ATTRIBUTE_RESPONSE);
         assert!(len <= response.len());
+    }
+
+    #[test]
+    fn nil_valued_attributes_are_omitted_from_responses() {
+        // SDP §4.6.2 and §4.7.2: an attribute with no value contributes neither
+        // its ID nor a value to the response AttributeList.
+        use crate::sdp::element::Element;
+
+        fn attribute_ids(list: &[u8]) -> std::vec::Vec<u16> {
+            let (element, _) = Element::decode(list).expect("attribute list sequence");
+            let mut fields = element.sequence().expect("attribute list sequence");
+            let mut ids = std::vec::Vec::new();
+            while let Some(id) = fields.next() {
+                ids.push(u16::try_from(id.as_uint().expect("attribute id")).unwrap());
+                assert!(fields.next().is_some(), "attribute id must have a value");
+            }
+            ids
+        }
+
+        static CLASSES: &[Value<'static>] = &[Value::Uuid(Uuid::Uuid16(0x1101))];
+        static ATTRS: &[Attribute] = &[
+            Attribute {
+                id: SERVICE_CLASS_ID_LIST,
+                value: Value::Sequence(CLASSES),
+            },
+            Attribute {
+                id: 0x0100,
+                value: Value::Nil,
+            },
+            Attribute {
+                id: 0x0101,
+                value: Value::Text(b"world"),
+            },
+        ];
+        static RECORDS: &[ServiceRecord] = &[ServiceRecord {
+            handle: 0x000b_0004,
+            attributes: ATTRS,
+        }];
+        static SERVICES: [Service; 1] = [Service::new(&RECORDS[0])];
+
+        let ranges = [AttributeRange::range(SERVICE_CLASS_ID_LIST, 0x0101).unwrap()];
+        assert_eq!(count_selected(&RECORDS[0], &ranges, 0), 2);
+        let payload = attribute_payload_len(&RECORDS[0], &ranges);
+        let list_len = pdu::sequence_header_len(payload) + payload;
+
+        let mut request = [0u8; 128];
+        let mut response = [0u8; 128];
+        let handle = ConnHandle::new(1).unwrap();
+        let cid = crate::ChannelId::new(0x40).unwrap();
+
+        // Service Attribute response.
+        let request_len = pdu::encode_service_attribute_request(
+            &mut request,
+            1,
+            RECORDS[0].handle,
+            64,
+            &ranges,
+            &[],
+        )
+        .unwrap();
+        let mut server = ServerState::<8>::new();
+        let len = server.handle_pdu(
+            handle,
+            cid,
+            &request[..request_len],
+            &SERVICES,
+            128,
+            &mut response,
+        );
+        assert_eq!(response[0], pdu::PDU_SERVICE_ATTRIBUTE_RESPONSE);
+        let (_, parameters) = pdu::parse_pdu(&response[..len]).unwrap();
+        let count = usize::from(u16::from_be_bytes([parameters[0], parameters[1]]));
+        assert_eq!(count, list_len, "sequence header plus two pairs");
+        assert_eq!(
+            attribute_ids(&parameters[2..2 + count]),
+            [SERVICE_CLASS_ID_LIST, 0x0101]
+        );
+
+        // Service Search Attribute response.
+        let pattern = [Uuid::Uuid16(0x1101)];
+        let request_len = pdu::encode_service_search_attribute_request(
+            &mut request,
+            2,
+            &pattern,
+            64,
+            &ranges,
+            &[],
+        )
+        .unwrap();
+        let mut server = ServerState::<8>::new();
+        let len = server.handle_pdu(
+            handle,
+            cid,
+            &request[..request_len],
+            &SERVICES,
+            128,
+            &mut response,
+        );
+        assert_eq!(response[0], pdu::PDU_SERVICE_SEARCH_ATTRIBUTE_RESPONSE);
+        let (_, parameters) = pdu::parse_pdu(&response[..len]).unwrap();
+        let count = usize::from(u16::from_be_bytes([parameters[0], parameters[1]]));
+        assert_eq!(
+            count,
+            3 + list_len,
+            "outer header plus record header and pairs"
+        );
+        let (lists, _) = Element::decode(&parameters[2..2 + count]).expect("lists sequence");
+        let mut records = lists.sequence().expect("lists sequence");
+        let record = records.next().expect("one matching record");
+        assert!(records.next().is_none());
+        let mut fields = record.sequence().expect("record sequence");
+        let mut ids = std::vec::Vec::new();
+        while let Some(id) = fields.next() {
+            ids.push(u16::try_from(id.as_uint().expect("attribute id")).unwrap());
+            assert!(fields.next().is_some(), "attribute id must have a value");
+        }
+        assert_eq!(ids, [SERVICE_CLASS_ID_LIST, 0x0101]);
     }
 
     static VECTOR_CLASSES: &[Value<'static>] = &[Value::Uuid(Uuid::Uuid16(0x1101))];

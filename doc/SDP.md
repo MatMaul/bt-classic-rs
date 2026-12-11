@@ -152,6 +152,10 @@ pub struct Attribute {
   `ServiceClassIDList` of UUIDs (SDP §5.1/§5.1.2); a `ServiceRecordHandle`
   attribute, when present, must match the record handle, otherwise the server
   synthesizes it.
+- Attributes with a `Value::Nil` value have no value, so neither their ID nor
+  a value appears in a `ServiceAttributeResponse` or
+  `ServiceSearchAttributeResponse` list (SDP §4.6.2/§4.7.2); they also do not
+  count toward the response byte budget.
 - Respond with `ErrorResponse` for invalid record handles, malformed requests,
   stale continuation state, oversized PDUs, and insufficient resources.
 - Bound simultaneous server transactions per connection.
