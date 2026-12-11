@@ -795,7 +795,9 @@ impl<
             // start another security procedure (typically encryption) too early;
             // some controllers then drop that command, leaving the host waiting
             // for a completion that never comes. The completion or the security
-            // timeout clears the procedure instead.
+            // timeout clears the procedure instead. A procedure that only waits
+            // for the peer-initiated authentication has no such completion to
+            // expect, so this event ends it.
             if !matches!(
                 connection.security_procedure,
                 Some(SecurityProcedure::Authenticate { .. })
@@ -863,7 +865,10 @@ impl<
             // silently wedging the host's security state machine.
             if matches!(
                 connection.security_procedure,
-                Some(SecurityProcedure::Authenticate { .. })
+                Some(
+                    SecurityProcedure::Authenticate { .. }
+                        | SecurityProcedure::AwaitPeerAuthentication { .. }
+                )
             ) {
                 connection.security_procedure = None;
             }
@@ -1046,7 +1051,8 @@ impl<
             let (handle, procedure) = entry;
             self.clear_security_procedure(handle);
             match procedure {
-                SecurityProcedure::Authenticate { .. } => {
+                SecurityProcedure::Authenticate { .. }
+                | SecurityProcedure::AwaitPeerAuthentication { .. } => {
                     self.emit_authentication_result(handle, Status::HOST_TIMEOUT);
                 }
                 SecurityProcedure::Encrypt { .. } => self.emit_encryption_state(handle),
@@ -1535,6 +1541,81 @@ mod tests {
         assert!(security.encrypted());
         assert_eq!(security.key_size, 16);
         assert_encryption_event(&mut host);
+    }
+
+    #[test]
+    fn disallowed_authentication_waits_for_the_in_progress_result() {
+        let now = Instant::from_micros(0);
+        let mut host = ready_host_with(HostConfig::default());
+
+        host.authenticate(now, link_handle()).unwrap();
+        let command = host.poll_command().expect("authentication requested");
+        host.handle_command_status(Status::COMMAND_DISALLOWED, 1, command.opcode())
+            .unwrap();
+
+        // The controller is already authenticating the link, so the refusal is
+        // not an authentication failure and must not surface one.
+        assert_eq!(host.poll_event(), None);
+        assert!(matches!(
+            host.gap
+                .connection(link_handle())
+                .expect("connection")
+                .security_procedure,
+            Some(SecurityProcedure::AwaitPeerAuthentication { .. })
+        ));
+        // Another security procedure must still wait for this one.
+        assert_eq!(
+            host.encrypt(now, link_handle(), true),
+            Err(Error::WouldBlock)
+        );
+
+        // The peer-initiated pairing completes and drives the procedure.
+        host.handle_simple_pairing_complete(Status::SUCCESS, link_addr());
+        assert!(matches!(
+            host.poll_event(),
+            Some(Event::AuthenticationComplete {
+                handle: Some(handle),
+                status: Status::SUCCESS,
+                ..
+            }) if handle == link_handle()
+        ));
+        assert!(
+            host.gap
+                .connection(link_handle())
+                .expect("connection")
+                .security_procedure
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn disallowed_authentication_is_completed_by_authentication_complete() {
+        let now = Instant::from_micros(0);
+        let mut host = ready_host_with(HostConfig::default());
+
+        host.authenticate(now, link_handle()).unwrap();
+        let command = host.poll_command().expect("authentication requested");
+        host.handle_command_status(Status::COMMAND_DISALLOWED, 1, command.opcode())
+            .unwrap();
+        assert_eq!(host.poll_event(), None);
+
+        // The controller may still report the peer-initiated completion.
+        host.handle_authentication_complete(Status::SUCCESS, link_handle());
+        assert!(matches!(
+            host.poll_event(),
+            Some(Event::AuthenticationComplete {
+                handle: Some(handle),
+                status: Status::SUCCESS,
+                ..
+            }) if handle == link_handle()
+        ));
+        assert!(
+            host.gap
+                .connection(link_handle())
+                .expect("connection")
+                .security_procedure
+                .is_none()
+        );
     }
 
     #[test]

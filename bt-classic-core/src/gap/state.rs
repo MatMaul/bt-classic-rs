@@ -113,6 +113,16 @@ pub(crate) enum SecurityProcedure {
         /// Host-side safety deadline.
         deadline: Instant,
     },
+    /// The controller refused `Authentication Requested` with `Command
+    /// Disallowed` because the peer is already authenticating the link.
+    ///
+    /// No authentication command of the host is outstanding. The procedure
+    /// waits for the controller to report the peer-initiated completion, and
+    /// the same deadline bounds the wait.
+    AwaitPeerAuthentication {
+        /// Host-side safety deadline.
+        deadline: Instant,
+    },
     /// `Set Connection Encryption` is outstanding.
     Encrypt {
         /// Requested encryption state.
@@ -126,7 +136,9 @@ impl SecurityProcedure {
     #[must_use]
     pub const fn deadline(self) -> Instant {
         match self {
-            Self::Authenticate { deadline } | Self::Encrypt { deadline, .. } => deadline,
+            Self::Authenticate { deadline }
+            | Self::AwaitPeerAuthentication { deadline }
+            | Self::Encrypt { deadline, .. } => deadline,
         }
     }
 }

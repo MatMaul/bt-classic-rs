@@ -380,6 +380,16 @@ service-discovery path.
   `Write Extended Inquiry Response` zero-pads the payload to 240 octets. The
   initialization stage is optional, so old controllers that reject the command
   still reach `Ready`; SDP remains the authoritative discovery path.
+- **Concurrent authentication:** a peer or the controller can start
+  authenticating a link before the host's `Authentication Requested` arrives,
+  and the controller then answers that command with `Command Disallowed`
+  (`0x0c`). That status means "already in progress", not failure: the host keeps
+  the authentication procedure pending so the eventual `Authentication Complete`
+  or `Simple Pairing Complete` drives it, and a concurrent `encrypt` still
+  returns `WouldBlock`. Do not surface it as an `AuthenticationComplete` failure,
+  which would make `SecurityManager` move to `Failed` and disconnect a link that
+  is being authenticated. The `HostConfig::security_timeout` deadline still
+  bounds the wait.
 - **Disconnect on a phantom link:** a controller can keep a link alive after the
   headset is switched off (link supervision is opt-in: set
   `HostConfig::link_supervision_timeout` or call

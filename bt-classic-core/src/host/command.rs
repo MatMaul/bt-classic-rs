@@ -387,6 +387,28 @@ impl<
             CommandContext::GapLinkSupervision(_) => {}
             CommandContext::GapConfig(_) => {}
             CommandContext::GapAuthenticate(handle) => {
+                if status == Status::COMMAND_DISALLOWED {
+                    // The controller refuses a second authentication while one
+                    // is already in progress (the peer initiated it, or a
+                    // controller-side procedure is still running). Do not treat
+                    // that as an authentication failure: keep the procedure so
+                    // the eventual completion, pairing event, or timeout drives
+                    // it, and do not disconnect a link that is being
+                    // authenticated.
+                    if let Some(connection) = self.gap.connection_mut(handle)
+                        && let Some(SecurityProcedure::Authenticate { deadline }) =
+                            connection.security_procedure
+                    {
+                        connection.security_procedure =
+                            Some(SecurityProcedure::AwaitPeerAuthentication { deadline });
+                    }
+                    trace!(
+                        "security",
+                        "authentication already in progress",
+                        u16("handle", handle.raw())
+                    );
+                    return;
+                }
                 self.clear_security_procedure(handle);
                 self.emit_authentication_result(handle, status);
             }
