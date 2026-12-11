@@ -84,7 +84,6 @@ impl VoiceSetting {
     /// and 16-bit two's-complement samples (bit 5 = 1, bits 6–7 = 1).
     pub const TRANSPARENT: Self = Self(0x0063);
 
-
     /// Creates a voice setting from its raw 16-bit value.
     #[must_use]
     pub const fn new(raw: u16) -> Self {
