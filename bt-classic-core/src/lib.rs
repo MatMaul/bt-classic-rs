@@ -113,7 +113,7 @@ mod log_noop;
 pub use action::{ActionSource, L2capAction, ProfileAction, drive, drive_for};
 pub use addr::{
     AuthenticationRequirements, BdAddr, ClassOfDevice, ConnHandle, IoCapabilities, LinkKey,
-    LinkKeyType, PinCode, Role,
+    LinkKeyType, MajorDeviceClass, PinCode, Role, ServiceClass,
 };
 pub use driver::Driver;
 pub use error::Error;

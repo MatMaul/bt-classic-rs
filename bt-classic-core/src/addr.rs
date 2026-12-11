@@ -74,10 +74,186 @@ impl ConnHandle {
 }
 
 /// A 24-bit Bluetooth Class of Device value.
+///
+/// Vol 4 Part E §6.26 defines the wire value as a 3-octet
+/// `Class_Of_Device`; Vol 3 Part C §3.2.4 defers its bit layout to the
+/// Bluetooth Assigned Numbers "Class of Device" table. The fields follow the
+/// conventional layout: format type in bits 0-1, minor device class in bits
+/// 2-7, major device class in bits 8-12, and major service class in bits 13-23
+/// (the same masks as the in-repo BlueDroid reference,
+/// `oi_bt_spec.h`).
 #[derive(Clone, Copy, Default, PartialEq, Eq, Hash, derive_more::Debug)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 #[debug("ClassOfDevice(0x{:06x})", _0)]
 pub struct ClassOfDevice(u32);
+
+/// The Major Service Class bits of a [`ClassOfDevice`].
+///
+/// The bits keep their position in the 24-bit Class of Device value (bits
+/// 13-23), so they can be combined and compared against the raw value
+/// directly. Vol 3 Part C §3.2.4 defers the assignments to the Bluetooth
+/// Assigned Numbers "Class of Device" table; §4.1.2.2 requires bit 13 to be
+/// set while the device is in limited discoverable mode.
+///
+/// Multiple services may be advertised at once. Bits 14-15 have no named
+/// constant here; they are preserved by [`ServiceClass::from_bits`].
+#[derive(Clone, Copy, Default, PartialEq, Eq, Hash, derive_more::Debug)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+#[debug("ServiceClass(0x{:06x})", _0)]
+pub struct ServiceClass(u32);
+
+/// The Major Device Class of a [`ClassOfDevice`] (bits 8-12).
+///
+/// The values are assigned by the Bluetooth Assigned Numbers "Class of
+/// Device" table; see Vol 3 Part C §3.2.4. Unassigned values are preserved as
+/// [`Self::Reserved`].
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub enum MajorDeviceClass {
+    /// Miscellaneous device.
+    Miscellaneous,
+    /// Computer (desktop, notebook, PDA, organizer, and so on).
+    Computer,
+    /// Phone (cellular, cordless, payphone, modem).
+    Phone,
+    /// LAN or network access point.
+    LanNetworkAccessPoint,
+    /// Audio/video device (headset, speaker, stereo, display, and so on).
+    AudioVideo,
+    /// Peripheral (mouse, joystick, keyboard, and so on).
+    Peripheral,
+    /// Imaging device (printer, scanner, camera, display).
+    Imaging,
+    /// Wearable device.
+    Wearable,
+    /// Toy.
+    Toy,
+    /// Health device.
+    Health,
+    /// Device class not otherwise categorized.
+    Uncategorized,
+    /// A reserved Major Device Class value.
+    Reserved(u8),
+}
+
+impl MajorDeviceClass {
+    /// Decodes the 5-bit Major Device Class field.
+    #[must_use]
+    pub const fn from_bits(bits: u8) -> Self {
+        match bits & 0x1f {
+            0x00 => Self::Miscellaneous,
+            0x01 => Self::Computer,
+            0x02 => Self::Phone,
+            0x03 => Self::LanNetworkAccessPoint,
+            0x04 => Self::AudioVideo,
+            0x05 => Self::Peripheral,
+            0x06 => Self::Imaging,
+            0x07 => Self::Wearable,
+            0x08 => Self::Toy,
+            0x09 => Self::Health,
+            0x1f => Self::Uncategorized,
+            other => Self::Reserved(other),
+        }
+    }
+
+    /// Returns the 5-bit Major Device Class field.
+    #[must_use]
+    pub const fn bits(self) -> u8 {
+        match self {
+            Self::Miscellaneous => 0x00,
+            Self::Computer => 0x01,
+            Self::Phone => 0x02,
+            Self::LanNetworkAccessPoint => 0x03,
+            Self::AudioVideo => 0x04,
+            Self::Peripheral => 0x05,
+            Self::Imaging => 0x06,
+            Self::Wearable => 0x07,
+            Self::Toy => 0x08,
+            Self::Health => 0x09,
+            Self::Uncategorized => 0x1f,
+            Self::Reserved(raw) => raw & 0x1f,
+        }
+    }
+}
+
+impl ServiceClass {
+    /// No service class bit set.
+    pub const NONE: Self = Self(0);
+    /// Limited discoverable mode (bit 13), required while the device is in
+    /// limited discoverable mode (Vol 3 Part C §4.1.2.2).
+    pub const LIMITED_DISCOVERABLE: Self = Self(1 << 13);
+    /// Positioning (bit 16).
+    pub const POSITIONING: Self = Self(1 << 16);
+    /// Networking, for example LAN or ad hoc (bit 17).
+    pub const NETWORKING: Self = Self(1 << 17);
+    /// Rendering, for example printing or speakers (bit 18).
+    pub const RENDERING: Self = Self(1 << 18);
+    /// Capturing, for example scanners or microphones (bit 19).
+    pub const CAPTURING: Self = Self(1 << 19);
+    /// Object transfer (bit 20).
+    pub const OBJECT_TRANSFER: Self = Self(1 << 20);
+    /// Audio, for example speakers, microphones, or a headset service (bit 21).
+    pub const AUDIO: Self = Self(1 << 21);
+    /// Telephony (bit 22).
+    pub const TELEPHONY: Self = Self(1 << 22);
+    /// Information, for example a web or WAP server (bit 23).
+    pub const INFORMATION: Self = Self(1 << 23);
+
+    /// Creates a service class from Class of Device bits.
+    ///
+    /// Only bits 13-23 are retained; the field, device, and format bits are
+    /// masked away.
+    #[must_use]
+    pub const fn from_bits(bits: u32) -> Self {
+        Self(bits & Self::MASK)
+    }
+
+    /// Returns the service class in its Class of Device bit positions.
+    #[must_use]
+    pub const fn bits(self) -> u32 {
+        self.0
+    }
+
+    /// Returns whether no service class bit is set.
+    #[must_use]
+    pub const fn is_empty(self) -> bool {
+        self.0 == 0
+    }
+
+    /// Returns whether all bits in `other` are set.
+    #[must_use]
+    pub const fn contains(self, other: Self) -> bool {
+        self.0 & other.0 == other.0
+    }
+
+    /// Returns whether any bit in `other` is set.
+    #[must_use]
+    pub const fn intersects(self, other: Self) -> bool {
+        self.0 & other.0 != 0
+    }
+
+    /// Returns the union of two service classes.
+    #[must_use]
+    pub const fn union(self, other: Self) -> Self {
+        Self(self.0 | other.0)
+    }
+
+    const MASK: u32 = 0x00ff_e000;
+}
+
+impl core::ops::BitOr for ServiceClass {
+    type Output = Self;
+
+    fn bitor(self, rhs: Self) -> Self {
+        self.union(rhs)
+    }
+}
+
+impl core::ops::BitOrAssign for ServiceClass {
+    fn bitor_assign(&mut self, rhs: Self) {
+        self.0 |= rhs.0;
+    }
+}
 
 impl ClassOfDevice {
     /// A zero Class of Device.
@@ -87,6 +263,15 @@ impl ClassOfDevice {
     #[must_use]
     pub const fn new(raw: u32) -> Self {
         Self(raw & 0x00ff_ffff)
+    }
+
+    /// Creates a Class of Device from its Major Service Class, Major Device
+    /// Class, and Minor Device Class fields.
+    ///
+    /// The format type is set to `0`. `minor` is truncated to six bits.
+    #[must_use]
+    pub const fn from_parts(service: ServiceClass, major: MajorDeviceClass, minor: u8) -> Self {
+        Self(service.bits() | ((major.bits() as u32) << 8) | ((minor & 0x3f) as u32) << 2)
     }
 
     /// Creates a Class of Device from the three HCI octets, least-significant
@@ -100,6 +285,72 @@ impl ClassOfDevice {
     #[must_use]
     pub const fn raw(self) -> u32 {
         self.0
+    }
+
+    /// Returns the format type (bits 0-1).
+    #[must_use]
+    pub const fn format_type(self) -> u8 {
+        (self.0 & 0x03) as u8
+    }
+
+    /// Returns the Minor Device Class field (bits 2-7).
+    ///
+    /// The meaning depends on [`Self::major_device_class`].
+    #[must_use]
+    pub const fn minor_device_class(self) -> u8 {
+        ((self.0 >> 2) & 0x3f) as u8
+    }
+
+    /// Returns the Major Device Class field (bits 8-12).
+    #[must_use]
+    pub const fn major_device_class(self) -> MajorDeviceClass {
+        MajorDeviceClass::from_bits(((self.0 >> 8) & 0x1f) as u8)
+    }
+
+    /// Returns the Major Service Class bits (bits 13-23).
+    #[must_use]
+    pub const fn service_class(self) -> ServiceClass {
+        ServiceClass::from_bits(self.0)
+    }
+
+    /// Returns whether the limited discoverable bit (bit 13) is set.
+    #[must_use]
+    pub const fn limited_discoverable(self) -> bool {
+        self.service_class()
+            .contains(ServiceClass::LIMITED_DISCOVERABLE)
+    }
+
+    /// Returns this value with the given Major Service Class bits.
+    #[must_use]
+    pub const fn with_service_class(self, service: ServiceClass) -> Self {
+        Self((self.0 & !ServiceClass::MASK) | service.bits())
+    }
+
+    /// Returns this value with the given Major Device Class.
+    #[must_use]
+    pub const fn with_major_device_class(self, major: MajorDeviceClass) -> Self {
+        Self((self.0 & !(0x1f << 8)) | ((major.bits() as u32) << 8))
+    }
+
+    /// Returns this value with the given Minor Device Class.
+    ///
+    /// `minor` is truncated to six bits.
+    #[must_use]
+    pub const fn with_minor_device_class(self, minor: u8) -> Self {
+        Self((self.0 & !(0x3f << 2)) | ((minor & 0x3f) as u32) << 2)
+    }
+
+    /// Returns this value with the limited discoverable bit (bit 13) set or
+    /// cleared.
+    #[must_use]
+    pub const fn with_limited_discoverable(self, limited: bool) -> Self {
+        let service = self.service_class();
+        let service = if limited {
+            service.union(ServiceClass::LIMITED_DISCOVERABLE)
+        } else {
+            ServiceClass::from_bits(service.bits() & !ServiceClass::LIMITED_DISCOVERABLE.bits())
+        };
+        self.with_service_class(service)
     }
 
     /// Returns the three HCI octets, least-significant octet first.
@@ -439,6 +690,70 @@ mod tests {
         let cod = ClassOfDevice::from_hci_bytes([0x34, 0x12, 0x00]);
         assert_eq!(cod.raw(), 0x1234);
         assert_eq!(cod.to_hci_bytes(), [0x34, 0x12, 0x00]);
+    }
+
+    #[test]
+    fn class_of_device_fields_decode_a_speaker() {
+        // Audio/Video, Loudspeaker, Rendering + Audio.
+        let cod = ClassOfDevice::new(0x24_04_14);
+
+        assert_eq!(cod.format_type(), 0);
+        assert_eq!(cod.minor_device_class(), 0x05);
+        assert_eq!(cod.major_device_class(), MajorDeviceClass::AudioVideo);
+        assert!(cod.service_class().contains(ServiceClass::RENDERING));
+        assert!(cod.service_class().contains(ServiceClass::AUDIO));
+        assert!(!cod.service_class().contains(ServiceClass::TELEPHONY));
+        assert_eq!(
+            cod.service_class(),
+            ServiceClass::RENDERING.union(ServiceClass::AUDIO)
+        );
+    }
+
+    #[test]
+    fn class_of_device_from_parts_round_trips() {
+        let cod = ClassOfDevice::from_parts(
+            ServiceClass::RENDERING.union(ServiceClass::AUDIO),
+            MajorDeviceClass::AudioVideo,
+            0x05,
+        );
+        assert_eq!(cod, ClassOfDevice::new(0x24_04_14));
+    }
+
+    #[test]
+    fn class_of_device_builders_replace_only_their_field() {
+        let cod = ClassOfDevice::new(0x24_04_14)
+            .with_major_device_class(MajorDeviceClass::Phone)
+            .with_minor_device_class(0x03);
+
+        assert_eq!(cod.raw(), 0x24_02_0c);
+        assert_eq!(cod.major_device_class(), MajorDeviceClass::Phone);
+        assert_eq!(cod.minor_device_class(), 0x03);
+        assert!(cod.service_class().contains(ServiceClass::AUDIO));
+    }
+
+    #[test]
+    fn class_of_device_limited_discoverable_is_bit_13() {
+        let cod = ClassOfDevice::UNSPECIFIED.with_limited_discoverable(true);
+        assert_eq!(cod.raw(), 1 << 13);
+        assert!(cod.limited_discoverable());
+        assert!(
+            cod.service_class()
+                .contains(ServiceClass::LIMITED_DISCOVERABLE)
+        );
+
+        let cod = cod.with_limited_discoverable(false);
+        assert_eq!(cod, ClassOfDevice::UNSPECIFIED);
+        assert!(!cod.limited_discoverable());
+    }
+
+    #[test]
+    fn major_device_class_preserves_reserved_values() {
+        assert_eq!(MajorDeviceClass::from_bits(0x0a).bits(), 0x0a);
+        assert_eq!(
+            MajorDeviceClass::from_bits(0x1f),
+            MajorDeviceClass::Uncategorized
+        );
+        assert_eq!(MajorDeviceClass::from_bits(0x24).bits(), 0x04);
     }
 
     #[test]
