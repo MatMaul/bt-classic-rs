@@ -82,17 +82,31 @@ pub struct InquiryParams {
     /// Requested inquiry duration.
     ///
     /// HCI expresses the duration in 1.28-second units. The value is rounded
-    /// up and clamped to the valid range of 1–48 units.
+    /// up and raised to at least T_GAP(100) (10.24 s, 8 units) and clamped to
+    /// at most 48 units. GAP requires the INQUIRY state to last T_GAP(100) or
+    /// longer unless the inquirer aborts early after collecting enough
+    /// responses, so shorter requests are raised to the T_GAP(100) floor.
+    ///
+    /// To finish an inquiry sooner, abort it once enough devices have been
+    /// found by setting [`max_responses`](Self::max_responses) or by calling
+    /// `Host::cancel_inquiry`.
     pub duration: Duration,
     /// Maximum number of responses, or zero for unlimited.
     pub max_responses: u8,
 }
 
+/// T_GAP(100), the minimum inquiry duration required by GAP, in 1.28-second
+/// HCI units (10.24 s).
+const TGAP_100_UNITS: u64 = 8;
+
 impl InquiryParams {
-    /// The default inquiry duration (10.24 seconds).
+    /// The default inquiry duration (10.24 seconds, exactly T_GAP(100)).
     pub const DEFAULT_DURATION: Duration = Duration::from_millis(10_240);
 
     /// Creates inquiry parameters.
+    ///
+    /// The duration is raised to at least [`DEFAULT_DURATION`](Self::DEFAULT_DURATION)
+    /// (the T_GAP(100) floor) when encoded; see [`duration_units`](Self::duration_units).
     #[must_use]
     pub const fn new(lap: InquiryAccessCode, duration: Duration, max_responses: u8) -> Self {
         Self {
@@ -103,6 +117,9 @@ impl InquiryParams {
     }
 
     /// Returns the inquiry duration in 1.28-second HCI units.
+    ///
+    /// The result is rounded up and clamped to the range 8–48 units: never
+    /// below T_GAP(100) (10.24 s) and never above the HCI maximum (61.44 s).
     #[must_use]
     pub const fn duration_units(self) -> u8 {
         let micros = self.duration.as_micros();
@@ -110,8 +127,8 @@ impl InquiryParams {
         if !micros.is_multiple_of(1_280_000) {
             units += 1;
         }
-        if units == 0 {
-            1
+        if units < TGAP_100_UNITS {
+            TGAP_100_UNITS as u8
         } else if units > 0x30 {
             0x30
         } else {
@@ -209,6 +226,32 @@ pub struct ConnectionInfo {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn inquiry_duration_is_raised_to_t_gap_100_floor() {
+        for duration in [
+            Duration::ZERO,
+            Duration::from_millis(1_280),
+            Duration::from_secs(10),
+            InquiryParams::DEFAULT_DURATION,
+        ] {
+            let params = InquiryParams::new(InquiryAccessCode::GIAC, duration, 0);
+            assert_eq!(params.duration_units(), 8, "duration {duration:?}");
+        }
+
+        let params = InquiryParams::new(InquiryAccessCode::LIAC, Duration::ZERO, 1);
+        assert_eq!(params.duration_units(), 8);
+    }
+
+    #[test]
+    fn inquiry_duration_rounds_up_and_clamps_to_hci_range() {
+        let round_up =
+            InquiryParams::new(InquiryAccessCode::GIAC, Duration::from_millis(10_241), 0);
+        assert_eq!(round_up.duration_units(), 9);
+
+        let too_long = InquiryParams::new(InquiryAccessCode::GIAC, Duration::from_secs(100), 0);
+        assert_eq!(too_long.duration_units(), 0x30);
+    }
 
     #[test]
     fn inquiry_access_code_accepts_only_assigned_laps() {

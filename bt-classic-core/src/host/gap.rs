@@ -20,6 +20,11 @@ impl<
 
     /// Starts an inquiry.
     ///
+    /// The encoded inquiry length is at least T_GAP(100) (10.24 s); a shorter
+    /// requested [`InquiryParams::duration`] is raised to that floor. To end
+    /// the inquiry earlier once enough devices have been discovered, set
+    /// [`InquiryParams::max_responses`] or call [`cancel_inquiry`](Self::cancel_inquiry).
+    ///
     /// Returns [`Error::WouldBlock`] when an inquiry is already active and
     /// [`Error::NoResources`] when the command queue is full.
     pub fn start_inquiry(&mut self, now: Instant, params: InquiryParams) -> Result<(), Error> {

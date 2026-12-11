@@ -36,7 +36,10 @@ implies inquiry scan; connectable implies page scan.
 ## Discovery
 
 - `start_inquiry` sends `Inquiry`, tracks a safety timeout, and emits
-  `InquiryComplete`.
+  `InquiryComplete`. The encoded inquiry length is never shorter than
+  T_GAP(100) (10.24 s), per GAP §6.1.4/§6.2.4; a shorter requested duration is
+  raised to that floor. Abort early via `cancel_inquiry` or `max_responses`
+  instead of shortening the duration.
 - `HostConfig::inquiry_mode` requests RSSI and Extended Inquiry Result
   reporting during initialization, so a real controller reports RSSI, name, and
   EIR instead of the plain `Inquiry Result` event that carries none of them.
