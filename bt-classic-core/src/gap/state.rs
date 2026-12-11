@@ -160,10 +160,16 @@ pub enum SecurityRequestKind {
 }
 
 /// A controller security request awaiting an application reply.
+///
+/// The host must answer before the remote Link Manager gives up on the LMP
+/// response, so each entry carries a host-side deadline. A prompt the
+/// application never answers is dropped once the deadline is reached instead
+/// of lingering for the life of the link.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct PendingSecurityRequest {
     pub addr: BdAddr,
     pub kind: SecurityRequestKind,
+    pub deadline: Instant,
 }
 
 /// A pairing prompt held while the application decides.
@@ -517,7 +523,10 @@ impl<const MAX_CONNECTIONS: usize, const MAX_DEVICES: usize>
     /// Records a controller security request awaiting an application reply.
     ///
     /// A repeated request for the same address and kind replaces the existing
-    /// entry; the table is bounded and drops the new entry when full.
+    /// entry, refreshing its deadline. A request of a different kind for the
+    /// same address is recorded alongside the existing one, because the
+    /// controller can ask a new prompt while an earlier reply is still queued.
+    /// The table is bounded and drops the new entry when full.
     pub fn push_security_request(&mut self, request: PendingSecurityRequest) {
         if let Some(existing) = self
             .pending_security
@@ -554,6 +563,21 @@ impl<const MAX_CONNECTIONS: usize, const MAX_DEVICES: usize>
         Some(self.pending_security.swap_remove(index))
     }
 
+    /// Drops pending security requests whose application deadline elapsed.
+    ///
+    /// A prompt the application never answers must not keep blocking later
+    /// prompts for the same peer or consume a table slot indefinitely.
+    pub fn expire_security_requests(&mut self, now: Instant) {
+        let mut index = 0;
+        while index < self.pending_security.len() {
+            if Instant::reached(now, self.pending_security[index].deadline) {
+                self.pending_security.swap_remove(index);
+            } else {
+                index += 1;
+            }
+        }
+    }
+
     /// Drops every pending request for `addr` (for example on disconnection).
     pub fn remove_security_requests(&mut self, addr: BdAddr) {
         self.pending_security.retain(|pending| pending.addr != addr);
@@ -585,23 +609,24 @@ impl<const MAX_CONNECTIONS: usize, const MAX_DEVICES: usize>
         Some(self.pending_pairing.swap_remove(index))
     }
 
-    /// Returns the earliest security procedure deadline.
+    /// Returns the earliest deadline for a security procedure or a pending
+    /// controller prompt.
     pub fn security_deadline(&self) -> Option<Instant> {
-        self.connections
-            .iter()
-            .flatten()
-            .filter_map(|connection| {
-                connection
-                    .security_procedure
-                    .map(SecurityProcedure::deadline)
-            })
-            .reduce(|current, deadline| {
-                if Instant::reached(deadline, current) {
-                    current
-                } else {
-                    deadline
-                }
-            })
+        crate::earliest(
+            self.connections
+                .iter()
+                .flatten()
+                .map(|connection| {
+                    connection
+                        .security_procedure
+                        .map(SecurityProcedure::deadline)
+                })
+                .chain(
+                    self.pending_security
+                        .iter()
+                        .map(|pending| Some(pending.deadline)),
+                ),
+        )
     }
 
     // ---- device cache ----

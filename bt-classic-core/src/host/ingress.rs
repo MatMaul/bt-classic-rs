@@ -536,6 +536,7 @@ impl<
         }
 
         self.expire_security_procedures(now);
+        self.gap.expire_security_requests(now);
 
         let mut index = 0;
         while index < self.sco.pending_setups.len() {

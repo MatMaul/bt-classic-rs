@@ -1119,6 +1119,87 @@ fn encryption_timeout_clears_the_procedure() {
 }
 
 #[test]
+fn security_prompt_expires_with_the_security_timeout() {
+    let now = Instant::from_micros(0);
+    let controller = FakeController::default();
+    let config = HostConfig {
+        security_timeout: Duration::from_millis(1_000),
+        ..HostConfig::default()
+    };
+    let mut stack = initialized_with(&controller, config, now);
+
+    controller.link_key_request(&mut stack, now, PEER);
+    assert_eq!(
+        stack.poll_event(),
+        Some(Event::LinkKeyRequest { addr: PEER })
+    );
+
+    // The unanswered prompt is the only active deadline.
+    let deadline = now.wrapping_add(Duration::from_millis(1_000));
+    assert_eq!(stack.next_deadline(), Some(deadline));
+
+    let expired = now.wrapping_add(Duration::from_millis(1_001));
+    stack.handle_timeout(expired);
+    assert_eq!(stack.next_deadline(), None);
+
+    // The stale prompt is gone, so answering it reports a missing prompt.
+    let key = LinkKey::new([0x5a; 16]);
+    assert_eq!(stack.reply_link_key(PEER, &key), Err(Error::NotFound));
+
+    // A fresh prompt for the same peer is accepted and answered.
+    controller.user_passkey_request(&mut stack, expired, PEER);
+    assert_eq!(
+        stack.poll_event(),
+        Some(Event::UserPasskeyRequest { addr: PEER })
+    );
+    stack.reply_passkey(PEER, 42).unwrap();
+    assert_eq!(
+        poll_one(&mut stack).opcode(),
+        op::USER_PASSKEY_REQUEST_REPLY
+    );
+}
+
+#[test]
+fn simple_pairing_complete_clears_a_pending_security_prompt() {
+    let now = Instant::from_micros(0);
+    let controller = FakeController::default();
+    let mut stack = initialized_with(&controller, HostConfig::default(), now);
+
+    controller.link_key_request(&mut stack, now, PEER);
+    assert_eq!(
+        stack.poll_event(),
+        Some(Event::LinkKeyRequest { addr: PEER })
+    );
+
+    controller.simple_pairing_complete(&mut stack, now, Status::SUCCESS, PEER);
+    while stack.poll_event().is_some() {}
+
+    let key = LinkKey::new([0x5a; 16]);
+    assert_eq!(stack.reply_link_key(PEER, &key), Err(Error::NotFound));
+}
+
+#[test]
+fn authentication_complete_clears_a_pending_security_prompt() {
+    let now = Instant::from_micros(0);
+    let controller = FakeController::default();
+    let mut stack = initialized_with(&controller, HostConfig::default(), now);
+    let handle = ConnHandle::new(7).unwrap();
+    establish_link(&mut stack, &controller, now, handle, PEER);
+
+    controller.link_key_request(&mut stack, now, PEER);
+    assert_eq!(
+        stack.poll_event(),
+        Some(Event::LinkKeyRequest { addr: PEER })
+    );
+
+    controller.authentication_complete(&mut stack, now, Status::SUCCESS, handle);
+    while stack.poll_event().is_some() {}
+
+    let key = LinkKey::new([0x5a; 16]);
+    assert_eq!(stack.reply_link_key(PEER, &key), Err(Error::NotFound));
+}
+
+#[test]
 fn peer_encryption_change_keeps_the_authentication_procedure() {
     let now = Instant::from_micros(0);
     let controller = FakeController::default();

@@ -303,16 +303,25 @@ impl<
     ) -> Result<(), Error> {
         if self.gap.security_request(addr, kind).is_some() {
             self.ensure_security_reply_not_in_flight(addr, kind)
-        } else if self
-            .gap
-            .pending_security
-            .iter()
-            .any(|pending| pending.addr == addr)
-        {
-            Err(Error::UnexpectedEvent)
         } else {
+            // A prompt of another kind for the same peer is not an error: the
+            // controller can ask a new question while an earlier answer is
+            // still queued, so the requested kind simply is not pending.
             Err(Error::NotFound)
         }
+    }
+
+    /// Records a controller security prompt with its host-side reply deadline.
+    ///
+    /// The application must answer before the peer's LMP response timeout, so
+    /// the prompt expires with the configured `security_timeout` instead of
+    /// lingering for the life of the link.
+    fn record_security_request(&mut self, addr: BdAddr, kind: SecurityRequestKind) {
+        self.gap.push_security_request(PendingSecurityRequest {
+            addr,
+            kind,
+            deadline: self.now.wrapping_add(self.config.security_timeout),
+        });
     }
 
     /// Returns [`Error::WouldBlock`] when a reply for the same prompt is still
@@ -336,10 +345,7 @@ impl<
             text("addr"),
             hex(&addr.octets())
         );
-        self.gap.push_security_request(PendingSecurityRequest {
-            addr,
-            kind: SecurityRequestKind::LinkKey,
-        });
+        self.record_security_request(addr, SecurityRequestKind::LinkKey);
         self.push_event(EventMeta::LinkKeyRequest { addr });
     }
 
@@ -357,10 +363,7 @@ impl<
             text("addr"),
             hex(&addr.octets())
         );
-        self.gap.push_security_request(PendingSecurityRequest {
-            addr,
-            kind: SecurityRequestKind::PinCode,
-        });
+        self.record_security_request(addr, SecurityRequestKind::PinCode);
         self.push_event(EventMeta::PinCodeRequest { addr });
     }
 
@@ -396,10 +399,7 @@ impl<
             // Keep the prompt retryable in case the controller rejects the
             // negative reply. A positive reply helper would have recorded it
             // already; the automatic rejection path has not.
-            if self.gap.security_request(addr, kind).is_none() {
-                self.gap
-                    .push_security_request(PendingSecurityRequest { addr, kind });
-            }
+            self.record_security_request(addr, kind);
             warn!(
                 "security",
                 "io capability rejected",
@@ -487,10 +487,7 @@ impl<
             {
                 // Keep the reply retryable until the controller confirms it.
                 // The pairing override is consumed on success, not here.
-                if self.gap.security_request(addr, kind).is_none() {
-                    self.gap
-                        .push_security_request(PendingSecurityRequest { addr, kind });
-                }
+                self.record_security_request(addr, kind);
                 debug!(
                     "security",
                     "io capability auto reply",
@@ -502,10 +499,7 @@ impl<
             }
         }
 
-        self.gap.push_security_request(PendingSecurityRequest {
-            addr,
-            kind: SecurityRequestKind::IoCapability,
-        });
+        self.record_security_request(addr, SecurityRequestKind::IoCapability);
         self.push_event(EventMeta::IoCapabilityRequest { addr });
     }
 
@@ -600,10 +594,7 @@ impl<
     }
 
     pub(super) fn handle_user_confirmation_request(&mut self, addr: BdAddr, numeric_value: u32) {
-        self.gap.push_security_request(PendingSecurityRequest {
-            addr,
-            kind: SecurityRequestKind::UserConfirmation,
-        });
+        self.record_security_request(addr, SecurityRequestKind::UserConfirmation);
         self.push_event(EventMeta::UserConfirmationRequest {
             addr,
             numeric_value,
@@ -618,10 +609,7 @@ impl<
     }
 
     fn emit_user_passkey_request(&mut self, addr: BdAddr) {
-        self.gap.push_security_request(PendingSecurityRequest {
-            addr,
-            kind: SecurityRequestKind::UserPasskey,
-        });
+        self.record_security_request(addr, SecurityRequestKind::UserPasskey);
         self.push_event(EventMeta::UserPasskeyRequest { addr });
     }
 
@@ -809,6 +797,11 @@ impl<
         if changed {
             self.sync_l2cap_security_by_addr(addr);
         }
+        // The SSP phases are over, so a prompt still held for this peer was
+        // never answered (or its reply was rejected) and is now stale. Drop it
+        // so a later pairing starts from a clean table and a fresh prompt of
+        // any kind is accepted.
+        self.gap.remove_security_requests(addr);
         if !status.is_success() {
             // Vol 3 Part C §5.2.2.2: a failed pairing is conclusive, so any
             // inbound request held with a Pending response is refused now.
@@ -874,6 +867,12 @@ impl<
             }
         }
         self.sync_l2cap_security(handle);
+        // Authentication ends any outstanding controller prompt for the link:
+        // a prompt left over from a rejected or unanswered reply would
+        // otherwise persist and be attributed to a later pairing attempt.
+        if addr != BdAddr::NULL {
+            self.gap.remove_security_requests(addr);
+        }
         if !status.is_success() {
             // A failed authentication is conclusive for the security procedure
             // the retained channel was waiting on.
@@ -1408,6 +1407,89 @@ mod tests {
                 .is_some()
         );
         let _ = command;
+    }
+
+    #[test]
+    fn expired_security_prompt_is_dropped_and_does_not_block_a_new_prompt() {
+        let config = HostConfig {
+            security_timeout: Duration::from_millis(1_000),
+            ..HostConfig::default()
+        };
+        let mut host = ready_host_with(config);
+        link_key_request(&mut host);
+
+        // The unanswered prompt is the only active deadline, so the host asks
+        // its caller to come back at the security timeout.
+        assert_eq!(host.next_deadline(), Some(Instant::from_micros(1_000_000)));
+
+        let expired = Instant::from_micros(1_000_001);
+        host.handle_timeout(expired);
+        assert!(
+            host.gap
+                .security_request(link_addr(), SecurityRequestKind::LinkKey)
+                .is_none()
+        );
+        assert_eq!(host.next_deadline(), None);
+
+        // A fresh prompt of any kind is accepted and answered once the stale
+        // one has expired.
+        host.handle_user_passkey_request(link_addr());
+        assert_eq!(
+            host.poll_event(),
+            Some(Event::UserPasskeyRequest { addr: link_addr() })
+        );
+        host.reply_passkey(link_addr(), 42).unwrap();
+        assert_eq!(
+            host.poll_command().expect("passkey reply").opcode(),
+            crate::hci::codes::op::USER_PASSKEY_REQUEST_REPLY
+        );
+    }
+
+    #[test]
+    fn pending_prompt_of_another_kind_is_not_an_unexpected_event() {
+        let mut host = ready_host_with(HostConfig::default());
+        link_key_request(&mut host);
+
+        // No passkey prompt is pending; only the link-key prompt is. An
+        // answer for the wrong kind reports that the prompt is missing instead
+        // of refusing it as an unexpected event forever.
+        assert_eq!(host.reply_passkey(link_addr(), 42), Err(Error::NotFound));
+
+        // The link-key prompt itself is still answerable.
+        let key = LinkKey::new([0x5a; 16]);
+        host.reply_link_key(link_addr(), &key).unwrap();
+    }
+
+    #[test]
+    fn simple_pairing_complete_clears_pending_prompts() {
+        let mut host = ready_host_with(HostConfig::default());
+        link_key_request(&mut host);
+
+        host.handle_simple_pairing_complete(Status::SUCCESS, link_addr());
+
+        assert!(
+            host.gap
+                .security_request(link_addr(), SecurityRequestKind::LinkKey)
+                .is_none()
+        );
+        let key = LinkKey::new([0x5a; 16]);
+        assert_eq!(host.reply_link_key(link_addr(), &key), Err(Error::NotFound));
+    }
+
+    #[test]
+    fn authentication_complete_clears_pending_prompts() {
+        let mut host = ready_host_with(HostConfig::default());
+        link_key_request(&mut host);
+
+        host.handle_authentication_complete(Status::SUCCESS, link_handle());
+
+        assert!(
+            host.gap
+                .security_request(link_addr(), SecurityRequestKind::LinkKey)
+                .is_none()
+        );
+        let key = LinkKey::new([0x5a; 16]);
+        assert_eq!(host.reply_link_key(link_addr(), &key), Err(Error::NotFound));
     }
 
     #[test]
