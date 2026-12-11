@@ -352,6 +352,7 @@ impl<
             disconnecting: false,
             outstanding_acl: 0,
             host_completions: 0,
+            link_supervision_timeout: None,
         };
 
         if self.gap.insert_connection(connection).is_none() {
@@ -400,10 +401,7 @@ impl<
             .link_supervision_timeout
             .filter(|timeout| *timeout != 0)
         {
-            let _ = self.enqueue_command(
-                CommandContext::GapLinkSupervision(handle),
-                Command::WriteLinkSupervisionTimeout { handle, timeout },
-            );
+            let _ = self.enqueue_link_supervision(handle, timeout);
         }
         self.queue_link_info(handle, LinkInfoStage::Features);
         Ok(())

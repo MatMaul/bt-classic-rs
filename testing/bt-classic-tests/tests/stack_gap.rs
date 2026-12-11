@@ -874,7 +874,9 @@ fn link_supervision_timeout_is_applied_to_new_links() {
         vec![0x37, 0x0c, 0x04, 0x23, 0x01, 0x00, 0x20],
         "the command carries the ACL handle and the configured timeout"
     );
+    assert_eq!(stack.link_supervision_timeout(handle), None);
     controller.complete_default(&mut stack, now, &commands[0]);
+    assert_eq!(stack.link_supervision_timeout(handle), Some(0x2000));
 
     complete_link_info(&mut stack, &controller, now, handle);
 }
@@ -895,12 +897,30 @@ fn link_supervision_timeout_can_change_for_an_established_link() {
         commands[0].packet,
         vec![0x37, 0x0c, 0x04, 0x03, 0x00, 0x80, 0x0c]
     );
+    assert_eq!(
+        stack.link_supervision_timeout(handle),
+        None,
+        "the cached value must not move before the controller answers"
+    );
 
-    // A rejected command leaves the link in place: the controller keeps its
-    // previous timeout instead of the host pretending the link is gone, and the
-    // failure is reported instead of being silently discarded.
+    controller.complete_default(&mut stack, now, &commands[0]);
+    assert_eq!(stack.link_supervision_timeout(handle), Some(0x0c80));
+    assert_eq!(
+        stack.poll_event(),
+        Some(Event::ConfigChanged {
+            kind: ConfigKind::LinkSupervisionTimeout,
+            status: Status::SUCCESS,
+        })
+    );
+
+    // A rejected command leaves the link in place and keeps the previously
+    // confirmed timeout instead of the host pretending the link is gone.
+    stack.set_link_supervision_timeout(handle, 0x2000).unwrap();
+    let commands = controller.poll_commands(&mut stack);
+    assert_eq!(commands.len(), 1);
     controller.command_complete(&mut stack, now, op::WRITE_LINK_SUPERVISION_TIMEOUT, &[0x01]);
     assert!(stack.connection(handle).is_some());
+    assert_eq!(stack.link_supervision_timeout(handle), Some(0x0c80));
     assert_eq!(
         stack.poll_event(),
         Some(Event::ConfigChanged {

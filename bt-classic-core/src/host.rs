@@ -865,6 +865,19 @@ impl<
             .and_then(|connection| connection.features)
     }
 
+    /// Returns the link supervision timeout the controller confirmed for
+    /// `handle`, in 0.625 ms baseband slots.
+    ///
+    /// The value is `None` until a `Write Link Supervision Timeout` for the
+    /// link — issued from [`HostConfig::link_supervision_timeout`] when it
+    /// connects, or by [`Self::set_link_supervision_timeout`] — completes
+    /// successfully. A rejected or timed-out write keeps the previous value.
+    pub fn link_supervision_timeout(&self, handle: ConnHandle) -> Option<u16> {
+        self.gap
+            .connection(handle)
+            .and_then(|connection| connection.link_supervision_timeout)
+    }
+
     /// Returns an iterator over the bounded device cache.
     pub fn devices(&self) -> impl Iterator<Item = DeviceInfo<'_>> + '_ {
         self.gap.device_infos()
@@ -1155,6 +1168,122 @@ mod tests {
             Some(Event::ConfigChanged {
                 kind: ConfigKind::PageTimeout,
                 status: Status::HOST_TIMEOUT,
+            })
+        );
+    }
+
+    #[test]
+    fn page_timeout_rejects_zero() {
+        let mut stack = test_stack();
+        stack.init = InitState::Complete;
+        stack.hci.command_credits = 1;
+
+        assert_eq!(stack.set_page_timeout(0), Err(Error::InvalidParameter));
+        assert!(stack.poll_command().is_none());
+
+        stack.set_page_timeout(0x0001).unwrap();
+        assert!(stack.poll_command().is_some());
+    }
+
+    #[test]
+    fn connection_accept_timeout_rejects_out_of_range() {
+        let mut stack = test_stack();
+        stack.init = InitState::Complete;
+        stack.hci.command_credits = 1;
+
+        assert_eq!(
+            stack.set_connection_accept_timeout(0),
+            Err(Error::InvalidParameter)
+        );
+        assert_eq!(
+            stack.set_connection_accept_timeout(0xb541),
+            Err(Error::InvalidParameter)
+        );
+        assert!(stack.poll_command().is_none());
+
+        stack.set_connection_accept_timeout(0xb540).unwrap();
+        assert!(stack.poll_command().is_some());
+    }
+
+    #[test]
+    fn voice_setting_rejects_reserved_bits() {
+        let mut stack = test_stack();
+        stack.init = InitState::Complete;
+        stack.hci.command_credits = 1;
+
+        // Bits 10–15 are reserved.
+        assert_eq!(
+            stack.set_voice_setting(VoiceSetting::new(0x0400)),
+            Err(Error::InvalidParameter)
+        );
+        // Input coding format 3 is reserved for future use.
+        assert_eq!(
+            stack.set_voice_setting(VoiceSetting::new(0x0300)),
+            Err(Error::InvalidParameter)
+        );
+        assert!(stack.poll_command().is_none());
+
+        stack.set_voice_setting(VoiceSetting::TRANSPARENT).unwrap();
+        assert!(stack.poll_command().is_some());
+    }
+
+    #[test]
+    fn link_supervision_timeout_is_cached_only_after_success() {
+        let now = Instant::from_micros(0);
+        let mut stack = test_stack();
+        stack.init = InitState::Complete;
+        stack.hci.command_credits = 1;
+        let handle = ConnHandle::new(3).unwrap();
+        let addr = BdAddr::new([6, 5, 4, 3, 2, 1]);
+
+        stack.connect(now, addr).unwrap();
+        stack
+            .handle_connection_complete(
+                Status::SUCCESS,
+                handle,
+                addr,
+                ACL_LINK_TYPE,
+                EncryptionEnabled::Off,
+            )
+            .unwrap();
+        // Discard the queued create-connection and automatic link-info commands.
+        stack.commands.clear();
+        assert!(matches!(stack.poll_event(), Some(Event::Connected { .. })));
+
+        stack.set_link_supervision_timeout(handle, 0x0c80).unwrap();
+        let command = stack.poll_command().expect("link supervision command");
+        assert_eq!(
+            command.opcode(),
+            crate::hci::codes::op::WRITE_LINK_SUPERVISION_TIMEOUT
+        );
+        assert_eq!(stack.link_supervision_timeout(handle), None);
+
+        stack
+            .handle_command_complete(1, command.opcode(), &[Status::SUCCESS.raw()])
+            .unwrap();
+        assert_eq!(stack.link_supervision_timeout(handle), Some(0x0c80));
+        assert_eq!(
+            stack.poll_event(),
+            Some(Event::ConfigChanged {
+                kind: ConfigKind::LinkSupervisionTimeout,
+                status: Status::SUCCESS,
+            })
+        );
+
+        // A rejected write keeps the previously confirmed value.
+        stack.set_link_supervision_timeout(handle, 0x2000).unwrap();
+        let command = stack
+            .poll_command()
+            .expect("second link supervision command");
+        stack
+            .handle_command_complete(1, command.opcode(), &[Status::COMMAND_DISALLOWED.raw()])
+            .unwrap();
+        assert_eq!(stack.link_supervision_timeout(handle), Some(0x0c80));
+        assert_eq!(
+            stack.poll_event(),
+            Some(Event::ConfigChanged {
+                kind: ConfigKind::LinkSupervisionTimeout,
+                status: Status::COMMAND_DISALLOWED,
             })
         );
     }

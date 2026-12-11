@@ -219,6 +219,12 @@ pub(crate) struct Connection {
     /// Inbound ACL packets whose controller-to-host buffers have not been
     /// returned yet. A `Host Number Of Completed Packets` command drains this.
     pub host_completions: u16,
+    /// Link supervision timeout the controller confirmed for this link, in
+    /// 0.625 ms baseband slots.
+    ///
+    /// `None` until a `Write Link Supervision Timeout` for the link succeeds;
+    /// a rejected or timed-out write leaves the previous value in place.
+    pub link_supervision_timeout: Option<u16>,
 }
 
 impl Connection {
@@ -853,6 +859,7 @@ mod tests {
             disconnecting: false,
             outstanding_acl: 0,
             host_completions: 0,
+            link_supervision_timeout: None,
         };
 
         assert!(state.insert_connection(connection).is_some());

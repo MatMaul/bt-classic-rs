@@ -361,11 +361,17 @@ impl<
 
     /// Updates the page timeout and queues `Write Page Timeout`.
     ///
+    /// `timeout` is in 0.625 ms baseband slots and must be in `0x0001..=0xFFFF`
+    /// (Vol 4 Part E §7.3.16); zero is rejected locally.
+    ///
     /// Returns `Ok` once the command is queued. The value is cached only after
     /// the controller accepts it; the outcome is reported by
     /// [`Event::ConfigChanged`].
     pub fn set_page_timeout(&mut self, timeout: u16) -> Result<(), Error> {
         self.require_ready()?;
+        if timeout == 0 {
+            return Err(Error::InvalidParameter);
+        }
         self.enqueue_config(
             ConfigKind::PageTimeout,
             PendingConfig::PageTimeout(timeout),
@@ -376,11 +382,17 @@ impl<
     /// Updates the connection accept timeout and queues
     /// `Write Connection Accept Timeout`.
     ///
+    /// `timeout` is in 0.625 ms baseband slots and must be in `0x0001..=0xB540`
+    /// (Vol 4 Part E §7.3.14); out-of-range values are rejected locally.
+    ///
     /// Returns `Ok` once the command is queued. The value is cached only after
     /// the controller accepts it; the outcome is reported by
     /// [`Event::ConfigChanged`].
     pub fn set_connection_accept_timeout(&mut self, timeout: u16) -> Result<(), Error> {
         self.require_ready()?;
+        if timeout == 0 || timeout > 0xb540 {
+            return Err(Error::InvalidParameter);
+        }
         self.enqueue_config(
             ConfigKind::ConnectionAcceptTimeout,
             PendingConfig::ConnectionAcceptTimeout(timeout),
@@ -414,20 +426,25 @@ impl<
         if self.gap.connection(handle).is_none() {
             return Err(Error::NotFound);
         }
-        self.enqueue_command(
-            CommandContext::GapLinkSupervision(handle),
-            Command::WriteLinkSupervisionTimeout { handle, timeout },
-        )
+        self.enqueue_link_supervision(handle, timeout)
     }
 
     /// Updates the voice setting used for synchronous links and queues
     /// `Write Voice Setting`.
+    ///
+    /// Bits 10–15 are reserved and input coding format `3` is reserved for
+    /// future use (Vol 4 Part E §6.12), so a value that sets either is rejected
+    /// locally.
     ///
     /// Returns `Ok` once the command is queued. The value is cached only after
     /// the controller accepts it; the outcome is reported by
     /// [`Event::ConfigChanged`].
     pub fn set_voice_setting(&mut self, voice_setting: VoiceSetting) -> Result<(), Error> {
         self.require_ready()?;
+        let raw = voice_setting.raw();
+        if (raw & 0xfc00) != 0 || (raw & 0x0300) == 0x0300 {
+            return Err(Error::InvalidParameter);
+        }
         self.enqueue_config(
             ConfigKind::VoiceSetting,
             PendingConfig::VoiceSetting(voice_setting),

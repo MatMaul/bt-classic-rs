@@ -160,6 +160,23 @@ impl<
         self.enqueue_pending(CommandContext::GapConfig(kind), Some(value), command)
     }
 
+    /// Queues a per-link `Write Link Supervision Timeout` and the value to cache
+    /// for that link when the controller confirms it.
+    ///
+    /// The handle stays in the command context so a command queued for a link
+    /// that disappears is dropped before it reaches the controller.
+    pub(super) fn enqueue_link_supervision(
+        &mut self,
+        handle: ConnHandle,
+        timeout: u16,
+    ) -> Result<(), Error> {
+        self.enqueue_pending(
+            CommandContext::GapLinkSupervision(handle),
+            Some(PendingConfig::LinkSupervisionTimeout { handle, timeout }),
+            Command::WriteLinkSupervisionTimeout { handle, timeout },
+        )
+    }
+
     fn enqueue_pending(
         &mut self,
         context: CommandContext,
@@ -403,6 +420,9 @@ impl<
                     self.push_event(EventMeta::ConfigChanged { kind, status });
                 }
                 CommandContext::GapLinkSupervision(_) => {
+                    if let Some(pending) = pending {
+                        self.apply_config(pending);
+                    }
                     self.push_event(EventMeta::ConfigChanged {
                         kind: ConfigKind::LinkSupervisionTimeout,
                         status,
@@ -635,6 +655,13 @@ impl<
                 self.config.connection_accept_timeout = value;
             }
             PendingConfig::VoiceSetting(value) => self.config.voice_setting = Some(value),
+            PendingConfig::LinkSupervisionTimeout { handle, timeout } => {
+                // The link may have been torn down before the command completed;
+                // the value then no longer describes any live connection.
+                if let Some(connection) = self.gap.connection_mut(handle) {
+                    connection.link_supervision_timeout = Some(timeout);
+                }
+            }
         }
     }
 }
@@ -731,6 +758,11 @@ pub(super) enum PendingConfig {
     PageTimeout(u16),
     ConnectionAcceptTimeout(u16),
     VoiceSetting(VoiceSetting),
+    /// The per-link value confirmed by `Write Link Supervision Timeout`.
+    LinkSupervisionTimeout {
+        handle: ConnHandle,
+        timeout: u16,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

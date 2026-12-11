@@ -965,6 +965,7 @@ mod tests {
                 disconnecting: false,
                 outstanding_acl: 0,
                 host_completions: 0,
+                link_supervision_timeout: None,
             })
             .expect("free connection slot");
         handle
