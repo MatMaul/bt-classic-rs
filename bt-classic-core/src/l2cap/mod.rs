@@ -10,7 +10,11 @@
 //! - segmentation and reassembly across the HCI ACL MTU.
 //!
 //! Only one L2CAP PDU per channel is buffered in each direction. The
-//! application is notified through [`crate::Event`] variants.
+//! application is notified through [`crate::Event`] variants. While a received
+//! SDU is waiting to be consumed, further complete SDUs are dropped and
+//! reported with [`crate::Event::RxOverrun`]; after [`RX_OVERRUN_LIMIT`]
+//! consecutive overruns the channel is closed because the application is not
+//! draining its receive buffer (Vol 3 Part A §7.6).
 //!
 //! ERTM mode negotiation selects the channel mode through the L2CAP
 //! configuration options. The state-independent ERTM frame codec handles the
@@ -159,6 +163,18 @@ pub const SIGNALING_CID: u16 = 0x0001;
 
 /// The first dynamically assigned channel identifier.
 pub const MIN_DYNAMIC_CID: u16 = 0x0040;
+
+/// Number of consecutive dropped SDUs after which a Basic-mode channel is
+/// closed.
+///
+/// Each channel buffers a single received SDU. While the application has not
+/// consumed it, further complete SDUs cannot be stored: each is discarded and
+/// reported with [`crate::Event::RxOverrun`]. Basic mode has no L2CAP flow
+/// control, so after this many consecutive overruns the channel is closed with
+/// [`crate::Status::HOST_RX_OVERRUN`], the spec-sanctioned response to an
+/// application that does not drain its receive buffer (Vol 3 Part A §7.6). The
+/// count is reset whenever the application consumes the buffered SDU.
+pub const RX_OVERRUN_LIMIT: u8 = 8;
 
 /// The default L2CAP MTU used when an endpoint does not advertise one.
 pub const DEFAULT_MTU: u16 = 672;

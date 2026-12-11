@@ -16,7 +16,7 @@ use super::signal::{
 use super::{
     ChannelDirection, ChannelId, ChannelInfo, ChannelState, ConnectionResult, DEFAULT_MTU,
     ErtmCounters, ErtmParams, L2capChannelParams, L2capMode, L2capModeMask, MIN_DYNAMIC_CID,
-    MIN_MTU, OwnerId, Psm, PsmPolicy, SIGNALING_CID,
+    MIN_MTU, OwnerId, Psm, PsmPolicy, RX_OVERRUN_LIMIT, SIGNALING_CID,
 };
 use crate::addr::ConnHandle;
 use crate::error::Error;
@@ -460,6 +460,11 @@ struct Channel<const L2CAP_MTU: usize> {
     ertm: Option<ErtmChannel>,
     rx_buf: Vec<u8, L2CAP_MTU>,
     rx_ready: bool,
+    /// Consecutive complete SDUs dropped because `rx_ready` was still set.
+    ///
+    /// Reset when the application consumes the buffered SDU. Reaching
+    /// [`RX_OVERRUN_LIMIT`] closes the channel.
+    rx_overruns: u8,
     tx_buf: Vec<u8, L2CAP_MTU>,
     tx_pending: bool,
     local_cfg_sent: bool,
@@ -562,6 +567,7 @@ impl<const L2CAP_MTU: usize> Channel<L2CAP_MTU> {
             ertm: None,
             rx_buf: Vec::new(),
             rx_ready: false,
+            rx_overruns: 0,
             tx_buf: Vec::new(),
             tx_pending: false,
             local_cfg_sent: false,
@@ -582,6 +588,13 @@ impl<const L2CAP_MTU: usize> Channel<L2CAP_MTU> {
             close_reason: None,
             deadline,
         }
+    }
+
+    /// Records a dropped complete SDU and returns whether the channel should be
+    /// closed.
+    fn record_rx_overrun(&mut self) -> bool {
+        self.rx_overruns = self.rx_overruns.saturating_add(1);
+        self.rx_overruns >= RX_OVERRUN_LIMIT
     }
 
     /// Marks the start of a configuration process and arms its first deadline.

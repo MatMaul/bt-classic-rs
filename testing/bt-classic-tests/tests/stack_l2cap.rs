@@ -3,7 +3,7 @@ mod support;
 use bt_classic_core::{
     ChannelId, ChannelState, ConnHandle, DefaultHost, EncryptionEnabled, Error, Event, HostConfig,
     Instant, L2capAction, L2capChannelParams, OwnerId, PbFlag, PendingActions, PsmPolicy,
-    SecurityRequirements, Status,
+    RX_OVERRUN_LIMIT, SecurityRequirements, Status,
 };
 use support::{
     fake_controller::FakeController,
@@ -1484,6 +1484,38 @@ fn second_sdu_is_dropped_until_the_first_event_is_drained() {
             .iter()
             .any(|event| matches!(event, TestEvent::Data { data, .. } if data == &[4, 5, 6]))
     );
+}
+
+#[test]
+fn repeated_overruns_close_the_channel() {
+    let mut pair = open_pair(1024, true);
+
+    // The first SDU fills the peer's single receive slot; the rest are dropped
+    // until the overrun limit closes the channel.
+    for value in 0..=RX_OVERRUN_LIMIT {
+        pair.a.l2cap_send(pair.cid_a, &[value]).unwrap();
+        pump(&mut pair.a, &pair.ca, &mut pair.b, &pair.cb, pair.now);
+    }
+
+    let events = drain(&mut pair.b);
+    assert!(
+        events
+            .iter()
+            .any(|event| matches!(event, TestEvent::Overrun { .. })),
+        "overruns were not reported: {events:?}"
+    );
+    assert!(
+        events.iter().any(|event| matches!(
+            event,
+            TestEvent::Closed {
+                cid,
+                reason: Status::HOST_RX_OVERRUN,
+                ..
+            } if *cid == pair.cid_b
+        )),
+        "the channel was not closed with the overrun reason: {events:?}"
+    );
+    assert_eq!(pair.b.l2cap_channel(pair.cid_b), None);
 }
 
 #[test]

@@ -378,6 +378,14 @@ impl Status {
     /// Host-internal: a required HCI event was malformed or out of sequence.
     pub const HOST_PROTOCOL_ERROR: Self = Self(0xfd);
 
+    /// Host-internal: an L2CAP channel was closed because the application did
+    /// not consume received SDUs in time.
+    ///
+    /// This is the reason reported by [`crate::Event::L2capChannelClosed`] after
+    /// [`crate::RX_OVERRUN_LIMIT`] consecutive receive overruns (Vol 3 Part A
+    /// §7.6).
+    pub const HOST_RX_OVERRUN: Self = Self(0xfc);
+
     /// Creates a status from its raw octet.
     #[must_use]
     pub const fn new(code: u8) -> Self {
@@ -398,13 +406,15 @@ impl Status {
 
     /// Returns whether this is a host-synthesized value.
     ///
-    /// [`Self::HOST_TIMEOUT`] and [`Self::HOST_PROTOCOL_ERROR`] are produced by
-    /// the host stack to report local failures. They are not assigned HCI error
-    /// codes and must never be sent to a controller, for example as a
-    /// disconnect or reject reason.
+    /// [`Self::HOST_TIMEOUT`], [`Self::HOST_PROTOCOL_ERROR`], and
+    /// [`Self::HOST_RX_OVERRUN`] are produced by the host stack to report local
+    /// failures. They are not assigned HCI error codes and must never be sent to
+    /// a controller, for example as a disconnect or reject reason.
     #[must_use]
     pub const fn is_host_internal(self) -> bool {
-        self.0 == Self::HOST_TIMEOUT.0 || self.0 == Self::HOST_PROTOCOL_ERROR.0
+        self.0 == Self::HOST_TIMEOUT.0
+            || self.0 == Self::HOST_PROTOCOL_ERROR.0
+            || self.0 == Self::HOST_RX_OVERRUN.0
     }
 
     /// Returns a human-readable name for common status values.
@@ -445,6 +455,7 @@ impl Status {
             Self::CONTROLLER_BUSY => "controller busy",
             Self::CONNECTION_FAILED_TO_BE_ESTABLISHED => "connection failed to be established",
             Self::HOST_PROTOCOL_ERROR => "host protocol error",
+            Self::HOST_RX_OVERRUN => "host L2CAP receive overrun",
             Self::HOST_TIMEOUT => "host command timeout",
             _ => "unknown status",
         }
@@ -454,14 +465,15 @@ impl Status {
 /// An HCI error or reason code that may be sent to a controller.
 ///
 /// This is the wire-safe counterpart of [`Status`]. It cannot represent the
-/// host-synthesized sentinels [`Status::HOST_TIMEOUT`] and
-/// [`Status::HOST_PROTOCOL_ERROR`], so a host-internal failure can never be
-/// placed in a controller-bound reason field such as the one on `Disconnect`,
-/// `Reject Connection Request`, or `IO Capability Request Negative Reply`.
+/// host-synthesized sentinels [`Status::HOST_TIMEOUT`],
+/// [`Status::HOST_PROTOCOL_ERROR`], and [`Status::HOST_RX_OVERRUN`], so a
+/// host-internal failure can never be placed in a controller-bound reason field
+/// such as the one on `Disconnect`, `Reject Connection Request`, or `IO
+/// Capability Request Negative Reply`.
 ///
 /// Codes that the Core specification leaves unassigned are accepted by
 /// [`Self::new`], matching the specification's forward-compatibility rule, but
-/// the two host sentinels are rejected.
+/// the host sentinels are rejected.
 #[derive(
     Clone,
     Copy,
@@ -483,9 +495,9 @@ impl Reason {
     /// Creates a reason from its raw octet.
     ///
     /// Returns `None` for the host-synthesized sentinels
-    /// [`Status::HOST_TIMEOUT`] and [`Status::HOST_PROTOCOL_ERROR`], which are
-    /// never valid on the wire. All other octets are accepted so that future
-    /// assigned codes continue to work.
+    /// [`Status::HOST_TIMEOUT`], [`Status::HOST_PROTOCOL_ERROR`], and
+    /// [`Status::HOST_RX_OVERRUN`], which are never valid on the wire. All other
+    /// octets are accepted so that future assigned codes continue to work.
     #[must_use]
     pub const fn new(code: u8) -> Option<Self> {
         if Status::new(code).is_host_internal() {
@@ -594,14 +606,16 @@ mod tests {
         assert_eq!(Reason::new(0x04), Some(Reason::PAGE_TIMEOUT));
         assert_eq!(Reason::new(0xfe), None);
         assert_eq!(Reason::new(0xfd), None);
+        assert_eq!(Reason::new(0xfc), None);
         assert_eq!(Reason::from_status(Status::HOST_TIMEOUT), None);
         assert_eq!(Reason::from_status(Status::HOST_PROTOCOL_ERROR), None);
+        assert_eq!(Reason::from_status(Status::HOST_RX_OVERRUN), None);
         assert_eq!(
             Reason::from_status(Status::CONNECTION_TERMINATED_BY_LOCAL_HOST),
             Some(Reason::CONNECTION_TERMINATED_BY_LOCAL_HOST)
         );
         // Unassigned codes may be assigned by a future revision, so they stay
-        // usable; only the two host-owned sentinels are rejected.
+        // usable; only the host-owned sentinels are rejected.
         assert_eq!(Reason::new(0x40).map(Reason::raw), Some(0x40));
         assert_eq!(Status::from(Reason::PAGE_TIMEOUT), Status::PAGE_TIMEOUT);
         assert_eq!(

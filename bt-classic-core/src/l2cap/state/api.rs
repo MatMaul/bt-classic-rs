@@ -549,6 +549,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
             .and_then(|index| self.channels[index].as_mut())
         {
             channel.rx_ready = false;
+            channel.rx_overruns = 0;
             if let Some(ertm) = channel.ertm.as_mut() {
                 ertm.rx_consumed();
             }
@@ -570,6 +571,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
             .and_then(|index| self.channels[index].as_mut())
         {
             channel.rx_ready = false;
+            channel.rx_overruns = 0;
             if let Some(ertm) = channel.ertm.as_mut() {
                 ertm.rx_consumed();
             }

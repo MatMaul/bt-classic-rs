@@ -252,7 +252,9 @@ pub enum Event<'a> {
         cid: ChannelId,
         /// Closure reason. Clean local or remote disconnects use
         /// [`Status::SUCCESS`]; timeouts and protocol errors use the
-        /// corresponding status.
+        /// corresponding status. A Basic-mode channel torn down because the
+        /// application did not consume received SDUs uses
+        /// [`Status::HOST_RX_OVERRUN`].
         reason: Status,
     },
     /// The channel TX buffer is free again.
@@ -260,8 +262,16 @@ pub enum Event<'a> {
         /// Local channel identifier.
         cid: ChannelId,
     },
-    /// Incoming data was dropped because a channel or reassembly buffer was
-    /// unavailable.
+    /// A complete incoming SDU was dropped because the channel or reassembly
+    /// buffer was unavailable.
+    ///
+    /// Basic-mode channels buffer a single received SDU. While the application
+    /// has not consumed it, further complete SDUs are dropped and reported here;
+    /// Basic mode has no L2CAP flow control to apply back-pressure to the peer.
+    /// After [`crate::RX_OVERRUN_LIMIT`] consecutive overruns the channel is
+    /// closed and [`Self::L2capChannelClosed`] reports
+    /// [`Status::HOST_RX_OVERRUN`] (Vol 3 Part A §7.6). The count is reset when
+    /// the buffered SDU is consumed.
     RxOverrun {
         /// Connection handle.
         handle: ConnHandle,

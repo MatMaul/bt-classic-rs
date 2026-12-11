@@ -101,6 +101,10 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
             // payload is still discarded below, then the channel is closed
             // through the normal disconnection procedure.
             let mut fatal_ertm: Option<usize> = None;
+            // Set when the application has left a received SDU unconsumed for too
+            // long. The PDU is discarded, then the channel is closed through the
+            // normal disconnection procedure.
+            let mut overrun_close: Option<usize> = None;
             if cid == SIGNALING_CID {
                 if length <= signal::MAX_PDU {
                     target = RxTarget::Signaling;
@@ -152,7 +156,8 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                     );
                 } else if state != ChannelState::Open {
                     // Vol 3 Part A §6.1.4 Table 6.6 and §6.1.6 Table 6.8:
-                    // Basic-mode L2CAP_Data never closes the channel. In CONFIG
+                    // Basic-mode L2CAP_Data does not close the channel on its own.
+                    // In CONFIG
                     // the PDU must be processed: Basic SDUs are buffered and
                     // delivered when the channel opens, ERTM S-frames run their
                     // normal processing, and ERTM I-frames are held when a
@@ -160,7 +165,9 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                     // discarded when it does not (discarding during ERTM
                     // configuration is allowed). WAIT_DISCONNECT and the
                     // pre-configuration states ignore data. An ERTM framing
-                    // violation is still fatal (§3.3.7 step 3).
+                    // violation is still fatal (§3.3.7 step 3), as is a Basic-mode
+                    // channel whose application leaves [`RX_OVERRUN_LIMIT`] SDUs
+                    // unconsumed (§7.6).
                     if state == ChannelState::Config {
                         if mode.is_ertm() {
                             let fcs_len = if fcs { 2 } else { 0 };
@@ -193,7 +200,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                                 // cannot be processed; discarding it during
                                 // configuration is allowed.
                             }
-                        } else if length > capacity {
+                        } else if length > capacity || busy {
                             self.protocol_errors = self.protocol_errors.saturating_add(1);
                             emit(
                                 &mut effects,
@@ -203,7 +210,13 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                                     owner,
                                 },
                             );
-                        } else if !busy {
+                            if self.channels[index]
+                                .as_mut()
+                                .is_some_and(Channel::record_rx_overrun)
+                            {
+                                overrun_close = Some(index);
+                            }
+                        } else {
                             // Buffer the SDU; it is delivered once the channel
                             // reaches OPEN (`try_open`).
                             target = RxTarget::Channel(index);
@@ -246,6 +259,12 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                             owner,
                         },
                     );
+                    if self.channels[index]
+                        .as_mut()
+                        .is_some_and(Channel::record_rx_overrun)
+                    {
+                        overrun_close = Some(index);
+                    }
                 } else {
                     target = RxTarget::Channel(index);
                 }
@@ -284,11 +303,23 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                 {
                     ertm.note_framing_error();
                 }
-                self.close_after_ertm_fatal(
+                self.close_after_fatal(
                     index,
                     Some(conn_index),
                     now,
                     Status::CONNECTION_TERMINATED_BY_LOCAL_HOST,
+                    &mut effects,
+                );
+            }
+
+            if let Some(index) = overrun_close {
+                // §7.6 permits closing a channel when the target application does
+                // not accept the data in a timely manner.
+                self.close_after_fatal(
+                    index,
+                    Some(conn_index),
+                    now,
+                    Status::HOST_RX_OVERRUN,
                     &mut effects,
                 );
             }
@@ -513,7 +544,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                     // through the normal disconnection procedure, exactly like
                     // a fatal ERTM timer expiry.
                     self.protocol_errors = self.protocol_errors.saturating_add(1);
-                    self.close_after_ertm_fatal(
+                    self.close_after_fatal(
                         index,
                         Some(conn_index),
                         now,
@@ -828,6 +859,130 @@ mod tests {
             state.rx_data(ChannelId::from_raw(cid)),
             Some(payload.as_slice()),
             "the SDU is buffered until the channel opens"
+        );
+    }
+
+    #[test]
+    fn a_second_sdu_in_config_is_reported_as_overrun() {
+        let now = Instant::from_micros(0);
+        let (mut state, handle, cid) = state_with_channel(ChannelState::Config);
+
+        let first = state
+            .receive(handle, PbFlag::Complete, &channel_pdu(cid, &[0xaa]), now)
+            .unwrap();
+        assert!(first.is_empty(), "CONFIG buffering is silent");
+
+        let effects = state
+            .receive(handle, PbFlag::Complete, &channel_pdu(cid, &[0xbb]), now)
+            .unwrap();
+        assert!(
+            effects.iter().any(|effect| matches!(
+                effect,
+                L2capEvent::RxOverrun { cid: Some(overrun_cid), .. }
+                    if *overrun_cid == ChannelId::from_raw(cid)
+            )),
+            "the dropped CONFIG SDU was not reported: {effects:?}"
+        );
+        assert_eq!(
+            state.channels().next().map(|channel| channel.state),
+            Some(ChannelState::Config),
+            "one overrun must not tear the channel down"
+        );
+    }
+
+    #[test]
+    fn repeated_overruns_close_the_channel() {
+        let now = Instant::from_micros(0);
+        let (mut state, handle, cid) = state_with_channel(ChannelState::Open);
+
+        // Fill the single receive slot so every following complete SDU is a
+        // dropped overrun.
+        state
+            .receive(handle, PbFlag::Complete, &channel_pdu(cid, &[1]), now)
+            .unwrap();
+
+        for _ in 1..RX_OVERRUN_LIMIT {
+            let effects = state
+                .receive(handle, PbFlag::Complete, &channel_pdu(cid, &[2]), now)
+                .unwrap();
+            assert!(
+                effects
+                    .iter()
+                    .any(|effect| matches!(effect, L2capEvent::RxOverrun { .. }))
+            );
+            assert_eq!(
+                state.channels().next().map(|channel| channel.state),
+                Some(ChannelState::Open),
+                "the channel closed before the overrun limit"
+            );
+        }
+
+        let effects = state
+            .receive(handle, PbFlag::Complete, &channel_pdu(cid, &[2]), now)
+            .unwrap();
+        assert!(
+            effects
+                .iter()
+                .any(|effect| matches!(effect, L2capEvent::RxOverrun { .. }))
+        );
+        assert_eq!(
+            state.channels().next().map(|channel| channel.state),
+            Some(ChannelState::WaitDisconnect),
+            "the channel was not handed to the disconnection procedure"
+        );
+
+        let request = poll_signaling(&mut state, now).expect("expected a Disconnection Request");
+        assert_eq!(request[4], code::DISCONNECTION_REQUEST);
+        let identifier = request[5];
+        let mut data = [0u8; 4];
+        data[..2].copy_from_slice(&0x0042u16.to_le_bytes());
+        data[2..].copy_from_slice(&cid.to_le_bytes());
+        let response = signaling_pdu(&command(code::DISCONNECTION_RESPONSE, identifier, &data));
+
+        let effects = state
+            .receive(handle, PbFlag::Complete, &response, now)
+            .unwrap();
+        assert!(
+            effects.iter().any(|effect| matches!(
+                effect,
+                L2capEvent::ChannelClosed { cid: closed, reason, .. }
+                    if *closed == ChannelId::from_raw(cid)
+                        && *reason == Status::HOST_RX_OVERRUN
+            )),
+            "the closure reason did not identify the overruns: {effects:?}"
+        );
+        assert!(state.channels().next().is_none());
+    }
+
+    #[test]
+    fn consuming_the_buffered_sdu_resets_the_overrun_count() {
+        let now = Instant::from_micros(0);
+        let (mut state, handle, cid) = state_with_channel(ChannelState::Open);
+
+        state
+            .receive(handle, PbFlag::Complete, &channel_pdu(cid, &[1]), now)
+            .unwrap();
+        for _ in 1..RX_OVERRUN_LIMIT {
+            state
+                .receive(handle, PbFlag::Complete, &channel_pdu(cid, &[2]), now)
+                .unwrap();
+        }
+        state.mark_rx_consumed(ChannelId::from_raw(cid));
+
+        // Refill the slot, then repeat the same number of drops. The counter was
+        // reset on consumption, so the channel must still be open.
+        state
+            .receive(handle, PbFlag::Complete, &channel_pdu(cid, &[3]), now)
+            .unwrap();
+        for _ in 1..RX_OVERRUN_LIMIT {
+            state
+                .receive(handle, PbFlag::Complete, &channel_pdu(cid, &[4]), now)
+                .unwrap();
+        }
+        assert_eq!(
+            state.channels().next().map(|channel| channel.state),
+            Some(ChannelState::Open),
+            "consuming the SDU must reset the overrun count"
         );
     }
 

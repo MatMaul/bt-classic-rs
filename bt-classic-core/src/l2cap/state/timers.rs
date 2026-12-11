@@ -133,7 +133,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                         .map_or(0, |channel| channel.local_cid),
                 )
             );
-            self.close_after_ertm_fatal(
+            self.close_after_fatal(
                 index,
                 conn_index,
                 now,
@@ -144,17 +144,18 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
         effects
     }
 
-    /// Closes a channel after a fatal ERTM outcome.
+    /// Closes a channel after a fatal local outcome.
     ///
-    /// §8.6.5.6 "Close Channel", §8.6.5.9 (invalid ReqSeq/TxSeq), and §5.4
-    /// MaxTransmit require the normal disconnection procedure (Section 4.6)
-    /// rather than a silent local removal, so the peer releases its half of the
-    /// channel too. The channel stays until the Disconnection Response arrives
-    /// (or RTX expires); `close_reason` preserves the fatal status for the
-    /// eventual `ChannelClosed`. When no signaling slot is available the channel
-    /// is removed locally as a documented fallback, and the peer releases its
-    /// half when its own timers expire.
-    pub(super) fn close_after_ertm_fatal(
+    /// §8.6.5.6 "Close Channel", §8.6.5.9 (invalid ReqSeq/TxSeq), §5.4
+    /// MaxTransmit, and the §7.6 receive-overrun policy require the normal
+    /// disconnection procedure (Section 4.6) rather than a silent local removal,
+    /// so the peer releases its half of the channel too. The channel stays until
+    /// the Disconnection Response arrives (or RTX expires); `close_reason`
+    /// preserves the fatal status for the eventual `ChannelClosed`. When no
+    /// signaling slot is available the channel is removed locally as a
+    /// documented fallback, and the peer releases its half when its own timers
+    /// expire.
+    pub(super) fn close_after_fatal(
         &mut self,
         index: usize,
         conn_index: Option<usize>,
