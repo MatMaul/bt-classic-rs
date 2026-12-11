@@ -469,9 +469,7 @@ impl<
             .in_flight
             .as_ref()
             .is_some_and(|in_flight| Instant::reached(now, in_flight.deadline));
-        if command_expired
-            && let Some(in_flight) = self.in_flight.take()
-        {
+        if command_expired && let Some(in_flight) = self.in_flight.take() {
             warn!("hci", "command timeout", u16("opcode", in_flight.opcode));
             // An initialization command has its own recovery path: `fail_init`
             // records the stage and emits `InitFailed`, and `retry_init` restarts

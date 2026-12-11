@@ -38,8 +38,8 @@ impl<
     ///
     /// HCI synchronous packets are not fragmented. The packet must fit in
     /// [`Self::max_sco_packet`] and in the link's negotiated TX packet length
-    /// (`tx_packet_length`, reported in
-    /// [`ScoInfo`](crate::sco::ScoInfo) from `HCI_Synchronous_Connection_Complete`).
+    /// (`tx_packet_length`, reported in [`ScoInfo`]
+    /// from `HCI_Synchronous_Connection_Complete`).
     /// A payload larger than the negotiated length is rejected with
     /// [`Error::InvalidParameter`]; a payload that fits the negotiated length
     /// but exceeds [`Self::max_sco_packet`] is rejected with
