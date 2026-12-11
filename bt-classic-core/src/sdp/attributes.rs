@@ -111,6 +111,9 @@ pub fn l2cap_psm(attributes: AttributeList<'_>) -> Option<u16> {
 }
 
 /// Returns the RFCOMM server channel from a decoded `ProtocolDescriptorList`.
+///
+/// RFCOMM server channels are numbered 1 through 30; channel 0 (the
+/// multiplexer control channel) and values above 30 are rejected.
 pub fn protocol_rfcomm_channel(element: Element<'_>) -> Option<u8> {
     const MAX_RFCOMM_SERVER_CHANNEL: u8 = 30;
     for protocol in element.sequence()? {
@@ -125,7 +128,7 @@ pub fn protocol_rfcomm_channel(element: Element<'_>) -> Option<u8> {
                 .next()
                 .and_then(|field| field.as_uint())
                 .and_then(|value| u8::try_from(value).ok())
-                .filter(|channel| *channel <= MAX_RFCOMM_SERVER_CHANNEL);
+                .filter(|channel| (1..=MAX_RFCOMM_SERVER_CHANNEL).contains(channel));
         }
     }
     None
@@ -145,4 +148,27 @@ pub fn rfcomm_channel(attributes: AttributeList<'_>) -> Option<u8> {
                 .sequence()?;
             lists.filter_map(protocol_rfcomm_channel).next()
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sdp::Value;
+
+    fn channel_for(channel: u64) -> Option<u8> {
+        let rfcomm = [Value::Uuid(well_known::RFCOMM), Value::Uint(channel)];
+        let protocols = [Value::Sequence(&rfcomm)];
+        let mut buffer = [0u8; 64];
+        let len = Value::Sequence(&protocols).encode(&mut buffer).unwrap();
+        let (element, _) = Element::decode(&buffer[..len]).unwrap();
+        protocol_rfcomm_channel(element)
+    }
+
+    #[test]
+    fn accepts_only_valid_server_channel_numbers() {
+        assert_eq!(channel_for(0), None);
+        assert_eq!(channel_for(1), Some(1));
+        assert_eq!(channel_for(30), Some(30));
+        assert_eq!(channel_for(31), None);
+    }
 }
