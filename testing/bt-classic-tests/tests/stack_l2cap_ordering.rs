@@ -540,9 +540,12 @@ fn channel_id_from_connection_response(pdu: &[u8]) -> ChannelId {
 }
 
 #[test]
-fn extended_flow_specification_and_absent_mtu_are_accepted() {
-    // Some peers include the Extended Flow Specification without an MTU
-    // option. The option is advisory here, and an absent MTU means 672.
+fn extended_flow_specification_is_rejected_and_the_channel_can_retry() {
+    // This stack does not advertise the Extended Flow Specification feature bit
+    // (§4.12) and does not implement the Lockstep process (§7.1). A peer that
+    // sends EFS is answered with Unacceptable Parameters and a local-mode
+    // proposal, never an immediate Success; §5.6 also forbids combining EFS
+    // with the Flush Timeout and QoS options.
     let now = Instant::from_micros(0);
     let (mut stack, controller, handle) = setup_stack(now);
     stack
@@ -567,9 +570,31 @@ fn extended_flow_specification_and_absent_mtu_are_accepted() {
         .handle_acl_data(now, handle, PbFlag::Complete, &request)
         .unwrap();
 
+    let rejected = poll_pdu(&mut stack, &controller, now);
+    assert_eq!(rejected[4], 0x05);
+    assert_eq!(rejected[5], 5);
+    assert_eq!(
+        &rejected[12..14],
+        &[0x01, 0x00],
+        "result Unacceptable Parameters"
+    );
+    // The response proposes the local Basic mode and never echoes EFS (0x06).
+    assert_eq!(
+        &rejected[14..],
+        &[
+            0x04, 0x09, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00
+        ]
+    );
+    assert_eq!(
+        stack.l2cap_channel(cid).unwrap().state,
+        ChannelState::Config,
+        "the channel stays configurable for a retry"
+    );
+
+    // Retrying without EFS succeeds.
+    feed_basic_configure_request(&mut stack, now, handle, cid, 6);
     let accepted = poll_pdu(&mut stack, &controller, now);
-    assert_eq!(accepted[4], 0x05);
-    assert_eq!(accepted[5], 5);
+    assert_eq!(accepted[5], 6);
     assert_eq!(&accepted[12..14], &[0x00, 0x00], "result Success");
     accept_our_configure(&mut stack, now, handle, cid, configure[5]);
 

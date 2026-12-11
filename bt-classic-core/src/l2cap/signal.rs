@@ -266,6 +266,12 @@ pub(crate) struct ConfigOptions {
     pub fcs_rejected: bool,
     /// Whether the peer's QoS option used a service type this host cannot honour.
     pub qos_rejected: bool,
+    /// Whether the peer's Extended Flow Specification option was rejected.
+    ///
+    /// This stack does not advertise the feature bit and does not implement
+    /// the Lockstep process, so it refuses the option instead of acknowledging
+    /// a flow specification it cannot honour (§5.6, §7.1).
+    pub efs_rejected: bool,
     /// Raw unknown non-hint options (types `0x00`-`0x7F`) to echo back.
     ///
     /// Hint options (`0x80`-`0xFF`) are ignored during parsing and never
@@ -378,10 +384,13 @@ pub(crate) fn encode_mode_option(mode: super::L2capMode, params: &ErtmParams) ->
 /// The MTU is accepted, the flush timeout is stored, and the QoS option is
 /// checked against the only service types this host can honour. The
 /// Retransmission and Flow Control and FCS options are decoded for mode
-/// negotiation. Unknown option types produce `Unknown Options` and are echoed
-/// back. Structurally invalid option lengths are malformed; option values that
-/// are out of range, use an unsupported mode, or require admission control
-/// produce `Unacceptable Parameters`.
+/// negotiation. The Extended Flow Specification option is refused because
+/// this stack neither advertises the feature bit nor implements the Lockstep
+/// process (§5.6, §7.1). Unknown option types produce `Unknown Options` and
+/// are echoed back. Structurally invalid option lengths are malformed; option
+/// values that are out of range, use an unsupported mode, require admission
+/// control, or request an unsupported flow specification produce
+/// `Unacceptable Parameters`.
 pub(crate) fn parse_config_options(data: &[u8]) -> Result<ConfigOptions, Error> {
     let mut options = ConfigOptions {
         mtu: None,
@@ -395,6 +404,7 @@ pub(crate) fn parse_config_options(data: &[u8]) -> Result<ConfigOptions, Error> 
         rfc_rejected: false,
         fcs_rejected: false,
         qos_rejected: false,
+        efs_rejected: false,
         unknown: Vec::new(),
         fcs_bytes: None,
     };
@@ -445,12 +455,17 @@ pub(crate) fn parse_config_options(data: &[u8]) -> Result<ConfigOptions, Error> 
                 }
             }
             option::EXTENDED_FLOW_SPECIFICATION => {
-                // Accept the option for interoperability. Its traffic-shaping
-                // parameters are advisory for a sans-IO host; the application
-                // owns pacing and the flush timeout is carried separately.
                 if length != EFS_OPTION_LEN {
                     return Err(Error::Malformed);
                 }
+                // This stack does not advertise the Extended Flow Specification
+                // feature bit (§4.12) and does not implement the Lockstep
+                // process (§7.1), so it cannot honour a flow specification.
+                // §5.6 also forbids combining this option with the Flush
+                // Timeout and QoS options. Refuse it and keep the channel
+                // configurable so the peer can retry without it.
+                options.efs_rejected = true;
+                mark_failure(&mut options, config_result::UNACCEPTABLE_PARAMETERS, raw);
             }
             option::RETRANSMISSION_AND_FLOW_CONTROL => {
                 if length != RFC_OPTION_LEN {
@@ -558,6 +573,8 @@ pub(crate) fn parse_config_options(data: &[u8]) -> Result<ConfigOptions, Error> 
 ///   (FCS is not valid in Basic mode);
 /// * a rejected QoS option is answered with a Best-effort proposal, the only
 ///   service type this host can honour without admission control;
+/// * a refused Extended Flow Specification is answered with the local mode
+///   option, since this stack does not implement Lockstep (§5.6, §7.1);
 /// * unknown non-hint options are echoed unchanged so the peer learns which
 ///   option types to drop before retrying.
 ///
@@ -574,7 +591,10 @@ pub(crate) fn append_negative_response_options(
         let _ = out.extend_from_slice(&[option::MTU, 2]);
         let _ = out.extend_from_slice(&local_mtu.max(MIN_MTU).to_le_bytes());
     }
-    if options.rfc_rejected || (options.fcs_rejected && !local_mode.is_ertm()) {
+    if options.rfc_rejected
+        || options.efs_rejected
+        || (options.fcs_rejected && !local_mode.is_ertm())
+    {
         let _ = out.extend_from_slice(&encode_mode_option(local_mode, local_ertm));
     }
     if options.fcs_rejected && local_mode.is_ertm() {
@@ -920,22 +940,98 @@ mod tests {
         );
     }
 
-    #[test]
-    fn config_options_accept_extended_flow_specification() {
+    fn efs_option() -> [u8; EFS_OPTION_LEN + 2] {
         // Identifier, service type, maximum SDU size, SDU inter-arrival time,
         // access latency, and flush timeout: 16 value octets.
-        let mut data = [0u8; 18];
-        data[..2].copy_from_slice(&[option::EXTENDED_FLOW_SPECIFICATION, 16]);
+        let mut data = [0u8; EFS_OPTION_LEN + 2];
+        data[0] = option::EXTENDED_FLOW_SPECIFICATION;
+        data[1] = EFS_OPTION_LEN as u8;
         data[2] = 0x01; // Identifier
         data[3] = 0x01; // Best-effort service type
         data[4..6].copy_from_slice(&672u16.to_le_bytes());
         data[6..10].copy_from_slice(&1000u32.to_le_bytes());
         data[10..14].copy_from_slice(&10_000u32.to_le_bytes());
         data[14..18].copy_from_slice(&u32::MAX.to_le_bytes());
+        data
+    }
+
+    #[test]
+    fn config_options_reject_extended_flow_specification() {
+        // The feature bit is not advertised and Lockstep is not implemented, so
+        // the option is refused instead of acknowledged (§5.6, §7.1).
+        let data = efs_option();
+        let options = parse_config_options(&data).unwrap();
+        assert_eq!(options.result, config_result::UNACCEPTABLE_PARAMETERS);
+        assert!(options.efs_rejected);
+        assert_eq!(options.echo.as_slice(), &data[..]);
+
+        let local = ErtmParams::new();
+        let mut response = Vec::<u8, MAX_PDU>::new();
+        append_negative_response_options(
+            &options,
+            672,
+            super::super::L2capMode::Basic,
+            &local,
+            &mut response,
+        );
+        // The negative response proposes the local Basic mode, never EFS.
+        assert_eq!(
+            response.as_slice(),
+            &encode_mode_option(super::super::L2capMode::Basic, &local)
+        );
+        assert_eq!(response[0], option::RETRANSMISSION_AND_FLOW_CONTROL);
+    }
+
+    #[test]
+    fn config_options_reject_extended_flow_specification_with_flush_timeout() {
+        // §5.6 forbids combining the Extended Flow Specification with the
+        // Flush Timeout option.
+        let mut data = Vec::<u8, MAX_PDU>::new();
+        data.extend_from_slice(&efs_option()).unwrap();
+        data.extend_from_slice(&[option::FLUSH_TIMEOUT, 2, 0xff, 0xff])
+            .unwrap();
 
         let options = parse_config_options(&data).unwrap();
-        assert_eq!(options.result, config_result::SUCCESS);
-        assert!(options.echo.is_empty());
+        assert_eq!(options.result, config_result::UNACCEPTABLE_PARAMETERS);
+        assert!(options.efs_rejected);
+        assert_eq!(options.echo.as_slice(), &efs_option()[..]);
+
+        let mut response = Vec::<u8, MAX_PDU>::new();
+        append_negative_response_options(
+            &options,
+            672,
+            super::super::L2capMode::Basic,
+            &ErtmParams::new(),
+            &mut response,
+        );
+        assert_eq!(response[0], option::RETRANSMISSION_AND_FLOW_CONTROL);
+        assert_ne!(response.as_slice(), &data[..]);
+    }
+
+    #[test]
+    fn config_options_reject_extended_flow_specification_with_qos() {
+        // §5.6 forbids combining the Extended Flow Specification with the QoS
+        // option, even when the QoS service type alone would be acceptable.
+        let mut data = Vec::<u8, MAX_PDU>::new();
+        data.extend_from_slice(&efs_option()).unwrap();
+        data.extend_from_slice(&qos_option(qos_service_type::BEST_EFFORT))
+            .unwrap();
+
+        let options = parse_config_options(&data).unwrap();
+        assert_eq!(options.result, config_result::UNACCEPTABLE_PARAMETERS);
+        assert!(options.efs_rejected);
+        assert_eq!(options.echo.as_slice(), &efs_option()[..]);
+
+        let mut response = Vec::<u8, MAX_PDU>::new();
+        append_negative_response_options(
+            &options,
+            672,
+            super::super::L2capMode::Basic,
+            &ErtmParams::new(),
+            &mut response,
+        );
+        assert_eq!(response[0], option::RETRANSMISSION_AND_FLOW_CONTROL);
+        assert_ne!(response.as_slice(), &data[..]);
     }
 
     fn qos_option(service_type: u8) -> [u8; QOS_OPTION_LEN + 2] {
