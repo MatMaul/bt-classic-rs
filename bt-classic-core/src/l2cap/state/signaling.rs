@@ -457,7 +457,11 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
         now: Instant,
         effects: &mut Effects,
     ) -> Result<(), Error> {
-        if command.data.len() < 8 {
+        // §4.3: the payload is exactly the two CIDs, the result, and the
+        // optional status. §4 calls a Data Length other than the one the packet
+        // type defines invalid behavior, so trailing octets are a malformed
+        // packet rather than padding to ignore.
+        if command.data.len() != 8 {
             return self.send_command_reject(
                 conn_index,
                 command.identifier,
@@ -1582,6 +1586,14 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
         now: Instant,
         effects: &mut Effects,
     ) {
+        // §4.1: the Reason field is exactly two octets and Reason Data is
+        // optional per reason, so a shorter payload is malformed. A Command
+        // Reject must not be answered with another one, so count the violation
+        // and discard it.
+        if command.data.len() < 2 {
+            self.protocol_errors = self.protocol_errors.saturating_add(1);
+            return;
+        }
         let Some(pending) = self.connections[conn_index]
             .as_ref()
             .and_then(|conn| conn.pending)
@@ -3830,6 +3842,130 @@ mod tests {
             .unwrap();
         assert!(poll_all_signaling(&mut state, now).is_empty());
         assert_eq!(state.protocol_errors, 2);
+    }
+
+    /// §4.3: a Connection Response is exactly eight octets. A ninth octet is a
+    /// malformed Data Length, so the command is rejected instead of silently
+    /// ignoring the tail and completing the connection.
+    #[test]
+    fn over_long_connection_response_is_rejected_without_completing_connect() {
+        let now = Instant::from_micros(0);
+        let (mut state, handle) = linked_state();
+
+        let params = L2capChannelParams::enhanced_retransmission(MIN_MTU, ErtmParams::new())
+            .with_accept_modes(L2capModeMask::ALL);
+        let cid = state.connect_with(handle, TEST_PSM, params, now).unwrap();
+        let request = poll_signaling(&mut state, now);
+        assert_eq!(request[4], code::CONNECTION_REQUEST);
+
+        let mut data = std::vec::Vec::new();
+        data.extend_from_slice(&PEER_CID.to_le_bytes());
+        data.extend_from_slice(&cid.raw().to_le_bytes());
+        data.extend_from_slice(&0u16.to_le_bytes());
+        data.extend_from_slice(&0u16.to_le_bytes());
+        data.push(0xff);
+        state
+            .receive(
+                handle,
+                PbFlag::Complete,
+                &signal_pdu(&command(code::CONNECTION_RESPONSE, request[5], &data)),
+                now,
+            )
+            .unwrap();
+
+        let reject = poll_signaling(&mut state, now);
+        assert_eq!(reject[4], code::COMMAND_REJECT);
+        assert_eq!(reject[5], request[5]);
+        assert_eq!(
+            &reject[8..10],
+            &signal::reject_reason::NOT_UNDERSTOOD.to_le_bytes()
+        );
+
+        // The malformed response is not consumed: the connect stays pending and
+        // the channel has not learned a remote CID.
+        let conn_index = state.connection_index(handle).unwrap();
+        assert!(
+            state.connections[conn_index]
+                .as_ref()
+                .unwrap()
+                .pending
+                .is_some()
+        );
+        let channel = state
+            .channels
+            .iter()
+            .flatten()
+            .find(|channel| channel.local_cid == cid.raw())
+            .unwrap();
+        assert_eq!(channel.state, ChannelState::WaitConnectRsp);
+        assert_eq!(channel.remote_cid, None);
+    }
+
+    /// The other fixed-size commands already compare `!=`: an extra octet must
+    /// be treated as a malformed Data Length, not ignored.
+    #[test]
+    fn over_long_fixed_size_commands_are_rejected() {
+        let now = Instant::from_micros(0);
+        let (mut state, handle) = linked_state();
+
+        for (command_code, payload) in [
+            (code::CONNECTION_REQUEST, &[0u8; 5][..]),
+            (code::DISCONNECTION_REQUEST, &[0u8; 5][..]),
+            (code::DISCONNECTION_RESPONSE, &[0u8; 5][..]),
+            (code::INFORMATION_REQUEST, &[0u8; 3][..]),
+        ] {
+            state
+                .receive(
+                    handle,
+                    PbFlag::Complete,
+                    &signal_pdu(&command(command_code, 9, payload)),
+                    now,
+                )
+                .unwrap();
+
+            let reject = poll_signaling(&mut state, now);
+            assert_eq!(reject[4], code::COMMAND_REJECT, "code {command_code:#x}");
+            assert_eq!(reject[5], 9, "code {command_code:#x}");
+            assert_eq!(
+                &reject[8..10],
+                &signal::reject_reason::NOT_UNDERSTOOD.to_le_bytes(),
+                "code {command_code:#x}"
+            );
+        }
+    }
+
+    /// §4.1: a Command Reject always carries a two-octet Reason. A shorter
+    /// payload is malformed, so it is counted and dropped instead of closing
+    /// the pending transaction it names.
+    #[test]
+    fn short_command_reject_is_dropped_without_closing_the_channel() {
+        let now = Instant::from_micros(0);
+        let (mut state, handle) = linked_state();
+
+        let params = L2capChannelParams::enhanced_retransmission(MIN_MTU, ErtmParams::new())
+            .with_accept_modes(L2capModeMask::ALL);
+        let cid = state.connect_with(handle, TEST_PSM, params, now).unwrap();
+        let request = poll_signaling(&mut state, now);
+
+        state
+            .receive(
+                handle,
+                PbFlag::Complete,
+                &signal_pdu(&command(code::COMMAND_REJECT, request[5], &[0x00])),
+                now,
+            )
+            .unwrap();
+
+        assert!(poll_all_signaling(&mut state, now).is_empty());
+        assert_eq!(state.protocol_errors, 1);
+        assert!(
+            state
+                .channels
+                .iter()
+                .flatten()
+                .any(|channel| channel.local_cid == cid.raw()),
+            "a malformed Command Reject must not close the pending channel"
+        );
     }
 
     /// The response queue is shared with the single outstanding local request.
