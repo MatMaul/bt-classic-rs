@@ -5,7 +5,7 @@
 
 use crate::addr::{AuthenticationRequirements, BdAddr, IoCapabilities, OobDataPresent};
 use crate::error::Error;
-use crate::gap::security::{MAX_OOB_DATA, OobData, PeerOobData};
+use crate::gap::security::{MAX_OOB_DATA, OobData, PeerOobData, SecurityRequirements};
 
 /// Whether controller pairing prompts are answered automatically or gated on
 /// the application.
@@ -74,6 +74,29 @@ pub struct SecurityConfig {
     /// request with no matching entry is rejected with the HCI
     /// OOB-not-available status.
     pub oob_data: [Option<PeerOobData>; MAX_OOB_DATA],
+    /// Start link security automatically after each ACL connection completes.
+    ///
+    /// [`SecurityRequirements::NONE`] (the default) leaves security driven by
+    /// the application: the host initiates nothing and an application must call
+    /// [`crate::Host::authenticate`], [`crate::Host::encrypt`], or use
+    /// [`crate::SecurityManager`].
+    ///
+    /// When non-empty, the host starts the standard HCI procedures the
+    /// requirements need on both inbound and outbound links, satisfying Vol 3
+    /// Part C §5.1.4's "initiate authentication after link establishment". It
+    /// authenticates when [`SecurityRequirements::requires_authentication`] is
+    /// true and, once authentication succeeds, enables encryption when
+    /// [`SecurityRequirements::requires_encryption`] is true. A requirement
+    /// that only needs encryption (for example [`SecurityRequirements::encrypted`])
+    /// requests encryption directly. The policy never retries and never
+    /// disconnects: failures surface through the usual
+    /// [`crate::Event::AuthenticationComplete`] and
+    /// [`crate::Event::EncryptionChanged`] events for the application to act on,
+    /// and the L2CAP PSM policy still blocks profiles from an unsecured link.
+    /// `authorization` is an application policy and is not affected. Do not
+    /// combine this with [`crate::SecurityManager`], which drives the same
+    /// procedures itself.
+    pub auto_security: SecurityRequirements,
 }
 
 impl SecurityConfig {
@@ -91,7 +114,18 @@ impl SecurityConfig {
             auto_reply_io_capability: false,
             pairing_authorization: PairingAuthorization::Always,
             oob_data: [None; MAX_OOB_DATA],
+            auto_security: SecurityRequirements::NONE,
         }
+    }
+
+    /// Starts security automatically after connection complete.
+    ///
+    /// See [`Self::auto_security`] for the exact procedure sequence and failure
+    /// handling. [`SecurityRequirements::NONE`] disables automatic security.
+    #[must_use]
+    pub const fn with_auto_security(mut self, requirements: SecurityRequirements) -> Self {
+        self.auto_security = requirements;
+        self
     }
 
     /// Sets the local IO capability.

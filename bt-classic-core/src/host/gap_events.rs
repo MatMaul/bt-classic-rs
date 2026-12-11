@@ -404,6 +404,7 @@ impl<
             let _ = self.enqueue_link_supervision(handle, timeout);
         }
         self.queue_link_info(handle, LinkInfoStage::Features);
+        self.start_auto_security(handle);
         Ok(())
     }
 

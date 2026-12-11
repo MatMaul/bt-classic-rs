@@ -117,7 +117,12 @@ pub struct HostConfig {
     /// Connection` for the same address. The value must be non-zero within
     /// `0x0001..=0xFFFF`.
     pub link_supervision_timeout: Option<u16>,
-    /// Security policy used during initialization.
+    /// Security policy used during initialization and by the optional
+    /// automatic link-security policy.
+    ///
+    /// [`SecurityConfig::auto_security`] can start authentication and encryption
+    /// on each new ACL link; it defaults to [`SecurityRequirements::NONE`], which
+    /// keeps security application-driven.
     pub security: SecurityConfig,
     /// Allow the peer to request a role switch during connection setup.
     pub allow_role_switch: bool,

@@ -63,6 +63,68 @@ impl<
         Ok(())
     }
 
+    /// Starts the procedures selected by [`SecurityConfig::auto_security`] for
+    /// a freshly connected link.
+    ///
+    /// Called from the connection-complete path. The requirements decide the
+    /// sequence: authentication first (then encryption once it completes), or
+    /// encryption alone when authentication is not required. A best-effort
+    /// start: a full command queue drops the request rather than failing the
+    /// link, and the application can still call [`Self::authenticate`] or
+    /// [`Self::encrypt`] itself.
+    pub(super) fn start_auto_security(&mut self, handle: ConnHandle) {
+        let requirements = self.config.security.auto_security;
+        if requirements == SecurityRequirements::NONE {
+            return;
+        }
+        let Some(connection) = self.gap.connection(handle) else {
+            return;
+        };
+        let encrypted = connection.security.encrypted();
+        if requirements.requires_authentication() {
+            let now = self.now;
+            if self.authenticate(now, handle).is_err() {
+                debug!(
+                    "security",
+                    "automatic authentication not started",
+                    u16("handle", handle.raw())
+                );
+            }
+        } else if requirements.requires_encryption() && !encrypted {
+            let now = self.now;
+            if self.encrypt(now, handle, true).is_err() {
+                debug!(
+                    "security",
+                    "automatic encryption not started",
+                    u16("handle", handle.raw())
+                );
+            }
+        }
+    }
+
+    /// Continues [`SecurityConfig::auto_security`] after authentication
+    /// completes by enabling encryption when the policy requires it.
+    pub(super) fn continue_auto_security(&mut self, handle: ConnHandle, status: Status) {
+        if !status.is_success() || !self.config.security.auto_security.requires_encryption() {
+            return;
+        }
+        if self
+            .gap
+            .connection(handle)
+            .is_some_and(|connection| connection.security.encrypted())
+        {
+            return;
+        }
+        let now = self.now;
+        if self.encrypt(now, handle, true).is_err() {
+            debug!(
+                "security",
+                "automatic encryption not started",
+                u16("handle", handle.raw())
+            );
+        }
+    }
+
     /// Queries the controller for the current encryption key size of `handle`.
     ///
     /// `Read Encryption Key Size` is mandatory for BR/EDR controllers (Vol 4
@@ -919,6 +981,7 @@ impl<
         if addr != BdAddr::NULL {
             self.gap.remove_security_requests(addr);
         }
+        self.continue_auto_security(handle, status);
         if !status.is_success() {
             // A failed authentication is conclusive for the security procedure
             // the retained channel was waiting on.
@@ -2294,6 +2357,92 @@ mod tests {
         assert!(matches!(
             host.poll_command(),
             Some(Command::RemoteOobDataRequestNegativeReply(addr)) if addr == link_addr()
+        ));
+    }
+
+    fn auto_security_config(requirements: SecurityRequirements) -> HostConfig {
+        HostConfig {
+            security: SecurityConfig::new().with_auto_security(requirements),
+            ..HostConfig::default()
+        }
+    }
+
+    #[test]
+    fn auto_security_is_off_by_default() {
+        let mut host = ready_host_with(HostConfig::default());
+        host.start_auto_security(link_handle());
+        assert!(
+            host.gap
+                .connection(link_handle())
+                .expect("connection")
+                .security_procedure
+                .is_none()
+        );
+        assert!(host.poll_command().is_none());
+    }
+
+    #[test]
+    fn auto_security_starts_authentication() {
+        let mut host = ready_host_with(auto_security_config(SecurityRequirements::authenticated()));
+        host.start_auto_security(link_handle());
+        assert!(matches!(
+            host.gap
+                .connection(link_handle())
+                .expect("connection")
+                .security_procedure,
+            Some(SecurityProcedure::Authenticate { .. })
+        ));
+        assert!(matches!(
+            host.poll_command(),
+            Some(Command::AuthenticationRequested(handle)) if handle == link_handle()
+        ));
+    }
+
+    #[test]
+    fn auto_security_encrypts_after_authentication() {
+        let mut host = ready_host_with(auto_security_config(SecurityRequirements::at_level(
+            SecurityLevel::Level2,
+        )));
+        host.start_auto_security(link_handle());
+        let command = host.poll_command().expect("authentication command");
+        assert!(matches!(command, Command::AuthenticationRequested(_)));
+        host.handle_command_status(Status::SUCCESS, 1, command.opcode())
+            .unwrap();
+
+        host.handle_authentication_complete(Status::SUCCESS, link_handle());
+        assert!(matches!(
+            host.gap
+                .connection(link_handle())
+                .expect("connection")
+                .security_procedure,
+            Some(SecurityProcedure::Encrypt { enable: true, .. })
+        ));
+        assert!(matches!(
+            host.poll_command(),
+            Some(Command::SetConnectionEncryption {
+                handle,
+                enable: true,
+            }) if handle == link_handle()
+        ));
+    }
+
+    #[test]
+    fn auto_security_can_request_encryption_without_authentication() {
+        let mut host = ready_host_with(auto_security_config(SecurityRequirements::encrypted()));
+        host.start_auto_security(link_handle());
+        assert!(matches!(
+            host.gap
+                .connection(link_handle())
+                .expect("connection")
+                .security_procedure,
+            Some(SecurityProcedure::Encrypt { enable: true, .. })
+        ));
+        assert!(matches!(
+            host.poll_command(),
+            Some(Command::SetConnectionEncryption {
+                handle,
+                enable: true,
+            }) if handle == link_handle()
         ));
     }
 }

@@ -1,11 +1,11 @@
 mod support;
 
 use bt_classic_core::{
-    AssociationModel, AuthenticationRequirements, BdAddr, ChannelState, ConnHandle, DefaultHost,
-    Duration, EncryptionEnabled, Error, Event, HostConfig, Instant, IoCapabilities, LinkKey,
-    LinkKeyType, OobData, PbFlag, PinCode, PsmPolicy, Reason, SecurityLevel, SecurityManager,
-    SecurityNotice, SecurityRequestKind, SecurityRequirements, SecurityStage, SecurityState,
-    Status, StoredLinkKey, hci::codes::op,
+    AssociationModel, AuthenticationRequirements, BdAddr, ChannelState, ClassOfDevice, ConnHandle,
+    DefaultHost, Duration, EncryptionEnabled, Error, Event, HostConfig, Instant, IoCapabilities,
+    LinkKey, LinkKeyType, OobData, PbFlag, PinCode, PsmPolicy, Reason, SecurityLevel,
+    SecurityManager, SecurityNotice, SecurityRequestKind, SecurityRequirements, SecurityStage,
+    SecurityState, Status, StoredLinkKey, hci::codes::op,
 };
 use support::{
     fake_controller::FakeController,
@@ -2312,4 +2312,73 @@ fn security_manager_answers_two_reconnecting_peers_with_their_own_keys() {
         assert_eq!(&packet[9..25], key.as_bytes());
         controller.command_status(&mut stack, now, op::LINK_KEY_REQUEST_REPLY, Status::SUCCESS);
     }
+}
+
+#[test]
+fn auto_security_starts_authentication_on_connection_complete() {
+    let now = Instant::from_micros(0);
+    let controller = FakeController::default();
+    let config = HostConfig {
+        security: bt_classic_core::SecurityConfig::new()
+            .with_auto_security(SecurityRequirements::at_level(SecurityLevel::Level2)),
+        ..HostConfig::default()
+    };
+    let mut stack = initialized_with(&controller, config, now);
+    let handle = ConnHandle::new(2).unwrap();
+
+    // Establish an inbound link without the shared helper so the commands
+    // queued by the connection-complete path can be observed in order.
+    stack
+        .set_scan_enable(bt_classic_core::ScanEnable::Both)
+        .unwrap();
+    let command = poll_one(&mut stack);
+    assert_eq!(command.opcode(), op::WRITE_SCAN_ENABLE);
+    controller.command_complete(&mut stack, now, command.opcode(), &[Status::SUCCESS.raw()]);
+
+    controller.connection_request(&mut stack, now, PEER, ClassOfDevice::UNSPECIFIED, 0x01);
+    stack
+        .accept_connection(PEER, bt_classic_core::Role::Central)
+        .unwrap();
+    let command = poll_one(&mut stack);
+    assert_eq!(command.opcode(), op::ACCEPT_CONNECTION_REQUEST);
+    controller.command_status(&mut stack, now, command.opcode(), Status::SUCCESS);
+
+    controller.connection_complete(&mut stack, now, Status::SUCCESS, handle, PEER, 0x01, false);
+
+    // Link discovery is queued first; once it is acknowledged the security
+    // policy queues authentication without any application call.
+    let command = poll_one(&mut stack);
+    assert_eq!(command.opcode(), op::READ_REMOTE_SUPPORTED_FEATURES);
+    controller.command_status(&mut stack, now, command.opcode(), Status::SUCCESS);
+    let command = poll_one(&mut stack);
+    assert_eq!(command.opcode(), op::AUTHENTICATION_REQUESTED);
+}
+
+#[test]
+fn auto_security_is_opt_in() {
+    let now = Instant::from_micros(0);
+    let controller = FakeController::default();
+    let mut stack = initialized_with(&controller, HostConfig::default(), now);
+    let handle = ConnHandle::new(2).unwrap();
+
+    stack
+        .set_scan_enable(bt_classic_core::ScanEnable::Both)
+        .unwrap();
+    let command = poll_one(&mut stack);
+    controller.command_complete(&mut stack, now, command.opcode(), &[Status::SUCCESS.raw()]);
+
+    controller.connection_request(&mut stack, now, PEER, ClassOfDevice::UNSPECIFIED, 0x01);
+    stack
+        .accept_connection(PEER, bt_classic_core::Role::Central)
+        .unwrap();
+    let command = poll_one(&mut stack);
+    controller.command_status(&mut stack, now, command.opcode(), Status::SUCCESS);
+
+    controller.connection_complete(&mut stack, now, Status::SUCCESS, handle, PEER, 0x01, false);
+
+    let command = poll_one(&mut stack);
+    assert_eq!(command.opcode(), op::READ_REMOTE_SUPPORTED_FEATURES);
+    controller.command_status(&mut stack, now, command.opcode(), Status::SUCCESS);
+    // With the default configuration no security command follows.
+    assert!(stack.poll_command().is_none());
 }
