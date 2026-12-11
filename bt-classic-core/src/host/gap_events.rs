@@ -635,7 +635,7 @@ impl<
 
             let next = match stage {
                 LinkInfoStage::Features => {
-                    if success {
+                    if success && connection.supports_extended_features() {
                         Some(LinkInfoStage::ExtendedFeatures { page: 0 })
                     } else {
                         Some(LinkInfoStage::Version)
@@ -876,6 +876,103 @@ mod tests {
         assert_eq!(host.poll_event(), None);
         assert_eq!(host.gap.connection_count(), 0);
         assert_disconnect(host.poll_command().expect("queued disconnect"), handle);
+    }
+
+    /// Drives a fresh link up to the supported-features result and returns the
+    /// host with the next link-info command still queued.
+    fn start_link_info(features: [u8; 8]) -> (TestHost, ConnHandle) {
+        let mut host = test_host();
+        host.config.link_supervision_timeout = None;
+        let handle = handle();
+
+        host.connect(Instant::ZERO, peer()).unwrap();
+        let command = host
+            .poll_command()
+            .expect("queued create-connection command");
+        assert_eq!(command.opcode(), crate::hci::codes::op::CREATE_CONNECTION);
+        host.handle_hci_event(
+            Instant::ZERO,
+            crate::hci::codes::event_code::COMMAND_STATUS,
+            &command_status(command.opcode(), Status::SUCCESS),
+        )
+        .unwrap();
+
+        host.handle_connection_complete(
+            Status::SUCCESS,
+            handle,
+            peer(),
+            ACL_LINK_TYPE,
+            EncryptionEnabled::Off,
+        )
+        .unwrap();
+        assert_eq!(
+            host.poll_event(),
+            Some(Event::Connected {
+                handle,
+                addr: peer(),
+                role: Role::Central,
+            })
+        );
+
+        let command = host
+            .poll_command()
+            .expect("queued supported-features command");
+        assert!(matches!(
+            command,
+            Command::ReadRemoteSupportedFeatures(h) if h == handle
+        ));
+        host.handle_hci_event(
+            Instant::ZERO,
+            crate::hci::codes::event_code::COMMAND_STATUS,
+            &command_status(command.opcode(), Status::SUCCESS),
+        )
+        .unwrap();
+
+        let mut params = [0u8; 11];
+        params[0] = Status::SUCCESS.raw();
+        params[1..3].copy_from_slice(&handle.raw().to_le_bytes());
+        params[3..].copy_from_slice(&features);
+        host.handle_hci_event(
+            Instant::ZERO,
+            crate::hci::codes::event_code::READ_REMOTE_SUPPORTED_FEATURES_COMPLETE,
+            &params,
+        )
+        .unwrap();
+
+        (host, handle)
+    }
+
+    #[test]
+    fn legacy_peer_skips_extended_features() {
+        let (mut host, handle) = start_link_info([0u8; 8]);
+
+        // Without LMP feature bit 63 the peer does not implement extended
+        // features, so the version stage follows directly.
+        let command = host
+            .poll_command()
+            .expect("queued version command");
+        assert!(matches!(
+            command,
+            Command::ReadRemoteVersionInformation(h) if h == handle
+        ));
+    }
+
+    #[test]
+    fn extended_features_capable_peer_reads_page_zero() {
+        let mut features = [0u8; 8];
+        features[7] = 0x80;
+        let (mut host, handle) = start_link_info(features);
+
+        let command = host
+            .poll_command()
+            .expect("queued extended-features command");
+        assert!(matches!(
+            command,
+            Command::ReadRemoteExtendedFeatures {
+                handle: h,
+                page_number: 0,
+            } if h == handle
+        ));
     }
 
     #[test]

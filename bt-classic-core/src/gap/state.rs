@@ -233,7 +233,22 @@ pub(crate) struct Connection {
     pub link_supervision_timeout: Option<u16>,
 }
 
+/// LMP feature bit 63 (`Extended features`) in page 0, byte 7, bit 7.
+const LMP_EXTENDED_FEATURES: u8 = 0x80;
+
 impl Connection {
+    /// Returns whether the peer advertised the LMP extended features bit.
+    ///
+    /// `Read Remote Extended Features` is only available when the remote
+    /// device implements extended features (Vol 4 Part E §7.1.22). The bit
+    /// lives in page 0, so it is available once `Read Remote Supported
+    /// Features` succeeds.
+    #[must_use]
+    pub fn supports_extended_features(&self) -> bool {
+        self.features
+            .is_some_and(|page0| page0[7] & LMP_EXTENDED_FEATURES != 0)
+    }
+
     /// Returns a public snapshot of the connection.
     #[must_use]
     pub fn info(&self) -> ConnectionInfo {
