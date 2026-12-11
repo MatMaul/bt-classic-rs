@@ -239,16 +239,17 @@ impl defmt::Format for PinCode {
 }
 
 /// The type of a link key reported by the controller.
+///
+/// Vol 4 Part E §7.7.24 assigns `0x00` and `0x03`–`0x08`; all other values are
+/// reserved. The legacy unit key values `0x01`/`0x02` are not defined by Core
+/// 6.3 and unit keys are removed from BR/EDR, so the event parser reports them
+/// as [`Self::Unknown`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 #[repr(u8)]
 pub enum LinkKeyType {
     /// Combination key.
     Combination = 0x00,
-    /// Local unit key.
-    LocalUnit = 0x01,
-    /// Remote unit key.
-    RemoteUnit = 0x02,
     /// Debug combination key.
     DebugCombination = 0x03,
     /// Unauthenticated combination key from Secure Simple Pairing.
@@ -266,12 +267,13 @@ pub enum LinkKeyType {
 }
 
 impl LinkKeyType {
-    /// Decodes the HCI key type value.
+    /// Decodes a defined HCI key type value.
+    ///
+    /// Returns `None` for reserved values, including the removed BR/EDR unit
+    /// key values `0x01`/`0x02`.
     pub const fn from_hci(value: u8) -> Option<Self> {
         match value {
             0x00 => Some(Self::Combination),
-            0x01 => Some(Self::LocalUnit),
-            0x02 => Some(Self::RemoteUnit),
             0x03 => Some(Self::DebugCombination),
             0x04 => Some(Self::UnauthenticatedCombination),
             0x05 => Some(Self::AuthenticatedCombination),
@@ -287,8 +289,6 @@ impl LinkKeyType {
     pub const fn to_hci(self) -> u8 {
         match self {
             Self::Combination => 0x00,
-            Self::LocalUnit => 0x01,
-            Self::RemoteUnit => 0x02,
             Self::DebugCombination => 0x03,
             Self::UnauthenticatedCombination => 0x04,
             Self::AuthenticatedCombination => 0x05,
@@ -453,6 +453,29 @@ mod tests {
         assert!(PinCode::new(&[0u8; 16]).is_ok());
         assert_eq!(PinCode::new(&[0u8; 17]), Err(Error::InvalidParameter));
         assert_eq!(PinCode::default().as_bytes(), b"0000");
+    }
+
+    #[test]
+    fn link_key_types_accept_only_defined_hci_values() {
+        // Core Vol 4 Part E §7.7.24 assigns 0x00 and 0x03-0x08.
+        for (raw, key_type) in [
+            (0x00, LinkKeyType::Combination),
+            (0x03, LinkKeyType::DebugCombination),
+            (0x04, LinkKeyType::UnauthenticatedCombination),
+            (0x05, LinkKeyType::AuthenticatedCombination),
+            (0x06, LinkKeyType::ChangedCombination),
+            (0x07, LinkKeyType::UnauthenticatedCombinationP256),
+            (0x08, LinkKeyType::AuthenticatedCombinationP256),
+        ] {
+            assert_eq!(LinkKeyType::from_hci(raw), Some(key_type));
+            assert_eq!(key_type.to_hci(), raw);
+        }
+        // 0x01/0x02 are the removed BR/EDR unit keys; 0x09 and above are
+        // reserved. The raw octet is still round-trippable through `Unknown`.
+        for raw in [0x01, 0x02, 0x09, 0xff] {
+            assert_eq!(LinkKeyType::from_hci(raw), None, "value {raw:#04x}");
+            assert_eq!(LinkKeyType::Unknown(raw).to_hci(), raw);
+        }
     }
 
     #[test]

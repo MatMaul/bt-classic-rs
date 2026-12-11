@@ -673,13 +673,11 @@ impl<
                 // A changed combination key keeps the authentication
                 // properties of the key it replaces.
                 LinkKeyType::ChangedCombination => {}
-                // Every other key type is either legacy (unit/combination) or
+                // Every other key type is either legacy (combination) or
                 // explicitly unauthenticated (Just Works / debug). Clear both
                 // flags so a previous authenticated pairing cannot leak into
                 // this one.
                 LinkKeyType::Combination
-                | LinkKeyType::LocalUnit
-                | LinkKeyType::RemoteUnit
                 | LinkKeyType::DebugCombination
                 | LinkKeyType::UnauthenticatedCombination
                 | LinkKeyType::UnauthenticatedCombinationP256

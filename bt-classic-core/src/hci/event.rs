@@ -1675,6 +1675,28 @@ mod tests {
     }
 
     #[test]
+    fn link_key_notification_removed_unit_key_types_are_preserved_as_unknown() {
+        // Core 6.3 no longer assigns 0x01/0x02 to BR/EDR unit keys; they are
+        // reserved and must not fail the event or be surfaced as a defined type.
+        for raw in [0x01, 0x02] {
+            let mut params = [0xaa; 23];
+            params[..6].copy_from_slice(&[0x99, 0x88, 0x77, 0x66, 0x55, 0x44]);
+            params[22] = raw;
+            let event = parse(codes::event_code::LINK_KEY_NOTIFICATION, &params)
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                event,
+                HciEvent::LinkKeyNotification {
+                    addr: BdAddr::new([0x99, 0x88, 0x77, 0x66, 0x55, 0x44]),
+                    key: LinkKey::new([0xaa; 16]),
+                    key_type: LinkKeyType::Unknown(raw),
+                }
+            );
+        }
+    }
+
+    #[test]
     fn failed_completion_without_correlation_field_is_still_malformed() {
         // A bare status cannot identify the link, so it must not be accepted.
         assert_eq!(

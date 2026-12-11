@@ -174,10 +174,7 @@ const fn key_rank_at_least(key_type: Option<LinkKeyType>, minimum: u8) -> bool {
         Some(LinkKeyType::AuthenticatedCombination) => 3,
         Some(LinkKeyType::UnauthenticatedCombination)
         | Some(LinkKeyType::UnauthenticatedCombinationP256) => 2,
-        Some(LinkKeyType::Combination)
-        | Some(LinkKeyType::LocalUnit)
-        | Some(LinkKeyType::RemoteUnit)
-        | Some(LinkKeyType::DebugCombination) => 1,
+        Some(LinkKeyType::Combination) | Some(LinkKeyType::DebugCombination) => 1,
         // The strength of a changed combination key depends on the key it
         // replaces, and an unrecognized key type cannot be ranked at all.
         Some(LinkKeyType::ChangedCombination) | Some(LinkKeyType::Unknown(_)) | None => {
