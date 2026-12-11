@@ -507,6 +507,15 @@ impl SecurityManager {
         self.handle
     }
 
+    /// Returns whether `handle` belongs to the link this manager follows.
+    ///
+    /// An event that cannot be attributed to the tracked link must not move
+    /// the procedure: a manager that follows one link at a time has no state to
+    /// apply an unrelated completion to.
+    fn tracks_link(&self, handle: Option<ConnHandle>) -> bool {
+        self.handle.is_some_and(|tracked| Some(tracked) == handle)
+    }
+
     /// Returns whether the link satisfies the configured security level and a
     /// profile may start.
     ///
@@ -635,6 +644,11 @@ impl SecurityManager {
     /// [`SecurityNotice::AuthenticatedUnencrypted`], is appended to the bounded
     /// notice queue and retrieved with [`Self::poll_notice`].
     ///
+    /// Only events for the tracked link are applied. An authentication or
+    /// encryption completion carrying any other handle is ignored, and
+    /// `Event::Disconnected` resets the per-link state without dropping the
+    /// stored bonds.
+    ///
     /// A full action queue drops the new reply; the stack bounds the number of
     /// outstanding security requests, so this only happens when the caller does
     /// not service the manager. A full notice queue likewise drops the new
@@ -740,7 +754,7 @@ impl SecurityManager {
                 addr,
                 status,
                 ..
-            } => {
+            } if self.tracks_link(*handle) => {
                 // Queue the event notice before any derived notice so a
                 // caller draining the queue sees them in event order.
                 self.notify(SecurityNotice::AuthenticationComplete {
@@ -748,9 +762,6 @@ impl SecurityManager {
                     addr: *addr,
                     status: *status,
                 });
-                if let Some(handle) = *handle {
-                    self.handle = Some(handle);
-                }
                 if status.is_success() {
                     self.authenticated = true;
                     self.authentication_requested = false;
@@ -780,7 +791,7 @@ impl SecurityManager {
                 encryption,
                 key_size,
                 ..
-            } => {
+            } if self.handle == Some(*handle) => {
                 // Queue the event notice before the derived plaintext notice.
                 self.notify(SecurityNotice::EncryptionChanged {
                     handle: *handle,
@@ -812,6 +823,14 @@ impl SecurityManager {
                     kind: *kind,
                     status: *status,
                 });
+            }
+            Event::Disconnected { handle, .. } => {
+                // Losing the tracked link invalidates the procedure it was
+                // running. Bonds and policy outlive the connection, so they
+                // stay in the store.
+                if self.handle == Some(*handle) {
+                    self.reset();
+                }
             }
             Event::SecurityRequired {
                 handle,
@@ -1675,6 +1694,106 @@ mod tests {
                 reason: Status::AUTHENTICATION_FAILURE,
             })
         );
+    }
+
+    #[test]
+    fn disconnect_clears_the_link_state_and_keeps_stored_keys() {
+        let handle = handle();
+        let mut security = manager();
+        let key = LinkKey::new([0x11; 16]);
+        security.handle_event(&Event::LinkKeyNotification {
+            addr: PEER,
+            key,
+            key_type: LinkKeyType::AuthenticatedCombination,
+        });
+        security.on_connected(handle);
+        security.handle_event(&Event::AuthenticationComplete {
+            handle: Some(handle),
+            addr: PEER,
+            status: Status::SUCCESS,
+            security: SecurityState::NONE,
+        });
+        assert_eq!(security.stage(), SecurityStage::Encrypting);
+
+        // A different link dropping must not disturb the tracked procedure.
+        security.handle_event(&Event::Disconnected {
+            handle: ConnHandle::new(2).unwrap(),
+            addr: PEER,
+            reason: Status::REMOTE_USER_TERMINATED_CONNECTION,
+        });
+        assert_eq!(security.handle(), Some(handle));
+        assert_eq!(security.stage(), SecurityStage::Encrypting);
+
+        security.handle_event(&Event::Disconnected {
+            handle,
+            addr: PEER,
+            reason: Status::REMOTE_USER_TERMINATED_CONNECTION,
+        });
+        assert_eq!(security.handle(), None);
+        assert_eq!(security.stage(), SecurityStage::Idle);
+        assert!(!security.is_authenticated_unencrypted());
+        assert_eq!(
+            security.link_key(PEER),
+            Some(StoredLinkKey::with_type(
+                PEER,
+                key,
+                LinkKeyType::AuthenticatedCombination
+            ))
+        );
+    }
+
+    #[test]
+    fn authentication_complete_for_an_unrelated_handle_is_ignored() {
+        let handle = handle();
+        let mut security = manager();
+        security.on_connected(handle);
+
+        security.handle_event(&Event::AuthenticationComplete {
+            handle: Some(ConnHandle::new(2).unwrap()),
+            addr: PEER,
+            status: Status::AUTHENTICATION_FAILURE,
+            security: SecurityState::NONE,
+        });
+        assert_eq!(security.handle(), Some(handle));
+        assert_eq!(security.stage(), SecurityStage::Authenticating);
+        assert!(!security.failed());
+        assert_eq!(security.pop_action(), None);
+        assert_eq!(security.poll_notice(), None);
+
+        // An unknown link cannot be attributed to the tracked one either.
+        security.handle_event(&Event::AuthenticationComplete {
+            handle: None,
+            addr: PEER,
+            status: Status::SUCCESS,
+            security: SecurityState::NONE,
+        });
+        assert_eq!(security.stage(), SecurityStage::Authenticating);
+        assert_eq!(security.poll_notice(), None);
+    }
+
+    #[test]
+    fn encryption_change_for_an_unrelated_handle_is_ignored() {
+        let handle = handle();
+        let mut security = manager();
+        security.on_connected(handle);
+        security.handle_event(&Event::AuthenticationComplete {
+            handle: Some(handle),
+            addr: PEER,
+            status: Status::SUCCESS,
+            security: SecurityState::NONE,
+        });
+        while security.poll_notice().is_some() {}
+
+        security.handle_event(&Event::EncryptionChanged {
+            handle: ConnHandle::new(2).unwrap(),
+            encryption: EncryptionEnabled::OnAesCcm,
+            key_size: Some(16),
+            security: SecurityState::NONE,
+        });
+
+        assert_eq!(security.stage(), SecurityStage::Encrypting);
+        assert!(!security.is_ready());
+        assert_eq!(security.poll_notice(), None);
     }
 
     #[test]
