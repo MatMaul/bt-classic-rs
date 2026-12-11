@@ -340,12 +340,13 @@ mod tests {
 
         let mut reader = H4Reader::new(io::Cursor::new(packet));
         // HCI has no valid distinct packet-boundary value for an unfragmented
-        // PDU; `Complete` is written as the first-flushable value on the wire.
+        // PDU; `Complete` is written as the first-non-flushable value on the
+        // wire.
         assert_eq!(
             reader.next_packet().unwrap(),
             H4Packet::Acl {
                 handle,
-                pb: PbFlag::FirstFlushable,
+                pb: PbFlag::FirstNonFlushable,
                 data: vec![1, 2, 3, 4],
             }
         );
@@ -366,7 +367,7 @@ mod tests {
             reader.next_packet().unwrap(),
             H4Packet::Acl {
                 handle,
-                pb: PbFlag::FirstFlushable,
+                pb: PbFlag::FirstNonFlushable,
                 data: vec![0xaa; 32],
             }
         );

@@ -241,9 +241,11 @@ stateDiagram-v2
 
 TX:
 
-- Single-fragment PDUs use `PbFlag::Complete`.
-- Multi-fragment PDUs use `FirstFlushable`/`FirstNonFlushable` followed by
-  `Continuing`.
+- Reliable traffic (the signaling channel and ERTM) uses
+  `PbFlag::FirstNonFlushable` for the first fragment, and Basic-mode data
+  channels use `PbFlag::FirstFlushable` (Core Vol 3 Part A §7.5). L2CAP never
+  emits `PbFlag::Complete` because `0b11` is reserved for ACL data packets.
+- Later fragments of either kind use `PbFlag::Continuing`.
 - Each fragment is at most `min(controller ACL MTU, output buffer, remaining
   L2CAP bytes)`.
 - Only emit when the controller has ACL credit; if a flush discards fragments,
@@ -510,9 +512,11 @@ media when configured.
   peer's wire zeros can never become a zero-duration timer. A positive
   Configure Response carries the effective values (`encode_rfc_response_option`),
   as §5.4 requires. The stack does not configure a controller-level ACL flush
-  timeout or mark ERTM packets as non-flushable, so the no-flush rule always
-  applies; deriving the 3× flush (clamped to 1–2 s) and 6× flush rules would
-  require plumbing the ACL link's flush timeout into `ErtmParams`. After the
+  timeout, but it still marks reliable PDUs (the signaling channel and ERTM) as
+  non-automatically-flushable (`PbFlag::FirstNonFlushable`) as §7.5 requires;
+  Basic-mode data stays flushable (`FirstFlushable`). Deriving the 3× flush
+  (clamped to 1–2 s) and 6× flush rules would require plumbing the ACL link's
+  flush timeout into `ErtmParams`. After the
   channel reaches `Open`, §5.4 permits a reconfiguration to change only these
   two timers; non-zero requested values are adopted (floored like a local
   value) by the live channel and advertised in the response, while zero keeps

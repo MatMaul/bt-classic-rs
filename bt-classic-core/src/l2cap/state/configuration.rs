@@ -559,7 +559,7 @@ mod tests {
         let tx = state
             .poll_tx(&mut out, 64, now)
             .expect("expected a signaling PDU");
-        assert_eq!(tx.pb, PbFlag::Complete);
+        assert_eq!(tx.pb, PbFlag::FirstNonFlushable);
         out[..tx.len].to_vec()
     }
 

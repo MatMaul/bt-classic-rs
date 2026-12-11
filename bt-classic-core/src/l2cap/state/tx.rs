@@ -115,14 +115,16 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
             }
 
             let len = (total - offset).min(max);
-            let pb = if offset == 0 {
-                if len == total {
-                    PbFlag::Complete
-                } else {
-                    PbFlag::FirstFlushable
-                }
-            } else {
+            // Vol 3 Part A §7.5: every PDU on a reliable connection is
+            // non-automatically-flushable. The signaling channel and ERTM
+            // are reliable; Basic-mode data channels are not.
+            let reliable = matches!(source, TxSource::Signal | TxSource::Ertm { .. });
+            let pb = if offset != 0 {
                 PbFlag::Continuing
+            } else if reliable {
+                PbFlag::FirstNonFlushable
+            } else {
+                PbFlag::FirstFlushable
             };
 
             match source {
@@ -311,11 +313,22 @@ mod tests {
     }
 
     fn next_tx(state: &mut L2capState<2, 4, 64>, now: Instant) -> Option<std::vec::Vec<u8>> {
+        next_tx_fragment(state, 64, now).map(|(_, bytes)| bytes)
+    }
+
+    fn next_tx_fragment(
+        state: &mut L2capState<2, 4, 64>,
+        max: usize,
+        now: Instant,
+    ) -> Option<(PbFlag, std::vec::Vec<u8>)> {
         let mut out = [0u8; 64];
-        let capacity = out.len();
-        state.poll_tx(&mut out, capacity, now).map(|tx| {
-            assert_eq!(tx.pb, PbFlag::Complete);
-            out[..tx.len].to_vec()
+        state.poll_tx(&mut out, max, now).map(|tx| {
+            if tx.pb.is_first() {
+                assert_ne!(tx.pb, PbFlag::Complete, "L2CAP never emits 0b11");
+            } else {
+                assert_eq!(tx.pb, PbFlag::Continuing);
+            }
+            (tx.pb, out[..tx.len].to_vec())
         })
     }
 
@@ -335,6 +348,66 @@ mod tests {
             next_tx(state, now).is_none(),
             "no application data may follow the Disconnection Request"
         );
+    }
+
+    #[test]
+    fn ertm_pdu_uses_the_non_flushable_pb_flag() {
+        let now = Instant::from_micros(0);
+        let (mut state, _handle, local_cid) = state_with_ertm_channel(ChannelState::Open);
+        let cid = ChannelId::from_raw(local_cid);
+        state.send(cid, &[0xaa, 0xbb, 0xcc]).unwrap();
+
+        let (pb, _) = next_tx_fragment(&mut state, 64, now).expect("expected an I-frame");
+        assert_eq!(pb, PbFlag::FirstNonFlushable);
+    }
+
+    #[test]
+    fn fragmented_ertm_pdu_starts_non_flushable_then_continues() {
+        let now = Instant::from_micros(0);
+        let (mut state, _handle, local_cid) = state_with_ertm_channel(ChannelState::Open);
+        let cid = ChannelId::from_raw(local_cid);
+        state.send(cid, &[0xaa; 16]).unwrap();
+
+        let (first, _) = next_tx_fragment(&mut state, 8, now).expect("first fragment");
+        assert_eq!(first, PbFlag::FirstNonFlushable);
+        let (second, _) = next_tx_fragment(&mut state, 8, now).expect("second fragment");
+        assert_eq!(second, PbFlag::Continuing);
+    }
+
+    #[test]
+    fn basic_pdu_uses_the_flushable_pb_flag() {
+        let now = Instant::from_micros(0);
+        let (mut state, _handle, local_cid) = state_with_channel(ChannelState::Open);
+        let cid = ChannelId::from_raw(local_cid);
+        state.send(cid, &[0xaa, 0xbb, 0xcc]).unwrap();
+
+        let (pb, _) = next_tx_fragment(&mut state, 64, now).expect("expected a PDU");
+        assert_eq!(pb, PbFlag::FirstFlushable);
+    }
+
+    #[test]
+    fn fragmented_basic_pdu_stays_flushable() {
+        let now = Instant::from_micros(0);
+        let (mut state, _handle, local_cid) = state_with_channel(ChannelState::Open);
+        let cid = ChannelId::from_raw(local_cid);
+        state.send(cid, &[0xaa; 16]).unwrap();
+
+        let (first, _) = next_tx_fragment(&mut state, 8, now).expect("first fragment");
+        assert_eq!(first, PbFlag::FirstFlushable);
+        let (second, _) = next_tx_fragment(&mut state, 8, now).expect("second fragment");
+        assert_eq!(second, PbFlag::Continuing);
+    }
+
+    #[test]
+    fn signaling_pdu_uses_the_non_flushable_pb_flag() {
+        let now = Instant::from_micros(0);
+        let (mut state, _handle, local_cid) = state_with_channel(ChannelState::Open);
+        state
+            .disconnect(ChannelId::from_raw(local_cid), now)
+            .unwrap();
+
+        let (pb, _) = next_tx_fragment(&mut state, 64, now).expect("expected signaling");
+        assert_eq!(pb, PbFlag::FirstNonFlushable);
     }
 
     #[test]

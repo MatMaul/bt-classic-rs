@@ -237,7 +237,7 @@ mod tests {
         let tx = state
             .poll_tx(&mut out, capacity, now)
             .expect("expected an outgoing PDU");
-        assert_eq!(tx.pb, PbFlag::Complete);
+        assert_eq!(tx.pb, PbFlag::FirstNonFlushable);
         out[..tx.len].to_vec()
     }
 

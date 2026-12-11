@@ -219,7 +219,12 @@ fn stack_signaling_vectors_match_the_corpus() {
         let mut responses = Vec::new();
         let mut buffer = [0u8; 1024];
         while let Some(tx) = harness.stack.poll_acl(&mut buffer) {
-            assert_eq!(tx.pb, PbFlag::Complete, "{}: fragmented PDU", vector.id);
+            assert_eq!(
+                tx.pb,
+                PbFlag::FirstNonFlushable,
+                "{}: signaling traffic must be non-flushable",
+                vector.id
+            );
             let handle = tx.handle;
             let data = tx.data.to_vec();
             harness

@@ -137,14 +137,16 @@ impl AclHeader {
     /// Encodes the 16-bit handle/flags field.
     ///
     /// [`PbFlag::Complete`] is a host-side convenience for an unfragmented
-    /// higher-layer PDU; the controller-facing value for such a PDU is
-    /// [`PbFlag::FirstFlushable`] (`0b10`), because `0b11` is reserved for ACL
-    /// data packets (Core spec, Vol 4, Part E, section 5.4.2). Peers such as
-    /// Bumble and Zephyr reject `0b11` on receive.
+    /// higher-layer PDU. `0b11` is reserved for ACL data packets (Core spec,
+    /// Vol 4, Part E, section 5.4.2), and peers such as Bumble and Zephyr
+    /// reject it on receive, so `Complete` is written as
+    /// [`PbFlag::FirstNonFlushable`] (`0b00`). That is the safe default: a
+    /// caller that wants the controller to be allowed to flush the PDU
+    /// automatically must ask for [`PbFlag::FirstFlushable`] explicitly.
     #[must_use]
     pub const fn to_raw(self) -> u16 {
         let pb = match self.pb {
-            PbFlag::Complete => PbFlag::FirstFlushable,
+            PbFlag::Complete => PbFlag::FirstNonFlushable,
             pb => pb,
         };
         self.handle.raw() | ((pb.to_bits() as u16) << 12) | ((self.bc.to_bits() as u16) << 14)
@@ -239,18 +241,19 @@ mod tests {
     }
 
     #[test]
-    fn complete_flag_is_encoded_as_first_flushable() {
+    fn complete_flag_is_encoded_as_non_flushable() {
         // Core spec, Vol 4, Part E, 5.4.2: `0b11` is reserved for ACL data, so
-        // a whole PDU uses the first-flushable value on the wire.
+        // a whole PDU defaults to the non-flushable value on the wire. Basic
+        // mode traffic that may be flushed requests `FirstFlushable` instead.
         let header = AclHeader::new(
             ConnHandle::new(0x0123).unwrap(),
             PbFlag::Complete,
             BroadcastFlag::PointToPoint,
         );
-        assert_eq!(header.to_raw(), 0x2123);
+        assert_eq!(header.to_raw(), 0x0123);
         assert_eq!(
             AclHeader::from_raw(header.to_raw()).pb,
-            PbFlag::FirstFlushable
+            PbFlag::FirstNonFlushable
         );
     }
 

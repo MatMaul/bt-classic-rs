@@ -371,7 +371,10 @@ pub fn poll_pdu(stack: &mut DefaultHost, controller: &FakeController, now: Insta
     let tx = stack
         .poll_acl(&mut buffer)
         .expect("expected an outgoing PDU");
-    assert_eq!(tx.pb, PbFlag::Complete, "test expects a single fragment");
+    assert!(
+        tx.pb.is_first(),
+        "test expects a single non-continuing fragment"
+    );
     let handle = tx.handle;
     let data = tx.data.to_vec();
     controller.completed_packets(stack, now, handle, 1);

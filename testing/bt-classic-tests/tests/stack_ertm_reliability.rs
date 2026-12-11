@@ -1030,9 +1030,16 @@ fn truncated_pdu_rolls_back_reassembly() {
         .unwrap();
 
     // A complete ACL packet whose payload is shorter than its L2CAP length.
+    // Reliable traffic is now sent as `FirstNonFlushable`, so mark this packet
+    // `Complete` to exercise the unfragmented truncation check.
     let truncated = &cont.2[..cont.2.len() - 10];
     assert_eq!(
-        pair.b.handle_acl_data(pair.now, cont.0, cont.1, truncated),
+        pair.b.handle_acl_data(
+            pair.now,
+            cont.0,
+            bt_classic_core::PbFlag::Complete,
+            truncated
+        ),
         Err(bt_classic_core::Error::Malformed)
     );
 

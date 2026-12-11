@@ -422,8 +422,9 @@ packet boundary.
   - `RawCommand<'_>` wraps the bytes from `Command::encode`.
   - `RawAcl<'_>` writes the handle/boundary header and payload. `PbFlag::Complete`
     is a host-side convenience for an unfragmented PDU; on the wire it is
-    written as the first-flushable value (`0b10`) because `0b11` is reserved
-    for ACL data packets, matching the core's ACL header encoder.
+    written as the first-non-flushable value (`0b00`) because `0b11` is reserved
+    for ACL data packets, matching the core's ACL header encoder. Callers that
+    want an automatically flushable PDU request `PbFlag::FirstFlushable`.
   - `RawSync<'_>` writes the synchronous handle/status header and payload.
 - Transports that need the H4 packet indicator (for example
   `bt-hci-serial`) add it themselves; the adapter writes packet bodies only.

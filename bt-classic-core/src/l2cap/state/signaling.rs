@@ -1962,7 +1962,7 @@ mod tests {
         let tx = state
             .poll_tx(&mut out, capacity, now)
             .expect("expected an outgoing signaling PDU");
-        assert_eq!(tx.pb, PbFlag::Complete);
+        assert_eq!(tx.pb, PbFlag::FirstNonFlushable);
         out[..tx.len].to_vec()
     }
 
@@ -4378,7 +4378,7 @@ mod tests {
             let Some(tx) = state.poll_tx(&mut out, capacity, now) else {
                 break;
             };
-            assert_eq!(tx.pb, PbFlag::Complete);
+            assert_eq!(tx.pb, PbFlag::FirstNonFlushable);
             pdus.push(out[..tx.len].to_vec());
         }
         pdus
@@ -4731,7 +4731,7 @@ mod tests {
             let Some(tx) = state.poll_tx(&mut out, capacity, now) else {
                 break;
             };
-            assert_eq!(tx.pb, PbFlag::Complete);
+            assert_eq!(tx.pb, PbFlag::FirstNonFlushable);
             events.extend(state.take_deferred_effects());
         }
         events.extend(state.take_deferred_effects());
