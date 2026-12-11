@@ -339,10 +339,20 @@ impl<'a> Eir<'a> {
         self.raw
     }
 
-    /// Returns whether the EIR blob is empty.
+    /// Returns whether the EIR blob contains no parseable records.
+    ///
+    /// A zero-length octet terminates the significant part (Vol 3 Part C §8),
+    /// so the all-zero EIR a controller reports when it failed to receive an
+    /// extended inquiry response is empty even though [`Eir::raw`] is not. A
+    /// truncated first record is also empty because [`Eir::records`] yields
+    /// nothing for it.
     #[must_use]
     pub const fn is_empty(self) -> bool {
-        self.raw.is_empty()
+        if self.raw.is_empty() {
+            return true;
+        }
+        let length = self.raw[0] as usize;
+        length == 0 || self.raw.len() < length + 1
     }
 
     /// Iterates over the raw records.
@@ -729,6 +739,22 @@ mod tests {
         assert_eq!(view.flags(), None);
         assert_eq!(view.local_name(), None);
         assert_eq!(view.service_uuids16().next(), None);
+    }
+
+    #[test]
+    fn emptiness_follows_parseable_records() {
+        // The all-zero sentinel a controller reports when it did not receive
+        // an extended inquiry response must count as empty.
+        let zeroed = [0u8; MAX_EIR_LEN];
+        assert!(Eir::new(&zeroed).is_empty());
+        assert_eq!(Eir::new(&zeroed).records().next(), None);
+
+        // A leading zero terminator followed by padding is empty too.
+        assert!(Eir::new(&[0x00, 0xff]).is_empty());
+        // A truncated first record yields no records, so it is empty.
+        assert!(Eir::new(&[0x05, EIR_FLAGS, 0x06]).is_empty());
+        // A complete first record makes the blob non-empty.
+        assert!(!Eir::new(&[0x02, EIR_FLAGS, 0x06]).is_empty());
     }
 
     #[test]

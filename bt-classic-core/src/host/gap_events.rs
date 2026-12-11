@@ -37,6 +37,9 @@ impl<
             if let Some(rssi) = result.rssi {
                 entry.rssi = Some(rssi);
             }
+            // A plain inquiry result carries no EIR, so an EIR cached from an
+            // earlier extended result is stale for this response.
+            entry.eir.clear();
             entry.last_seen = self.now;
         }
 
@@ -58,7 +61,8 @@ impl<
             return;
         };
 
-        let local_name = Eir::new(eir).local_name_with_kind();
+        let eir_view = Eir::new(eir);
+        let local_name = eir_view.local_name_with_kind();
         if let Some(entry) = self.gap.devices[slot].as_mut() {
             entry.class_of_device = class_of_device;
             entry.page_scan_repetition_mode = page_scan_repetition_mode;
@@ -66,9 +70,15 @@ impl<
             entry.rssi = Some(rssi);
             entry.last_seen = self.now;
 
+            // The controller reports an all-zero EIR when it set the EIR bit
+            // but did not receive the response (Vol 4 Part E §7.7.38). Treat
+            // any EIR with no parseable records as absent instead of caching
+            // 240 zero octets.
             entry.eir.clear();
-            let len = eir.len().min(MAX_EIR_LEN);
-            let _ = entry.eir.extend_from_slice(&eir[..len]);
+            if !eir_view.is_empty() {
+                let len = eir.len().min(MAX_EIR_LEN);
+                let _ = entry.eir.extend_from_slice(&eir[..len]);
+            }
 
             if let Some((kind, name)) = local_name {
                 let origin = match kind {

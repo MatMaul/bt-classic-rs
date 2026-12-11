@@ -46,6 +46,13 @@ implies inquiry scan; connectable implies page scan.
   distinguishes a complete local name (`0x09`) from a shortened one (`0x08`);
   the convenience `Eir::local_name` returns either (complete wins) without the
   kind.
+- `Eir::is_empty` means "no parseable records", not "no raw octets". An EIR
+  whose significant part is empty, including the all-zero 240-octet sentinel a
+  controller reports when it set the EIR bit but did not receive the response
+  (Vol 4 Part E §7.7.38), is cached as absent and `DeviceInfo::eir` is `None`.
+- A plain `Inquiry Result` or `Inquiry Result with RSSI` carries no EIR, so it
+  clears any EIR cached for that device by an earlier extended result instead
+  of leaving stale data visible as current.
 
 ## Remote names and device cache
 

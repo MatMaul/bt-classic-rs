@@ -3,7 +3,7 @@ mod support;
 use bt_classic_core::{
     BdAddr, ClassOfDevice, ConnHandle, DefaultHost, Duration, Eir, Error, Event, HostConfig,
     InquiryAccessCode, InquiryParams, Instant, Role, ScanEnable, Status,
-    gap::{EIR_NAME_COMPLETE, EIR_NAME_SHORT},
+    gap::{EIR_NAME_COMPLETE, EIR_NAME_SHORT, MAX_EIR_LEN},
     hci::codes::op,
 };
 use support::{
@@ -85,6 +85,86 @@ fn inquiry_discovers_devices_and_parses_eir() {
     assert_eq!(devices[0].name, Some("Peer"));
     assert_eq!(devices[0].rssi, Some(-10));
     assert!(stack.poll_event().is_none());
+}
+
+#[test]
+fn empty_eir_is_absent_and_a_plain_result_clears_stale_eir() {
+    let now = Instant::from_micros(0);
+    let controller = FakeController::default();
+    let mut stack = initialized(&controller, now);
+
+    stack
+        .start_inquiry(
+            now,
+            InquiryParams {
+                lap: InquiryAccessCode::GIAC,
+                duration: Duration::from_secs(10),
+                max_responses: 0,
+            },
+        )
+        .unwrap();
+    let commands = controller.poll_commands(&mut stack);
+    assert_eq!(commands[0].opcode, op::INQUIRY);
+    controller.command_status(&mut stack, now, op::INQUIRY, Status::SUCCESS);
+
+    // An EIR with records is cached and reported.
+    let eir = [0x02, 0x01, 0x06]; // Flags
+    controller.extended_inquiry_result(&mut stack, now, PEER, 1, COD, 0x1234, -10, &eir);
+    match stack.poll_event().unwrap() {
+        Event::DeviceDiscovered(info) => {
+            assert_eq!(info.eir.unwrap().flags(), Some(0x06));
+        }
+        other => panic!("expected DeviceDiscovered, got {other:?}"),
+    }
+
+    // The controller's "EIR bit set but no EIR received" sentinel is all
+    // zeros; it must be treated as absent rather than as present EIR.
+    controller.extended_inquiry_result(
+        &mut stack,
+        now,
+        PEER,
+        1,
+        COD,
+        0x1234,
+        -10,
+        &[0u8; MAX_EIR_LEN],
+    );
+    match stack.poll_event().unwrap() {
+        Event::DeviceDiscovered(info) => {
+            assert!(info.eir.is_none(), "all-zero EIR must be absent");
+        }
+        other => panic!("expected DeviceDiscovered, got {other:?}"),
+    }
+
+    // A plain `Inquiry Result` for the same device carries no EIR, so a cached
+    // EIR from an earlier extended result must be cleared.
+    controller.extended_inquiry_result(&mut stack, now, PEER, 1, COD, 0x1234, -10, &eir);
+    match stack.poll_event().unwrap() {
+        Event::DeviceDiscovered(info) => assert!(info.eir.is_some()),
+        other => panic!("expected DeviceDiscovered, got {other:?}"),
+    }
+    controller.inquiry_result(
+        &mut stack,
+        now,
+        &[InquiryRecord {
+            addr: PEER,
+            page_scan_repetition_mode: 1,
+            class_of_device: COD,
+            clock_offset: 0x1234,
+        }],
+    );
+    match stack.poll_event().unwrap() {
+        Event::DeviceDiscovered(info) => {
+            assert!(info.eir.is_none(), "a plain result must clear stale EIR");
+        }
+        other => panic!("expected DeviceDiscovered, got {other:?}"),
+    }
+
+    let device = stack
+        .devices()
+        .find(|info| info.addr == PEER)
+        .expect("device should be cached");
+    assert!(device.eir.is_none());
 }
 
 #[test]
