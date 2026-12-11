@@ -897,6 +897,22 @@ impl ErtmChannel {
             };
         }
 
+        // §8.6.5.4: "The F-bit and the P-bit shall not both be set to 1 in a
+        // transmitted S-frame so received S-frames with both P and F set to 1
+        // should be ignored." The codec still decodes the value; ignore it here
+        // before ReqSeq or the supervisory function changes any state.
+        if matches!(
+            control,
+            Control::S {
+                poll: true,
+                final_bit: true,
+                ..
+            }
+        ) {
+            self.counters.sequence_errors = self.counters.sequence_errors.saturating_add(1);
+            return ErtmRxResult::default();
+        }
+
         let req_seq = match control {
             Control::I { req_seq, .. } | Control::S { req_seq, .. } => req_seq,
         };
@@ -2187,6 +2203,40 @@ mod tests {
         );
         assert_eq!(channel.selective, Some(1));
         assert!(channel.pending_ack, "an SREJ(P=1) must answer the poll");
+    }
+
+    #[test]
+    fn supervisory_frame_with_poll_and_final_is_ignored() {
+        // §8.6.5.4: an S-frame with both P and F set must be ignored. Its
+        // ReqSeq must not acknowledge data and its supervisory function must
+        // not change the busy state.
+        let mut channel = channel_with_five_unacked();
+        let mut sdu = Vec::<u8, 1024>::new();
+
+        let result = receive(
+            &mut channel,
+            &mut sdu,
+            Control::S {
+                function: Supervisory::Rnr,
+                req_seq: 1,
+                poll: true,
+                final_bit: true,
+            },
+            &[],
+            true,
+        );
+
+        assert!(
+            !result.fatal,
+            "a P=1/F=1 S-frame must not close the channel"
+        );
+        assert!(!result.tx_complete);
+        assert_eq!(channel.base_seq, 0, "a P=1/F=1 S-frame acknowledged data");
+        assert_eq!(channel.unacked, 5, "a P=1/F=1 S-frame freed frames");
+        assert!(!channel.remote_busy, "a P=1/F=1 RNR changed the busy state");
+        assert!(!channel.pending_ack, "a P=1/F=1 S-frame queued a response");
+        assert!(!channel.respond_poll);
+        assert_eq!(channel.counters().sequence_errors, 1);
     }
 
     #[test]
