@@ -34,6 +34,9 @@ pub const MAX_ATTRIBUTE_RANGES: usize = 16;
 /// The maximum continuation state length.
 pub const MAX_CONTINUATION_STATE: usize = 16;
 
+/// The smallest valid `MaximumAttributeByteCount` (0x0007 to 0xFFFF).
+pub(crate) const MIN_MAX_ATTRIBUTE_BYTES: u16 = 7;
+
 /// A range of service attribute IDs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
@@ -387,7 +390,7 @@ pub fn parse_request(pdu_id: u8, parameters: &[u8]) -> Result<Request<'_>, SdpEr
             let record_handle =
                 u32::from_be_bytes([parameters[0], parameters[1], parameters[2], parameters[3]]);
             let max_bytes = u16::from_be_bytes([parameters[4], parameters[5]]);
-            if max_bytes < 7 {
+            if max_bytes < MIN_MAX_ATTRIBUTE_BYTES {
                 return Err(SdpError::InvalidRequestSyntax);
             }
             let (attributes, rest) = parse_sequence(&parameters[6..])?;
@@ -407,7 +410,7 @@ pub fn parse_request(pdu_id: u8, parameters: &[u8]) -> Result<Request<'_>, SdpEr
                 return Err(SdpError::InvalidPduSize);
             }
             let max_bytes = u16::from_be_bytes([rest[0], rest[1]]);
-            if max_bytes < 7 {
+            if max_bytes < MIN_MAX_ATTRIBUTE_BYTES {
                 return Err(SdpError::InvalidRequestSyntax);
             }
             let (attributes, rest) = parse_sequence(&rest[2..])?;
@@ -977,6 +980,9 @@ pub fn encode_service_search_request(
     if pattern.is_empty() || pattern.len() > MAX_SERVICE_UUIDS {
         return Err(Error::InvalidParameter);
     }
+    if max_records == 0 {
+        return Err(Error::InvalidParameter);
+    }
     if continuation.len() > MAX_CONTINUATION_STATE {
         return Err(Error::InvalidParameter);
     }
@@ -1005,6 +1011,9 @@ pub fn encode_service_attribute_request(
 ) -> Result<usize, Error> {
     if out.len() < HEADER_LEN {
         return Err(Error::BufferTooSmall);
+    }
+    if max_bytes < MIN_MAX_ATTRIBUTE_BYTES {
+        return Err(Error::InvalidParameter);
     }
     if continuation.len() > MAX_CONTINUATION_STATE {
         return Err(Error::InvalidParameter);
@@ -1037,6 +1046,9 @@ pub fn encode_service_search_attribute_request(
         return Err(Error::BufferTooSmall);
     }
     if pattern.is_empty() || pattern.len() > MAX_SERVICE_UUIDS {
+        return Err(Error::InvalidParameter);
+    }
+    if max_bytes < MIN_MAX_ATTRIBUTE_BYTES {
         return Err(Error::InvalidParameter);
     }
     if continuation.len() > MAX_CONTINUATION_STATE {
@@ -1373,6 +1385,64 @@ mod tests {
         assert_eq!(
             parse_request(header.pdu_id, parameters),
             Err(SdpError::InvalidRequestSyntax)
+        );
+    }
+
+    #[test]
+    fn rejects_out_of_range_request_limits() {
+        let mut buffer = [0u8; 64];
+        let pattern = [Uuid::Uuid16(0x1101)];
+        let ranges = [AttributeRange::single(0)];
+
+        assert_eq!(
+            encode_service_search_request(&mut buffer, 1, &pattern, 0, &[]),
+            Err(Error::InvalidParameter)
+        );
+        assert_eq!(
+            encode_service_attribute_request(
+                &mut buffer,
+                1,
+                0,
+                MIN_MAX_ATTRIBUTE_BYTES - 1,
+                &ranges,
+                &[]
+            ),
+            Err(Error::InvalidParameter)
+        );
+        assert_eq!(
+            encode_service_search_attribute_request(
+                &mut buffer,
+                1,
+                &pattern,
+                MIN_MAX_ATTRIBUTE_BYTES - 1,
+                &ranges,
+                &[]
+            ),
+            Err(Error::InvalidParameter)
+        );
+
+        assert!(encode_service_search_request(&mut buffer, 1, &pattern, 1, &[]).is_ok());
+        assert!(
+            encode_service_attribute_request(
+                &mut buffer,
+                1,
+                0,
+                MIN_MAX_ATTRIBUTE_BYTES,
+                &ranges,
+                &[]
+            )
+            .is_ok()
+        );
+        assert!(
+            encode_service_search_attribute_request(
+                &mut buffer,
+                1,
+                &pattern,
+                MIN_MAX_ATTRIBUTE_BYTES,
+                &ranges,
+                &[]
+            )
+            .is_ok()
         );
     }
 

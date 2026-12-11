@@ -14,6 +14,7 @@ use super::client::{ClientEvent, RequestContext, RequestKind, SDP_EFFECTS};
 use super::error::SdpError;
 use super::pdu::{
     self, AttributeRange, MAX_ATTRIBUTE_RANGES, MAX_CONTINUATION_STATE, MAX_SERVICE_UUIDS,
+    MIN_MAX_ATTRIBUTE_BYTES,
 };
 use super::server::ServerState;
 use super::service::ServiceSet;
@@ -580,6 +581,9 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
         if pattern.is_empty() || pattern.len() > MAX_SERVICE_UUIDS {
             return Err(Error::InvalidParameter);
         }
+        if max_records == 0 {
+            return Err(Error::InvalidParameter);
+        }
         let index = self.ready_client(handle)?;
         let cid = self.clients[index].as_ref().ok_or(Error::NotFound)?.cid;
         let transaction_id = self.allocate_transaction_id();
@@ -620,6 +624,9 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
         now: Instant,
     ) -> Result<ChannelId, Error> {
         if attributes.len() > MAX_ATTRIBUTE_RANGES {
+            return Err(Error::InvalidParameter);
+        }
+        if max_bytes < MIN_MAX_ATTRIBUTE_BYTES {
             return Err(Error::InvalidParameter);
         }
         let index = self.ready_client(handle)?;
@@ -666,6 +673,9 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
             return Err(Error::InvalidParameter);
         }
         if attributes.len() > MAX_ATTRIBUTE_RANGES {
+            return Err(Error::InvalidParameter);
+        }
+        if max_bytes < MIN_MAX_ATTRIBUTE_BYTES {
             return Err(Error::InvalidParameter);
         }
         let index = self.ready_client(handle)?;
@@ -1504,6 +1514,38 @@ mod tests {
         effects
             .iter()
             .any(|effect| matches!(effect, ClientEvent::Complete { .. }))
+    }
+
+    #[test]
+    fn prepare_rejects_out_of_range_request_limits() {
+        let (mut state, _cid) = client_state();
+        let pattern = [Uuid::Uuid16(0x1101)];
+        let ranges = [AttributeRange::single(0)];
+
+        assert_eq!(
+            state.prepare_search(HANDLE, &pattern, 0, Instant::ZERO),
+            Err(Error::InvalidParameter)
+        );
+        assert_eq!(
+            state.prepare_get_attributes(
+                HANDLE,
+                0x0001_2345,
+                &ranges,
+                MIN_MAX_ATTRIBUTE_BYTES - 1,
+                Instant::ZERO,
+            ),
+            Err(Error::InvalidParameter)
+        );
+        assert_eq!(
+            state.prepare_search_attributes(
+                HANDLE,
+                &pattern,
+                &ranges,
+                MIN_MAX_ATTRIBUTE_BYTES - 1,
+                Instant::ZERO,
+            ),
+            Err(Error::InvalidParameter)
+        );
     }
 
     #[test]
