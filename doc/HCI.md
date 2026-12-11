@@ -221,6 +221,12 @@ SCO/eSCO support belongs to the core. Profiles use it as follows:
 - **SCO buffering:** `SCO_MTU` is a `Host` const generic that bounds both the
   per-link TX queue and the RX buffer. `poll_sco` does not fragment, so the
   caller's output buffer must hold a complete `max_sco_packet()` payload.
+- **SCO packet lengths:** once a link is established, `sco_send` also caps the
+  payload at the link's negotiated `TX_Packet_Length` (`ScoInfo`), rejecting a
+  larger buffer with `Error::InvalidParameter`, and `handle_sco_data` drops an
+  inbound payload larger than the negotiated `RX_Packet_Length` (counting it in
+  `sco_protocol_errors`). A negotiated length of zero disables that direction's
+  check.
 - **SCO flow control:** `Set Controller To Host Flow Control` requests both ACL
   and synchronous completions (`0x03`) only when `HostConfig::sco_over_hci` is
   set; otherwise it sends the ACL-only value (`0x01`). If a controller rejects

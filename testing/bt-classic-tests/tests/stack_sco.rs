@@ -415,6 +415,48 @@ fn packet_flow_uses_controller_credits() {
 }
 
 #[test]
+fn sco_send_rejects_payloads_over_the_negotiated_length() {
+    let now = Instant::from_micros(0);
+    let controller = FakeController::default();
+    let mut stack = connected(&controller, now);
+    establish_sco(&mut stack, &controller, now, ScoParams::default());
+    while stack.poll_event().is_some() {}
+
+    // `establish_sco` negotiates a 60-octet payload in each direction, below the
+    // host's 64-octet `SCO_MTU`.
+    assert_eq!(
+        stack.sco_connection(sco_handle()).unwrap().tx_packet_length,
+        60
+    );
+    stack.sco_send(sco_handle(), &[0; 60]).unwrap();
+    assert_eq!(
+        stack.sco_send(sco_handle(), &[0; 61]),
+        Err(Error::InvalidParameter)
+    );
+}
+
+#[test]
+fn received_payloads_over_the_negotiated_length_are_dropped() {
+    let now = Instant::from_micros(0);
+    let controller = FakeController::default();
+    let mut stack = connected(&controller, now);
+    establish_sco(&mut stack, &controller, now, ScoParams::default());
+    while stack.poll_event().is_some() {}
+
+    // The inbound payload fits `SCO_MTU` but exceeds the negotiated 60-octet RX
+    // length, so it is dropped and counted rather than delivered as audio.
+    stack
+        .handle_sco_data(
+            now,
+            ScoHeader::new(sco_handle(), PacketStatusFlag::CorrectlyReceived),
+            &[0; 61],
+        )
+        .unwrap();
+    assert!(stack.poll_event().is_none());
+    assert_eq!(stack.sco_protocol_errors(), 1);
+}
+
+#[test]
 fn controller_packet_limit_is_enforced() {
     let now = Instant::from_micros(0);
     let mut controller = FakeController::default();

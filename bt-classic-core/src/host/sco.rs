@@ -37,12 +37,24 @@ impl<
     /// Queues one synchronous packet on an established link.
     ///
     /// HCI synchronous packets are not fragmented. The packet must fit in
-    /// [`Self::max_sco_packet`]. Returns [`Error::WouldBlock`] when the
+    /// [`Self::max_sco_packet`] and in the link's negotiated TX packet length
+    /// (`tx_packet_length`, reported in
+    /// [`ScoInfo`](crate::sco::ScoInfo) from `HCI_Synchronous_Connection_Complete`).
+    /// A payload larger than the negotiated length is rejected with
+    /// [`Error::InvalidParameter`]; a payload that fits the negotiated length
+    /// but exceeds [`Self::max_sco_packet`] is rejected with
+    /// [`Error::BufferTooSmall`]. Returns [`Error::WouldBlock`] when the
     /// per-link TX queue is full; [`Event::ScoTxReady`] reports when space is
     /// available again.
     pub fn sco_send(&mut self, handle: ConnHandle, data: &[u8]) -> Result<(), Error> {
         self.require_ready()?;
         if data.is_empty() {
+            return Err(Error::InvalidParameter);
+        }
+        if let Some(link) = self.sco.link(handle)
+            && link.tx_packet_length != 0
+            && data.len() > usize::from(link.tx_packet_length)
+        {
             return Err(Error::InvalidParameter);
         }
         if data.len() > self.max_sco_packet() {
@@ -860,6 +872,52 @@ mod tests {
         stack.init = InitState::Complete;
         stack.hci.command_credits = 1;
         stack
+    }
+
+    #[test]
+    fn sco_send_caps_the_payload_at_the_negotiated_tx_length() {
+        let handle = ConnHandle::new(2).unwrap();
+        let mut stack = ready_host();
+        stack.sco.insert(link(handle, &[])).expect("free SCO slot");
+        stack.sco.link_mut(handle).unwrap().tx_packet_length = 3;
+
+        assert_eq!(stack.sco_send(handle, &[0, 1, 2]), Ok(()));
+        assert_eq!(
+            stack.sco_send(handle, &[0, 1, 2, 3]),
+            Err(Error::InvalidParameter),
+            "the negotiated TX length bounds the payload even below max_sco_packet"
+        );
+
+        // An unreported (zero) negotiated length does not constrain the link.
+        stack.sco.link_mut(handle).unwrap().tx_packet_length = 0;
+        assert_eq!(stack.sco_send(handle, &[0, 1, 2, 3]), Ok(()));
+    }
+
+    #[test]
+    fn handle_sco_data_drops_payloads_over_the_negotiated_rx_length() {
+        let handle = ConnHandle::new(2).unwrap();
+        let mut stack = TestHost::new(HostConfig::default());
+        stack.sco.insert(link(handle, &[])).expect("free SCO slot");
+        stack.sco.link_mut(handle).unwrap().rx_packet_length = 3;
+        while stack.poll_event().is_some() {}
+
+        let header = ScoHeader::new(handle, PacketStatusFlag::CorrectlyReceived);
+        stack
+            .handle_sco_data(Instant::from_micros(0), header, &[1, 2, 3])
+            .unwrap();
+        assert!(matches!(
+            stack.poll_event(),
+            Some(Event::ScoData { handle: delivered, .. }) if delivered == handle
+        ));
+
+        stack
+            .handle_sco_data(Instant::from_micros(0), header, &[1, 2, 3, 4])
+            .unwrap();
+        assert!(
+            stack.poll_event().is_none(),
+            "an oversized inbound payload must not be reported as audio"
+        );
+        assert_eq!(stack.sco_protocol_errors(), 1);
     }
 
     /// Queues an incoming request on one ACL link and returns that handle.

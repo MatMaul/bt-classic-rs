@@ -365,9 +365,12 @@ impl<
     /// controller may report any `Packet_Status_Flag` value (Core spec, Vol 4,
     /// Part E, section 5.4.3); the raw two bits are surfaced in
     /// [`Event::ScoData`]. Unknown handles are ignored and counted
-    /// in [`Self::sco_protocol_errors`]. If the link's previous RX packet has not
-    /// been consumed yet, the new packet is dropped and reported with
-    /// [`Event::ScoRxOverrun`].
+    /// in [`Self::sco_protocol_errors`]. A payload larger than the host's
+    /// `SCO_MTU` is rejected, and one larger than the link's negotiated RX
+    /// packet length (`rx_packet_length`, when non-zero) is dropped; both are
+    /// counted in [`Self::sco_protocol_errors`]. If the link's previous RX
+    /// packet has not been consumed yet, the new packet is dropped and reported
+    /// with [`Event::ScoRxOverrun`].
     pub fn handle_sco_data(
         &mut self,
         now: Instant,
@@ -402,10 +405,10 @@ impl<
             return Err(Error::BufferTooSmall);
         }
 
-        let Some(full) = self
+        let Some((full, rx_packet_length)) = self
             .sco
             .link(handle)
-            .map(|link| link.rx.is_some() || link.rx_queued)
+            .map(|link| (link.rx.is_some() || link.rx_queued, link.rx_packet_length))
         else {
             warn!(
                 "hci",
@@ -415,6 +418,21 @@ impl<
             self.sco.protocol_errors = self.sco.protocol_errors.saturating_add(1);
             return Ok(());
         };
+
+        if rx_packet_length != 0 && data.len() > usize::from(rx_packet_length) {
+            // A well-formed controller packet that exceeds the payload length
+            // negotiated for this direction is not valid audio; drop it instead
+            // of surfacing it to the profile.
+            warn!(
+                "hci",
+                "sco packet exceeds negotiated rx length",
+                u16("handle", handle.raw()),
+                u16("len", data.len().min(u16::MAX as usize) as u16),
+                u16("limit", rx_packet_length)
+            );
+            self.sco.protocol_errors = self.sco.protocol_errors.saturating_add(1);
+            return Ok(());
+        }
 
         if full {
             warn!("hci", "sco receive overrun", u16("handle", handle.raw()));
