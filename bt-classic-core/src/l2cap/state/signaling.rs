@@ -152,12 +152,15 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                 )?;
                 Ok(())
             }
-            code::ECHO_RESPONSE => Ok(()),
             code::INFORMATION_REQUEST => self.handle_information_request(conn_index, command),
             code::COMMAND_REJECT => {
                 self.handle_command_reject(conn_index, command, now, effects);
                 Ok(())
             }
+            // Table 4.2 response codes that did not match an arm above are
+            // uncorrelated (or superfluous) responses. §4.1 forbids answering
+            // a response with a Command Reject, so discard them.
+            _ if signal::is_response(command.code) => Ok(()),
             _ => {
                 let reject = signal::reject_reason::NOT_UNDERSTOOD.to_le_bytes();
                 self.send_response(
@@ -3751,6 +3754,32 @@ mod tests {
         let conn = state.connections[conn_index].as_ref().unwrap();
         assert!(conn.signal_tx.is_empty());
         assert!(conn.deferred_signaling.is_empty());
+        assert_eq!(state.protocol_errors, 0);
+    }
+
+    /// A response code that matches no outstanding request is discarded, not
+    /// rejected: §4.1 forbids sending a Command Reject for a response. An
+    /// Information Response is the realistic case (a stale answer after an RTX
+    /// retransmission); an Echo Response must be ignored the same way.
+    #[test]
+    fn uncorrelated_responses_are_ignored() {
+        let now = Instant::from_micros(0);
+        let (mut state, handle) = linked_state();
+
+        for response in [
+            command(code::INFORMATION_RESPONSE, 1, &[1, 0, 8, 0]),
+            command(code::ECHO_RESPONSE, 2, &[0xaa]),
+        ] {
+            state
+                .receive(handle, PbFlag::Complete, &signal_pdu(&response), now)
+                .unwrap();
+        }
+
+        let mut out = [0u8; 64];
+        assert!(
+            state.poll_tx(&mut out, 64, now).is_none(),
+            "a response must not be answered"
+        );
         assert_eq!(state.protocol_errors, 0);
     }
 
