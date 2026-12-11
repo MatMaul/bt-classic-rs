@@ -53,9 +53,56 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                 self.protocol_errors = self.protocol_errors.saturating_add(1);
                 continue;
             }
+
+            // §4: a retransmitted request is answered with the response sent
+            // the first time. A Connection Request is recognised from the
+            // retained channel instead (its response depends on the channel
+            // state), so only the other request codes use this cache.
+            if !signal::is_response(command.code) {
+                if command.code == code::CONNECTION_REQUEST {
+                    if let Some(conn) = self.connections[conn_index].as_mut() {
+                        conn.last_answered = None;
+                    }
+                } else {
+                    if let Some(entry) = self.duplicate_response(conn_index, command) {
+                        self.push_encoded_response(
+                            conn_index,
+                            &entry.response[..entry.response_len as usize],
+                        )?;
+                        continue;
+                    }
+                    if let Some(conn) = self.connections[conn_index].as_mut() {
+                        conn.last_answered = LastAnswered::request(command);
+                    }
+                }
+            }
             self.handle_command(conn_index, command, now, effects)?;
         }
         Ok(())
+    }
+
+    /// Returns the retained response when `command` retransmits the last
+    /// request answered on this signaling channel.
+    fn duplicate_response(&self, conn_index: usize, command: Command<'_>) -> Option<LastAnswered> {
+        let connection = self.connections.get(conn_index)?.as_ref()?;
+        let entry = connection.last_answered?;
+        entry.matches(command).then_some(entry)
+    }
+
+    /// Queues an already-encoded response PDU.
+    fn push_encoded_response(&mut self, conn_index: usize, pdu: &[u8]) -> Result<(), Error> {
+        let conn = self.connections[conn_index]
+            .as_mut()
+            .ok_or(Error::NotFound)?;
+        let mut data = Vec::new();
+        data.extend_from_slice(pdu)
+            .map_err(|_| Error::NoResources)?;
+        conn.signal_tx
+            .push_back(SignalPdu {
+                data,
+                channel: None,
+            })
+            .map_err(|_| Error::NoResources)
     }
 
     /// Whether the signaling queue can accept the PDUs one more command may
@@ -3280,6 +3327,99 @@ mod tests {
     fn disconnection_request_with_matching_cids_closes_in_both_directions() {
         disconnection_request_with_matching_cids_closes(ChannelDirection::Inbound);
         disconnection_request_with_matching_cids_closes(ChannelDirection::Outbound);
+    }
+
+    /// §4: a retransmitted Connection Request whose source CID is already in
+    /// use must repeat the original success response instead of rejecting it
+    /// as `SourceCidAlreadyAllocated`.
+    #[test]
+    fn duplicate_connection_request_replays_success() {
+        let now = Instant::from_micros(0);
+        let (mut state, handle, local_cid, _) =
+            configure_state(ChannelDirection::Inbound, L2capModeMask::ALL);
+
+        let mut data = std::vec::Vec::new();
+        data.extend_from_slice(&TEST_PSM.to_le_bytes());
+        data.extend_from_slice(&PEER_CID.to_le_bytes());
+        let request = signal_pdu(&command(code::CONNECTION_REQUEST, 1, &data));
+
+        // The channel is already in CONFIG and owns `PEER_CID`.
+        let effects = state
+            .receive(handle, PbFlag::Complete, &request, now)
+            .unwrap();
+        assert!(effects.is_empty());
+
+        let response = poll_signaling(&mut state, now);
+        assert_eq!(response[4], code::CONNECTION_RESPONSE);
+        assert_eq!(response[5], 1);
+        assert_eq!(
+            u16::from_le_bytes([response[8], response[9]]),
+            local_cid,
+            "the replay names the allocated local CID"
+        );
+        assert_eq!(u16::from_le_bytes([response[10], response[11]]), PEER_CID);
+        assert_eq!(
+            u16::from_le_bytes([response[12], response[13]]),
+            ConnectionResult::Success.as_raw(),
+            "a retransmission must not be answered as already allocated"
+        );
+        assert_eq!(
+            state.channels.iter().flatten().count(),
+            1,
+            "the retransmission must not allocate a second channel"
+        );
+    }
+
+    /// §4: a retransmitted Disconnection Request for a channel that is already
+    /// removed must repeat the original Disconnection Response instead of
+    /// answering with an `Invalid CID` Command Reject.
+    #[test]
+    fn duplicate_disconnection_request_replays_response() {
+        let now = Instant::from_micros(0);
+        let (mut state, handle, local_cid) = open_channel(ChannelDirection::Inbound);
+        let remote_cid = remote_cid_of(&state, local_cid);
+        let request = disconnection(code::DISCONNECTION_REQUEST, 21, local_cid, remote_cid);
+
+        state
+            .receive(handle, PbFlag::Complete, &request, now)
+            .unwrap();
+        let response = poll_signaling(&mut state, now);
+        assert_eq!(response[4], code::DISCONNECTION_RESPONSE);
+        assert_eq!(response[5], 21);
+        assert!(
+            state
+                .channels
+                .iter()
+                .flatten()
+                .all(|channel| channel.local_cid != local_cid),
+            "the channel is removed by the first request"
+        );
+
+        // The peer missed the response and retransmits the same request.
+        state
+            .receive(handle, PbFlag::Complete, &request, now)
+            .unwrap();
+        let replay = poll_signaling(&mut state, now);
+        assert_eq!(replay, response, "the retransmission replays the response");
+        assert_eq!(state.protocol_errors, 0);
+
+        // A new request that reuses a different identifier is not a
+        // retransmission and is still rejected for the missing channel.
+        state
+            .receive(
+                handle,
+                PbFlag::Complete,
+                &disconnection(code::DISCONNECTION_REQUEST, 22, local_cid, remote_cid),
+                now,
+            )
+            .unwrap();
+        let reject = poll_signaling(&mut state, now);
+        assert_eq!(reject[4], code::COMMAND_REJECT);
+        assert_eq!(reject[5], 22);
+        assert_eq!(
+            u16::from_le_bytes([reject[8], reject[9]]),
+            signal::reject_reason::INVALID_CID_IN_REQUEST
+        );
     }
 
     #[test]

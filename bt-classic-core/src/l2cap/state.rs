@@ -304,6 +304,82 @@ impl RxPdu {
     }
 }
 
+/// The last inbound request answered on a connection's signaling channel,
+/// retained so a retransmission is answered with the same response.
+///
+/// Vol 3 Part A §4 recommends answering a duplicate request with a duplicate
+/// response. Only the most recent request is kept: a retransmission arrives
+/// before the peer can reuse the identifier for a new request, and the request
+/// payload is stored so a new request that happens to reuse the identifier is
+/// not mistaken for a retransmission.
+#[derive(Clone, Copy)]
+struct LastAnswered {
+    identifier: u8,
+    request_code: u8,
+    request_len: u8,
+    request: [u8; MAX_PDU],
+    response_len: u8,
+    response: [u8; MAX_PDU],
+    has_response: bool,
+}
+
+impl LastAnswered {
+    /// Captures `command` as a request awaiting its response.
+    fn request(command: Command<'_>) -> Option<Self> {
+        if command.data.len() > MAX_PDU {
+            return None;
+        }
+        let mut request = [0u8; MAX_PDU];
+        request[..command.data.len()].copy_from_slice(command.data);
+        Some(Self {
+            identifier: command.identifier,
+            request_code: command.code,
+            request_len: command.data.len() as u8,
+            request,
+            response_len: 0,
+            response: [0u8; MAX_PDU],
+            has_response: false,
+        })
+    }
+
+    /// Whether `command` is a retransmission of this request.
+    fn matches(&self, command: Command<'_>) -> bool {
+        self.has_response
+            && self.identifier == command.identifier
+            && self.request_code == command.code
+            && self.request_len as usize == command.data.len()
+            && &self.request[..self.request_len as usize] == command.data
+    }
+
+    /// Records the response sent for this request, once.
+    fn record_response(&mut self, code: u8, pdu: &[u8]) {
+        if self.has_response || pdu.len() > MAX_PDU || !self.expects(code) {
+            return;
+        }
+        self.response_len = pdu.len() as u8;
+        self.response[..pdu.len()].copy_from_slice(pdu);
+        self.has_response = true;
+    }
+
+    /// Whether `code` can answer this request.
+    fn expects(&self, code: u8) -> bool {
+        code == response_code(self.request_code) || code == signal::code::COMMAND_REJECT
+    }
+}
+
+/// The response code defined for a request code, or `COMMAND_REJECT` for a
+/// request the signaling channel does not implement.
+const fn response_code(request_code: u8) -> u8 {
+    match request_code {
+        code::CONNECTION_REQUEST => code::CONNECTION_RESPONSE,
+        code::CONFIGURE_REQUEST => code::CONFIGURE_RESPONSE,
+        code::DISCONNECTION_REQUEST => code::DISCONNECTION_RESPONSE,
+        code::ECHO_REQUEST => code::ECHO_RESPONSE,
+        code::INFORMATION_REQUEST => code::INFORMATION_RESPONSE,
+        _ => code::COMMAND_REJECT,
+    }
+}
+
 /// Per-connection L2CAP state.
 struct ConnectionState {
     handle: ConnHandle,
@@ -315,6 +391,9 @@ struct ConnectionState {
     /// Commands from a C-frame that could not be answered yet because the TX
     /// queue was full. They are processed, in order, as slots free.
     deferred_signaling: Vec<u8, MAX_DEFERRED_SIGNALING>,
+    /// The last inbound request answered on this signaling channel, for §4
+    /// duplicate-response replay.
+    last_answered: Option<LastAnswered>,
     tx_active: Option<TxActive>,
     rx: RxPdu,
 }
@@ -329,6 +408,7 @@ impl ConnectionState {
             signal_rx: Vec::new(),
             signal_tx: Deque::new(),
             deferred_signaling: Vec::new(),
+            last_answered: None,
             tx_active: None,
             rx: RxPdu::new(),
         }

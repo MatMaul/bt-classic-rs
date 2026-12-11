@@ -43,6 +43,13 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
             .as_mut()
             .ok_or(Error::NotFound)?;
         let pdu = signal::encode(command, identifier, data)?;
+        // Retain the response for the request being dispatched so a
+        // retransmission can be answered with the same bytes (§4).
+        if let Some(entry) = conn.last_answered.as_mut()
+            && entry.identifier == identifier
+        {
+            entry.record_response(command, &pdu);
+        }
         conn.signal_tx
             .push_back(SignalPdu {
                 data: pdu,
