@@ -208,7 +208,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
         )?;
         if let Some(channel) = self.channels[index].as_mut() {
             channel.local_cfg_sent = true;
-            channel.deadline = Some(now.wrapping_add(self.rtx));
+            channel.set_configuration_deadline(now, self.rtx);
         }
         Ok(())
     }
@@ -242,7 +242,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
             &request,
         )?;
         if let Some(channel) = self.channels[index].as_mut() {
-            channel.deadline = Some(now.wrapping_add(self.rtx));
+            channel.set_configuration_deadline(now, self.rtx);
         }
         Ok(())
     }
@@ -332,7 +332,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
         channel.local_cfg_rsp_options.clear();
         channel.local_cfg_rsp_result = config_result::SUCCESS;
         channel.reconfiguring = true;
-        channel.deadline = Some(now.wrapping_add(rtx));
+        channel.start_configuration(now, rtx);
         emit(
             effects,
             L2capEvent::Reconfiguring {
@@ -390,6 +390,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
         if let Some(channel) = self.channels[index].as_mut() {
             channel.state = ChannelState::Open;
             channel.deadline = None;
+            channel.config_start = None;
             channel.reconfiguring = false;
             pending_rx = channel.rx_ready;
             if mode.is_ertm()

@@ -266,7 +266,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
             channel.deferred_config_response = None;
             channel.remote_cfg_received = false;
             channel.remote_cfg_rsp_sent = false;
-            channel.deadline = Some(now.wrapping_add(self.rtx));
+            channel.start_configuration(now, self.rtx);
         }
 
         Ok(self.start_next_configuration(conn_index, now))
@@ -446,6 +446,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                     // leave the peer with a stale channel.
                     if let Some(channel) = self.channels[index].as_mut() {
                         channel.state = ChannelState::WaitDisconnect;
+                        channel.config_start = None;
                         channel.disconnect_deferred = true;
                         channel.deadline = Some(now.wrapping_add(self.rtx));
                     }
@@ -468,6 +469,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                 )?;
                 if let Some(channel) = self.channels[index].as_mut() {
                     channel.state = ChannelState::WaitDisconnect;
+                    channel.config_start = None;
                     channel.deadline = Some(now.wrapping_add(self.rtx));
                 }
                 self.discard_queued_tx(index, &mut effects);

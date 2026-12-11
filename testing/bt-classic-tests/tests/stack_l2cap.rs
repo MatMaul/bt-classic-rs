@@ -1964,9 +1964,10 @@ fn fragmented_configure_response_keeps_the_transaction_alive() {
     assert_eq!(info.state, ChannelState::Config);
 }
 
-/// §4.5/§7.1.3: a Pending Configure Response keeps the request alive under ERTX.
-/// The channel opens only once the final response (same identifier) arrives, and
-/// a duplicate final response must not open it a second time.
+/// §4.5/§7.1.3: a Pending Configure Response keeps the request alive under
+/// ERTX, capped by the §7.1.4 120 s configuration bound. The channel opens only
+/// once the final response (same identifier) arrives, and a duplicate final
+/// response must not open it a second time.
 #[test]
 fn pending_configure_response_waits_for_the_final_response() {
     let now = Instant::from_micros(0);
@@ -2019,8 +2020,8 @@ fn pending_configure_response_waits_for_the_final_response() {
     let pending_deadline = stack.next_deadline().expect("pending deadline");
     assert_eq!(
         pending_deadline.elapsed_since(now),
-        bt_classic_core::Duration::from_secs(300),
-        "a Pending Configure Response must switch the deadline to ERTX"
+        bt_classic_core::Duration::from_secs(120),
+        "a Pending Configure Response must use ERTX without exceeding the 120 s bound"
     );
 
     // 59 s later the transaction is still alive; the 30 s RTX would have closed

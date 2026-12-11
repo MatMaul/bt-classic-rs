@@ -183,9 +183,15 @@ stateDiagram-v2
   Configure Response cancels RTX and starts ERTX; the final response ends ERTX
   and restores the ordinary RTX deadline until configuration completes (or, for
   a Configure Response, opens the channel and clears the deadline). A channel
-  still pending 300 s after the `Pending` response is closed directly, without a
-  Disconnection Request (§6.2.2). A Pending response that is repeated restarts
-  ERTX, like the Connection Response path.
+  still pending 300 s after a `Pending` Connection Response is closed directly,
+  without a Disconnection Request (§6.2.2). A Pending response that is repeated
+  restarts ERTX, like the Connection Response path.
+
+  The whole configuration exchange for one channel is bounded to 120 s from the
+  moment it enters `CONFIG` (Vol 3 Part A §7.1.4). Retries, mode switches,
+  fragmented responses, and a `Pending` Configure Response's ERTX all share that
+  window, so configuration cannot outlive it regardless of the timer values.
+  When the bound expires the channel is closed with `HOST_TIMEOUT`.
 
 ## Configuration
 

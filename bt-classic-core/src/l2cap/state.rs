@@ -75,6 +75,14 @@ const MIN_ERTX: Duration = Duration::from_secs(60);
 /// (Vol 3 Part A §6.2.2).
 const MAX_ERTX: Duration = Duration::from_secs(300);
 
+/// Maximum lifetime of a channel's configuration process (Vol 3 Part A
+/// §7.1.4).
+///
+/// This bounds the whole exchange, not one signaling transaction: retries,
+/// mode switches, fragmented responses, and Pending/ERTX holds all count
+/// against the same window.
+const MAX_CONFIGURATION: Duration = Duration::from_secs(120);
+
 /// An L2CAP state transition reported to the stack.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum L2capEvent {
@@ -363,6 +371,12 @@ struct Channel<const L2CAP_MTU: usize> {
     /// Whether the local configuration was already retried in the other mode
     /// after the peer rejected it.
     local_cfg_retried: bool,
+    /// When the current configuration process started, for the 120 s overall
+    /// bound in Vol 3 Part A §7.1.4.
+    ///
+    /// It is set whenever the channel enters CONFIG and cleared when it opens;
+    /// every configuration deadline is capped to `config_start + 120 s`.
+    config_start: Option<Instant>,
     /// The local Configure Request was superseded by a state-1 downgrade to
     /// Basic mode while it was still outstanding.
     ///
@@ -457,6 +471,7 @@ impl<const L2CAP_MTU: usize> Channel<L2CAP_MTU> {
             local_cfg_sent: false,
             local_cfg_rsp_received: false,
             local_cfg_retried: false,
+            config_start: None,
             local_cfg_superseded: false,
             deferred_config_response: None,
             remote_cfg_options: Vec::new(),
@@ -471,6 +486,29 @@ impl<const L2CAP_MTU: usize> Channel<L2CAP_MTU> {
             close_reason: None,
             deadline,
         }
+    }
+
+    /// Marks the start of a configuration process and arms its first deadline.
+    fn start_configuration(&mut self, now: Instant, timeout: Duration) {
+        self.config_start = Some(now);
+        self.set_configuration_deadline(now, timeout);
+    }
+
+    /// Arms a configuration deadline, capped so the whole process cannot
+    /// outlive the §7.1.4 limit.
+    fn set_configuration_deadline(&mut self, now: Instant, timeout: Duration) {
+        let deadline = now.wrapping_add(timeout);
+        self.deadline = Some(match self.config_start {
+            Some(start) => {
+                let limit = start.wrapping_add(MAX_CONFIGURATION);
+                if Instant::reached(limit, deadline) {
+                    deadline
+                } else {
+                    limit
+                }
+            }
+            None => deadline,
+        });
     }
 
     fn info(&self) -> ChannelInfo {
@@ -800,7 +838,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                 channel.deferred_config_response = None;
                 channel.remote_cfg_received = false;
                 channel.remote_cfg_rsp_sent = false;
-                channel.deadline = Some(now.wrapping_add(self.rtx));
+                channel.start_configuration(now, self.rtx);
             }
             debug!("l2cap", "pending connection secured", u16("psm", psm));
             merge_effects(effects, self.start_next_configuration(conn_index, now));

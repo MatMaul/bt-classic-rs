@@ -432,7 +432,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
 
             if let Some(channel) = self.channels[channel_index].as_mut() {
                 channel.state = ChannelState::Config;
-                channel.deadline = Some(now.wrapping_add(self.rtx));
+                channel.start_configuration(now, self.rtx);
             }
             merge_effects(effects, self.start_next_configuration(conn_index, now));
         } else {
@@ -559,7 +559,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
         channel.deferred_config_response = None;
         channel.remote_cfg_received = false;
         channel.remote_cfg_rsp_sent = false;
-        channel.deadline = Some(now.wrapping_add(self.rtx));
+        channel.start_configuration(now, self.rtx);
 
         merge_effects(effects, self.start_next_configuration(conn_index, now));
         Ok(())
@@ -896,7 +896,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                     };
                     channel.remote_cfg_received = true;
                     channel.remote_cfg_rsp_sent = false;
-                    channel.deadline = Some(now.wrapping_add(self.rtx));
+                    channel.set_configuration_deadline(now, self.rtx);
                 }
                 if let Some(counters) = dropped_ertm {
                     self.removed_ertm.accumulate(counters);
@@ -1186,7 +1186,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                 self.apply_configure_response_options(index, &options, true);
             }
             if let Some(channel) = self.channels[index].as_mut() {
-                channel.deadline = Some(now.wrapping_add(self.ertx));
+                channel.set_configuration_deadline(now, self.ertx);
             }
             debug!("l2cap", "configuration pending", u16("cid", source_cid));
             return Ok(());
@@ -1274,7 +1274,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                 // The final response ends the ERTX transaction. Until the peer's
                 // own direction completes, the channel keeps the ordinary RTX
                 // deadline; `try_open` clears it once the channel opens.
-                channel.deadline = Some(now.wrapping_add(self.rtx));
+                channel.set_configuration_deadline(now, self.rtx);
             }
             self.try_open(index, effects);
         } else if result == config_result::UNACCEPTABLE_PARAMETERS
@@ -1402,7 +1402,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
         channel.local_cfg_sent = false;
         channel.local_cfg_rsp_received = false;
         channel.local_cfg_retried = true;
-        channel.deadline = Some(now.wrapping_add(self.rtx));
+        channel.set_configuration_deadline(now, self.rtx);
         true
     }
 
@@ -1422,7 +1422,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
         channel.local_cfg_sent = false;
         channel.local_cfg_rsp_received = false;
         channel.local_cfg_retried = true;
-        channel.deadline = Some(now.wrapping_add(self.rtx));
+        channel.set_configuration_deadline(now, self.rtx);
         true
     }
 
@@ -1708,9 +1708,16 @@ mod tests {
         direction: ChannelDirection,
         accept_modes: L2capModeMask,
     ) -> (L2capState<2, 4, 64>, ConnHandle, u16, u8) {
+        configure_state_with_rtx(direction, accept_modes, Duration::from_secs(30))
+    }
+
+    fn configure_state_with_rtx(
+        direction: ChannelDirection,
+        accept_modes: L2capModeMask,
+        rtx: Duration,
+    ) -> (L2capState<2, 4, 64>, ConnHandle, u16, u8) {
         let now = Instant::from_micros(0);
-        let mut state =
-            L2capState::<2, 4, 64>::new(Duration::from_secs(30), Duration::from_secs(300));
+        let mut state = L2capState::<2, 4, 64>::new(rtx, Duration::from_secs(300));
         let handle = ConnHandle::new(1).unwrap();
         state.add_connection(handle).unwrap();
 
@@ -3505,8 +3512,8 @@ mod tests {
         );
         assert_eq!(
             state.next_deadline(),
-            Some(now.wrapping_add(Duration::from_secs(300))),
-            "a Pending response switches the deadline to ERTX"
+            Some(now.wrapping_add(Duration::from_secs(120))),
+            "a Pending response switches to ERTX, capped by the 120 s configuration bound"
         );
         let channel = state.channels.iter().flatten().next().unwrap();
         assert_eq!(channel.state, ChannelState::Config);
@@ -3657,8 +3664,8 @@ mod tests {
         assert!(channel.local_cfg_sent);
     }
 
-    /// A Pending response alone is supervised by ERTX: alive at 59 s, closed at
-    /// the 300 s maximum.
+    /// A Pending response is supervised by ERTX, but the whole configuration
+    /// still stops at the §7.1.4 120 s bound.
     #[test]
     fn pending_configure_response_uses_ertx() {
         let now = Instant::from_micros(0);
@@ -3675,7 +3682,8 @@ mod tests {
             .unwrap();
         assert_eq!(
             state.next_deadline(),
-            Some(now.wrapping_add(Duration::from_secs(300)))
+            Some(now.wrapping_add(Duration::from_secs(120))),
+            "ERTX must not extend configuration past 120 s"
         );
 
         // A response with a different identifier is out of order: it is counted
@@ -3696,7 +3704,7 @@ mod tests {
         assert_eq!(state.protocol_errors, 1);
         assert_eq!(
             state.next_deadline(),
-            Some(now.wrapping_add(Duration::from_secs(300)))
+            Some(now.wrapping_add(Duration::from_secs(120)))
         );
 
         // 59 s after the Pending the channel is still alive.
@@ -3707,8 +3715,8 @@ mod tests {
         );
         assert!(state.channels.iter().flatten().next().is_some());
 
-        // The 300 s maximum still terminates the pending channel.
-        let effects = state.handle_timeout(now.wrapping_add(Duration::from_secs(301)));
+        // The configuration bound still terminates the pending channel.
+        let effects = state.handle_timeout(now.wrapping_add(Duration::from_secs(120)));
         assert!(
             matches!(
                 effects.as_slice(),
@@ -3725,6 +3733,76 @@ mod tests {
                 .unwrap()
                 .pending
                 .is_none()
+        );
+    }
+
+    /// §7.1.4: a peer that keeps the exchange alive with fragmented responses
+    /// cannot stretch configuration past 120 s from its start.
+    #[test]
+    fn fragmented_configuration_cannot_outlive_120_seconds() {
+        let now = Instant::from_micros(0);
+        let (mut state, handle, local_cid, configure_id) = configure_state_with_rtx(
+            ChannelDirection::Outbound,
+            L2capModeMask::ALL,
+            Duration::from_secs(60),
+        );
+
+        // The first fragment arrives at the 60 s RTX limit. The follow-up
+        // request would otherwise be bounded by another full RTX interval.
+        let t60 = now.wrapping_add(Duration::from_secs(60));
+        state
+            .receive(
+                handle,
+                PbFlag::Complete,
+                &configure_response_with_flags(
+                    local_cid,
+                    configure_id,
+                    signal::configure_flags::CONTINUATION,
+                    config_result::SUCCESS,
+                    &[],
+                ),
+                t60,
+            )
+            .unwrap();
+        let follow_up = poll_signaling(&mut state, t60);
+        assert_eq!(follow_up[4], code::CONFIGURE_REQUEST);
+
+        // A second fragment near the end of the window must not move the
+        // deadline past the bound.
+        let t119 = now.wrapping_add(Duration::from_secs(119));
+        state
+            .receive(
+                handle,
+                PbFlag::Complete,
+                &configure_response_with_flags(
+                    local_cid,
+                    follow_up[5],
+                    signal::configure_flags::CONTINUATION,
+                    config_result::SUCCESS,
+                    &[],
+                ),
+                t119,
+            )
+            .unwrap();
+        assert_eq!(
+            state.next_deadline(),
+            Some(now.wrapping_add(Duration::from_secs(120))),
+            "the configuration deadline must not exceed start + 120 s"
+        );
+
+        assert!(
+            state
+                .handle_timeout(now.wrapping_add(Duration::from_secs(119)))
+                .is_empty()
+        );
+        let effects = state.handle_timeout(now.wrapping_add(Duration::from_secs(120)));
+        assert!(
+            matches!(
+                effects.as_slice(),
+                [L2capEvent::ChannelClosed { cid, reason, .. }]
+                    if *cid == ChannelId::from_raw(local_cid) && *reason == Status::HOST_TIMEOUT
+            ),
+            "the configuration outlived the 120 s bound: {effects:?}"
         );
     }
 
