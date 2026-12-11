@@ -1240,17 +1240,14 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
         } else if result == config_result::UNACCEPTABLE_PARAMETERS
             && self.retry_configuration_in_other_mode(index, now)
         {
+            // The peer refused our parameters. Basic mode is mandatory, so an
+            // ERTM preference can always retreat to it; the reverse switch
+            // covers a peer that only accepts Enhanced Retransmission mode.
             debug!(
                 "l2cap",
                 "configuration retried in other mode",
                 u16("cid", source_cid)
             );
-        } else if result == config_result::UNACCEPTABLE_PARAMETERS
-            && self.retry_configuration_in_other_mode(index, now)
-        {
-            // The peer refused our parameters. Basic mode is mandatory, so an
-            // ERTM preference can always retreat to it; the reverse switch
-            // covers a peer that only accepts Enhanced Retransmission mode.
         } else if result == config_result::UNACCEPTABLE_PARAMETERS
             && self.restart_configuration(index, now)
         {
@@ -3512,6 +3509,42 @@ mod tests {
         assert_eq!(channel.mode, L2capMode::Basic);
         assert_eq!(channel.state, ChannelState::Config);
         assert!(!channel.local_cfg_rsp_received);
+    }
+
+    /// When switching modes cannot settle the rejection, the channel re-sends
+    /// the same configuration once instead of closing immediately.
+    #[test]
+    fn unacceptable_configure_response_restarts_same_request_once() {
+        let now = Instant::from_micros(0);
+        let (mut state, handle, local_cid, configure_id) = configure_state(
+            ChannelDirection::Outbound,
+            L2capModeMask::ENHANCED_RETRANSMISSION,
+        );
+
+        state
+            .receive(
+                handle,
+                PbFlag::Complete,
+                &configure_response(
+                    local_cid,
+                    configure_id,
+                    config_result::UNACCEPTABLE_PARAMETERS,
+                ),
+                now,
+            )
+            .unwrap();
+
+        let retried = poll_signaling(&mut state, now);
+        assert_eq!(retried[4], code::CONFIGURE_REQUEST);
+        assert_eq!(
+            retried[16],
+            option::RETRANSMISSION_AND_FLOW_CONTROL,
+            "the retry must keep the requested mode"
+        );
+        let channel = state.channels.iter().flatten().next().unwrap();
+        assert_eq!(channel.mode, L2capMode::EnhancedRetransmission);
+        assert!(channel.local_cfg_retried);
+        assert!(channel.local_cfg_sent);
     }
 
     /// A Pending response alone is supervised by ERTX: alive at 59 s, closed at
