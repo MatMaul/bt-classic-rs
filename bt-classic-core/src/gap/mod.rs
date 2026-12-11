@@ -26,6 +26,7 @@ pub use security::{
 pub use state::SecurityRequestKind;
 
 use crate::addr::{BdAddr, ClassOfDevice, ConnHandle, Role};
+use crate::error::Error;
 use crate::hci::Status;
 use crate::time::{Duration, Instant};
 
@@ -52,12 +53,16 @@ impl InquiryAccessCode {
     /// The Limited Inquiry Access Code.
     pub const LIAC: Self = Self(0x009e_8b00);
 
-    /// Creates an inquiry access code from a 24-bit LAP.
-    pub const fn new(lap: u32) -> Option<Self> {
-        if lap <= 0x00ff_ffff {
-            Some(Self(lap))
+    /// Creates an inquiry access code from an assigned LAP.
+    ///
+    /// The Inquiry command only accepts LAPs in the assigned range
+    /// `0x9E8B00..=0x9E8B3F` (Vol 4 Part E §7.1.1). Returns
+    /// [`Error::InvalidParameter`] for any other value.
+    pub const fn new(lap: u32) -> Result<Self, Error> {
+        if lap >= 0x009e_8b00 && lap <= 0x009e_8b3f {
+            Ok(Self(lap))
         } else {
-            None
+            Err(Error::InvalidParameter)
         }
     }
 
@@ -72,7 +77,7 @@ impl InquiryAccessCode {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct InquiryParams {
-    /// Inquiry access code (GIAC or LIAC).
+    /// Inquiry access code (an assigned IAC such as GIAC or LIAC).
     pub lap: InquiryAccessCode,
     /// Requested inquiry duration.
     ///
@@ -206,3 +211,42 @@ pub type DisconnectReason = Status;
 
 /// A reason for rejecting an incoming connection.
 pub type RejectReason = Status;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn inquiry_access_code_accepts_only_assigned_laps() {
+        assert_eq!(InquiryAccessCode::GIAC.lap(), 0x009e_8b33);
+        assert_eq!(InquiryAccessCode::LIAC.lap(), 0x009e_8b00);
+        assert_eq!(
+            InquiryAccessCode::new(0x009e_8b00),
+            Ok(InquiryAccessCode::LIAC)
+        );
+        assert_eq!(
+            InquiryAccessCode::new(0x009e_8b33),
+            Ok(InquiryAccessCode::GIAC)
+        );
+        assert_eq!(
+            InquiryAccessCode::new(0x009e_8b3f).map(InquiryAccessCode::lap),
+            Ok(0x009e_8b3f)
+        );
+        assert_eq!(
+            InquiryAccessCode::new(0x009e_8aff),
+            Err(Error::InvalidParameter)
+        );
+        assert_eq!(
+            InquiryAccessCode::new(0x009e_8b40),
+            Err(Error::InvalidParameter)
+        );
+        assert_eq!(
+            InquiryAccessCode::new(0x0000_0000),
+            Err(Error::InvalidParameter)
+        );
+        assert_eq!(
+            InquiryAccessCode::new(0x00ff_ffff),
+            Err(Error::InvalidParameter)
+        );
+    }
+}
