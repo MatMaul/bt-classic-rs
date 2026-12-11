@@ -3,15 +3,19 @@
 mod support;
 
 use bt_classic_core::{
-    ConnHandle, DefaultHost, Error, EscoParams, Event, HostConfig, Instant, PacketStatusFlag,
-    ScoHeader, ScoLinkType, ScoParams, Status, VoiceSetting, hci::EncryptionEnabled,
-    hci::codes::op,
+    BdAddr, ConnHandle, DefaultHost, Error, EscoParams, Event, HostConfig, Instant,
+    PacketStatusFlag, ScoHeader, ScoLinkType, ScoParams, Status, VoiceSetting,
+    hci::EncryptionEnabled, hci::codes::op,
 };
 use support::fake_controller::FakeController;
-use support::stack::{PEER_A, establish_link, initialized, initialized_with, service_sco_commands};
+use support::stack::{
+    PEER_A, PEER_B, establish_link, initialized, initialized_with, service_sco_commands,
+};
 
 const ACL_HANDLE: u16 = 1;
 const SCO_HANDLE: u16 = 2;
+const ACL_HANDLE_B: u16 = 3;
+const SCO_HANDLE_B: u16 = 4;
 
 fn acl_handle() -> ConnHandle {
     ConnHandle::new(ACL_HANDLE).unwrap()
@@ -19,6 +23,14 @@ fn acl_handle() -> ConnHandle {
 
 fn sco_handle() -> ConnHandle {
     ConnHandle::new(SCO_HANDLE).unwrap()
+}
+
+fn acl_handle_b() -> ConnHandle {
+    ConnHandle::new(ACL_HANDLE_B).unwrap()
+}
+
+fn sco_handle_b() -> ConnHandle {
+    ConnHandle::new(SCO_HANDLE_B).unwrap()
 }
 
 fn connected(controller: &FakeController, now: Instant) -> DefaultHost {
@@ -33,7 +45,29 @@ fn establish_sco(
     now: Instant,
     params: ScoParams,
 ) {
-    stack.setup_sco(now, acl_handle(), params).unwrap();
+    establish_sco_on_acl(
+        stack,
+        controller,
+        now,
+        acl_handle(),
+        sco_handle(),
+        PEER_A,
+        params,
+    );
+}
+
+/// Establishes a synchronous link on a specific ACL handle and peer.
+#[allow(clippy::too_many_arguments)]
+fn establish_sco_on_acl(
+    stack: &mut DefaultHost,
+    controller: &FakeController,
+    now: Instant,
+    acl: ConnHandle,
+    sco: ConnHandle,
+    peer: BdAddr,
+    params: ScoParams,
+) {
+    stack.setup_sco(now, acl, params).unwrap();
 
     let commands = controller.poll_commands(stack);
     assert_eq!(commands.len(), 1, "expected one synchronous setup command");
@@ -55,7 +89,7 @@ fn establish_sco(
         // path is HCI, so Vol 4 Part E 7.1.45 requires both to be zero.
         assert_eq!(
             &commands[0].packet[3..5],
-            &[0x01, 0x00],
+            &acl.raw().to_le_bytes(),
             "connection handle"
         );
         assert_eq!(
@@ -79,8 +113,8 @@ fn establish_sco(
         stack,
         now,
         Status::SUCCESS,
-        sco_handle(),
-        PEER_A,
+        sco,
+        peer,
         params.link_type.to_hci(),
         0x0c,
         0x04,
@@ -92,7 +126,7 @@ fn establish_sco(
     let mut connected = false;
     while let Some(event) = stack.poll_event() {
         if let Event::ScoConnected { handle, .. } = event {
-            assert_eq!(handle, sco_handle());
+            assert_eq!(handle, sco);
             connected = true;
         }
     }
@@ -485,6 +519,99 @@ fn controller_packet_limit_is_enforced() {
 
     controller.completed_packets(&mut stack, now, sco_handle(), 1);
     assert_eq!(stack.poll_sco(&mut out).map(|tx| tx.data), Some(&[2u8][..]));
+}
+
+#[test]
+fn synchronous_credit_budget_is_shared_by_all_links() {
+    let now = Instant::from_micros(0);
+    let mut controller = FakeController::default();
+    // `Total_Num_Synchronous_Data_Packets` is one controller budget shared by
+    // every synchronous link, not a per-link allowance.
+    controller.sco_packets = 1;
+    let mut stack = initialized(&controller, now);
+    establish_link(&mut stack, &controller, now, acl_handle(), PEER_A);
+    establish_link(&mut stack, &controller, now, acl_handle_b(), PEER_B);
+    establish_sco_on_acl(
+        &mut stack,
+        &controller,
+        now,
+        acl_handle(),
+        sco_handle(),
+        PEER_A,
+        ScoParams::default(),
+    );
+    establish_sco_on_acl(
+        &mut stack,
+        &controller,
+        now,
+        acl_handle_b(),
+        sco_handle_b(),
+        PEER_B,
+        ScoParams::default(),
+    );
+    while stack.poll_event().is_some() {}
+    assert_eq!(stack.sco_connections().count(), 2);
+
+    stack.sco_send(sco_handle(), &[0x0a]).unwrap();
+    stack.sco_send(sco_handle_b(), &[0x0b]).unwrap();
+
+    let mut out = [0u8; 64];
+    let owner = {
+        let tx = stack
+            .poll_sco(&mut out)
+            .expect("the first packet uses the shared buffer");
+        assert_eq!(tx.data.len(), 1);
+        tx.header.handle
+    };
+    assert_eq!(stack.outstanding_sco_packets(), 1);
+    let other = if owner == sco_handle() {
+        sco_handle_b()
+    } else {
+        sco_handle()
+    };
+    assert_eq!(stack.outstanding_sco_packets_for(other), Some(0));
+
+    // The other link still has a queued packet, but the single controller
+    // buffer is occupied, so its per-link count must not admit it.
+    assert!(
+        stack.poll_sco(&mut out).is_none(),
+        "two links must share the controller's synchronous budget"
+    );
+
+    // Tearing the owner down returns its in-flight packet to the shared budget.
+    stack.disconnect_sco(owner).unwrap();
+    let commands = controller.poll_commands(&mut stack);
+    assert_eq!(commands.len(), 1);
+    assert_eq!(commands[0].opcode, op::DISCONNECT);
+    controller.complete_default(&mut stack, now, &commands[0]);
+    controller.disconnection_complete(&mut stack, now, Status::SUCCESS, owner, Status::SUCCESS);
+    while stack.poll_event().is_some() {}
+
+    assert!(stack.sco_connection(owner).is_none());
+    assert_eq!(
+        stack.outstanding_sco_packets(),
+        0,
+        "removing a link releases its outstanding packet"
+    );
+
+    // The surviving link can now use the buffer the removed link held.
+    {
+        let tx = stack
+            .poll_sco(&mut out)
+            .expect("released credit admits the surviving link");
+        assert_eq!(tx.header.handle, other);
+    }
+    assert_eq!(stack.outstanding_sco_packets(), 1);
+
+    // Tearing the last link down returns the shared count to zero.
+    stack.disconnect_sco(other).unwrap();
+    let commands = controller.poll_commands(&mut stack);
+    assert_eq!(commands.len(), 1);
+    controller.complete_default(&mut stack, now, &commands[0]);
+    controller.disconnection_complete(&mut stack, now, Status::SUCCESS, other, Status::SUCCESS);
+    while stack.poll_event().is_some() {}
+    assert_eq!(stack.outstanding_sco_packets(), 0);
+    assert_eq!(stack.sco_connections().count(), 0);
 }
 
 #[test]
