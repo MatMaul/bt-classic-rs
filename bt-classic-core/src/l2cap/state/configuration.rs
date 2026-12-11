@@ -152,8 +152,76 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
             return effects;
         };
 
+        // §5.4: Enhanced Retransmission mode may only be offered to a peer that
+        // advertised it in its Extended Feature Mask. Query the mask once and
+        // wait for the answer; the channel's RTX deadline bounds the wait and
+        // `handle_timeout` falls back to Basic if the peer never answers.
+        if self.channel_prefers_ertm(index) {
+            match self.connection_peer_features(conn_index) {
+                None => {
+                    if self.send_information_request(conn_index, index).is_ok() {
+                        return effects;
+                    }
+                    // No signaling slot for the query: fall back to Basic and
+                    // configure immediately rather than strand the channel.
+                    self.fall_back_to_basic(index);
+                }
+                Some(mask) if mask & extended_features::ENHANCED_RETRANSMISSION == 0 => {
+                    self.fall_back_to_basic(index);
+                }
+                Some(_) => {}
+            }
+        }
+
         let _ = self.send_configure_request(index, conn_index, now);
         effects
+    }
+
+    /// Whether the next Configure Request for `index` would offer ERTM.
+    fn channel_prefers_ertm(&self, index: usize) -> bool {
+        self.channels
+            .get(index)
+            .and_then(|slot| slot.as_ref())
+            .is_some_and(|channel| {
+                channel.state == ChannelState::Config && channel.params.mode.is_ertm()
+            })
+    }
+
+    /// Returns the peer's Extended Feature Mask when it is known.
+    fn connection_peer_features(&self, conn_index: usize) -> Option<u32> {
+        self.connections
+            .get(conn_index)
+            .and_then(|slot| slot.as_ref())
+            .and_then(|conn| conn.peer_features)
+    }
+
+    /// Sends an Extended Feature Mask Information Request for the peer.
+    ///
+    /// The request is tracked as the connection's outstanding transaction, so a
+    /// Configuration Request cannot be sent until the answer (or the channel's
+    /// RTX deadline) releases it.
+    fn send_information_request(&mut self, conn_index: usize, index: usize) -> Result<(), Error> {
+        let data = info_type::EXTENDED_FEATURES.to_le_bytes();
+        self.send_request(
+            conn_index,
+            PendingKind::Information(index),
+            code::INFORMATION_REQUEST,
+            &data,
+        )
+    }
+
+    /// Downgrades a channel's local preference to Basic mode.
+    ///
+    /// Basic mode is mandatory, so it remains available even when the peer did
+    /// not advertise ERTM (§5.4).
+    fn fall_back_to_basic(&mut self, index: usize) {
+        if let Some(channel) = self.channels[index].as_mut()
+            && channel.params.mode.is_ertm()
+        {
+            let mut params = channel.params;
+            params.mode = L2capMode::Basic;
+            channel.set_params(params);
+        }
     }
 
     /// Sends a Configure Request for one channel.
@@ -186,6 +254,27 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
             channel.local_cfg_rsp_result = config_result::SUCCESS;
         }
 
+        // §5.4/§5.5: ERTM and the FCS option may only be offered when the peer
+        // advertised them in its Extended Feature Mask. The caller queries the
+        // mask before reaching this point for a locally preferred ERTM channel;
+        // a peer that did not advertise ERTM is downgraded to Basic mode.
+        let mut params = params;
+        if params.mode.is_ertm() {
+            let peer_features = self.connection_peer_features(conn_index);
+            let supports_ertm = peer_features
+                .is_some_and(|mask| mask & extended_features::ENHANCED_RETRANSMISSION != 0);
+            if !supports_ertm {
+                params.mode = L2capMode::Basic;
+            } else if !peer_features.is_some_and(|mask| mask & extended_features::FCS != 0) {
+                // The FCS option cannot be negotiated with this peer; the
+                // default is FCS enabled (§5.5).
+                params.ertm.fcs = true;
+            }
+            if let Some(channel) = self.channels[index].as_mut() {
+                channel.set_params(params);
+            }
+        }
+
         // MTU (4) + flush timeout (4) + RFC (11) + FCS (3) + the fixed
         // destination CID and flags (4). A fresh request always ends the
         // fragment sequence (C=0); outgoing requests are never fragmented.
@@ -204,7 +293,12 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
             // timers are derived from the link's flush timeout, or the
             // no-flush floor.
             let _ = request.extend_from_slice(&signal::encode_rfc_request_option(&params.ertm));
-            let _ = request.extend_from_slice(&signal::encode_fcs_option(params.ertm.fcs));
+            if self
+                .connection_peer_features(conn_index)
+                .is_some_and(|mask| mask & extended_features::FCS != 0)
+            {
+                let _ = request.extend_from_slice(&signal::encode_fcs_option(params.ertm.fcs));
+            }
         }
 
         self.send_request(

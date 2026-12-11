@@ -354,6 +354,12 @@ media when configured.
 
 - Mode negotiation uses the Retransmission and Flow Control option (`0x04`),
   FCS option (`0x05`), and extended-feature advertisement.
+- ERTM and the FCS option are only offered to a peer that advertised them in its
+  Extended Feature Mask (InfoType `0x0002`). The stack queries the mask the first
+  time a channel would configure ERTM, caches it on the connection, and falls
+  back to Basic if the peer rejects the query or does not answer before the
+  channel's RTX deadline (§5.4, §5.5, §4.10). A masked-off FCS bit leaves FCS
+  enabled (the default) without sending the option.
 - The frame codec supports I-frames and S-frames (RR, RNR, REJ, SREJ), the
   extended control field, SAR, MPS-boundary rules, and FCS.
 - The reliability state machine covers sequence assignment, retransmission,

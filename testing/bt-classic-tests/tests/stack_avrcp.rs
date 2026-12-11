@@ -86,10 +86,14 @@ impl Harness {
     /// Creates a harness where the controller asks for Basic mode while the
     /// target requests ERTM, mirroring a CSR-based sink.
     fn with_control_following_ertm() -> Self {
+        // The target requires ERTM (state 2), so the controller must follow the
+        // target's ERTM request even though it prefers Basic. ERTM is only
+        // offered after the target has queried the controller's feature mask.
         Self::with_params(
             true,
             L2capChannelParams::basic(DEFAULT_MTU),
-            L2capChannelParams::enhanced_retransmission(DEFAULT_MTU, ErtmParams::new()),
+            L2capChannelParams::enhanced_retransmission(DEFAULT_MTU, ErtmParams::new())
+                .with_accept_modes(L2capModeMask::ENHANCED_RETRANSMISSION),
         )
     }
 

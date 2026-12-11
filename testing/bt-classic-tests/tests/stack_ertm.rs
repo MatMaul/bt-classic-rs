@@ -12,7 +12,10 @@ use bt_classic_core::{
 };
 use support::{
     fake_controller::FakeController,
-    stack::{PEER_A, Pair, establish_link, initialized, l2cap_pdu, poll_pdu, signal_command},
+    stack::{
+        PEER_A, Pair, answer_feature_query, answer_feature_query_with_mask, establish_link,
+        initialized, l2cap_pdu, poll_pdu, signal_command,
+    },
 };
 
 const PSM: u16 = 0x1001;
@@ -58,6 +61,23 @@ fn ertm_params(tx_window: u8) -> ErtmParams {
 
 fn ertm_channel(tx_window: u8) -> L2capChannelParams {
     L2capChannelParams::enhanced_retransmission(672, ertm_params(tx_window))
+}
+
+/// Returns whether a Configure Request PDU carries `option_type` in its
+/// configuration options.
+fn configure_has_option(pdu: &[u8], option_type: u8) -> bool {
+    // L2CAP header (4) | Code (1) | Identifier (1) | Length (2) |
+    // DCID (2) | Flags (2) | options.
+    let mut index = 12;
+    while index + 2 <= pdu.len() {
+        let kind = pdu[index];
+        let len = usize::from(pdu[index + 1]);
+        if kind == option_type {
+            return true;
+        }
+        index += 2 + len;
+    }
+    false
 }
 
 /// Establishes a channel and returns the local CIDs on both sides when the
@@ -298,6 +318,10 @@ fn ertm_retries_in_basic_after_a_rejection() {
         .handle_acl_data(now, handle, PbFlag::Complete, &packet)
         .unwrap();
 
+    // ERTM is only offered after the peer's Extended Feature Mask is known.
+    let query = poll_pdu(&mut stack, &controller, now);
+    answer_feature_query(&mut stack, now, handle, &query);
+
     // The first Configure Request asks for ERTM.
     let configure = poll_pdu(&mut stack, &controller, now);
     assert_eq!(configure[4], 0x04, "expected a Configure Request");
@@ -360,9 +384,13 @@ fn strict_ertm_is_rejected_by_a_basic_only_peer() {
 }
 
 #[test]
-fn basic_follows_an_ertm_request() {
-    // The responder prefers ERTM and the initiator asks for Basic. The
-    // initiator follows the peer's ERTM request instead of rejecting it.
+fn basic_wins_while_the_responder_awaits_the_feature_mask() {
+    // The responder prefers ERTM and the initiator asks for Basic. Before an
+    // ERTM Configure Request may be sent, the responder queries the peer's
+    // Extended Feature Mask (§5.4). The initiator's Basic request arrives while
+    // that query is outstanding, and Basic has the highest state-1 precedence,
+    // so the channel settles on Basic. The ERTM-follow path with a known mask
+    // is covered by the configuration golden vectors.
     let mut pair = Pair::new(1024);
     pair.b
         .register_psm(
@@ -384,26 +412,24 @@ fn basic_follows_an_ertm_request() {
     let a = pair
         .a
         .l2cap_channel(cid_a)
-        .expect("initiator closed the channel instead of following ERTM");
+        .expect("initiator closed the channel instead of settling on Basic");
     assert_eq!(a.state, ChannelState::Open);
-    assert_eq!(a.mode, L2capMode::EnhancedRetransmission);
+    assert_eq!(a.mode, L2capMode::Basic);
     let cid_b = pair
         .b
         .l2cap_channels()
         .next()
         .expect("responder closed the channel")
         .local_cid;
-    assert_eq!(
-        pair.b.l2cap_channel(cid_b).unwrap().mode,
-        L2capMode::EnhancedRetransmission
-    );
+    assert_eq!(pair.b.l2cap_channel(cid_b).unwrap().mode, L2capMode::Basic);
 }
 
 #[test]
-fn basic_channel_follows_an_ertm_request_from_the_responder() {
+fn basic_channel_wins_while_the_responder_awaits_the_feature_mask() {
     // The exchange that a CSR-based AVRCP sink triggers: the initiator asks for
-    // Basic, but the responder accepts the channel and requests ERTM for its
-    // own receive direction.
+    // Basic, but the responder accepts the channel with ERTM parameters. The
+    // responder still has to query the initiator's feature mask before it may
+    // propose ERTM, so Basic (the higher state-1 precedence) settles first.
     let mut pair = Pair::new(1024);
     pair.b
         .register_psm(
@@ -439,15 +465,12 @@ fn basic_channel_follows_an_ertm_request_from_the_responder() {
     let a = pair
         .a
         .l2cap_channel(cid_a)
-        .expect("initiator closed the channel instead of following ERTM");
+        .expect("initiator closed the channel instead of settling on Basic");
     assert_eq!(a.state, ChannelState::Open);
-    assert_eq!(a.mode, L2capMode::EnhancedRetransmission);
-    assert_eq!(
-        pair.b.l2cap_channel(cid_b).unwrap().mode,
-        L2capMode::EnhancedRetransmission
-    );
+    assert_eq!(a.mode, L2capMode::Basic);
+    assert_eq!(pair.b.l2cap_channel(cid_b).unwrap().mode, L2capMode::Basic);
 
-    // ERTM data flows in both directions after the switch.
+    // Basic-mode data flows in both directions after the negotiation.
     pair.a.l2cap_send(cid_a, &[0x33, 0x44]).unwrap();
     pair.pump();
     let data = drain(&mut pair.b)
@@ -456,7 +479,7 @@ fn basic_channel_follows_an_ertm_request_from_the_responder() {
             TestEvent::Data { cid, data } if cid == cid_b => Some(data),
             _ => None,
         })
-        .expect("responder did not receive the ERTM SDU");
+        .expect("responder did not receive the SDU");
     assert_eq!(data, [0x33, 0x44]);
 }
 
@@ -635,6 +658,9 @@ fn setup_inbound_ertm_channel(
 
     let response = poll_pdu(stack, controller, now);
     assert_eq!(response[4], 0x03, "expected a Connection Response");
+    // ERTM is only offered after the peer's Extended Feature Mask is known.
+    let query = poll_pdu(stack, controller, now);
+    answer_feature_query(stack, now, handle, &query);
     let configure = poll_pdu(stack, controller, now);
     assert_eq!(configure[4], 0x04, "expected a Configure Request");
     configure[5]
@@ -680,6 +706,97 @@ fn zeroed_ertm_timeouts_are_accepted() {
             .iter()
             .any(|event| matches!(event, TestEvent::Closed { .. })),
         "the channel must stay configured"
+    );
+}
+
+#[test]
+fn a_peer_without_ertm_is_configured_in_basic() {
+    let now = Instant::from_micros(0);
+    let controller = FakeController::default();
+    let mut stack = initialized(&controller, now);
+    let handle = ConnHandle::new(12).unwrap();
+    establish_link(&mut stack, &controller, now, handle, PEER_A);
+    drain(&mut stack);
+
+    stack
+        .register_psm(
+            bt_classic_core::Psm::new(PSM).unwrap(),
+            PsmPolicy::accepting_ertm(672, ertm_params(8)),
+        )
+        .unwrap();
+    let cid = stack
+        .l2cap_connect(now, handle, bt_classic_core::Psm::new(PSM).unwrap())
+        .unwrap();
+
+    let connect = poll_pdu(&mut stack, &controller, now);
+    let mut data = Vec::new();
+    data.extend_from_slice(&0x0042u16.to_le_bytes());
+    data.extend_from_slice(&cid.raw().to_le_bytes());
+    data.extend_from_slice(&0u16.to_le_bytes());
+    data.extend_from_slice(&0u16.to_le_bytes());
+    let packet = l2cap_pdu(SIGNALING_CID, &signal_command(0x03, connect[5], &data));
+    stack
+        .handle_acl_data(now, handle, PbFlag::Complete, &packet)
+        .unwrap();
+
+    let query = poll_pdu(&mut stack, &controller, now);
+    answer_feature_query_with_mask(&mut stack, now, handle, &query, 0);
+
+    let configure = poll_pdu(&mut stack, &controller, now);
+    assert_eq!(configure[4], 0x04, "expected a Configure Request");
+    assert!(
+        !configure_has_option(&configure, 0x04),
+        "ERTM must not be offered to a peer that did not advertise it"
+    );
+    assert_eq!(stack.l2cap_channel(cid).unwrap().mode, L2capMode::Basic);
+}
+
+#[test]
+fn fcs_is_not_offered_when_the_peer_lacks_the_bit() {
+    let now = Instant::from_micros(0);
+    let controller = FakeController::default();
+    let mut stack = initialized(&controller, now);
+    let handle = ConnHandle::new(13).unwrap();
+    establish_link(&mut stack, &controller, now, handle, PEER_A);
+    drain(&mut stack);
+
+    stack
+        .register_psm(
+            bt_classic_core::Psm::new(PSM).unwrap(),
+            PsmPolicy::accepting_ertm(672, ertm_params(8)),
+        )
+        .unwrap();
+    let cid = stack
+        .l2cap_connect(now, handle, bt_classic_core::Psm::new(PSM).unwrap())
+        .unwrap();
+
+    let connect = poll_pdu(&mut stack, &controller, now);
+    let mut data = Vec::new();
+    data.extend_from_slice(&0x0042u16.to_le_bytes());
+    data.extend_from_slice(&cid.raw().to_le_bytes());
+    data.extend_from_slice(&0u16.to_le_bytes());
+    data.extend_from_slice(&0u16.to_le_bytes());
+    let packet = l2cap_pdu(SIGNALING_CID, &signal_command(0x03, connect[5], &data));
+    stack
+        .handle_acl_data(now, handle, PbFlag::Complete, &packet)
+        .unwrap();
+
+    let query = poll_pdu(&mut stack, &controller, now);
+    answer_feature_query_with_mask(&mut stack, now, handle, &query, 1 << 3);
+
+    let configure = poll_pdu(&mut stack, &controller, now);
+    assert_eq!(configure[4], 0x04, "expected a Configure Request");
+    assert!(
+        configure_has_option(&configure, 0x04),
+        "ERTM was advertised and must be offered"
+    );
+    assert!(
+        !configure_has_option(&configure, 0x05),
+        "the FCS option requires the advertised bit"
+    );
+    assert_eq!(
+        stack.l2cap_channel(cid).unwrap().mode,
+        L2capMode::EnhancedRetransmission
     );
 }
 

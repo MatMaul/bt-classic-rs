@@ -365,6 +365,39 @@ pub fn signal_command(code: u8, identifier: u8, data: &[u8]) -> Vec<u8> {
     pdu
 }
 
+/// Answers an Extended Features Information Request polled from `stack`,
+/// advertising ERTM (bit 3) and FCS (bit 5) support.
+pub fn answer_feature_query(
+    stack: &mut DefaultHost,
+    now: Instant,
+    handle: ConnHandle,
+    query: &[u8],
+) {
+    answer_feature_query_with_mask(stack, now, handle, query, (1u32 << 3) | (1u32 << 5));
+}
+
+/// Answers an Extended Features Information Request with an explicit mask.
+pub fn answer_feature_query_with_mask(
+    stack: &mut DefaultHost,
+    now: Instant,
+    handle: ConnHandle,
+    query: &[u8],
+    mask: u32,
+) {
+    assert_eq!(
+        query[4], 0x0a,
+        "expected an Information Request before the Configure Request"
+    );
+    let mut data = Vec::new();
+    data.extend_from_slice(&2u16.to_le_bytes()); // Extended Features
+    data.extend_from_slice(&0u16.to_le_bytes()); // Success
+    data.extend_from_slice(&mask.to_le_bytes());
+    let packet = l2cap_pdu(0x0001, &signal_command(0x0b, query[5], &data));
+    stack
+        .handle_acl_data(now, handle, PbFlag::Complete, &packet)
+        .unwrap();
+}
+
 /// Polls one complete outgoing PDU and acknowledges the ACL fragment.
 pub fn poll_pdu(stack: &mut DefaultHost, controller: &FakeController, now: Instant) -> Vec<u8> {
     let mut buffer = [0u8; 1024];

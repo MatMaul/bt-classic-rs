@@ -197,12 +197,19 @@ enum PendingKind {
     Connect(usize),
     Configure(usize),
     Disconnect(usize),
+    /// An Extended Feature Mask query issued before an ERTM Configure Request
+    /// (§5.4, §4.11). It carries the channel whose configuration is waiting for
+    /// the answer so its RTX deadline bounds the wait.
+    Information(usize),
 }
 
 impl PendingKind {
     const fn channel(self) -> usize {
         match self {
-            Self::Connect(index) | Self::Configure(index) | Self::Disconnect(index) => index,
+            Self::Connect(index)
+            | Self::Configure(index)
+            | Self::Disconnect(index)
+            | Self::Information(index) => index,
         }
     }
 }
@@ -386,6 +393,14 @@ struct ConnectionState {
     security: SecurityState,
     next_identifier: u8,
     pending: Option<PendingRequest>,
+    /// The peer's Extended Feature Mask, once an Information Response (or a
+    /// Query rejection) has told us what it supports.
+    ///
+    /// `None` means the mask is not known yet; an ERTM Configure Request is
+    /// then withheld until it is queried (§5.4). `Some(0)` means the peer did
+    /// not advertise any feature (or did not answer), so only Basic mode may be
+    /// offered.
+    peer_features: Option<u32>,
     signal_rx: Vec<u8, MAX_PDU>,
     signal_tx: Deque<SignalPdu, MAX_SIGNALING_TX>,
     /// Commands from a C-frame that could not be answered yet because the TX
@@ -405,6 +420,7 @@ impl ConnectionState {
             security: SecurityState::NONE,
             next_identifier: 1,
             pending: None,
+            peer_features: None,
             signal_rx: Vec::new(),
             signal_tx: Deque::new(),
             deferred_signaling: Vec::new(),

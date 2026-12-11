@@ -213,6 +213,9 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                 Ok(())
             }
             code::INFORMATION_REQUEST => self.handle_information_request(conn_index, command),
+            code::INFORMATION_RESPONSE => {
+                self.handle_information_response(conn_index, command, now, effects)
+            }
             code::COMMAND_REJECT => {
                 self.handle_command_reject(conn_index, command, now, effects);
                 Ok(())
@@ -762,6 +765,20 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
         };
         if let Some(channel) = self.channels[index].as_mut() {
             channel.remote_cfg_options.clear();
+        }
+
+        // A Configure Request that selects Enhanced Retransmission mode, or
+        // carries the FCS option, is itself evidence that the peer supports
+        // them. Cache that so the reverse Configure Request can be offered
+        // without a separate query (§5.4, §5.5).
+        if parsed.mode == Some(L2capMode::EnhancedRetransmission) {
+            let mut inferred = extended_features::ENHANCED_RETRANSMISSION;
+            if parsed.fcs.is_some() {
+                inferred |= extended_features::FCS;
+            }
+            if let Some(conn) = self.connections[conn_index].as_mut() {
+                conn.peer_features = Some(conn.peer_features.unwrap_or(0) | inferred);
+            }
         }
 
         // Vol 3 Part A §5.4: after the channel has reached OPEN, a subsequent
@@ -1728,6 +1745,54 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
         )
     }
 
+    /// Completes an outbound Extended Feature Mask query.
+    ///
+    /// The peer's mask is cached on the connection so ERTM/FCS can be offered
+    /// only when advertised (§5.4, §5.5). A result that is not a successful
+    /// Extended Features answer (a rejection, an unimplemented type, or a
+    /// malformed body) is recorded as an empty mask so configuration falls back
+    /// to Basic instead of waiting.
+    pub(super) fn handle_information_response(
+        &mut self,
+        conn_index: usize,
+        command: Command<'_>,
+        now: Instant,
+        effects: &mut Effects,
+    ) -> Result<(), Error> {
+        let Some(pending) = self.connections[conn_index]
+            .as_ref()
+            .and_then(|conn| conn.pending)
+        else {
+            // An uncorrelated response is discarded, never rejected (§4.1).
+            return Ok(());
+        };
+        let PendingKind::Information(_) = pending.kind else {
+            return Ok(());
+        };
+        if pending.identifier != command.identifier {
+            return Ok(());
+        }
+
+        let features = parse_extended_features(command.data).unwrap_or(0);
+        if let Some(conn) = self.connections[conn_index].as_mut() {
+            conn.pending = None;
+            conn.peer_features = Some(features);
+        }
+        debug!(
+            "l2cap",
+            "peer extended features",
+            u16(
+                "handle",
+                self.connections[conn_index]
+                    .as_ref()
+                    .map_or(0, |conn| conn.handle.raw())
+            ),
+            u32("features", features)
+        );
+        merge_effects(effects, self.start_next_configuration(conn_index, now));
+        Ok(())
+    }
+
     pub(super) fn handle_command_reject(
         &mut self,
         conn_index: usize,
@@ -1752,6 +1817,28 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
         };
         if pending.identifier != command.identifier {
             self.protocol_errors = self.protocol_errors.saturating_add(1);
+            return;
+        }
+
+        if let PendingKind::Information(_) = pending.kind {
+            // The peer rejected the feature query. Treat it as advertising no
+            // features so the waiting channel falls back to Basic mode instead
+            // of being closed.
+            if let Some(conn) = self.connections[conn_index].as_mut() {
+                conn.pending = None;
+                conn.peer_features = Some(0);
+            }
+            debug!(
+                "l2cap",
+                "peer feature query rejected",
+                u16(
+                    "handle",
+                    self.connections[conn_index]
+                        .as_ref()
+                        .map_or(0, |conn| conn.handle.raw())
+                )
+            );
+            merge_effects(effects, self.start_next_configuration(conn_index, now));
             return;
         }
 
@@ -1839,6 +1926,20 @@ fn disconnection_data(destination_cid: u16, source_cid: u16) -> [u8; 4] {
     [destination[0], destination[1], source[0], source[1]]
 }
 
+/// Extracts the Extended Feature Mask from an Information Response body.
+///
+/// Returns `None` for a response that is not a successful Extended Features
+/// answer, so the caller can record an empty mask and fall back to Basic mode.
+fn parse_extended_features(data: &[u8]) -> Option<u32> {
+    let mut reader = Reader::new(data);
+    let info_type_value = reader.le_u16().ok()?;
+    let result = reader.le_u16().ok()?;
+    if info_type_value != info_type::EXTENDED_FEATURES || result != info_result::SUCCESS {
+        return None;
+    }
+    reader.le_u32().ok()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1853,6 +1954,209 @@ mod tests {
         configure_state_with_rtx(direction, accept_modes, Duration::from_secs(30))
     }
 
+    /// Marks the peer as advertising ERTM and FCS, as if its Extended Feature
+    /// Mask had already been queried.
+    fn mark_peer_features(state: &mut L2capState<2, 4, 64>, handle: ConnHandle) {
+        let index = state.connection_index(handle).unwrap();
+        state.connections[index].as_mut().unwrap().peer_features =
+            Some(extended_features::SUPPORTED);
+    }
+
+    /// Returns whether a signaling command carries `option_type` in its
+    /// configuration options.
+    fn has_option(pdu: &[u8], option_type: u8) -> bool {
+        // L2CAP header (4) | Code (1) | Identifier (1) | Length (2) |
+        // DCID (2) | Flags (2) | options.
+        let mut index = 12;
+        while index + 2 <= pdu.len() {
+            let kind = pdu[index];
+            let len = usize::from(pdu[index + 1]);
+            if kind == option_type {
+                return true;
+            }
+            index += 2 + len;
+        }
+        false
+    }
+
+    /// Auto-accepts an inbound ERTM channel with the given cached peer mask and
+    /// drains the Connection Response.
+    fn inbound_ertm_state(peer_features: Option<u32>) -> (L2capState<2, 4, 64>, ConnHandle, usize) {
+        let now = Instant::from_micros(0);
+        let mut state =
+            L2capState::<2, 4, 64>::new(Duration::from_secs(30), Duration::from_secs(300));
+        let handle = ConnHandle::new(1).unwrap();
+        state.add_connection(handle).unwrap();
+        let conn_index = state.connection_index(handle).unwrap();
+        state.connections[conn_index]
+            .as_mut()
+            .unwrap()
+            .peer_features = peer_features;
+
+        let policy = PsmPolicy::accepting(MIN_MTU).with_ertm(ErtmParams::new());
+        state.register_psm(TEST_PSM, policy).unwrap();
+        let psm = TEST_PSM.to_le_bytes();
+        let peer = PEER_CID.to_le_bytes();
+        let data = [psm[0], psm[1], peer[0], peer[1]];
+        state
+            .receive(
+                handle,
+                PbFlag::Complete,
+                &signal_pdu(&command(code::CONNECTION_REQUEST, 1, &data)),
+                now,
+            )
+            .unwrap();
+        let response = poll_signaling(&mut state, now);
+        assert_eq!(response[4], code::CONNECTION_RESPONSE);
+        (state, handle, conn_index)
+    }
+
+    #[test]
+    fn peer_ertm_and_fcs_mask_allows_ertm() {
+        let now = Instant::from_micros(0);
+        let (mut state, _handle, _conn_index) = inbound_ertm_state(Some(
+            extended_features::ENHANCED_RETRANSMISSION | extended_features::FCS,
+        ));
+        let configure = poll_signaling(&mut state, now);
+        assert_eq!(configure[4], code::CONFIGURE_REQUEST);
+        assert!(
+            has_option(&configure, option::RETRANSMISSION_AND_FLOW_CONTROL),
+            "an advertised ERTM peer must receive the RFC option"
+        );
+        assert!(
+            has_option(&configure, option::FCS),
+            "an advertised FCS peer must receive the FCS option"
+        );
+        let channel = state.channels.iter().flatten().next().unwrap();
+        assert_eq!(channel.mode, L2capMode::EnhancedRetransmission);
+    }
+
+    #[test]
+    fn peer_without_the_ertm_bit_falls_back_to_basic() {
+        let now = Instant::from_micros(0);
+        let (mut state, _handle, _conn_index) = inbound_ertm_state(Some(0));
+        let configure = poll_signaling(&mut state, now);
+        assert_eq!(configure[4], code::CONFIGURE_REQUEST);
+        assert!(
+            !has_option(&configure, option::RETRANSMISSION_AND_FLOW_CONTROL),
+            "ERTM must not be offered without the advertised bit"
+        );
+        assert!(!has_option(&configure, option::FCS));
+        let channel = state.channels.iter().flatten().next().unwrap();
+        assert_eq!(channel.mode, L2capMode::Basic);
+    }
+
+    #[test]
+    fn fcs_option_is_omitted_when_the_peer_lacks_the_bit() {
+        let now = Instant::from_micros(0);
+        let (mut state, _handle, _conn_index) =
+            inbound_ertm_state(Some(extended_features::ENHANCED_RETRANSMISSION));
+        let configure = poll_signaling(&mut state, now);
+        assert_eq!(configure[4], code::CONFIGURE_REQUEST);
+        assert!(
+            has_option(&configure, option::RETRANSMISSION_AND_FLOW_CONTROL),
+            "ERTM is supported by this peer"
+        );
+        assert!(
+            !has_option(&configure, option::FCS),
+            "the FCS option requires the advertised bit"
+        );
+        let channel = state.channels.iter().flatten().next().unwrap();
+        assert!(channel.params.ertm.fcs, "the default FCS stays enabled");
+    }
+
+    #[test]
+    fn ertm_configuration_queries_the_peer_mask_first() {
+        let now = Instant::from_micros(0);
+        let (mut state, handle, _conn_index) = inbound_ertm_state(None);
+
+        let query = poll_signaling(&mut state, now);
+        assert_eq!(query[4], code::INFORMATION_REQUEST);
+        assert_eq!(
+            u16::from_le_bytes([query[8], query[9]]),
+            info_type::EXTENDED_FEATURES,
+            "the query asks for the Extended Feature Mask"
+        );
+        assert!(
+            state
+                .channels
+                .iter()
+                .flatten()
+                .all(|channel| !channel.local_cfg_sent),
+            "no Configure Request may precede the answer"
+        );
+
+        let mask =
+            (extended_features::ENHANCED_RETRANSMISSION | extended_features::FCS).to_le_bytes();
+        let mut response = std::vec::Vec::new();
+        response.extend_from_slice(&info_type::EXTENDED_FEATURES.to_le_bytes());
+        response.extend_from_slice(&info_result::SUCCESS.to_le_bytes());
+        response.extend_from_slice(&mask);
+        state
+            .receive(
+                handle,
+                PbFlag::Complete,
+                &signal_pdu(&command(code::INFORMATION_RESPONSE, query[5], &response)),
+                now,
+            )
+            .unwrap();
+
+        let configure = poll_signaling(&mut state, now);
+        assert_eq!(configure[4], code::CONFIGURE_REQUEST);
+        assert!(has_option(
+            &configure,
+            option::RETRANSMISSION_AND_FLOW_CONTROL
+        ));
+        assert!(has_option(&configure, option::FCS));
+    }
+
+    #[test]
+    fn a_rejected_feature_query_falls_back_to_basic() {
+        let now = Instant::from_micros(0);
+        let (mut state, handle, _conn_index) = inbound_ertm_state(None);
+
+        let query = poll_signaling(&mut state, now);
+        assert_eq!(query[4], code::INFORMATION_REQUEST);
+        let reject = signal::reject_reason::NOT_UNDERSTOOD.to_le_bytes();
+        state
+            .receive(
+                handle,
+                PbFlag::Complete,
+                &signal_pdu(&command(code::COMMAND_REJECT, query[5], &reject)),
+                now,
+            )
+            .unwrap();
+
+        let configure = poll_signaling(&mut state, now);
+        assert_eq!(configure[4], code::CONFIGURE_REQUEST);
+        assert!(!has_option(
+            &configure,
+            option::RETRANSMISSION_AND_FLOW_CONTROL
+        ));
+        let channel = state.channels.iter().flatten().next().unwrap();
+        assert_eq!(channel.mode, L2capMode::Basic);
+    }
+
+    #[test]
+    fn an_unanswered_feature_query_falls_back_to_basic() {
+        let now = Instant::from_micros(0);
+        let (mut state, _handle, _conn_index) = inbound_ertm_state(None);
+
+        let query = poll_signaling(&mut state, now);
+        assert_eq!(query[4], code::INFORMATION_REQUEST);
+
+        let later = now.wrapping_add(Duration::from_secs(31));
+        let _effects = state.handle_timeout(later);
+        let configure = poll_signaling(&mut state, later);
+        assert_eq!(configure[4], code::CONFIGURE_REQUEST);
+        assert!(
+            !has_option(&configure, option::RETRANSMISSION_AND_FLOW_CONTROL),
+            "an unanswered query must not deadlock or offer ERTM"
+        );
+        let channel = state.channels.iter().flatten().next().unwrap();
+        assert_eq!(channel.mode, L2capMode::Basic);
+    }
+
     fn configure_state_with_rtx(
         direction: ChannelDirection,
         accept_modes: L2capModeMask,
@@ -1862,6 +2166,9 @@ mod tests {
         let mut state = L2capState::<2, 4, 64>::new(rtx, Duration::from_secs(300));
         let handle = ConnHandle::new(1).unwrap();
         state.add_connection(handle).unwrap();
+        // These tests exercise the configuration state machine itself; the
+        // peer's Extended Feature Mask exchange is covered separately.
+        mark_peer_features(&mut state, handle);
 
         let configure = match direction {
             ChannelDirection::Inbound => {
@@ -1932,6 +2239,7 @@ mod tests {
             L2capState::<2, 4, 64>::new(Duration::from_secs(30), Duration::from_secs(300));
         let handle = ConnHandle::new(1).unwrap();
         state.add_connection(handle).unwrap();
+        mark_peer_features(&mut state, handle);
         let cid = state.connect_with(handle, TEST_PSM, params, now).unwrap();
         let request = poll_signaling(&mut state, now);
         assert_eq!(request[4], code::CONNECTION_REQUEST);

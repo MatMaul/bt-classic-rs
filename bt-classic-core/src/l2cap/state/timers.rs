@@ -57,6 +57,25 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
 
             let conn_index = self.connection_index(handle);
             if let Some(conn_index) = conn_index
+                && self.connections[conn_index].as_ref().is_some_and(|conn| {
+                    conn.pending
+                        .is_some_and(|pending| pending.kind == PendingKind::Information(index))
+                })
+            {
+                // The peer did not answer the Extended Feature Mask query. Do
+                // not deadlock the channel: treat it as advertising no
+                // features and retry the configuration in Basic mode.
+                if let Some(conn) = self.connections[conn_index].as_mut() {
+                    conn.pending = None;
+                    conn.peer_features = Some(0);
+                }
+                if let Some(channel) = self.channels[index].as_mut() {
+                    channel.set_configuration_deadline(now, self.rtx);
+                }
+                merge_effects(&mut effects, self.start_next_configuration(conn_index, now));
+                continue;
+            }
+            if let Some(conn_index) = conn_index
                 && let Some(conn) = self.connections[conn_index].as_mut()
                 && conn
                     .pending
@@ -270,6 +289,13 @@ mod tests {
         let mut state = TestState::new(Duration::from_secs(30), Duration::from_secs(300));
         let handle = ConnHandle::new(1).unwrap();
         state.add_connection(handle).unwrap();
+        // These tests cover ERTM timers; the peer's Extended Feature Mask
+        // exchange has its own tests.
+        let conn_index = state.connection_index(handle).unwrap();
+        state.connections[conn_index]
+            .as_mut()
+            .unwrap()
+            .peer_features = Some(extended_features::SUPPORTED);
 
         let mut remote = ErtmParams::new();
         remote.max_transmit = max_transmit;
