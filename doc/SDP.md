@@ -42,7 +42,9 @@ impl<'a> Element<'a> {
     pub fn element_type(&self) -> ElementType;
     pub fn as_uuid(&self) -> Option<Uuid>;
     pub fn as_uint(&self) -> Option<u64>;
+    pub fn as_uint_bytes(&self) -> Option<&'a [u8]>;
     pub fn as_int(&self) -> Option<i64>;
+    pub fn as_int_bytes(&self) -> Option<&'a [u8]>;
     pub fn as_bool(&self) -> Option<bool>;
     pub fn as_text(&self) -> Option<&'a [u8]>;
     pub fn as_str(&self) -> Option<&'a str>;

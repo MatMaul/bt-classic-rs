@@ -20,6 +20,9 @@ fn leak_value(value: &SdpValue) -> Value<'static> {
         SdpValue::Nil => Value::Nil,
         SdpValue::Uint(value) => Value::Uint(*value),
         SdpValue::Int(value) => Value::Int(*value),
+        SdpValue::Uint128(_) | SdpValue::Int128(_) => {
+            panic!("16-octet integers are decode-only in the golden corpus")
+        }
         SdpValue::Uuid16(value) => Value::Uuid(Uuid::Uuid16(*value)),
         SdpValue::Uuid32(value) => Value::Uuid(Uuid::Uuid32(*value)),
         SdpValue::Uuid128(value) => Value::Uuid(Uuid::Uuid128(*value)),
@@ -47,9 +50,31 @@ fn assert_element_matches(element: Element<'_>, expected: &SdpValue, id: &str) {
             assert_eq!(element.element_type(), ElementType::Uint, "{id}: type");
             assert_eq!(element.as_uint(), Some(*value), "{id}: unsigned value");
         }
+        SdpValue::Uint128(value) => {
+            assert_eq!(element.element_type(), ElementType::Uint, "{id}: type");
+            assert_eq!(
+                element.as_uint(),
+                None,
+                "{id}: wide unsigned value fits u64"
+            );
+            assert_eq!(
+                element.as_uint_bytes(),
+                Some(value.as_slice()),
+                "{id}: unsigned bytes"
+            );
+        }
         SdpValue::Int(value) => {
             assert_eq!(element.element_type(), ElementType::Int, "{id}: type");
             assert_eq!(element.as_int(), Some(*value), "{id}: signed value");
+        }
+        SdpValue::Int128(value) => {
+            assert_eq!(element.element_type(), ElementType::Int, "{id}: type");
+            assert_eq!(element.as_int(), None, "{id}: wide signed value fits i64");
+            assert_eq!(
+                element.as_int_bytes(),
+                Some(value.as_slice()),
+                "{id}: signed bytes"
+            );
         }
         SdpValue::Uuid16(value) => {
             assert_eq!(element.as_uuid(), Some(Uuid::Uuid16(*value)), "{id}: UUID");

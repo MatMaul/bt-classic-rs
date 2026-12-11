@@ -914,6 +914,10 @@ pub enum SdpValue {
     Uint(u64),
     /// Signed integer.
     Int(i64),
+    /// Unsigned integer that does not fit in 64 bits, as 16 big-endian octets.
+    Uint128([u8; 16]),
+    /// Signed integer that does not fit in 64 bits, as 16 big-endian octets.
+    Int128([u8; 16]),
     /// 16-bit UUID.
     Uuid16(u16),
     /// 32-bit UUID.
@@ -937,8 +941,8 @@ impl SdpValue {
     pub const fn type_name(&self) -> &'static str {
         match self {
             Self::Nil => "Nil",
-            Self::Uint(_) => "Uint",
-            Self::Int(_) => "Int",
+            Self::Uint(_) | Self::Uint128(_) => "Uint",
+            Self::Int(_) | Self::Int128(_) => "Int",
             Self::Uuid16(_) | Self::Uuid32(_) | Self::Uuid128(_) => "Uuid",
             Self::Text(_) => "Text",
             Self::Bool(_) => "Bool",
@@ -5535,6 +5539,18 @@ fn parse_sdp_value(ctx: Ctx, value: &Json) -> Result<SdpValue, LoadError> {
                 .as_i64()
                 .ok_or_else(|| ctx.err("field `value` must be an integer"))?;
             Ok(SdpValue::Int(value))
+        }
+        "Uint128" => {
+            check_known_keys(ctx, object, &["type", "value"])?;
+            Ok(SdpValue::Uint128(required_fixed::<16>(
+                ctx, object, "value",
+            )?))
+        }
+        "Int128" => {
+            check_known_keys(ctx, object, &["type", "value"])?;
+            Ok(SdpValue::Int128(required_fixed::<16>(
+                ctx, object, "value",
+            )?))
         }
         "Uuid16" => {
             check_known_keys(ctx, object, &["type", "value"])?;

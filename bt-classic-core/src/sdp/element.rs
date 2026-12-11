@@ -614,20 +614,40 @@ impl<'a> Element<'a> {
         }
     }
 
-    /// Returns the unsigned integer value.
-    pub fn as_uint(&self) -> Option<u64> {
-        if self.element_type != ElementType::Uint || self.data.len() > 8 {
-            return None;
-        }
-        Some(read_uint(self.data))
+    /// Returns the raw big-endian bytes of an unsigned integer.
+    ///
+    /// Integers may be 1, 2, 4, 8, or 16 octets (Core Spec Vol 3 Part B,
+    /// Tables 3.1 and 3.2). Values wider than 8 octets do not fit in `u64`;
+    /// use this accessor to inspect them without truncation.
+    pub fn as_uint_bytes(&self) -> Option<&'a [u8]> {
+        (self.element_type == ElementType::Uint).then_some(self.data)
     }
 
-    /// Returns the signed integer value.
+    /// Returns the unsigned integer value when it fits in 8 octets.
+    ///
+    /// Returns `None` for a valid 16-octet integer rather than truncating it;
+    /// use [`Self::as_uint_bytes`] for the full value.
+    pub fn as_uint(&self) -> Option<u64> {
+        let data = self.as_uint_bytes()?;
+        (data.len() <= 8).then(|| read_uint(data))
+    }
+
+    /// Returns the raw big-endian bytes of a signed integer.
+    ///
+    /// Integers may be 1, 2, 4, 8, or 16 octets (Core Spec Vol 3 Part B,
+    /// Tables 3.1 and 3.2). Values wider than 8 octets do not fit in `i64`;
+    /// use this accessor to inspect them without truncation.
+    pub fn as_int_bytes(&self) -> Option<&'a [u8]> {
+        (self.element_type == ElementType::Int).then_some(self.data)
+    }
+
+    /// Returns the signed integer value when it fits in 8 octets.
+    ///
+    /// Returns `None` for a valid 16-octet integer rather than truncating it;
+    /// use [`Self::as_int_bytes`] for the full value.
     pub fn as_int(&self) -> Option<i64> {
-        if self.element_type != ElementType::Int || self.data.is_empty() || self.data.len() > 8 {
-            return None;
-        }
-        Some(read_int(self.data))
+        let data = self.as_int_bytes()?;
+        (!data.is_empty() && data.len() <= 8).then(|| read_int(data))
     }
 
     /// Returns the boolean value.
@@ -700,7 +720,7 @@ const fn header_size_index(element_type: ElementType, len: usize) -> u8 {
 fn validate_size(element_type: ElementType, size_index: u8, data_len: usize) -> Result<(), Error> {
     let valid = match element_type {
         ElementType::Nil => size_index == 0,
-        ElementType::Uint | ElementType::Int => matches!(size_index, 0..=3),
+        ElementType::Uint | ElementType::Int => matches!(size_index, 0..=4),
         ElementType::Uuid => matches!(size_index, 1 | 2 | 4),
         ElementType::Text | ElementType::Sequence | ElementType::Alternative | ElementType::Url => {
             matches!(size_index, 5..=7)
@@ -874,6 +894,77 @@ mod tests {
             assert_eq!(element.element_type(), ElementType::Int);
             assert_eq!(element.as_int(), Some(value));
         }
+    }
+
+    #[test]
+    fn decodes_16_octet_unsigned_integers() {
+        let data = [
+            0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef, 0xfe, 0xdc, 0xba, 0x98, 0x76, 0x54,
+            0x32, 0x10,
+        ];
+        let mut bytes = [0u8; 17];
+        bytes[0] = 0x0c;
+        bytes[1..].copy_from_slice(&data);
+
+        let (element, used) = Element::decode(&bytes).unwrap();
+        assert_eq!(used, bytes.len());
+        assert_eq!(element.element_type(), ElementType::Uint);
+        assert_eq!(element.value_len(), 16);
+        assert_eq!(element.encoded_len(), bytes.len());
+        assert_eq!(element.as_uint(), None, "must not truncate to u64");
+        assert_eq!(element.as_uint_bytes(), Some(data.as_slice()));
+    }
+
+    #[test]
+    fn decodes_16_octet_signed_integers() {
+        let data = [
+            0x80, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0x00, 0x01,
+        ];
+        let mut bytes = [0u8; 17];
+        bytes[0] = 0x14;
+        bytes[1..].copy_from_slice(&data);
+
+        let (element, used) = Element::decode(&bytes).unwrap();
+        assert_eq!(used, bytes.len());
+        assert_eq!(element.element_type(), ElementType::Int);
+        assert_eq!(element.value_len(), 16);
+        assert_eq!(element.encoded_len(), bytes.len());
+        assert_eq!(element.as_int(), None, "must not truncate to i64");
+        assert_eq!(element.as_int_bytes(), Some(data.as_slice()));
+    }
+
+    #[test]
+    fn iterates_over_16_octet_integers_within_a_sequence() {
+        let wide = [0x5a; 16];
+        let mut bytes = [0u8; 32];
+        let mut offset = 0;
+
+        bytes[offset] = 0x35;
+        bytes[offset + 1] = 22;
+        offset += 2;
+        bytes[offset..offset + 3].copy_from_slice(&[0x09, 0x12, 0x34]);
+        offset += 3;
+        bytes[offset] = 0x0c;
+        bytes[offset + 1..offset + 17].copy_from_slice(&wide);
+        offset += 17;
+        bytes[offset..offset + 2].copy_from_slice(&[0x28, 0x01]);
+        offset += 2;
+
+        let (element, used) = Element::decode(&bytes[..offset]).unwrap();
+        assert_eq!(used, offset);
+        let mut fields = element.sequence().unwrap();
+
+        let first = fields.next().unwrap();
+        assert_eq!(first.as_uint(), Some(0x1234));
+
+        let second = fields.next().unwrap();
+        assert_eq!(second.element_type(), ElementType::Uint);
+        assert_eq!(second.as_uint(), None);
+        assert_eq!(second.as_uint_bytes(), Some(wide.as_slice()));
+
+        assert_eq!(fields.next().unwrap().as_bool(), Some(true));
+        assert!(fields.next().is_none());
     }
 
     #[test]

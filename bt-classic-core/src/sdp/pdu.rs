@@ -1296,6 +1296,37 @@ mod tests {
     }
 
     #[test]
+    fn attribute_list_accepts_16_octet_integer_values() {
+        let wide = [0x11; 16];
+        let mut data = [0u8; 32];
+        let mut offset = 0;
+
+        data[offset..offset + 3].copy_from_slice(&[0x09, 0x00, 0x01]);
+        offset += 3;
+        data[offset] = 0x0c;
+        data[offset + 1..offset + 17].copy_from_slice(&wide);
+        offset += 17;
+        data[offset..offset + 3].copy_from_slice(&[0x09, 0x00, 0x02]);
+        offset += 3;
+        data[offset..offset + 3].copy_from_slice(&[0x25, 0x01, b'x']);
+        offset += 3;
+
+        let list = AttributeList::new(&data[..offset]);
+        let mut attributes = list.iter();
+
+        let (id, value) = attributes.next().unwrap();
+        assert_eq!(id, 0x0001);
+        assert_eq!(value.element_type(), ElementType::Uint);
+        assert_eq!(value.as_uint(), None, "must not truncate to u64");
+        assert_eq!(value.as_uint_bytes(), Some(wide.as_slice()));
+
+        let (id, value) = attributes.next().unwrap();
+        assert_eq!(id, 0x0002);
+        assert_eq!(value.as_text(), Some(b"x".as_slice()));
+        assert!(attributes.next().is_none());
+    }
+
+    #[test]
     fn golden_attribute_id_encoding() {
         let mut buffer = [0u8; 64];
         let len = encode_attribute_ranges(

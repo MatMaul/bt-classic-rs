@@ -245,7 +245,9 @@ Values use objects such as `{"type":"Uint","value":256}`,
 `{"type":"Uuid16","value":"0x1101"}`, `{"type":"Text","value":"abc"}`,
 `{"type":"Text","hex":"fffe"}` for arbitrary bytes, and
 `{"type":"Sequence","items":[...]}`. `Alternative` uses the same `items`
-form. UUIDs are `Uuid16`, `Uuid32`, or `Uuid128`.
+form. UUIDs are `Uuid16`, `Uuid32`, or `Uuid128`. 16-octet integers that do
+not fit in `u64`/`i64` use `Uint128` or `Int128` with 16 big-endian octets as
+their `value`; they are decode-only because the encoder emits at most 8 octets.
 
 ### `sdp_request` and `sdp_response`
 
