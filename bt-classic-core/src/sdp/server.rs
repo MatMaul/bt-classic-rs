@@ -11,7 +11,7 @@ use crate::addr::ConnHandle;
 use super::Uuid;
 use super::element::Value;
 use super::error::SdpError;
-use super::pdu::{self, AttributeRange, HEADER_LEN, MAX_ATTRIBUTE_RANGES, MAX_SERVICE_UUIDS};
+use super::pdu::{self, AttributeRangeList, HEADER_LEN, MAX_SERVICE_UUIDS};
 use super::service::Service;
 
 /// The L2CAP PSM used by SDP.
@@ -281,7 +281,6 @@ struct Transaction {
     kind: RequestKind,
     token: [u8; 2],
     pattern: Vec<Uuid, MAX_SERVICE_UUIDS>,
-    ranges: Vec<AttributeRange, MAX_ATTRIBUTE_RANGES>,
     record_handle: u32,
     total_matches: u16,
     db_cursor: usize,
@@ -309,7 +308,6 @@ impl Transaction {
             kind: RequestKind::Search,
             token: [0; 2],
             pattern: Vec::new(),
-            ranges: Vec::new(),
             record_handle: 0,
             total_matches: 0,
             db_cursor: 0,
@@ -456,18 +454,12 @@ impl<const MAX_CHANNELS: usize> ServerState<MAX_CHANNELS> {
                     request.continuation,
                     |transaction| {
                         transaction.record_handle = request.record_handle;
-                        transaction.ranges.clear();
-                        for range in request.attributes.iter() {
-                            transaction
-                                .ranges
-                                .push(range)
-                                .map_err(|_| SdpError::InsufficientResources)?;
-                        }
                         Ok(())
                     },
                 )?;
                 self.write_attribute_response(
                     &mut transaction,
+                    request.attributes,
                     records,
                     request.max_bytes,
                     mtu,
@@ -487,13 +479,6 @@ impl<const MAX_CHANNELS: usize> ServerState<MAX_CHANNELS> {
                                 .push(uuid)
                                 .map_err(|_| SdpError::InsufficientResources)?;
                         }
-                        transaction.ranges.clear();
-                        for range in request.attributes.iter() {
-                            transaction
-                                .ranges
-                                .push(range)
-                                .map_err(|_| SdpError::InsufficientResources)?;
-                        }
                         let total = records
                             .iter()
                             .filter(|record| record.matches(&transaction.pattern))
@@ -504,6 +489,7 @@ impl<const MAX_CHANNELS: usize> ServerState<MAX_CHANNELS> {
                 )?;
                 self.write_search_attribute_response(
                     &mut transaction,
+                    request.attributes,
                     records,
                     request.max_bytes,
                     mtu,
@@ -618,6 +604,7 @@ impl<const MAX_CHANNELS: usize> ServerState<MAX_CHANNELS> {
     fn write_attribute_response(
         &mut self,
         transaction: &mut Transaction,
+        ranges: AttributeRangeList<'_>,
         records: &[Service],
         requested_max: u16,
         mtu: usize,
@@ -628,12 +615,12 @@ impl<const MAX_CHANNELS: usize> ServerState<MAX_CHANNELS> {
             .find(|record| record.handle == transaction.record_handle)
             .ok_or(SdpError::InvalidServiceRecordHandle)?;
         if !transaction.continued && !transaction.streaming {
-            transaction.streaming =
-                attribute_needs_streaming(record, &transaction.ranges, requested_max, mtu);
+            transaction.streaming = attribute_needs_streaming(record, ranges, requested_max, mtu);
         }
         if transaction.streaming {
             return self.write_attribute_response_stream(
                 transaction,
+                ranges,
                 record,
                 requested_max,
                 mtu,
@@ -646,7 +633,7 @@ impl<const MAX_CHANNELS: usize> ServerState<MAX_CHANNELS> {
         }
         let max_list = usize::from(requested_max).min(mtu - fixed);
 
-        let total = count_selected(record, &transaction.ranges, 0);
+        let total = count_selected(record, ranges, 0);
         let cursor = transaction.attr_cursor;
         if cursor > total {
             return Err(SdpError::InvalidContinuationState);
@@ -657,7 +644,7 @@ impl<const MAX_CHANNELS: usize> ServerState<MAX_CHANNELS> {
         // PDUs append the remaining pairs without another header (Appendix B.3).
         let first = !transaction.continued;
         if first {
-            transaction.assembled_len = attribute_payload_len(record, &transaction.ranges);
+            transaction.assembled_len = attribute_payload_len(record, ranges);
         }
         let header_len = if first {
             pdu::sequence_header_len(transaction.assembled_len)
@@ -670,7 +657,7 @@ impl<const MAX_CHANNELS: usize> ServerState<MAX_CHANNELS> {
 
         let mut payload = 0usize;
         let mut end = cursor;
-        let selected = selected_attributes(record, &transaction.ranges, cursor);
+        let selected = selected_attributes(record, ranges, cursor);
         for (id, value) in selected {
             let needed = pdu::attribute_pair_len(id, &value);
             if header_len + payload + needed > max_list {
@@ -694,7 +681,7 @@ impl<const MAX_CHANNELS: usize> ServerState<MAX_CHANNELS> {
             .map_err(|_| SdpError::InsufficientResources)?;
             debug_assert_eq!(offset - payload_start, header_len);
         }
-        let mut selected = selected_attributes(record, &transaction.ranges, cursor);
+        let mut selected = selected_attributes(record, ranges, cursor);
         for _ in cursor..end {
             let (id, value) = selected.next().ok_or(SdpError::InvalidContinuationState)?;
             offset += pdu::write_attribute_pair(&mut out[offset..], id, &value)
@@ -736,12 +723,13 @@ impl<const MAX_CHANNELS: usize> ServerState<MAX_CHANNELS> {
     fn write_attribute_response_stream(
         &mut self,
         transaction: &mut Transaction,
+        ranges: AttributeRangeList<'_>,
         record: &ServiceRecord,
         requested_max: u16,
         mtu: usize,
         out: &mut [u8],
     ) -> Result<usize, SdpError> {
-        let total = attribute_payload_len(record, &transaction.ranges);
+        let total = attribute_payload_len(record, ranges);
         let start = transaction.payload_offset;
         if start > total {
             return Err(SdpError::InvalidContinuationState);
@@ -767,7 +755,7 @@ impl<const MAX_CHANNELS: usize> ServerState<MAX_CHANNELS> {
         }
         let written = write_attribute_pair_bytes(
             record,
-            &transaction.ranges,
+            ranges,
             start,
             &mut out[offset..offset + written_len],
         )?;
@@ -800,6 +788,7 @@ impl<const MAX_CHANNELS: usize> ServerState<MAX_CHANNELS> {
     fn write_search_attribute_response(
         &mut self,
         transaction: &mut Transaction,
+        ranges: AttributeRangeList<'_>,
         records: &[Service],
         requested_max: u16,
         mtu: usize,
@@ -807,11 +796,12 @@ impl<const MAX_CHANNELS: usize> ServerState<MAX_CHANNELS> {
     ) -> Result<usize, SdpError> {
         if !transaction.continued && !transaction.streaming {
             transaction.streaming =
-                search_attribute_needs_streaming(records, transaction, requested_max, mtu);
+                search_attribute_needs_streaming(records, transaction, ranges, requested_max, mtu);
         }
         if transaction.streaming {
             return self.write_search_attribute_response_stream(
                 transaction,
+                ranges,
                 records,
                 requested_max,
                 mtu,
@@ -819,11 +809,13 @@ impl<const MAX_CHANNELS: usize> ServerState<MAX_CHANNELS> {
             );
         }
         if !transaction.continued {
-            transaction.splitting = !whole_record_fits(records, transaction, requested_max, mtu);
+            transaction.splitting =
+                !whole_record_fits(records, transaction, ranges, requested_max, mtu);
         }
         if transaction.splitting {
             self.write_search_attribute_response_split(
                 transaction,
+                ranges,
                 records,
                 requested_max,
                 mtu,
@@ -832,6 +824,7 @@ impl<const MAX_CHANNELS: usize> ServerState<MAX_CHANNELS> {
         } else {
             self.write_search_attribute_response_whole(
                 transaction,
+                ranges,
                 records,
                 requested_max,
                 mtu,
@@ -850,6 +843,7 @@ impl<const MAX_CHANNELS: usize> ServerState<MAX_CHANNELS> {
     fn write_search_attribute_response_whole(
         &mut self,
         transaction: &mut Transaction,
+        ranges: AttributeRangeList<'_>,
         records: &[Service],
         requested_max: u16,
         mtu: usize,
@@ -872,7 +866,7 @@ impl<const MAX_CHANNELS: usize> ServerState<MAX_CHANNELS> {
         let payload_start = HEADER_LEN + 2 + outer_header;
 
         if first {
-            let total = search_attribute_payload_len(records, transaction);
+            let total = search_attribute_payload_len(records, transaction, ranges);
             transaction.assembled_len = total;
             let total = u16::try_from(total).map_err(|_| SdpError::InsufficientResources)?;
             out[HEADER_LEN + 2] = 0x36; // sequence, 16-bit length
@@ -889,7 +883,7 @@ impl<const MAX_CHANNELS: usize> ServerState<MAX_CHANNELS> {
             if !record.matches(&transaction.pattern) {
                 continue;
             }
-            let payload: usize = selected_attributes(record, &transaction.ranges, 0)
+            let payload: usize = selected_attributes(record, ranges, 0)
                 .map(|(id, value)| pdu::attribute_pair_len(id, &value))
                 .sum();
             if payload == 0 {
@@ -905,7 +899,7 @@ impl<const MAX_CHANNELS: usize> ServerState<MAX_CHANNELS> {
             let header = pdu::write_sequence_header(&mut out[offset..], payload, false)
                 .map_err(|_| SdpError::InsufficientResources)?;
             offset += header;
-            for (id, value) in selected_attributes(record, &transaction.ranges, 0) {
+            for (id, value) in selected_attributes(record, ranges, 0) {
                 offset += pdu::write_attribute_pair(&mut out[offset..], id, &value)
                     .map_err(|_| SdpError::InsufficientResources)?;
             }
@@ -913,13 +907,9 @@ impl<const MAX_CHANNELS: usize> ServerState<MAX_CHANNELS> {
             written_records += 1;
         }
 
-        let more = next_matching_record(
-            records,
-            &transaction.pattern,
-            &transaction.ranges,
-            transaction.db_cursor,
-        )
-        .is_some();
+        let more =
+            next_matching_record(records, &transaction.pattern, ranges, transaction.db_cursor)
+                .is_some();
         let token = self.commit(transaction, more);
 
         // On the first PDU this includes the outer header; continuation PDUs
@@ -957,6 +947,7 @@ impl<const MAX_CHANNELS: usize> ServerState<MAX_CHANNELS> {
     fn write_search_attribute_response_split(
         &mut self,
         transaction: &mut Transaction,
+        ranges: AttributeRangeList<'_>,
         records: &[Service],
         requested_max: u16,
         mtu: usize,
@@ -980,7 +971,7 @@ impl<const MAX_CHANNELS: usize> ServerState<MAX_CHANNELS> {
         let payload_start = base + outer_header;
 
         if first {
-            let total = search_attribute_payload_len(records, transaction);
+            let total = search_attribute_payload_len(records, transaction, ranges);
             let total = u16::try_from(total).map_err(|_| SdpError::InsufficientResources)?;
             out[base] = 0x36; // sequence, 16-bit length
             out[base + 1..base + 3].copy_from_slice(&total.to_be_bytes());
@@ -994,7 +985,7 @@ impl<const MAX_CHANNELS: usize> ServerState<MAX_CHANNELS> {
         // extra bytes so the split can still be represented.
         let mut limit = hard_limit.saturating_sub(1);
         let (mut offset, mut more) =
-            write_search_attribute_lists(transaction, records, out, payload_start, limit)?;
+            write_search_attribute_lists(transaction, ranges, records, out, payload_start, limit)?;
         if more && offset + 3 > hard_limit {
             let tighter = hard_limit.saturating_sub(3);
             if tighter < payload_start {
@@ -1003,8 +994,14 @@ impl<const MAX_CHANNELS: usize> ServerState<MAX_CHANNELS> {
             transaction.db_cursor = start_db_cursor;
             transaction.attr_cursor = start_attr_cursor;
             limit = tighter;
-            (offset, more) =
-                write_search_attribute_lists(transaction, records, out, payload_start, limit)?;
+            (offset, more) = write_search_attribute_lists(
+                transaction,
+                ranges,
+                records,
+                out,
+                payload_start,
+                limit,
+            )?;
         }
         if more && offset == payload_start {
             return Err(SdpError::InsufficientResources);
@@ -1046,12 +1043,13 @@ impl<const MAX_CHANNELS: usize> ServerState<MAX_CHANNELS> {
     fn write_search_attribute_response_stream(
         &mut self,
         transaction: &mut Transaction,
+        ranges: AttributeRangeList<'_>,
         records: &[Service],
         requested_max: u16,
         mtu: usize,
         out: &mut [u8],
     ) -> Result<usize, SdpError> {
-        let total = search_attribute_payload_len(records, transaction);
+        let total = search_attribute_payload_len(records, transaction, ranges);
         let start = transaction.payload_offset;
         if start > total {
             return Err(SdpError::InvalidContinuationState);
@@ -1078,6 +1076,7 @@ impl<const MAX_CHANNELS: usize> ServerState<MAX_CHANNELS> {
         let written = write_search_attribute_bytes(
             records,
             transaction,
+            ranges,
             start,
             &mut out[offset..offset + written_len],
         )?;
@@ -1115,12 +1114,12 @@ impl<const MAX_CHANNELS: usize> ServerState<MAX_CHANNELS> {
     }
 }
 
-fn count_selected(record: &ServiceRecord, ranges: &[AttributeRange], skip: usize) -> usize {
+fn count_selected(record: &ServiceRecord, ranges: AttributeRangeList<'_>, skip: usize) -> usize {
     selected_attributes(record, ranges, skip).count()
 }
 
 /// Returns the encoded length of every selected attribute pair in a record.
-fn attribute_payload_len(record: &ServiceRecord, ranges: &[AttributeRange]) -> usize {
+fn attribute_payload_len(record: &ServiceRecord, ranges: AttributeRangeList<'_>) -> usize {
     selected_attributes(record, ranges, 0)
         .map(|(id, value)| pdu::attribute_pair_len(id, &value))
         .sum()
@@ -1130,7 +1129,7 @@ fn attribute_payload_len(record: &ServiceRecord, ranges: &[AttributeRange]) -> u
 /// any single response, so the response must continue across PDUs.
 fn attribute_needs_streaming(
     record: &ServiceRecord,
-    ranges: &[AttributeRange],
+    ranges: AttributeRangeList<'_>,
     requested_max: u16,
     mtu: usize,
 ) -> bool {
@@ -1153,10 +1152,11 @@ fn attribute_needs_streaming(
 fn search_attribute_needs_streaming(
     records: &[Service],
     transaction: &Transaction,
+    ranges: AttributeRangeList<'_>,
     requested_max: u16,
     mtu: usize,
 ) -> bool {
-    let total = search_attribute_payload_len(records, transaction);
+    let total = search_attribute_payload_len(records, transaction, ranges);
     if total > u16::MAX as usize {
         return true;
     }
@@ -1178,12 +1178,12 @@ fn search_attribute_needs_streaming(
         .iter()
         .filter(|record| record.matches(&transaction.pattern))
         .any(|record| {
-            let payload = attribute_payload_len(record, &transaction.ranges);
+            let payload = attribute_payload_len(record, ranges);
             if payload == 0 {
                 return false;
             }
             let record_header = pdu::sequence_header_len(payload);
-            selected_attributes(record, &transaction.ranges, 0)
+            selected_attributes(record, ranges, 0)
                 .any(|(id, value)| pdu::attribute_pair_len(id, &value) + record_header > capacity)
         })
 }
@@ -1228,7 +1228,7 @@ fn stream_budget(
 /// starting at byte `from` of their concatenated encoding.
 fn write_attribute_pair_bytes(
     record: &ServiceRecord,
-    ranges: &[AttributeRange],
+    ranges: AttributeRangeList<'_>,
     from: usize,
     out: &mut [u8],
 ) -> Result<usize, SdpError> {
@@ -1257,6 +1257,7 @@ fn write_attribute_pair_bytes(
 fn write_search_attribute_bytes(
     records: &[Service],
     transaction: &Transaction,
+    ranges: AttributeRangeList<'_>,
     from: usize,
     out: &mut [u8],
 ) -> Result<usize, SdpError> {
@@ -1268,7 +1269,7 @@ fn write_search_attribute_bytes(
         .iter()
         .filter(|record| record.matches(&transaction.pattern))
     {
-        let payload = attribute_payload_len(record, &transaction.ranges);
+        let payload = attribute_payload_len(record, ranges);
         if payload == 0 {
             continue;
         }
@@ -1299,7 +1300,7 @@ fn write_search_attribute_bytes(
         }
 
         let mut pair_position = header_end;
-        for (id, value) in selected_attributes(record, &transaction.ranges, 0) {
+        for (id, value) in selected_attributes(record, ranges, 0) {
             let len = pdu::attribute_pair_len(id, &value);
             if pair_position + len <= from {
                 pair_position += len;
@@ -1327,7 +1328,7 @@ fn write_search_attribute_bytes(
 
 fn selected_attributes<'a>(
     record: &'a ServiceRecord,
-    ranges: &'a [AttributeRange],
+    ranges: AttributeRangeList<'a>,
     skip: usize,
 ) -> SelectedAttributes<'a> {
     SelectedAttributes::new(record, ranges, skip)
@@ -1335,14 +1336,14 @@ fn selected_attributes<'a>(
 
 struct SelectedAttributes<'a> {
     record: &'a ServiceRecord,
-    ranges: &'a [AttributeRange],
+    ranges: AttributeRangeList<'a>,
     synthesize_handle: bool,
     index: usize,
     skip: usize,
 }
 
 impl<'a> SelectedAttributes<'a> {
-    fn new(record: &'a ServiceRecord, ranges: &'a [AttributeRange], skip: usize) -> Self {
+    fn new(record: &'a ServiceRecord, ranges: AttributeRangeList<'a>, skip: usize) -> Self {
         let synthesize_handle = record.attribute(SERVICE_RECORD_HANDLE).is_none()
             && ranges
                 .iter()
@@ -1398,6 +1399,7 @@ impl Iterator for SelectedAttributes<'_> {
 fn whole_record_fits(
     records: &[Service],
     transaction: &Transaction,
+    ranges: AttributeRangeList<'_>,
     requested_max: u16,
     mtu: usize,
 ) -> bool {
@@ -1416,7 +1418,7 @@ fn whole_record_fits(
         .iter()
         .filter(|record| record.matches(&transaction.pattern))
         .any(|record| {
-            let payload: usize = selected_attributes(record, &transaction.ranges, 0)
+            let payload: usize = selected_attributes(record, ranges, 0)
                 .map(|(id, value)| pdu::attribute_pair_len(id, &value))
                 .sum();
             payload > 0 && pdu::sequence_header_len(payload) + payload > room
@@ -1426,7 +1428,7 @@ fn whole_record_fits(
 fn next_matching_record(
     records: &[Service],
     pattern: &[Uuid],
-    ranges: &[AttributeRange],
+    ranges: AttributeRangeList<'_>,
     start: usize,
 ) -> Option<usize> {
     records
@@ -1440,12 +1442,16 @@ fn next_matching_record(
 /// Returns the total encoded size of every matching record's attribute list,
 /// including the per-record sequence headers. This is the length advertised by
 /// the outer sequence header of a Service Search Attribute response.
-fn search_attribute_payload_len(records: &[Service], transaction: &Transaction) -> usize {
+fn search_attribute_payload_len(
+    records: &[Service],
+    transaction: &Transaction,
+    ranges: AttributeRangeList<'_>,
+) -> usize {
     records
         .iter()
         .filter(|record| record.matches(&transaction.pattern))
         .map(|record| {
-            let payload: usize = selected_attributes(record, &transaction.ranges, 0)
+            let payload: usize = selected_attributes(record, ranges, 0)
                 .map(|(id, value)| pdu::attribute_pair_len(id, &value))
                 .sum();
             if payload == 0 {
@@ -1466,6 +1472,7 @@ fn search_attribute_payload_len(records: &[Service], transaction: &Transaction) 
 /// first chunk.
 fn write_search_attribute_lists(
     transaction: &mut Transaction,
+    ranges: AttributeRangeList<'_>,
     records: &[Service],
     out: &mut [u8],
     start: usize,
@@ -1483,7 +1490,7 @@ fn write_search_attribute_lists(
             continue;
         }
 
-        let total = count_selected(record, &transaction.ranges, 0);
+        let total = count_selected(record, ranges, 0);
         if skip > total {
             return Err(SdpError::InvalidContinuationState);
         }
@@ -1493,12 +1500,12 @@ fn write_search_attribute_lists(
             continue;
         }
 
-        let payload: usize = selected_attributes(record, &transaction.ranges, 0)
+        let payload: usize = selected_attributes(record, ranges, 0)
             .map(|(id, value)| pdu::attribute_pair_len(id, &value))
             .sum();
 
         if skip == 0 {
-            let first = selected_attributes(record, &transaction.ranges, 0)
+            let first = selected_attributes(record, ranges, 0)
                 .next()
                 .map(|(id, value)| pdu::attribute_pair_len(id, &value))
                 .ok_or(SdpError::InvalidContinuationState)?;
@@ -1515,7 +1522,7 @@ fn write_search_attribute_lists(
                 .map_err(|_| SdpError::InsufficientResources)?;
         }
 
-        let mut selected = selected_attributes(record, &transaction.ranges, skip);
+        let mut selected = selected_attributes(record, ranges, skip);
         let mut position = skip;
         while position < total {
             let (id, value) = selected.next().ok_or(SdpError::InvalidContinuationState)?;
@@ -1550,6 +1557,7 @@ fn write_search_attribute_lists(
 mod tests {
     use super::*;
     use crate::sdp::pdu;
+    use crate::sdp::pdu::AttributeRange;
 
     static CLASSES: &[Value<'static>] = &[Value::Uuid(Uuid::Uuid16(0x1101))];
     static ATTRS: &[Attribute] = &[
@@ -1625,6 +1633,15 @@ mod tests {
     }];
     static OVERSIZED_SERVICES: [Service; 1] = [Service::new(&OVERSIZED_RECORDS[0])];
 
+    /// Encodes `ranges` into `data` and returns the payload view the parser
+    /// would hand to the response writers.
+    fn range_list<'a>(data: &'a mut [u8], ranges: &[AttributeRange]) -> AttributeRangeList<'a> {
+        let len = pdu::encode_attribute_ranges(data, ranges).expect("encoded ranges");
+        let (element, _) =
+            crate::sdp::element::Element::decode(&data[..len]).expect("sequence element");
+        AttributeRangeList::new(element.data())
+    }
+
     #[test]
     fn selected_sizes_are_small() {
         let ranges = [
@@ -1632,12 +1649,91 @@ mod tests {
             AttributeRange::single(1),
             AttributeRange::single(0x100),
         ];
-        let payload: usize = selected_attributes(&RECORDS[0], &ranges, 0)
+        let mut encoded = [0u8; 32];
+        let ranges = range_list(&mut encoded, &ranges);
+        let payload: usize = selected_attributes(&RECORDS[0], ranges, 0)
             .map(|(id, value)| pdu::attribute_pair_len(id, &value))
             .collect::<std::vec::Vec<_>>()
             .iter()
             .sum();
         assert_eq!(payload, 26);
+    }
+
+    #[test]
+    fn accepts_more_than_sixteen_attribute_ids() {
+        let mut ranges = [AttributeRange::single(0); 24];
+        for (index, range) in ranges.iter_mut().enumerate() {
+            *range = AttributeRange::single(0x0100 + index as u16);
+        }
+
+        let mut request = [0u8; 256];
+        let mut response = [0u8; 672];
+        let request_len = pdu::encode_service_attribute_request(
+            &mut request,
+            1,
+            RECORDS[0].handle,
+            672,
+            &ranges,
+            &[],
+        )
+        .unwrap();
+        let mut server = ServerState::<8>::new();
+        let handle = ConnHandle::new(1).unwrap();
+        let cid = crate::ChannelId::new(0x40).unwrap();
+        let response_len = server.handle_pdu(
+            handle,
+            cid,
+            &request[..request_len],
+            &SERVICES,
+            672,
+            &mut response,
+        );
+
+        let (header, parameters) = pdu::parse_pdu(&response[..response_len]).unwrap();
+        let pdu::Response::ServiceAttribute(attribute_response) =
+            pdu::parse_response(header.pdu_id, parameters).unwrap()
+        else {
+            panic!("server rejected a 24-entry attribute list");
+        };
+        let ids: std::vec::Vec<_> = attribute_response
+            .attributes
+            .iter()
+            .map(|(id, _)| id)
+            .collect();
+        assert_eq!(ids, std::vec![0x0100, 0x0101]);
+
+        // The Service Search Attribute path accepts the same list.
+        let pattern = [Uuid::Uuid16(0x1101)];
+        let request_len = pdu::encode_service_search_attribute_request(
+            &mut request,
+            2,
+            &pattern,
+            672,
+            &ranges,
+            &[],
+        )
+        .unwrap();
+        let response_len = server.handle_pdu(
+            handle,
+            cid,
+            &request[..request_len],
+            &SERVICES,
+            672,
+            &mut response,
+        );
+        let (header, parameters) = pdu::parse_pdu(&response[..response_len]).unwrap();
+        let pdu::Response::ServiceSearchAttribute(search_response) =
+            pdu::parse_response(header.pdu_id, parameters).unwrap()
+        else {
+            panic!("server rejected a 24-entry attribute list");
+        };
+        let record = search_response
+            .records
+            .iter()
+            .next()
+            .expect("matching record");
+        assert!(record.get(0x0100).is_some());
+        assert!(record.get(0x0101).is_some());
     }
 
     #[test]
@@ -2203,8 +2299,10 @@ mod tests {
         static SERVICES: [Service; 1] = [Service::new(&RECORDS[0])];
 
         let ranges = [AttributeRange::range(SERVICE_CLASS_ID_LIST, 0x0101).unwrap()];
-        assert_eq!(count_selected(&RECORDS[0], &ranges, 0), 2);
-        let payload = attribute_payload_len(&RECORDS[0], &ranges);
+        let mut encoded = [0u8; 16];
+        let list = range_list(&mut encoded, &ranges);
+        assert_eq!(count_selected(&RECORDS[0], list, 0), 2);
+        let payload = attribute_payload_len(&RECORDS[0], list);
         let list_len = pdu::sequence_header_len(payload) + payload;
 
         let mut request = [0u8; 128];
@@ -2491,7 +2589,9 @@ mod tests {
     #[test]
     fn missing_handle_attribute_is_synthesized_from_the_record_handle() {
         let ranges = [AttributeRange::single(SERVICE_RECORD_HANDLE)];
-        let mut attributes = selected_attributes(&RECORDS[0], &ranges, 0);
+        let mut encoded = [0u8; 16];
+        let ranges = range_list(&mut encoded, &ranges);
+        let mut attributes = selected_attributes(&RECORDS[0], ranges, 0);
         assert_eq!(
             attributes.next(),
             Some((

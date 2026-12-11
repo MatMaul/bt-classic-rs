@@ -13,8 +13,7 @@ use super::Uuid;
 use super::client::{ClientEvent, RequestContext, RequestKind, SDP_EFFECTS};
 use super::error::SdpError;
 use super::pdu::{
-    self, AttributeRange, MAX_ATTRIBUTE_RANGES, MAX_CONTINUATION_STATE, MAX_SERVICE_UUIDS,
-    MIN_MAX_ATTRIBUTE_BYTES,
+    self, AttributeRange, MAX_CONTINUATION_STATE, MAX_SERVICE_UUIDS, MIN_MAX_ATTRIBUTE_BYTES,
 };
 use super::server::ServerState;
 use super::service::ServiceSet;
@@ -68,7 +67,7 @@ struct Client<const L2CAP_MTU: usize> {
     cid: ChannelId,
     state: ClientState,
     transaction_id: u16,
-    request: Option<RequestContext>,
+    request: Option<RequestContext<L2CAP_MTU>>,
     response: Vec<u8, L2CAP_MTU>,
     pending_events: usize,
     records_seen: u16,
@@ -109,7 +108,7 @@ impl<const L2CAP_MTU: usize> Client<L2CAP_MTU> {
 
     fn begin(
         &mut self,
-        request: RequestContext,
+        request: RequestContext<L2CAP_MTU>,
         transaction_id: u16,
         now: Instant,
         timeout: Duration,
@@ -603,7 +602,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
         let context = RequestContext {
             kind: RequestKind::Search,
             pattern: pattern_vec,
-            ranges: Vec::new(),
+            attributes: Vec::new(),
             record_handle: 0,
             max_records,
             max_bytes: 0,
@@ -623,33 +622,27 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
         max_bytes: u16,
         now: Instant,
     ) -> Result<ChannelId, Error> {
-        if attributes.len() > MAX_ATTRIBUTE_RANGES {
-            return Err(Error::InvalidParameter);
-        }
         if max_bytes < MIN_MAX_ATTRIBUTE_BYTES {
             return Err(Error::InvalidParameter);
         }
+        let attribute_list = self.encode_attribute_list(attributes)?;
         let index = self.ready_client(handle)?;
         let cid = self.clients[index].as_ref().ok_or(Error::NotFound)?.cid;
         let transaction_id = self.allocate_transaction_id();
-        let length = pdu::encode_service_attribute_request(
+        let length = pdu::encode_service_attribute_request_with_list(
             &mut self.tx_scratch,
             transaction_id,
             record_handle,
             max_bytes,
-            attributes,
+            &attribute_list,
             &[],
         )?;
         self.tx_len = length;
 
-        let mut ranges = Vec::new();
-        ranges
-            .extend_from_slice(attributes)
-            .map_err(|_| Error::InvalidParameter)?;
         let context = RequestContext {
             kind: RequestKind::Attribute,
             pattern: Vec::new(),
-            ranges,
+            attributes: attribute_list,
             record_handle,
             max_records: 0,
             max_bytes,
@@ -659,6 +652,24 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
         let client = self.clients[index].as_mut().ok_or(Error::NotFound)?;
         client.begin(context, transaction_id, now, timeout);
         Ok(cid)
+    }
+
+    /// Encodes an `AttributeIDList` for retention across continuation requests.
+    ///
+    /// The list is kept as its encoded sequence rather than as individual
+    /// ranges: the spec bounds the entry count only by the PDU size, while the
+    /// concrete bound here is the stack's L2CAP MTU, which already caps the
+    /// request.
+    fn encode_attribute_list(
+        &self,
+        attributes: &[AttributeRange],
+    ) -> Result<Vec<u8, L2CAP_MTU>, Error> {
+        let mut list = Vec::new();
+        list.resize(L2CAP_MTU, 0)
+            .map_err(|_| Error::BufferTooSmall)?;
+        let length = pdu::encode_attribute_ranges(&mut list, attributes)?;
+        list.truncate(length);
+        Ok(list)
     }
 
     pub(crate) fn prepare_search_attributes(
@@ -672,21 +683,19 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
         if pattern.is_empty() || pattern.len() > MAX_SERVICE_UUIDS {
             return Err(Error::InvalidParameter);
         }
-        if attributes.len() > MAX_ATTRIBUTE_RANGES {
-            return Err(Error::InvalidParameter);
-        }
         if max_bytes < MIN_MAX_ATTRIBUTE_BYTES {
             return Err(Error::InvalidParameter);
         }
+        let attribute_list = self.encode_attribute_list(attributes)?;
         let index = self.ready_client(handle)?;
         let cid = self.clients[index].as_ref().ok_or(Error::NotFound)?.cid;
         let transaction_id = self.allocate_transaction_id();
-        let length = pdu::encode_service_search_attribute_request(
+        let length = pdu::encode_service_search_attribute_request_with_list(
             &mut self.tx_scratch,
             transaction_id,
             pattern,
             max_bytes,
-            attributes,
+            &attribute_list,
             &[],
         )?;
         self.tx_len = length;
@@ -695,14 +704,10 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
         pattern_vec
             .extend_from_slice(pattern)
             .map_err(|_| Error::InvalidParameter)?;
-        let mut ranges = Vec::new();
-        ranges
-            .extend_from_slice(attributes)
-            .map_err(|_| Error::InvalidParameter)?;
         let context = RequestContext {
             kind: RequestKind::SearchAttributes,
             pattern: pattern_vec,
-            ranges,
+            attributes: attribute_list,
             record_handle: 0,
             max_records: 0,
             max_bytes,
@@ -757,22 +762,24 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                 context.max_records,
                 continuation,
             )?,
-            RequestKind::Attribute => pdu::encode_service_attribute_request(
+            RequestKind::Attribute => pdu::encode_service_attribute_request_with_list(
                 &mut self.tx_scratch,
                 transaction_id,
                 context.record_handle,
                 context.max_bytes,
-                &context.ranges,
+                &context.attributes,
                 continuation,
             )?,
-            RequestKind::SearchAttributes => pdu::encode_service_search_attribute_request(
-                &mut self.tx_scratch,
-                transaction_id,
-                &context.pattern,
-                context.max_bytes,
-                &context.ranges,
-                continuation,
-            )?,
+            RequestKind::SearchAttributes => {
+                pdu::encode_service_search_attribute_request_with_list(
+                    &mut self.tx_scratch,
+                    transaction_id,
+                    &context.pattern,
+                    context.max_bytes,
+                    &context.attributes,
+                    continuation,
+                )?
+            }
         };
         self.tx_len = length;
         let timeout = self.config.response_timeout;
@@ -1127,10 +1134,10 @@ fn partial_attribute_sequence(parameters: &[u8]) -> Option<PartialSequence> {
     })
 }
 
-fn parse_response(
+fn parse_response<const L2CAP_MTU: usize>(
     raw: &[u8],
     transaction_id: u16,
-    context: &RequestContext,
+    context: &RequestContext<L2CAP_MTU>,
 ) -> Result<ParsedResponse, SdpError> {
     let (header, parameters) = pdu::parse_pdu(raw)?;
     if header.transaction_id != transaction_id {
@@ -1299,7 +1306,7 @@ fn receive_continuation<const L2CAP_MTU: usize>(
     data: &[u8],
     now: Instant,
     timeout: Duration,
-    context: &RequestContext,
+    context: &RequestContext<L2CAP_MTU>,
 ) -> Vec<ClientEvent, SDP_EFFECTS> {
     let mut effects = Vec::new();
     match client.append_continuation(data, context.kind) {
@@ -1545,6 +1552,70 @@ mod tests {
                 Instant::ZERO,
             ),
             Err(Error::InvalidParameter)
+        );
+    }
+
+    #[test]
+    fn prepare_accepts_more_than_sixteen_attribute_ranges() {
+        let mut ranges = [AttributeRange::single(0); 24];
+        for (index, range) in ranges.iter_mut().enumerate() {
+            *range = AttributeRange::single(0x0100 + index as u16);
+        }
+
+        let (mut state, _cid) = client_state();
+        state
+            .prepare_get_attributes(HANDLE, 0x0001_2345, &ranges, 672, Instant::ZERO)
+            .expect("get attributes");
+        let (header, parameters) = pdu::parse_pdu(state.tx_scratch()).expect("encoded request");
+        let pdu::Request::ServiceAttribute(request) =
+            pdu::parse_request(header.pdu_id, parameters).expect("parsed request")
+        else {
+            panic!("wrong request type");
+        };
+        assert_eq!(
+            request.attributes.iter().collect::<std::vec::Vec<_>>(),
+            ranges.to_vec()
+        );
+
+        let (mut state, _cid) = client_state();
+        state
+            .prepare_search_attributes(HANDLE, &[Uuid::Uuid16(0x1101)], &ranges, 672, Instant::ZERO)
+            .expect("search attributes");
+        let (header, parameters) = pdu::parse_pdu(state.tx_scratch()).expect("encoded request");
+        let pdu::Request::ServiceSearchAttribute(request) =
+            pdu::parse_request(header.pdu_id, parameters).expect("parsed request")
+        else {
+            panic!("wrong request type");
+        };
+        assert_eq!(
+            request.attributes.iter().collect::<std::vec::Vec<_>>(),
+            ranges.to_vec()
+        );
+    }
+
+    #[test]
+    fn continuation_replays_more_than_sixteen_attribute_ranges() {
+        let mut ranges = [AttributeRange::single(0); 24];
+        for (index, range) in ranges.iter_mut().enumerate() {
+            *range = AttributeRange::single(0x0100 + index as u16);
+        }
+
+        let (mut state, cid) = client_state();
+        state
+            .prepare_get_attributes(HANDLE, 0x0001_2345, &ranges, 672, Instant::ZERO)
+            .expect("get attributes");
+        state.clients[0].as_mut().expect("client").state = ClientState::WaitingForContinue;
+        assert_eq!(state.prepare_continue(HANDLE, Instant::ZERO), Ok(cid));
+
+        let (header, parameters) = pdu::parse_pdu(state.tx_scratch()).expect("encoded request");
+        let pdu::Request::ServiceAttribute(request) =
+            pdu::parse_request(header.pdu_id, parameters).expect("parsed request")
+        else {
+            panic!("wrong request type");
+        };
+        assert_eq!(
+            request.attributes.iter().collect::<std::vec::Vec<_>>(),
+            ranges.to_vec()
         );
     }
 

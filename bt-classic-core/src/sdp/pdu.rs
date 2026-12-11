@@ -28,9 +28,6 @@ pub const HEADER_LEN: usize = 5;
 /// The maximum number of UUIDs in a service search pattern.
 pub const MAX_SERVICE_UUIDS: usize = 12;
 
-/// The maximum number of attribute IDs or ranges accepted in one request.
-pub const MAX_ATTRIBUTE_RANGES: usize = 16;
-
 /// The maximum continuation state length.
 pub const MAX_CONTINUATION_STATE: usize = 16;
 
@@ -791,7 +788,10 @@ fn validate_uuid_list(data: &[u8]) -> Result<(), SdpError> {
 }
 
 fn validate_attribute_list(data: &[u8]) -> Result<(), SdpError> {
-    let mut count = 0;
+    // The list is bounded by the PDU size: each entry is at least a three-octet
+    // unsigned data element, so a maximum-size parameter block cannot contain
+    // more entries than `Element::all` yields. The spec places no fixed entry
+    // limit on `AttributeIDList`.
     for element in Element::all(data) {
         if element.element_type() != ElementType::Uint {
             return Err(SdpError::InvalidRequestSyntax);
@@ -807,10 +807,6 @@ fn validate_attribute_list(data: &[u8]) -> Result<(), SdpError> {
                 }
             }
             _ => return Err(SdpError::InvalidRequestSyntax),
-        }
-        count += 1;
-        if count > MAX_ATTRIBUTE_RANGES {
-            return Err(SdpError::InvalidRequestSyntax);
         }
     }
     Ok(())
@@ -1059,14 +1055,37 @@ pub fn encode_service_attribute_request(
     offset += write_u16(&mut out[offset..], max_bytes)?;
     offset += encode_attribute_ranges(&mut out[offset..], attributes)?;
     offset += write_continuation(&mut out[offset..], continuation)?;
-    let parameter_length = u16::try_from(offset - HEADER_LEN).map_err(|_| Error::BufferTooSmall)?;
-    write_header(
-        out,
-        PDU_SERVICE_ATTRIBUTE_REQUEST,
-        transaction_id,
-        parameter_length,
-    )?;
-    Ok(offset)
+    finish_request(out, PDU_SERVICE_ATTRIBUTE_REQUEST, transaction_id, offset)
+}
+
+/// Encodes a full service attribute request from an already encoded
+/// `AttributeIDList` sequence.
+///
+/// The client retains the encoded list between the original request and its
+/// continuations, so it can be replayed without materializing every range.
+pub(crate) fn encode_service_attribute_request_with_list(
+    out: &mut [u8],
+    transaction_id: u16,
+    record_handle: u32,
+    max_bytes: u16,
+    attribute_list: &[u8],
+    continuation: &[u8],
+) -> Result<usize, Error> {
+    if out.len() < HEADER_LEN {
+        return Err(Error::BufferTooSmall);
+    }
+    if max_bytes < MIN_MAX_ATTRIBUTE_BYTES {
+        return Err(Error::InvalidParameter);
+    }
+    if continuation.len() > MAX_CONTINUATION_STATE {
+        return Err(Error::InvalidParameter);
+    }
+    let mut offset = HEADER_LEN;
+    offset += write_u32(&mut out[offset..], record_handle)?;
+    offset += write_u16(&mut out[offset..], max_bytes)?;
+    offset += write_slice(&mut out[offset..], attribute_list)?;
+    offset += write_continuation(&mut out[offset..], continuation)?;
+    finish_request(out, PDU_SERVICE_ATTRIBUTE_REQUEST, transaction_id, offset)
 }
 
 /// Encodes a full service search attribute request.
@@ -1095,14 +1114,47 @@ pub fn encode_service_search_attribute_request(
     offset += write_u16(&mut out[offset..], max_bytes)?;
     offset += encode_attribute_ranges(&mut out[offset..], attributes)?;
     offset += write_continuation(&mut out[offset..], continuation)?;
-    let parameter_length = u16::try_from(offset - HEADER_LEN).map_err(|_| Error::BufferTooSmall)?;
-    write_header(
+    finish_request(
         out,
         PDU_SERVICE_SEARCH_ATTRIBUTE_REQUEST,
         transaction_id,
-        parameter_length,
-    )?;
-    Ok(offset)
+        offset,
+    )
+}
+
+/// Encodes a full service search attribute request from an already encoded
+/// `AttributeIDList` sequence.
+pub(crate) fn encode_service_search_attribute_request_with_list(
+    out: &mut [u8],
+    transaction_id: u16,
+    pattern: &[Uuid],
+    max_bytes: u16,
+    attribute_list: &[u8],
+    continuation: &[u8],
+) -> Result<usize, Error> {
+    if out.len() < HEADER_LEN {
+        return Err(Error::BufferTooSmall);
+    }
+    if pattern.is_empty() || pattern.len() > MAX_SERVICE_UUIDS {
+        return Err(Error::InvalidParameter);
+    }
+    if max_bytes < MIN_MAX_ATTRIBUTE_BYTES {
+        return Err(Error::InvalidParameter);
+    }
+    if continuation.len() > MAX_CONTINUATION_STATE {
+        return Err(Error::InvalidParameter);
+    }
+    let mut offset = HEADER_LEN;
+    offset += encode_uuid_sequence(&mut out[offset..], pattern)?;
+    offset += write_u16(&mut out[offset..], max_bytes)?;
+    offset += write_slice(&mut out[offset..], attribute_list)?;
+    offset += write_continuation(&mut out[offset..], continuation)?;
+    finish_request(
+        out,
+        PDU_SERVICE_SEARCH_ATTRIBUTE_REQUEST,
+        transaction_id,
+        offset,
+    )
 }
 
 /// Encodes a full service search response.
@@ -1221,6 +1273,17 @@ pub fn encode_error_response(
     Ok(offset)
 }
 
+fn finish_request(
+    out: &mut [u8],
+    pdu_id: u8,
+    transaction_id: u16,
+    offset: usize,
+) -> Result<usize, Error> {
+    let parameter_length = u16::try_from(offset - HEADER_LEN).map_err(|_| Error::BufferTooSmall)?;
+    write_header(out, pdu_id, transaction_id, parameter_length)?;
+    Ok(offset)
+}
+
 fn encode_uuid_sequence(out: &mut [u8], pattern: &[Uuid]) -> Result<usize, Error> {
     let payload: usize = pattern.iter().map(|uuid| 1 + uuid.compact_len()).sum();
     let header = write_sequence_header(out, payload, false)?;
@@ -1231,7 +1294,10 @@ fn encode_uuid_sequence(out: &mut [u8], pattern: &[Uuid]) -> Result<usize, Error
     Ok(offset)
 }
 
-fn encode_attribute_ranges(out: &mut [u8], ranges: &[AttributeRange]) -> Result<usize, Error> {
+pub(crate) fn encode_attribute_ranges(
+    out: &mut [u8],
+    ranges: &[AttributeRange],
+) -> Result<usize, Error> {
     let payload: usize = ranges
         .iter()
         .map(|range| if range.start == range.end { 3 } else { 5 })
@@ -1473,15 +1539,65 @@ mod tests {
     }
 
     #[test]
-    fn rejects_oversized_attribute_range_list() {
-        let mut buffer = [0u8; 128];
-        let ranges = [AttributeRange::single(0); MAX_ATTRIBUTE_RANGES + 1];
+    fn accepts_more_than_sixteen_attribute_ranges() {
+        let mut ranges = [AttributeRange::single(0); 32];
+        for (index, range) in ranges.iter_mut().enumerate() {
+            *range = AttributeRange::single(0x0100 + index as u16);
+        }
+        let mut buffer = [0u8; 256];
         let len = encode_service_attribute_request(&mut buffer, 1, 0, 16, &ranges, &[]).unwrap();
         let (header, parameters) = parse_pdu(&buffer[..len]).unwrap();
+        let Request::ServiceAttribute(request) = parse_request(header.pdu_id, parameters).unwrap()
+        else {
+            panic!("wrong request type");
+        };
         assert_eq!(
-            parse_request(header.pdu_id, parameters),
-            Err(SdpError::InvalidRequestSyntax)
+            request.attributes.iter().collect::<Vec<_>>(),
+            ranges.to_vec()
         );
+    }
+
+    #[test]
+    fn accepts_more_than_sixteen_ranges_in_a_search_attribute_request() {
+        let mut ranges = [AttributeRange::single(0); 24];
+        for (index, range) in ranges.iter_mut().enumerate() {
+            *range = AttributeRange::range(0x0100 + index as u16, 0x0101 + index as u16).unwrap();
+        }
+        let pattern = [Uuid::Uuid16(0x1101)];
+        let mut buffer = [0u8; 256];
+        let len =
+            encode_service_search_attribute_request(&mut buffer, 1, &pattern, 16, &ranges, &[])
+                .unwrap();
+        let (header, parameters) = parse_pdu(&buffer[..len]).unwrap();
+        let Request::ServiceSearchAttribute(request) =
+            parse_request(header.pdu_id, parameters).unwrap()
+        else {
+            panic!("wrong request type");
+        };
+        assert_eq!(
+            request.attributes.iter().collect::<Vec<_>>(),
+            ranges.to_vec()
+        );
+    }
+
+    #[test]
+    fn rejects_invalid_attribute_range_entries() {
+        // A sequence payload containing a non-unsigned element and an
+        // unsigned element with the wrong width is still a syntax error.
+        for payload in [&[0x19, 0x11, 0x01][..], &[0x08, 0x01][..]] {
+            let mut parameters = [0u8; 16];
+            parameters[..4].copy_from_slice(&0x0001_2345u32.to_be_bytes());
+            parameters[4..6].copy_from_slice(&16u16.to_be_bytes());
+            parameters[6] = 0x35;
+            parameters[7] = payload.len() as u8;
+            parameters[8..8 + payload.len()].copy_from_slice(payload);
+            parameters[8 + payload.len()] = 0;
+            let end = 9 + payload.len();
+            assert_eq!(
+                parse_request(PDU_SERVICE_ATTRIBUTE_REQUEST, &parameters[..end]),
+                Err(SdpError::InvalidRequestSyntax)
+            );
+        }
     }
 
     #[test]

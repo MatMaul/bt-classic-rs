@@ -386,6 +386,39 @@ fn continuation_retrieves_a_large_attribute_list() {
 }
 
 #[test]
+fn get_attributes_accepts_more_than_sixteen_attribute_ids() {
+    let mut pair = connected_pair(sdp_services_from_records![RECORDS[0]], 1024);
+    let mut ranges = [AttributeRange::single(0); 24];
+    for (index, range) in ranges.iter_mut().enumerate() {
+        *range = AttributeRange::single(0x0100 + index as u16);
+    }
+
+    pair.a
+        .sdp_get_attributes(pair.handle, RECORD_HANDLE, &ranges, 256)
+        .unwrap();
+    pair.pump();
+
+    let events = drain(&mut pair.a);
+    let records = record_events(&events);
+    assert_eq!(records.len(), 1);
+    assert!(
+        records[0].1.iter().any(|(id, kind, data)| *id == 0x0100
+            && *kind == ElementType::Text
+            && data == b"hello")
+    );
+    assert!(
+        records[0].1.iter().any(|(id, kind, data)| *id == 0x0101
+            && *kind == ElementType::Text
+            && data == b"world")
+    );
+    assert!(
+        events
+            .iter()
+            .any(|event| matches!(event, TestEvent::Complete { total_records: 1 }))
+    );
+}
+
+#[test]
 fn get_attributes_reassembles_an_oversized_value() {
     let mut pair = connected_pair(sdp_services_from_records![OVERSIZED_RECORD], 1024);
     pair.a

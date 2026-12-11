@@ -6,7 +6,7 @@ use crate::addr::ConnHandle;
 
 use super::Uuid;
 use super::error::SdpError;
-use super::pdu::{AttributeRange, MAX_ATTRIBUTE_RANGES, MAX_CONTINUATION_STATE, MAX_SERVICE_UUIDS};
+use super::pdu::{MAX_CONTINUATION_STATE, MAX_SERVICE_UUIDS};
 
 /// Maximum number of immediate client effects returned by one ingress call.
 ///
@@ -24,10 +24,12 @@ pub(crate) enum RequestKind {
 
 /// Client request context retained for continuation.
 #[derive(Clone)]
-pub(crate) struct RequestContext {
+pub(crate) struct RequestContext<const L2CAP_MTU: usize> {
     pub kind: RequestKind,
     pub pattern: Vec<Uuid, MAX_SERVICE_UUIDS>,
-    pub ranges: Vec<AttributeRange, MAX_ATTRIBUTE_RANGES>,
+    /// Encoded `AttributeIDList` sequence, replayed verbatim on continuation
+    /// requests instead of materializing the individual ranges.
+    pub attributes: Vec<u8, L2CAP_MTU>,
     pub record_handle: u32,
     pub max_records: u16,
     pub max_bytes: u16,
