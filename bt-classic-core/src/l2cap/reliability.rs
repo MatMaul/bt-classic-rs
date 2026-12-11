@@ -192,6 +192,13 @@ pub(crate) struct ErtmChannel {
     pending_rnr: bool,
     pending_srej: Option<u8>,
     respond_poll: bool,
+    // §8.6.5.3: `LocalBusy` is set once the buffered SDU has not been pulled by
+    // the application, and `RNRsent` records that an RNR told the peer about it.
+    local_busy: bool,
+    rnr_sent: bool,
+    // `Local-Busy-Clear` with `RNRsent` owes an `RR(P=1)` followed by a WAIT_F
+    // handshake (§8.6.5.7).
+    busy_clear_poll: bool,
 
     counters: ErtmCounters,
 }
@@ -255,6 +262,9 @@ impl ErtmChannel {
             pending_rnr: false,
             pending_srej: None,
             respond_poll: false,
+            local_busy: false,
+            rnr_sent: false,
+            busy_clear_poll: false,
             counters: ErtmCounters::default(),
         }
     }
@@ -323,7 +333,12 @@ impl ErtmChannel {
     /// Returns whether the channel has a control or information frame ready.
     #[must_use]
     pub(crate) fn has_tx(&self) -> bool {
-        if self.send_poll || self.pending_ack || self.pending_rnr || self.pending_srej.is_some() {
+        if self.send_poll
+            || self.busy_clear_poll
+            || self.pending_ack
+            || self.pending_rnr
+            || self.pending_srej.is_some()
+        {
             return true;
         }
         // WAIT_F forbids new I-frames until the outstanding poll is answered.
@@ -401,7 +416,41 @@ impl ErtmChannel {
     }
 
     fn select_frame(&mut self, now: Instant, sdu: &[u8]) -> Option<ErtmTxFrame> {
-        if let Some(req_seq) = self.pending_srej.take() {
+        if self.busy_clear_poll {
+            // §8.6.5.7 XMIT, `Local-Busy-Clear` with RNRsent = TRUE: send
+            // RR(P=1), RetryCount := 1, stop the Retransmission Timer, start
+            // the Monitor Timer, and wait for the final acknowledgement.
+            self.busy_clear_poll = false;
+            self.send_poll = false;
+            self.pending_rnr = false;
+            self.pending_srej = None;
+            self.wait_f = true;
+            self.retry_count = 1;
+            self.retransmission_deadline = None;
+            self.monitor_deadline = Some(now.wrapping_add(self.monitor_timeout));
+            // An owed F=1 must travel in its own frame (§8.6.1.5).
+            self.pending_ack = core::mem::take(&mut self.respond_poll);
+            // If the receiver became busy again before this frame was built,
+            // `Send RRorRNR(P=1)` selects RNR for the poll.
+            let function = if self.local_busy {
+                self.rnr_sent = true;
+                Supervisory::Rnr
+            } else {
+                Supervisory::Rr
+            };
+            return Some(ErtmTxFrame::S {
+                function,
+                req_seq: self.rx_expected,
+                poll: true,
+                final_bit: false,
+            });
+        }
+        if self.local_busy {
+            // §8.6.5.9: while LocalBusy a receiver only acknowledges; it does
+            // not request missing I-frames. The RR that clears the busy
+            // condition releases the peer's retransmission instead.
+            self.pending_srej = None;
+        } else if let Some(req_seq) = self.pending_srej.take() {
             let final_bit = core::mem::take(&mut self.respond_poll);
             return Some(ErtmTxFrame::S {
                 function: Supervisory::Srej,
@@ -416,7 +465,8 @@ impl ErtmChannel {
             // poll's ReqSeq acknowledges everything received so far.
             self.send_poll = false;
             self.wait_f = true;
-            let function = if self.pending_rnr {
+            let function = if self.local_busy {
+                self.rnr_sent = true;
                 Supervisory::Rnr
             } else {
                 Supervisory::Rr
@@ -435,6 +485,9 @@ impl ErtmChannel {
         }
         if self.pending_rnr {
             self.pending_rnr = false;
+            // A Send-Ack emits one frame, so the RNR supersedes a queued RR.
+            self.pending_ack = false;
+            self.rnr_sent |= self.local_busy;
             let final_bit = core::mem::take(&mut self.respond_poll);
             return Some(ErtmTxFrame::S {
                 function: Supervisory::Rnr,
@@ -446,8 +499,15 @@ impl ErtmChannel {
         if self.pending_ack {
             self.pending_ack = false;
             let final_bit = core::mem::take(&mut self.respond_poll);
+            // §8.6.5.6 Send-Ack: an RNR when LocalBusy is TRUE.
+            let function = if self.local_busy {
+                self.rnr_sent = true;
+                Supervisory::Rnr
+            } else {
+                Supervisory::Rr
+            };
             return Some(ErtmTxFrame::S {
-                function: Supervisory::Rr,
+                function,
                 req_seq: self.rx_expected,
                 poll: false,
                 final_bit,
@@ -728,6 +788,9 @@ impl ErtmChannel {
         self.pending_rnr = false;
         self.pending_srej = None;
         self.respond_poll = false;
+        self.local_busy = false;
+        self.rnr_sent = false;
+        self.busy_clear_poll = false;
     }
 
     /// Records a PDU rejected by the §3.3.7 invalid-frame checks (steps 3 and
@@ -741,6 +804,22 @@ impl ErtmChannel {
     /// opportunity.
     pub(crate) fn rx_consumed(&mut self) {
         self.pending_rnr = false;
+        if self.local_busy {
+            self.local_busy = false;
+            if self.rnr_sent {
+                // §8.6.5.7 XMIT, `Local-Busy-Clear` with RNRsent = TRUE: send
+                // RR(P=1), RetryCount := 1, stop the Retransmission Timer,
+                // start the Monitor Timer, and wait for the final
+                // acknowledgement. The peer drives its own retransmission from
+                // the RR, so no SREJ is needed.
+                self.rnr_sent = false;
+                self.pending_ack = false;
+                self.pending_srej = None;
+                self.busy_clear_poll = true;
+                return;
+            }
+            self.rnr_sent = false;
+        }
         self.pending_ack = true;
     }
 
@@ -786,6 +865,10 @@ impl ErtmChannel {
         let rx_buffer_seq = self.rx_buffer_seq;
         let rx_sdu_len = self.rx_sdu_len;
         let rx_sdu_expected = self.rx_sdu_expected;
+        // §8.6.5.3: the application owning the previous SDU is what makes the
+        // local receiver busy. Mirror the channel's receive-buffer state before
+        // the frame is classified so a poll and an out-of-order I-frame see it.
+        self.local_busy = rx_ready;
 
         let Some(pdu) = self.rx_pdu.as_mut() else {
             return;
@@ -998,7 +1081,12 @@ impl ErtmChannel {
                     result.data = true;
                 }
 
-                if let Some(highest) = self.rx_highest {
+                // While busy no I-frame may be requested: the peer's
+                // retransmission is driven by the RR that clears the busy
+                // condition.
+                if !self.local_busy
+                    && let Some(highest) = self.rx_highest
+                {
                     if distance(self.rx_expected, highest) < self.rx_window {
                         self.pending_srej = Some(self.rx_expected);
                     } else {
@@ -1021,6 +1109,9 @@ impl ErtmChannel {
                 self.pending_ack = true;
             }
             RxAction::RemoteBusy => {
+                // §8.6.5.9: with LocalBusy = TRUE an in-order I-frame is
+                // discarded, but its ReqSeq is still acknowledged with an RNR.
+                self.local_busy = true;
                 self.pending_rnr = true;
             }
             RxAction::Supervisory => {
@@ -1059,7 +1150,14 @@ impl ErtmChannel {
                     }
                 }
                 if poll {
-                    self.pending_ack = true;
+                    if self.local_busy {
+                        // §8.6.5.6 Send IorRRorRNR(F=1): answer with an RNR
+                        // when LocalBusy is TRUE. `respond_poll` puts the F bit
+                        // on the RNR built by `select_frame`.
+                        self.pending_rnr = true;
+                    } else {
+                        self.pending_ack = true;
+                    }
                     self.respond_poll = true;
                 }
             }
@@ -1177,7 +1275,14 @@ fn decide(
                     return;
                 }
                 if distance(rx_buffer_seq, tx_seq) < rx_window {
-                    pdu.action = RxAction::OutOfOrder;
+                    if rx_ready {
+                        // §8.6.5.9 RECV: with LocalBusy = TRUE a
+                        // Not-With-Expected-TxSeq I-frame is only passed to TX;
+                        // it must not trigger a SREJ/REJ.
+                        pdu.action = RxAction::Discard;
+                    } else {
+                        pdu.action = RxAction::OutOfOrder;
+                    }
                 } else {
                     pdu.action = RxAction::InvalidTxSeq;
                 }
@@ -1543,6 +1648,22 @@ mod tests {
         info: &[u8],
         fcs: bool,
     ) -> ErtmRxResult {
+        receive_with_state(channel, sdu, local_mtu, false, control, info, fcs)
+    }
+
+    /// Feeds one complete ERTM PDU into the reliability receive path with an
+    /// explicit receive-buffer state, matching the `rx_ready` value the L2CAP
+    /// channel passes for the frame.
+    #[allow(clippy::too_many_arguments)]
+    fn receive_with_state(
+        channel: &mut ErtmChannel,
+        sdu: &mut Vec<u8, 1024>,
+        local_mtu: u16,
+        rx_ready: bool,
+        control: Control,
+        info: &[u8],
+        fcs: bool,
+    ) -> ErtmRxResult {
         let fcs_len = if fcs { 2 } else { 0 };
         let info_len = info.len();
         let length = (info_len + fcs_len) as u16;
@@ -1560,7 +1681,7 @@ mod tests {
             }
             bytes.extend_from_slice(&crc.to_le_bytes()).unwrap();
         }
-        channel.ingest(sdu, false, local_mtu, 0, &bytes);
+        channel.ingest(sdu, rx_ready, local_mtu, 0, &bytes);
         channel.finish_pdu(sdu, Instant::ZERO)
     }
 
@@ -2306,5 +2427,230 @@ mod tests {
             "the SDU was not acknowledged once covered"
         );
         assert!(!channel.tx_active());
+    }
+
+    #[test]
+    fn poll_while_local_busy_is_answered_with_rnr() {
+        // §8.6.5.6 `Send IorRRorRNR(F=1)`: an RNR must answer the poll while
+        // LocalBusy is TRUE.
+        let mut channel = ErtmChannel::new(&ErtmParams::new(), &ErtmParams::new());
+        let mut sdu = Vec::<u8, 1024>::new();
+
+        let delivered = receive(
+            &mut channel,
+            &mut sdu,
+            i_frame(Sar::Complete, 0),
+            &[0x22],
+            true,
+        );
+        assert!(delivered.data);
+
+        // The peer polls before the application has pulled the SDU.
+        let result = receive_with_state(
+            &mut channel,
+            &mut sdu,
+            DEFAULT_MTU,
+            true,
+            s_frame_with_req(Supervisory::Rr, 0, true),
+            &[],
+            true,
+        );
+        assert!(!result.fatal);
+        assert!(
+            channel.local_busy,
+            "the unconsumed SDU did not make the receiver busy"
+        );
+
+        let frame = channel
+            .next_frame(Instant::ZERO, &[])
+            .expect("no poll answer");
+        match frame {
+            ErtmTxFrame::S {
+                function,
+                poll,
+                final_bit,
+                ..
+            } => {
+                assert_eq!(function, Supervisory::Rnr);
+                assert!(!poll);
+                assert!(final_bit, "the answer did not carry F=1");
+            }
+            other => panic!("unexpected frame {other:?}"),
+        }
+        assert!(channel.rnr_sent, "RNRsent was not recorded");
+    }
+
+    #[test]
+    fn out_of_order_iframe_while_local_busy_does_not_srej() {
+        // §8.6.5.9 RECV: with LocalBusy = TRUE an unexpected I-frame is only
+        // passed to the transmitter; no SREJ is requested.
+        let mut channel = ErtmChannel::new(&ErtmParams::new(), &ErtmParams::new());
+        let mut sdu = Vec::<u8, 1024>::new();
+
+        let delivered = receive(
+            &mut channel,
+            &mut sdu,
+            i_frame(Sar::Complete, 0),
+            &[0x22],
+            true,
+        );
+        assert!(delivered.data);
+        // Flush the plain RR that acknowledges the delivered SDU.
+        let ack = channel.next_frame(Instant::ZERO, &[]).expect("no ack");
+        assert!(matches!(
+            ack,
+            ErtmTxFrame::S {
+                function: Supervisory::Rr,
+                ..
+            }
+        ));
+
+        // TxSeq 2 is inside the receive window but ahead of ExpectedTxSeq (1).
+        let result = receive_with_state(
+            &mut channel,
+            &mut sdu,
+            DEFAULT_MTU,
+            true,
+            i_frame(Sar::Complete, 2),
+            &[0x33],
+            true,
+        );
+        assert!(!result.fatal);
+        assert!(!result.data);
+        assert!(channel.local_busy, "the busy condition was not detected");
+        assert_eq!(
+            channel.rx_expected, 1,
+            "the busy frame advanced ExpectedTxSeq"
+        );
+        assert_eq!(channel.pending_srej, None, "an SREJ was queued while busy");
+        assert!(
+            channel.next_frame(Instant::ZERO, &[]).is_none(),
+            "a supervisory frame was sent while busy"
+        );
+    }
+
+    #[test]
+    fn busy_clear_after_rnr_sends_rr_poll_and_waits_for_final() {
+        // §8.6.5.7 XMIT, `Local-Busy-Clear` with RNRsent = TRUE.
+        let mut channel = ErtmChannel::new(&ErtmParams::new(), &ErtmParams::new());
+        let mut sdu = Vec::<u8, 1024>::new();
+
+        let delivered = receive(
+            &mut channel,
+            &mut sdu,
+            i_frame(Sar::Complete, 0),
+            &[0x22],
+            true,
+        );
+        assert!(delivered.data);
+        // Poll while the application still owns the SDU: the answer is an RNR,
+        // which records RNRsent.
+        let result = receive_with_state(
+            &mut channel,
+            &mut sdu,
+            DEFAULT_MTU,
+            true,
+            s_frame_with_req(Supervisory::Rr, 0, true),
+            &[],
+            true,
+        );
+        assert!(!result.fatal);
+        let answer = channel.next_frame(Instant::ZERO, &[]).expect("no answer");
+        assert!(matches!(
+            answer,
+            ErtmTxFrame::S {
+                function: Supervisory::Rnr,
+                final_bit: true,
+                ..
+            }
+        ));
+        assert!(channel.rnr_sent);
+
+        channel.rx_consumed();
+        assert!(!channel.local_busy);
+        assert!(!channel.rnr_sent);
+        assert!(channel.busy_clear_poll);
+
+        let poll = channel
+            .next_frame(Instant::ZERO, &[])
+            .expect("no busy-clear poll");
+        match poll {
+            ErtmTxFrame::S {
+                function,
+                poll,
+                final_bit,
+                ..
+            } => {
+                assert_eq!(function, Supervisory::Rr);
+                assert!(poll, "the busy-clear frame did not carry P=1");
+                assert!(!final_bit);
+            }
+            other => panic!("unexpected frame {other:?}"),
+        }
+        assert!(channel.wait_f, "the channel did not enter WAIT_F");
+        assert_eq!(channel.retry_count, 1);
+        let (_, monitor_timeout) = channel.timeouts();
+        assert_eq!(
+            channel.monitor_deadline,
+            Some(Instant::ZERO.wrapping_add(monitor_timeout))
+        );
+        assert_eq!(channel.retransmission_deadline, None);
+
+        // The peer's F=1 answer ends WAIT_F and stops the Monitor Timer.
+        let result = receive_with_state(
+            &mut channel,
+            &mut sdu,
+            DEFAULT_MTU,
+            false,
+            Control::S {
+                function: Supervisory::Rr,
+                req_seq: 0,
+                poll: false,
+                final_bit: true,
+            },
+            &[],
+            true,
+        );
+        assert!(!result.fatal);
+        assert!(!channel.wait_f);
+        assert_eq!(channel.monitor_deadline, None);
+    }
+
+    #[test]
+    fn busy_clear_without_rnr_sends_a_plain_rr() {
+        // §8.6.5.7 XMIT, `Local-Busy-Clear` with RNRsent = FALSE.
+        let mut channel = ErtmChannel::new(&ErtmParams::new(), &ErtmParams::new());
+        let mut sdu = Vec::<u8, 1024>::new();
+
+        let delivered = receive(
+            &mut channel,
+            &mut sdu,
+            i_frame(Sar::Complete, 0),
+            &[0x22],
+            true,
+        );
+        assert!(delivered.data);
+        // Consume before any busy condition was detected: the peer was never
+        // told we were busy, so a plain RR (F=0) is enough and WAIT_F must not
+        // start.
+        channel.rx_consumed();
+        assert!(!channel.local_busy);
+
+        let frame = channel.next_frame(Instant::ZERO, &[]).expect("no ack");
+        match frame {
+            ErtmTxFrame::S {
+                function,
+                poll,
+                final_bit,
+                ..
+            } => {
+                assert_eq!(function, Supervisory::Rr);
+                assert!(!poll);
+                assert!(!final_bit);
+            }
+            other => panic!("unexpected frame {other:?}"),
+        }
+        assert!(!channel.wait_f);
+        assert_eq!(channel.monitor_deadline, None);
     }
 }
