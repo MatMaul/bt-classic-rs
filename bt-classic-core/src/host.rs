@@ -266,7 +266,7 @@ impl Default for HostConfig {
             sco_missing_completion_quirk: false,
             voice_setting: None,
             accept_incoming_sco: false,
-            command_timeout: Duration::from_secs(5),
+            command_timeout: Duration::from_secs(1),
             l2cap_rtx: Duration::from_secs(30),
             l2cap_ertx: Duration::from_secs(300),
             security_timeout: Duration::from_secs(30),
