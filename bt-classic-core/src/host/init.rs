@@ -101,6 +101,18 @@ impl<
         }
     }
 
+    /// Returns whether the controller's page 0 LMP feature bit `bit` is set.
+    ///
+    /// `Read Local Supported Features` runs before the pairing-mode stages, so
+    /// the page 0 mask is always available here. Bits above 63 live in the
+    /// extended feature pages, which this stack does not read.
+    fn local_feature(&self, bit: u8) -> bool {
+        let Some(byte) = self.hci.local_features.get(usize::from(bit / 8)) else {
+            return false;
+        };
+        byte & (1u8 << (bit % 8)) != 0
+    }
+
     fn init_stage_applicable(&self, stage: InitStage) -> bool {
         let lmp_version = self
             .hci
@@ -109,9 +121,18 @@ impl<
             .unwrap_or(0);
 
         match stage {
+            // Secure Simple Pairing (Controller Support) is page 0 LMP feature
+            // bit 51. The version is only a proxy: a higher LMP version does
+            // not imply the feature (Vol 2 Part C §3.3), so use the feature
+            // bit the controller actually reports.
             InitStage::WriteSimplePairingMode => {
-                self.config.security.simple_pairing && lmp_version >= 0x04
+                self.config.security.simple_pairing && self.local_feature(51)
             }
+            // Secure Connections (Controller Support) is LMP feature bit 136,
+            // which lives in an extended feature page that this stack does not
+            // read (`Read Local Extended Features` is not issued). Keep the LMP
+            // version as a fallback: a controller without the feature rejects
+            // the optional command, which is tolerated below.
             InitStage::WriteSecureConnectionsHostSupport => {
                 self.config.security.secure_connections && lmp_version >= 0x07
             }
@@ -733,5 +754,48 @@ mod tests {
 
         assert!(!stack.sco_host_to_controller_flow_control());
         assert!(stack.sco_controller_to_host_flow_control());
+    }
+
+    fn init_stage_stack(lmp_version: u8, local_features: [u8; 8]) -> Host<4, 8, 1024, 672, 16, 64> {
+        let mut stack: Host<4, 8, 1024, 672, 16, 64> = Host::new(HostConfig::default());
+        stack.hci.local_version = Some(LocalVersion {
+            hci_version: 0x0b,
+            hci_revision: 0,
+            lmp_version,
+            manufacturer: 0,
+            lmp_subversion: 0,
+        });
+        stack.hci.local_features = local_features;
+        stack
+    }
+
+    #[test]
+    fn simple_pairing_mode_requires_the_controller_feature_bit() {
+        // LMP 5.2 with page 0 bit 51 clear: a higher version does not imply SSP
+        // (Vol 2 Part C §3.3).
+        let mut features = [0xffu8; 8];
+        features[6] &= !0x08;
+        let stack = init_stage_stack(0x0b, features);
+        assert!(!stack.init_stage_applicable(InitStage::WriteSimplePairingMode));
+    }
+
+    #[test]
+    fn simple_pairing_mode_does_not_depend_on_the_lmp_version() {
+        // Page 0 bit 51 is authoritative even when the version looks too old.
+        let mut features = [0u8; 8];
+        features[6] |= 0x08;
+        let stack = init_stage_stack(0x03, features);
+        assert!(stack.init_stage_applicable(InitStage::WriteSimplePairingMode));
+    }
+
+    #[test]
+    fn secure_connections_still_falls_back_to_the_lmp_version() {
+        // Feature bit 136 is in an extended page the stack does not read, so
+        // the version gate remains the fallback.
+        let stack = init_stage_stack(0x07, [0; 8]);
+        assert!(stack.init_stage_applicable(InitStage::WriteSecureConnectionsHostSupport));
+
+        let stack = init_stage_stack(0x06, [0; 8]);
+        assert!(!stack.init_stage_applicable(InitStage::WriteSecureConnectionsHostSupport));
     }
 }

@@ -65,6 +65,34 @@ fn initialization_reaches_ready() {
 }
 
 #[test]
+fn initialization_skips_simple_pairing_mode_without_the_controller_feature() {
+    let now = Instant::from_micros(0);
+    let mut stack = DefaultHost::new(HostConfig::default());
+    let mut controller = FakeController::default();
+    // Page 0 bit 51: Secure Simple Pairing (Controller Support).
+    controller.local_features[6] &= !0x08;
+
+    stack.init(now);
+    let outcome = controller.run_until_ready(&mut stack, now).unwrap();
+
+    assert!(
+        outcome
+            .commands
+            .iter()
+            .all(|command| command.opcode != op::WRITE_SIMPLE_PAIRING_MODE),
+        "SSP must be gated on the controller feature bit, not the LMP version"
+    );
+    // Secure Connections still falls back to the LMP version check.
+    assert!(
+        outcome
+            .commands
+            .iter()
+            .any(|command| command.opcode == op::WRITE_SECURE_CONNECTIONS_HOST_SUPPORT)
+    );
+    assert!(stack.is_initialized());
+}
+
+#[test]
 fn flow_control_and_host_buffers_omit_sco_when_not_routed_over_hci() {
     let now = Instant::from_micros(0);
     let config = HostConfig {
