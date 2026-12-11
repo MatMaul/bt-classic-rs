@@ -184,13 +184,23 @@ pub(crate) struct ErtmChannel {
     // sender's window (`BufferSeq` in §8.6.5.5) and only advances when a frame
     // carrying the acknowledgement is actually built.
     rx_buffer_seq: u8,
-    rx_highest: Option<u8>,
+    // Receive reorder tracking. Bit `d` describes the I-frame `d` sequence
+    // numbers ahead of `rx_expected` in the 6-bit space:
+    // - `rx_received` records that the frame was seen out of order and its
+    //   payload discarded (out-of-order payloads are not buffered);
+    // - `rx_missing` records a gap that needs a selective reject;
+    // - `rx_srej_requested` records that an SREJ was already sent for the gap,
+    //   so a burst of out-of-order frames does not repeat the request.
+    // The 63-frame ERTM window keeps every distance below 64, so the masks fit
+    // in a `u64` without allocation.
+    rx_received: u64,
+    rx_missing: u64,
+    rx_srej_requested: u64,
     rx_sdu_len: usize,
     rx_sdu_expected: Option<usize>,
     rx_pdu: Option<RxPdu>,
     pending_ack: bool,
     pending_rnr: bool,
-    pending_srej: Option<u8>,
     respond_poll: bool,
     // §8.6.5.3: `LocalBusy` is set once the buffered SDU has not been pulled by
     // the application, and `RNRsent` records that an RNR told the peer about it.
@@ -254,13 +264,14 @@ impl ErtmChannel {
             stalled: false,
             rx_expected: 0,
             rx_buffer_seq: 0,
-            rx_highest: None,
+            rx_received: 0,
+            rx_missing: 0,
+            rx_srej_requested: 0,
             rx_sdu_len: 0,
             rx_sdu_expected: None,
             rx_pdu: None,
             pending_ack: false,
             pending_rnr: false,
-            pending_srej: None,
             respond_poll: false,
             local_busy: false,
             rnr_sent: false,
@@ -337,7 +348,7 @@ impl ErtmChannel {
             || self.busy_clear_poll
             || self.pending_ack
             || self.pending_rnr
-            || self.pending_srej.is_some()
+            || (!self.local_busy && self.next_srej_offset().is_some())
         {
             return true;
         }
@@ -423,7 +434,7 @@ impl ErtmChannel {
             self.busy_clear_poll = false;
             self.send_poll = false;
             self.pending_rnr = false;
-            self.pending_srej = None;
+            self.clear_rx_gaps();
             self.wait_f = true;
             self.retry_count = 1;
             self.retransmission_deadline = None;
@@ -445,16 +456,20 @@ impl ErtmChannel {
                 final_bit: false,
             });
         }
-        if self.local_busy {
-            // §8.6.5.9: while LocalBusy a receiver only acknowledges; it does
-            // not request missing I-frames. The RR that clears the busy
-            // condition releases the peer's retransmission instead.
-            self.pending_srej = None;
-        } else if let Some(req_seq) = self.pending_srej.take() {
+        // §8.6.5.9: while LocalBusy a receiver only acknowledges; it does not
+        // request missing I-frames. The RR that clears the busy condition
+        // releases the peer's retransmission instead. The gaps stay recorded
+        // so they can still be requested once the busy condition clears.
+        if !self.local_busy
+            && let Some(offset) = self.next_srej_offset()
+        {
+            let frame = 1u64 << offset;
+            self.rx_missing &= !frame;
+            self.rx_srej_requested |= frame;
             let final_bit = core::mem::take(&mut self.respond_poll);
             return Some(ErtmTxFrame::S {
                 function: Supervisory::Srej,
-                req_seq,
+                req_seq: self.rx_expected.wrapping_add(offset) & MAX_SEQ,
                 poll: false,
                 final_bit,
             });
@@ -786,8 +801,8 @@ impl ErtmChannel {
         self.stalled = false;
         self.pending_ack = false;
         self.pending_rnr = false;
-        self.pending_srej = None;
         self.respond_poll = false;
+        self.clear_rx_gaps();
         self.local_busy = false;
         self.rnr_sent = false;
         self.busy_clear_poll = false;
@@ -814,13 +829,63 @@ impl ErtmChannel {
                 // the RR, so no SREJ is needed.
                 self.rnr_sent = false;
                 self.pending_ack = false;
-                self.pending_srej = None;
+                self.clear_rx_gaps();
                 self.busy_clear_poll = true;
                 return;
             }
             self.rnr_sent = false;
         }
         self.pending_ack = true;
+    }
+
+    /// Returns the distance of the earliest gap that still needs an SREJ.
+    fn next_srej_offset(&self) -> Option<u8> {
+        let pending = self.rx_missing & !self.rx_srej_requested;
+        (pending != 0).then(|| pending.trailing_zeros() as u8)
+    }
+
+    /// Records an out-of-order I-frame and every gap before it.
+    fn note_out_of_order(&mut self, offset: u8) {
+        let frame = 1u64 << offset;
+        // The frame arrived, so it is no longer a gap even if an SREJ already
+        // asked for it. Its payload was discarded, so it is re-requested only
+        // once `rx_expected` reaches it again (see `advance_rx_expected`).
+        self.rx_missing &= !frame;
+        self.rx_srej_requested &= !frame;
+        // Every sequence between `rx_expected` and this frame that has not
+        // arrived is a gap. `rx_received` keeps a frame already seen further
+        // ahead from being requested by an earlier gap.
+        self.rx_missing |= ((1u64 << offset) - 1) & !self.rx_received;
+        self.rx_received |= frame;
+    }
+
+    /// Advances `rx_expected` after an in-order I-frame and shifts the reorder
+    /// masks into the new frame of reference.
+    fn advance_rx_expected(&mut self) {
+        self.rx_received >>= 1;
+        self.rx_missing >>= 1;
+        self.rx_srej_requested >>= 1;
+        if self.rx_received & 1 != 0 {
+            // The frame now expected was seen out of order earlier and its
+            // payload was discarded, so ask for it again.
+            self.rx_received &= !1;
+            self.rx_missing |= 1;
+            self.rx_srej_requested &= !1;
+        } else if self.rx_srej_requested & 1 != 0 {
+            // The frame now expected was requested but has still not arrived;
+            // re-arm the request for the head-of-line gap.
+            self.rx_missing |= 1;
+            self.rx_srej_requested &= !1;
+        }
+        self.rx_expected = self.rx_expected.wrapping_add(1) & MAX_SEQ;
+    }
+
+    /// Drops the receive reorder state when a busy-clear RR releases the
+    /// peer's retransmission instead of selective rejection.
+    fn clear_rx_gaps(&mut self) {
+        self.rx_received = 0;
+        self.rx_missing = 0;
+        self.rx_srej_requested = 0;
     }
 
     // ---- receive path ----
@@ -1048,7 +1113,7 @@ impl ErtmChannel {
 
         match pdu.action {
             RxAction::Deliver => {
-                let Control::I { sar, tx_seq, .. } = control else {
+                let Control::I { sar, .. } = control else {
                     return result;
                 };
                 let complete = match sar {
@@ -1074,24 +1139,11 @@ impl ErtmChannel {
                     }
                 };
 
-                self.rx_expected = tx_seq.wrapping_add(1) & MAX_SEQ;
+                self.advance_rx_expected();
                 self.pending_ack = true;
                 if complete {
                     self.rx_sdu_len = 0;
                     result.data = true;
-                }
-
-                // While busy no I-frame may be requested: the peer's
-                // retransmission is driven by the RR that clears the busy
-                // condition.
-                if !self.local_busy
-                    && let Some(highest) = self.rx_highest
-                {
-                    if distance(self.rx_expected, highest) < self.rx_window {
-                        self.pending_srej = Some(self.rx_expected);
-                    } else {
-                        self.rx_highest = None;
-                    }
                 }
             }
             RxAction::OutOfOrder => {
@@ -1099,11 +1151,7 @@ impl ErtmChannel {
                     return result;
                 };
                 let ahead = distance(self.rx_expected, tx_seq);
-                match self.rx_highest {
-                    Some(highest) if distance(self.rx_expected, highest) >= ahead => {}
-                    _ => self.rx_highest = Some(tx_seq),
-                }
-                self.pending_srej = Some(self.rx_expected);
+                self.note_out_of_order(ahead);
             }
             RxAction::Duplicate => {
                 self.pending_ack = true;
@@ -2262,6 +2310,20 @@ mod tests {
         }
     }
 
+    /// Selects the next SREJ and returns its ReqSeq, panicking on any other
+    /// frame so a test cannot silently skip a queued SREJ.
+    fn next_srej(channel: &mut ErtmChannel) -> Option<u8> {
+        match channel.next_frame(Instant::ZERO, &[]) {
+            Some(ErtmTxFrame::S {
+                function: Supervisory::Srej,
+                req_seq,
+                ..
+            }) => Some(req_seq),
+            Some(other) => panic!("unexpected frame {other:?}"),
+            None => None,
+        }
+    }
+
     #[test]
     fn srej_without_poll_does_not_acknowledge() {
         // §8.6.1.4: an SREJ with P=0 does not acknowledge I-frames; its ReqSeq
@@ -2522,10 +2584,133 @@ mod tests {
             channel.rx_expected, 1,
             "the busy frame advanced ExpectedTxSeq"
         );
-        assert_eq!(channel.pending_srej, None, "an SREJ was queued while busy");
+        assert_eq!(
+            channel.next_srej_offset(),
+            None,
+            "an SREJ was queued while busy"
+        );
+        assert_eq!(channel.rx_missing, 0, "a gap was recorded while busy");
         assert!(
             channel.next_frame(Instant::ZERO, &[]).is_none(),
             "a supervisory frame was sent while busy"
+        );
+    }
+
+    #[test]
+    fn out_of_order_window_requests_every_gap_in_one_pass() {
+        // Frames 0 and 1 never arrive; frames 2 and 4 do. The receiver must
+        // request each of 0, 1, and 3 once, instead of only the head gap.
+        let mut channel = ErtmChannel::new(&ErtmParams::new(), &ErtmParams::new());
+        let mut sdu = Vec::<u8, 1024>::new();
+
+        receive(
+            &mut channel,
+            &mut sdu,
+            i_frame(Sar::Complete, 2),
+            &[0x22],
+            true,
+        );
+        receive(
+            &mut channel,
+            &mut sdu,
+            i_frame(Sar::Complete, 4),
+            &[0x44],
+            true,
+        );
+
+        let mut srejs = Vec::<u8, 8>::new();
+        while let Some(req_seq) = next_srej(&mut channel) {
+            srejs.push(req_seq).unwrap();
+        }
+        assert_eq!(
+            srejs.as_slice(),
+            &[0, 1, 3],
+            "each gap must be requested once"
+        );
+    }
+
+    #[test]
+    fn late_out_of_order_frame_fills_its_gap_without_a_new_srej() {
+        let mut channel = ErtmChannel::new(&ErtmParams::new(), &ErtmParams::new());
+        let mut sdu = Vec::<u8, 1024>::new();
+
+        // Frame 2 arrives first, so 0 and 1 are requested.
+        receive(
+            &mut channel,
+            &mut sdu,
+            i_frame(Sar::Complete, 2),
+            &[0x22],
+            true,
+        );
+        assert_eq!(next_srej(&mut channel), Some(0));
+        assert_eq!(next_srej(&mut channel), Some(1));
+        assert_eq!(next_srej(&mut channel), None);
+
+        // The late frame 1 fills its gap. While it is still ahead of
+        // ExpectedTxSeq it must not be requested again.
+        receive(
+            &mut channel,
+            &mut sdu,
+            i_frame(Sar::Complete, 1),
+            &[0x11],
+            true,
+        );
+        assert_eq!(
+            next_srej(&mut channel),
+            None,
+            "the late frame was requested again"
+        );
+    }
+
+    #[test]
+    fn out_of_order_gaps_wrap_at_sixty_four() {
+        let mut channel = ErtmChannel::new(&ErtmParams::new(), &ErtmParams::new());
+        let mut sdu = Vec::<u8, 1024>::new();
+
+        // Advance ExpectedTxSeq to 63, then flush the queued acknowledgements.
+        for seq in 0..63u8 {
+            let result = receive(
+                &mut channel,
+                &mut sdu,
+                i_frame(Sar::Complete, seq),
+                &[],
+                true,
+            );
+            assert!(result.data);
+        }
+        assert_eq!(channel.rx_expected, 63);
+        while channel.next_frame(Instant::ZERO, &[]).is_some() {}
+
+        // TxSeq 1 is two frames ahead of 63 across the wrap, so the gaps are
+        // 63 and 0.
+        receive(
+            &mut channel,
+            &mut sdu,
+            i_frame(Sar::Complete, 1),
+            &[0x11],
+            true,
+        );
+        assert_eq!(next_srej(&mut channel), Some(63));
+        assert_eq!(next_srej(&mut channel), Some(0));
+        assert_eq!(next_srej(&mut channel), None);
+
+        // Deliver the wrapped frame 63 and the already-seen frame 0 in order;
+        // ExpectedTxSeq reaches 1, which must be requested next.
+        let result = receive(
+            &mut channel,
+            &mut sdu,
+            i_frame(Sar::Complete, 63),
+            &[],
+            true,
+        );
+        assert!(result.data);
+        let result = receive(&mut channel, &mut sdu, i_frame(Sar::Complete, 0), &[], true);
+        assert!(result.data);
+        assert_eq!(channel.rx_expected, 1);
+        assert_eq!(
+            next_srej(&mut channel),
+            Some(1),
+            "the wrapped gap was not tracked"
         );
     }
 
