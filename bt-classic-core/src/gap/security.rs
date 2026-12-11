@@ -9,7 +9,7 @@
 //! module never stores link keys and redacts secret values from `Debug` and
 //! `defmt` output.
 
-use crate::addr::{AuthenticationRequirements, IoCapabilities, LinkKeyType};
+use crate::addr::{AuthenticationRequirements, BdAddr, IoCapabilities, LinkKeyType};
 use crate::hci::EncryptionEnabled;
 
 /// Minimum encryption key size for Security Mode 4 levels 1-3, in octets.
@@ -477,9 +477,18 @@ impl SecurityRequirements {
     }
 }
 
+/// Maximum number of peers whose out-of-band data can be configured.
+///
+/// The table is inline so the bounded build never allocates. Raise this
+/// constant to support more peers; each entry holds up to four 16-octet C/R
+/// values.
+pub const MAX_OOB_DATA: usize = 8;
+
 /// Out-of-band pairing data supplied by the application.
 ///
-/// The C and R values are secret material and are redacted from logging.
+/// The C and R values are secret material and are redacted from logging. The
+/// same C/R pair shape is used for both the P-192 (Secure Simple Pairing) and
+/// P-256 (Secure Connections) values.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, derive_more::Debug)]
 #[debug("OobData(***)")]
 pub struct OobData {
@@ -511,6 +520,72 @@ impl OobData {
 impl defmt::Format for OobData {
     fn format(&self, f: defmt::Formatter<'_>) {
         defmt::write!(f, "OobData(***)");
+    }
+}
+
+/// Out-of-band data configured for one remote peer.
+///
+/// A peer can carry P-192 values, P-256 values, or both. The C/R pairs are
+/// secret material and stay redacted from `Debug` and `defmt` output.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, derive_more::Debug)]
+#[debug("PeerOobData({:?}, ***)", self.addr)]
+pub struct PeerOobData {
+    addr: BdAddr,
+    p192: Option<OobData>,
+    p256: Option<OobData>,
+}
+
+impl PeerOobData {
+    /// Creates a peer entry with P-192 out-of-band data.
+    #[must_use]
+    pub const fn new(addr: BdAddr, p192: OobData) -> Self {
+        Self {
+            addr,
+            p192: Some(p192),
+            p256: None,
+        }
+    }
+
+    /// Creates a peer entry with P-256 out-of-band data only.
+    #[must_use]
+    pub const fn p256_only(addr: BdAddr, p256: OobData) -> Self {
+        Self {
+            addr,
+            p192: None,
+            p256: Some(p256),
+        }
+    }
+
+    /// Adds the P-256 values to this entry.
+    #[must_use]
+    pub const fn with_p256(mut self, p256: OobData) -> Self {
+        self.p256 = Some(p256);
+        self
+    }
+
+    /// Returns the peer address.
+    #[must_use]
+    pub const fn addr(&self) -> BdAddr {
+        self.addr
+    }
+
+    /// Returns the P-192 values, if configured.
+    #[must_use]
+    pub const fn p192(&self) -> Option<OobData> {
+        self.p192
+    }
+
+    /// Returns the P-256 values, if configured.
+    #[must_use]
+    pub const fn p256(&self) -> Option<OobData> {
+        self.p256
+    }
+}
+
+#[cfg(feature = "defmt")]
+impl defmt::Format for PeerOobData {
+    fn format(&self, f: defmt::Formatter<'_>) {
+        defmt::write!(f, "PeerOobData({:?}, ***)", self.addr.octets());
     }
 }
 
@@ -739,6 +814,21 @@ mod tests {
         assert_eq!(format!("{oob:?}"), "OobData(***)");
         assert_eq!(oob.c(), &[0xaa; 16]);
         assert_eq!(oob.r(), &[0xbb; 16]);
+    }
+
+    #[test]
+    fn peer_oob_data_is_redacted() {
+        let entry = PeerOobData::new(
+            BdAddr::new([1, 2, 3, 4, 5, 6]),
+            OobData::new([0xaa; 16], [0xbb; 16]),
+        )
+        .with_p256(OobData::new([0xcc; 16], [0xdd; 16]));
+        let text = format!("{entry:?}");
+        assert!(!text.contains("aa"), "{text}");
+        assert!(!text.contains("cc"), "{text}");
+        assert!(text.contains("***"), "{text}");
+        assert_eq!(entry.p192().unwrap().c(), &[0xaa; 16]);
+        assert_eq!(entry.p256().unwrap().c(), &[0xcc; 16]);
     }
 
     fn state(

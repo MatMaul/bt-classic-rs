@@ -3,8 +3,9 @@
 //! Discovery, connection management, and security procedures are implemented
 //! by [`crate::Host`].
 
-use crate::addr::{AuthenticationRequirements, IoCapabilities};
-use crate::gap::security::OobData;
+use crate::addr::{AuthenticationRequirements, BdAddr, IoCapabilities};
+use crate::error::Error;
+use crate::gap::security::{MAX_OOB_DATA, OobData, PeerOobData};
 
 /// Whether controller pairing prompts are answered automatically or gated on
 /// the application.
@@ -63,11 +64,16 @@ pub struct SecurityConfig {
     /// application decides whether to bond without globally suppressing the
     /// prompts that answer the pairing.
     pub pairing_authorization: PairingAuthorization,
-    /// Out-of-band pairing data.
+    /// Per-peer out-of-band pairing data.
     ///
-    /// When present, `Remote OOB Data Request` is answered automatically.
-    /// Otherwise the request is rejected with the HCI OOB-not-available status.
-    pub oob_data: Option<OobData>,
+    /// A `Remote OOB Data Request` is answered automatically from the entry
+    /// matching the remote address. When Secure Connections host support was
+    /// accepted, the answer is always
+    /// `Remote OOB Extended Data Request Reply`, with zeros for any missing
+    /// P-192 or P-256 pair. Otherwise the legacy P-192 reply is used. A
+    /// request with no matching entry is rejected with the HCI
+    /// OOB-not-available status.
+    pub oob_data: [Option<PeerOobData>; MAX_OOB_DATA],
 }
 
 impl SecurityConfig {
@@ -84,7 +90,7 @@ impl SecurityConfig {
             bondable: true,
             auto_reply_io_capability: false,
             pairing_authorization: PairingAuthorization::Always,
-            oob_data: None,
+            oob_data: [None; MAX_OOB_DATA],
         }
     }
 
@@ -119,29 +125,88 @@ impl SecurityConfig {
         self
     }
 
-    /// Returns the `OOB_Data_Present` value to report to the peer.
-    ///
-    /// A structured [`OobData`] value implies P-192 OOB data is present even
-    /// when [`Self::oob_data_present`] was left at zero, because the host can
-    /// answer a `Remote OOB Data Request` with it.
+    /// Returns the OOB data configured for `addr`, if any.
     #[must_use]
-    pub const fn reported_oob_data_present(&self) -> u8 {
-        if self.oob_data_present != 0 {
-            self.oob_data_present
-        } else if self.oob_data.is_some() {
-            0x01
-        } else {
-            0
+    pub fn oob_data_for(&self, addr: BdAddr) -> Option<PeerOobData> {
+        self.oob_data
+            .iter()
+            .flatten()
+            .find(|entry| entry.addr() == addr)
+            .copied()
+    }
+
+    /// Stores the OOB data for its peer, replacing any existing entry.
+    ///
+    /// Returns [`Error::WouldBlock`] when the table is full and the peer has no
+    /// existing entry to replace.
+    pub fn set_oob_data(&mut self, entry: PeerOobData) -> Result<(), Error> {
+        for slot in &mut self.oob_data {
+            if slot
+                .as_ref()
+                .is_some_and(|item| item.addr() == entry.addr())
+            {
+                *slot = Some(entry);
+                return Ok(());
+            }
+        }
+        for slot in &mut self.oob_data {
+            if slot.is_none() {
+                *slot = Some(entry);
+                return Ok(());
+            }
+        }
+        Err(Error::WouldBlock)
+    }
+
+    /// Removes the OOB data configured for `addr`.
+    ///
+    /// Returns whether an entry was present. GAP recommends discarding OOB
+    /// data after a failed pairing attempt.
+    pub fn remove_oob_data(&mut self, addr: BdAddr) -> bool {
+        for slot in &mut self.oob_data {
+            if slot.as_ref().is_some_and(|item| item.addr() == addr) {
+                *slot = None;
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Returns the `OOB_Data_Present` value to report for `addr`.
+    ///
+    /// When a matching entry exists, the flags describe the P-192 and P-256
+    /// values it actually carries. P-256 is only advertised when Secure
+    /// Connections is enabled, because the host cannot use it otherwise. With
+    /// no matching entry the configured raw [`Self::oob_data_present`] value is
+    /// reported, so an application that manages OOB data itself can still
+    /// advertise it.
+    #[must_use]
+    pub fn reported_oob_data_present_for(&self, addr: BdAddr, secure_connections: bool) -> u8 {
+        match self.oob_data_for(addr) {
+            Some(entry) => {
+                let mut flags = 0;
+                if entry.p192().is_some() {
+                    flags |= 0x01;
+                }
+                if secure_connections && entry.p256().is_some() {
+                    flags |= 0x02;
+                }
+                flags
+            }
+            None => self.oob_data_present,
         }
     }
 
-    /// Returns whether local OOB authentication data is available to report.
-    ///
-    /// The HCI `OOB_Data_Present` parameter is set when either the structured
-    /// [`OobData`] or the raw flag is configured.
+    /// Returns whether local OOB authentication data is configured.
     #[must_use]
-    pub const fn has_oob_data(&self) -> bool {
-        self.reported_oob_data_present() != 0
+    pub fn has_oob_data(&self) -> bool {
+        self.oob_data_present != 0 || self.oob_data.iter().any(Option::is_some)
+    }
+
+    /// Returns whether local OOB authentication data is configured for `addr`.
+    #[must_use]
+    pub fn has_oob_data_for(&self, addr: BdAddr) -> bool {
+        self.oob_data_present != 0 || self.oob_data_for(addr).is_some()
     }
 
     /// Sets how pairing prompts are authorized.
@@ -151,11 +216,33 @@ impl SecurityConfig {
         self
     }
 
-    /// Sets the out-of-band pairing data.
-    #[must_use]
-    pub const fn with_oob_data(mut self, oob_data: OobData) -> Self {
-        self.oob_data = Some(oob_data);
-        self
+    /// Adds P-192 out-of-band data for `addr`.
+    ///
+    /// Returns [`Error::WouldBlock`] when the OOB table is full.
+    pub fn with_oob_data(mut self, addr: BdAddr, oob_data: OobData) -> Result<Self, Error> {
+        self.set_oob_data(PeerOobData::new(addr, oob_data))?;
+        Ok(self)
+    }
+
+    /// Adds P-192 and P-256 out-of-band data for `addr`.
+    ///
+    /// Returns [`Error::WouldBlock`] when the OOB table is full.
+    pub fn with_oob_extended_data(
+        mut self,
+        addr: BdAddr,
+        p192: OobData,
+        p256: OobData,
+    ) -> Result<Self, Error> {
+        self.set_oob_data(PeerOobData::new(addr, p192).with_p256(p256))?;
+        Ok(self)
+    }
+
+    /// Adds P-256-only out-of-band data for `addr`.
+    ///
+    /// Returns [`Error::WouldBlock`] when the OOB table is full.
+    pub fn with_p256_oob_data(mut self, addr: BdAddr, p256: OobData) -> Result<Self, Error> {
+        self.set_oob_data(PeerOobData::p256_only(addr, p256))?;
+        Ok(self)
     }
 }
 
@@ -217,10 +304,12 @@ mod tests {
 
     #[test]
     fn structured_oob_data_counts_as_present() {
+        let peer = BdAddr::new([1, 2, 3, 4, 5, 6]);
         assert!(!SecurityConfig::new().has_oob_data());
         assert!(
             SecurityConfig::new()
-                .with_oob_data(OobData::new([0x11; 16], [0x22; 16]))
+                .with_oob_data(peer, OobData::new([0x11; 16], [0x22; 16]))
+                .unwrap()
                 .has_oob_data()
         );
         let config = SecurityConfig {
@@ -228,5 +317,53 @@ mod tests {
             ..SecurityConfig::new()
         };
         assert!(config.has_oob_data());
+    }
+
+    #[test]
+    fn oob_data_is_keyed_by_peer_and_reports_its_own_flags() {
+        let peer = BdAddr::new([1, 2, 3, 4, 5, 6]);
+        let other = BdAddr::new([6, 5, 4, 3, 2, 1]);
+        let p192 = OobData::new([0x11; 16], [0x22; 16]);
+        let p256 = OobData::new([0x33; 16], [0x44; 16]);
+        let config = SecurityConfig::new()
+            .with_oob_extended_data(peer, p192, p256)
+            .unwrap()
+            .with_oob_data(other, OobData::new([0x55; 16], [0x66; 16]))
+            .unwrap();
+
+        assert_eq!(config.oob_data_for(peer).unwrap().p192(), Some(p192));
+        assert_eq!(config.oob_data_for(peer).unwrap().p256(), Some(p256));
+        assert_eq!(config.reported_oob_data_present_for(peer, true), 0x03);
+        assert_eq!(config.reported_oob_data_present_for(other, true), 0x01);
+        assert_eq!(config.reported_oob_data_present_for(other, false), 0x01);
+        assert_eq!(
+            config.reported_oob_data_present_for(BdAddr::new([9; 6]), true),
+            0x00
+        );
+        // P-256 is not advertised when Secure Connections is disabled.
+        let p256_only = SecurityConfig::new()
+            .with_p256_oob_data(peer, p256)
+            .unwrap();
+        assert_eq!(p256_only.reported_oob_data_present_for(peer, true), 0x02);
+        assert_eq!(p256_only.reported_oob_data_present_for(peer, false), 0x00);
+    }
+
+    #[test]
+    fn oob_table_is_bounded_and_replaces_an_existing_peer() {
+        let mut config = SecurityConfig::new();
+        let p192 = OobData::new([0x11; 16], [0x22; 16]);
+        for index in 0..MAX_OOB_DATA {
+            let addr = BdAddr::new([index as u8, 0, 0, 0, 0, 0]);
+            config.set_oob_data(PeerOobData::new(addr, p192)).unwrap();
+            // Re-adding updates in place instead of consuming another slot.
+            config.set_oob_data(PeerOobData::new(addr, p192)).unwrap();
+        }
+        let extra = BdAddr::new([0xaa; 6]);
+        assert_eq!(
+            config.set_oob_data(PeerOobData::new(extra, p192)),
+            Err(Error::WouldBlock)
+        );
+        assert!(config.remove_oob_data(BdAddr::new([0, 0, 0, 0, 0, 0])));
+        config.set_oob_data(PeerOobData::new(extra, p192)).unwrap();
     }
 }

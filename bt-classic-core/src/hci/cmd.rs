@@ -400,7 +400,7 @@ pub enum Command {
     },
     /// Reject a passkey request.
     UserPasskeyRequestNegativeReply(BdAddr),
-    /// Reply to a remote OOB data request.
+    /// Reply to a remote OOB data request with P-192 values.
     RemoteOobDataRequestReply {
         /// Remote address.
         addr: BdAddr,
@@ -408,6 +408,19 @@ pub enum Command {
         c: [u8; 16],
         /// OOB data R.
         r: [u8; 16],
+    },
+    /// Reply to a remote OOB data request with P-192 and P-256 values.
+    RemoteOobExtendedDataRequestReply {
+        /// Remote address.
+        addr: BdAddr,
+        /// P-192 OOB data C.
+        c_192: [u8; 16],
+        /// P-192 OOB data R.
+        r_192: [u8; 16],
+        /// P-256 OOB data C.
+        c_256: [u8; 16],
+        /// P-256 OOB data R.
+        r_256: [u8; 16],
     },
     /// Reject a remote OOB data request.
     RemoteOobDataRequestNegativeReply(BdAddr),
@@ -426,6 +439,7 @@ impl Command {
                 | Self::PinCodeRequestReply { .. }
                 | Self::UserPasskeyRequestReply { .. }
                 | Self::RemoteOobDataRequestReply { .. }
+                | Self::RemoteOobExtendedDataRequestReply { .. }
         )
     }
 
@@ -513,6 +527,9 @@ impl Command {
                 codes::op::USER_PASSKEY_REQUEST_NEGATIVE_REPLY
             }
             Self::RemoteOobDataRequestReply { .. } => codes::op::REMOTE_OOB_DATA_REQUEST_REPLY,
+            Self::RemoteOobExtendedDataRequestReply { .. } => {
+                codes::op::REMOTE_OOB_EXTENDED_DATA_REQUEST_REPLY
+            }
             Self::RemoteOobDataRequestNegativeReply(_) => {
                 codes::op::REMOTE_OOB_DATA_REQUEST_NEGATIVE_REPLY
             }
@@ -586,6 +603,7 @@ impl Command {
             Self::IoCapabilityRequestNegativeReply { .. } => 7,
             Self::UserPasskeyRequestReply { .. } => 10,
             Self::RemoteOobDataRequestReply { .. } => 38,
+            Self::RemoteOobExtendedDataRequestReply { .. } => 70,
         }
     }
 
@@ -819,6 +837,19 @@ impl Command {
                 out.bytes(c)?;
                 out.bytes(r)?;
             }
+            Self::RemoteOobExtendedDataRequestReply {
+                addr,
+                c_192,
+                r_192,
+                c_256,
+                r_256,
+            } => {
+                out.addr(*addr)?;
+                out.bytes(c_192)?;
+                out.bytes(r_192)?;
+                out.bytes(c_256)?;
+                out.bytes(r_256)?;
+            }
         }
         Ok(())
     }
@@ -1051,6 +1082,27 @@ mod tests {
             assert_eq!(packet[10], 0x00);
             assert_eq!(packet[11], 0x05);
         }
+    }
+
+    #[test]
+    fn remote_oob_extended_reply_encoding() {
+        let mut buffer = [0u8; 73];
+        let command = Command::RemoteOobExtendedDataRequestReply {
+            addr: BdAddr::new([1, 2, 3, 4, 5, 6]),
+            c_192: [0x11; 16],
+            r_192: [0x22; 16],
+            c_256: [0x33; 16],
+            r_256: [0x44; 16],
+        };
+        let packet = encoded(&command, &mut buffer);
+        // Opcode 0x0445 (OGF Link Control, OCF 0x45), parameter length 70.
+        assert_eq!(packet[0..2], [0x45, 0x04]);
+        assert_eq!(packet[2], 70);
+        assert_eq!(&packet[3..9], &[1, 2, 3, 4, 5, 6]);
+        assert_eq!(&packet[9..25], &[0x11; 16]);
+        assert_eq!(&packet[25..41], &[0x22; 16]);
+        assert_eq!(&packet[41..57], &[0x33; 16]);
+        assert_eq!(&packet[57..73], &[0x44; 16]);
     }
 
     #[test]

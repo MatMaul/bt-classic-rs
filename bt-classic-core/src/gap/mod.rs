@@ -20,8 +20,9 @@ pub use eir::{
     EirAdvertisement, EirRecord, EirRecords, NameKind, Uuids16, Uuids32, Uuids128,
 };
 pub use security::{
-    AssociationModel, MIN_ENCRYPTION_KEY_SIZE, OobData, STRONG_ENCRYPTION_KEY_SIZE, SecurityLevel,
-    SecurityRequirements, SecurityState, association_model, link_key_meets_level,
+    AssociationModel, MAX_OOB_DATA, MIN_ENCRYPTION_KEY_SIZE, OobData, PeerOobData,
+    STRONG_ENCRYPTION_KEY_SIZE, SecurityLevel, SecurityRequirements, SecurityState,
+    association_model, link_key_meets_level,
 };
 pub use state::SecurityRequestKind;
 

@@ -503,6 +503,13 @@ impl<
                 // `Host::sco_host_to_controller_flow_control`.
                 self.hci.sco_flow_control_enabled = true;
             }
+            InitStage::WriteSecureConnectionsHostSupport => {
+                // The optional stage is only sent when the controller looks
+                // capable, but a controller may still reject it. Record the
+                // accepted state so the OOB reply path knows both sides
+                // support Secure Connections (Vol 4 Part E §7.7.44).
+                self.hci.secure_connections_host_support = true;
+            }
             _ => {}
         }
 

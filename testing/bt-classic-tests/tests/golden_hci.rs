@@ -263,6 +263,13 @@ fn command_from(vector: &bt_classic_test_vectors::HciCommandVector) -> Command {
             c: vector.arg_array("c"),
             r: vector.arg_array("r"),
         },
+        "RemoteOobExtendedDataRequestReply" => Command::RemoteOobExtendedDataRequestReply {
+            addr: address(),
+            c_192: vector.arg_array("c_192"),
+            r_192: vector.arg_array("r_192"),
+            c_256: vector.arg_array("c_256"),
+            r_256: vector.arg_array("r_256"),
+        },
         "RemoteOobDataRequestNegativeReply" => {
             Command::RemoteOobDataRequestNegativeReply(address())
         }

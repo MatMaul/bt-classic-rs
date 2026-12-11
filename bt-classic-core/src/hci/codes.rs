@@ -169,6 +169,9 @@ pub mod op {
     pub const REMOTE_OOB_DATA_REQUEST_REPLY: u16 = opcode(ogf::LINK_CONTROL, 0x0030);
     /// The `Remote OOB Data Request Negative Reply` command opcode.
     pub const REMOTE_OOB_DATA_REQUEST_NEGATIVE_REPLY: u16 = opcode(ogf::LINK_CONTROL, 0x0033);
+    /// The `Remote OOB Extended Data Request Reply` command opcode (OCF
+    /// `0x0045`, Vol 4 Part E §7.1.53).
+    pub const REMOTE_OOB_EXTENDED_DATA_REQUEST_REPLY: u16 = opcode(ogf::LINK_CONTROL, 0x0045);
     /// The `IO Capability Request Negative Reply` command opcode.
     pub const IO_CAPABILITY_REQUEST_NEGATIVE_REPLY: u16 = opcode(ogf::LINK_CONTROL, 0x0034);
 

@@ -124,7 +124,10 @@ impl<
             Command::IoCapabilityRequestReply {
                 addr,
                 io_capability: caps,
-                oob_data_present: self.config.security.reported_oob_data_present(),
+                oob_data_present: self
+                    .config
+                    .security
+                    .reported_oob_data_present_for(addr, self.hci.secure_connections_host_support),
                 authentication_requirements,
             },
         )?;
@@ -451,7 +454,7 @@ impl<
         let connection = self.gap.connection_by_addr(addr)?;
         association_model(
             self.config.security.io_capability,
-            self.config.security.has_oob_data(),
+            self.config.security.has_oob_data_for(addr),
             self.authentication_requirements_for(addr),
             connection
                 .remote_io_capability
@@ -475,7 +478,10 @@ impl<
             let command = Command::IoCapabilityRequestReply {
                 addr,
                 io_capability: self.config.security.io_capability,
-                oob_data_present: self.config.security.reported_oob_data_present(),
+                oob_data_present: self
+                    .config
+                    .security
+                    .reported_oob_data_present_for(addr, self.hci.secure_connections_host_support),
                 authentication_requirements: self.authentication_requirements_for(addr),
             };
             if self
@@ -614,11 +620,53 @@ impl<
     }
 
     pub(super) fn handle_remote_oob_data_request(&mut self, addr: BdAddr) {
-        let command = match self.config.security.oob_data {
-            Some(oob) => Command::RemoteOobDataRequestReply {
-                addr,
-                c: *oob.c(),
-                r: *oob.r(),
+        let secure_connections = self.hci.secure_connections_host_support;
+        let entry = self.config.security.oob_data_for(addr);
+        let command = match entry {
+            // Vol 4 Part E §7.7.44: when both the Host and the Controller
+            // support Secure Connections the answer is always the extended
+            // reply. §7.1.53 prescribes zeros for a missing P-192 or P-256 pair.
+            Some(entry) if secure_connections => {
+                let (c_192, r_192) = entry
+                    .p192()
+                    .map(|p192| (*p192.c(), *p192.r()))
+                    .unwrap_or(([0; 16], [0; 16]));
+                let (c_256, r_256) = entry
+                    .p256()
+                    .map(|p256| (*p256.c(), *p256.r()))
+                    .unwrap_or(([0; 16], [0; 16]));
+                info!(
+                    "security",
+                    "remote oob extended reply",
+                    text("addr"),
+                    hex(&addr.octets())
+                );
+                Command::RemoteOobExtendedDataRequestReply {
+                    addr,
+                    c_192,
+                    r_192,
+                    c_256,
+                    r_256,
+                }
+            }
+            Some(entry) => match entry.p192() {
+                Some(p192) => Command::RemoteOobDataRequestReply {
+                    addr,
+                    c: *p192.c(),
+                    r: *p192.r(),
+                },
+                None => {
+                    // Only P-256 values are configured. Without Secure
+                    // Connections they cannot be used, and the legacy command
+                    // cannot carry them.
+                    warn!(
+                        "security",
+                        "remote oob request has no usable data",
+                        text("addr"),
+                        hex(&addr.octets())
+                    );
+                    Command::RemoteOobDataRequestNegativeReply(addr)
+                }
             },
             None => Command::RemoteOobDataRequestNegativeReply(addr),
         };
@@ -1249,6 +1297,7 @@ fn negative_security_reply(kind: SecurityRequestKind, addr: BdAddr, reason: Stat
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::gap::OobData;
 
     fn link_handle() -> ConnHandle {
         ConnHandle::new(1).expect("valid handle")
@@ -2092,5 +2141,160 @@ mod tests {
             host.security(link_handle()).expect("security").key_type,
             Some(LinkKeyType::AuthenticatedCombination)
         );
+    }
+
+    fn p192() -> OobData {
+        OobData::new([0x11; 16], [0x22; 16])
+    }
+
+    fn p256() -> OobData {
+        OobData::new([0x33; 16], [0x44; 16])
+    }
+
+    #[test]
+    fn remote_oob_extended_reply_carries_p192_and_p256_values() {
+        let config = HostConfig {
+            security: SecurityConfig::new()
+                .with_oob_extended_data(link_addr(), p192(), p256())
+                .unwrap(),
+            ..HostConfig::default()
+        };
+        let mut host = ready_host_with(config);
+        host.hci.secure_connections_host_support = true;
+
+        host.handle_remote_oob_data_request(link_addr());
+        match host.poll_command() {
+            Some(Command::RemoteOobExtendedDataRequestReply {
+                addr,
+                c_192,
+                r_192,
+                c_256,
+                r_256,
+            }) => {
+                assert_eq!(addr, link_addr());
+                assert_eq!(c_192, *p192().c());
+                assert_eq!(r_192, *p192().r());
+                assert_eq!(c_256, *p256().c());
+                assert_eq!(r_256, *p256().r());
+            }
+            other => panic!("expected extended OOB reply, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn remote_oob_fills_missing_p256_with_zeros_when_secure_connections_is_on() {
+        let config = HostConfig {
+            security: SecurityConfig::new()
+                .with_oob_data(link_addr(), p192())
+                .unwrap(),
+            ..HostConfig::default()
+        };
+        let mut host = ready_host_with(config);
+        host.hci.secure_connections_host_support = true;
+
+        host.handle_remote_oob_data_request(link_addr());
+        match host.poll_command() {
+            Some(Command::RemoteOobExtendedDataRequestReply {
+                addr,
+                c_192,
+                r_192,
+                c_256,
+                r_256,
+            }) => {
+                assert_eq!(addr, link_addr());
+                assert_eq!(c_192, *p192().c());
+                assert_eq!(r_192, *p192().r());
+                assert_eq!(c_256, [0; 16]);
+                assert_eq!(r_256, [0; 16]);
+            }
+            other => panic!("expected extended OOB reply, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn remote_oob_uses_p256_zeros_when_only_p256_data_exists() {
+        let config = HostConfig {
+            security: SecurityConfig::new()
+                .with_p256_oob_data(link_addr(), p256())
+                .unwrap(),
+            ..HostConfig::default()
+        };
+        let mut host = ready_host_with(config);
+        host.hci.secure_connections_host_support = true;
+
+        host.handle_remote_oob_data_request(link_addr());
+        match host.poll_command() {
+            Some(Command::RemoteOobExtendedDataRequestReply {
+                c_192,
+                r_192,
+                c_256,
+                r_256,
+                ..
+            }) => {
+                assert_eq!(c_192, [0; 16]);
+                assert_eq!(r_192, [0; 16]);
+                assert_eq!(c_256, *p256().c());
+                assert_eq!(r_256, *p256().r());
+            }
+            other => panic!("expected extended OOB reply, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn remote_oob_selects_the_requested_peers_values() {
+        let other_addr = BdAddr::new([0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f]);
+        let other = OobData::new([0x55; 16], [0x66; 16]);
+        let config = HostConfig {
+            security: SecurityConfig::new()
+                .with_oob_data(link_addr(), p192())
+                .unwrap()
+                .with_oob_data(other_addr, other)
+                .unwrap(),
+            ..HostConfig::default()
+        };
+        let mut host = ready_host_with(config);
+
+        host.handle_remote_oob_data_request(other_addr);
+        match host.poll_command() {
+            Some(Command::RemoteOobDataRequestReply { addr, c, r }) => {
+                assert_eq!(addr, other_addr);
+                assert_eq!(c, *other.c());
+                assert_eq!(r, *other.r());
+            }
+            other => panic!("expected legacy OOB reply, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn remote_oob_uses_the_legacy_reply_when_secure_connections_is_off() {
+        let config = HostConfig {
+            security: SecurityConfig::new()
+                .with_oob_extended_data(link_addr(), p192(), p256())
+                .unwrap(),
+            ..HostConfig::default()
+        };
+        let mut host = ready_host_with(config);
+        assert!(!host.hci.secure_connections_host_support);
+
+        host.handle_remote_oob_data_request(link_addr());
+        match host.poll_command() {
+            Some(Command::RemoteOobDataRequestReply { c, r, .. }) => {
+                assert_eq!(c, *p192().c());
+                assert_eq!(r, *p192().r());
+            }
+            other => panic!("expected legacy OOB reply, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn remote_oob_rejects_a_peer_with_no_data() {
+        let mut host = ready_host_with(HostConfig::default());
+        host.hci.secure_connections_host_support = true;
+
+        host.handle_remote_oob_data_request(link_addr());
+        assert!(matches!(
+            host.poll_command(),
+            Some(Command::RemoteOobDataRequestNegativeReply(addr)) if addr == link_addr()
+        ));
     }
 }

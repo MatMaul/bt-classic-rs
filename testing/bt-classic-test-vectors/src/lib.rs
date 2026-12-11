@@ -5111,6 +5111,7 @@ fn command_argument_keys(command: &str) -> Option<&'static [&'static str]> {
         | "RemoteOobDataRequestNegativeReply" => &["address"],
         "UserPasskeyRequestReply" => &["address", "passkey"],
         "RemoteOobDataRequestReply" => &["address", "c", "r"],
+        "RemoteOobExtendedDataRequestReply" => &["address", "c_192", "r_192", "c_256", "r_256"],
         _ => return None,
     })
 }

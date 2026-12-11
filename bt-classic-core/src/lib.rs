@@ -120,8 +120,8 @@ pub use error::Error;
 pub use event::{Event, L2capEvent, LinkEvent, RoutedEvent, SdpEvent};
 pub use gap::{
     AssociationModel, ConnectionInfo, DeviceInfo, DisconnectReason, Eir, EirAdvertisement,
-    EirRecord, EirRecords, InquiryAccessCode, InquiryParams, NameKind, OobData,
-    PairingAuthorization, RejectReason, RemoteFeatures, RemoteVersion, SecurityConfig,
+    EirRecord, EirRecords, InquiryAccessCode, InquiryParams, MAX_OOB_DATA, NameKind, OobData,
+    PairingAuthorization, PeerOobData, RejectReason, RemoteFeatures, RemoteVersion, SecurityConfig,
     SecurityLevel, SecurityRequestKind, SecurityRequirements, SecurityState, Uuids16, Uuids32,
     Uuids128, association_model, link_key_meets_level,
 };

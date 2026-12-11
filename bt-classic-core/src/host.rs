@@ -748,6 +748,16 @@ impl<
         self.hci.local_version
     }
 
+    /// Returns whether the controller accepted `Write Secure Connections Host
+    /// Support` during initialization.
+    ///
+    /// This is the "Host and Controller support Secure Connections" condition
+    /// that selects the extended OOB data reply (Vol 4 Part E §7.7.44).
+    #[must_use]
+    pub const fn secure_connections_host_support(&self) -> bool {
+        self.hci.secure_connections_host_support
+    }
+
     /// Returns the controller ACL payload limit, or zero before it is known.
     #[must_use]
     pub const fn controller_acl_mtu(&self) -> u16 {
@@ -958,6 +968,12 @@ struct HciState {
     command_credits: u8,
     local_version: Option<LocalVersion>,
     local_features: [u8; 8],
+    /// Whether `Write Secure Connections Host Support(true)` succeeded.
+    ///
+    /// The optional command is skipped when the controller cannot support it,
+    /// so this is the authoritative record of Secure Connections host support
+    /// for selecting the extended OOB data reply.
+    secure_connections_host_support: bool,
     unknown_completed_packets: u32,
 }
 
@@ -983,6 +999,7 @@ impl HciState {
             command_credits: 1,
             local_version: None,
             local_features: [0; 8],
+            secure_connections_host_support: false,
             unknown_completed_packets: 0,
         }
     }

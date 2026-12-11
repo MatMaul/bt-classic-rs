@@ -439,6 +439,14 @@ mod tests {
             pin,
         };
         assert!(command.carries_secret());
+        let command = Command::RemoteOobExtendedDataRequestReply {
+            addr: crate::BdAddr::new([0, 1, 2, 3, 4, 5]),
+            c_192: [0; 16],
+            r_192: [0; 16],
+            c_256: [0; 16],
+            r_256: [0; 16],
+        };
+        assert!(command.carries_secret());
         assert!(!Command::Reset.carries_secret());
     }
 }

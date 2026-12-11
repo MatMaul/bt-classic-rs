@@ -378,7 +378,8 @@ fn ssp_passkey_and_oob_flows() {
     let controller = FakeController::default();
     let config = HostConfig {
         security: bt_classic_core::SecurityConfig::new()
-            .with_oob_data(OobData::new([0x11; 16], [0x22; 16])),
+            .with_oob_data(PEER, OobData::new([0x11; 16], [0x22; 16]))
+            .unwrap(),
         ..HostConfig::default()
     };
     let mut stack = initialized_with(&controller, config, now);
@@ -412,13 +413,16 @@ fn ssp_passkey_and_oob_flows() {
         other => panic!("expected UserPasskeyNotification, got {other:?}"),
     }
 
-    // OOB data is configured, so the request is answered automatically.
+    // OOB data is configured, so the request is answered automatically. Secure
+    // Connections is accepted, so the missing P-256 pair is reported as zeros.
     controller.remote_oob_data_request(&mut stack, now, PEER);
     let command = poll_one(&mut stack);
-    assert_eq!(command.opcode(), op::REMOTE_OOB_DATA_REQUEST_REPLY);
+    assert_eq!(command.opcode(), op::REMOTE_OOB_EXTENDED_DATA_REQUEST_REPLY);
     let packet = encode(&command);
     assert_eq!(&packet[9..25], &[0x11; 16]);
     assert_eq!(&packet[25..41], &[0x22; 16]);
+    assert_eq!(&packet[41..57], &[0; 16]);
+    assert_eq!(&packet[57..73], &[0; 16]);
 }
 
 #[test]
@@ -432,6 +436,98 @@ fn oob_request_is_rejected_when_not_configured() {
         poll_one(&mut stack).opcode(),
         op::REMOTE_OOB_DATA_REQUEST_NEGATIVE_REPLY
     );
+}
+
+#[test]
+fn oob_extended_reply_carries_both_p192_and_p256_values() {
+    let now = Instant::from_micros(0);
+    let controller = FakeController::default();
+    let config = HostConfig {
+        security: bt_classic_core::SecurityConfig::new()
+            .with_oob_extended_data(
+                PEER,
+                OobData::new([0x11; 16], [0x22; 16]),
+                OobData::new([0x33; 16], [0x44; 16]),
+            )
+            .unwrap(),
+        ..HostConfig::default()
+    };
+    let mut stack = initialized_with(&controller, config, now);
+    assert!(stack.secure_connections_host_support());
+
+    controller.remote_oob_data_request(&mut stack, now, PEER);
+    let command = poll_one(&mut stack);
+    assert_eq!(command.opcode(), op::REMOTE_OOB_EXTENDED_DATA_REQUEST_REPLY);
+    let packet = encode(&command);
+    assert_eq!(&packet[3..9], &PEER.octets());
+    assert_eq!(&packet[9..25], &[0x11; 16]);
+    assert_eq!(&packet[25..41], &[0x22; 16]);
+    assert_eq!(&packet[41..57], &[0x33; 16]);
+    assert_eq!(&packet[57..73], &[0x44; 16]);
+}
+
+#[test]
+fn oob_extended_peer_without_p256_reports_zero_p256_on_secure_connections() {
+    let now = Instant::from_micros(0);
+    let controller = FakeController::default();
+    let config = HostConfig {
+        security: bt_classic_core::SecurityConfig::new()
+            .with_oob_data(PEER, OobData::new([0x11; 16], [0x22; 16]))
+            .unwrap(),
+        ..HostConfig::default()
+    };
+    let mut stack = initialized_with(&controller, config, now);
+    assert!(stack.secure_connections_host_support());
+
+    controller.remote_oob_data_request(&mut stack, now, PEER);
+    let command = poll_one(&mut stack);
+    assert_eq!(command.opcode(), op::REMOTE_OOB_EXTENDED_DATA_REQUEST_REPLY);
+    let packet = encode(&command);
+    assert_eq!(&packet[3..9], &PEER.octets());
+    assert_eq!(&packet[9..25], &[0x11; 16]);
+    assert_eq!(&packet[25..41], &[0x22; 16]);
+    assert_eq!(&packet[41..57], &[0; 16]);
+    assert_eq!(&packet[57..73], &[0; 16]);
+}
+
+#[test]
+fn oob_reply_selects_the_requested_peers_values() {
+    let now = Instant::from_micros(0);
+    let controller = FakeController::default();
+    let config = HostConfig {
+        security: bt_classic_core::SecurityConfig::new()
+            .with_oob_data(PEER, OobData::new([0x11; 16], [0x22; 16]))
+            .unwrap()
+            .with_oob_extended_data(
+                PEER_TWO,
+                OobData::new([0x55; 16], [0x66; 16]),
+                OobData::new([0x77; 16], [0x88; 16]),
+            )
+            .unwrap(),
+        ..HostConfig::default()
+    };
+    let mut stack = initialized_with(&controller, config, now);
+
+    controller.remote_oob_data_request(&mut stack, now, PEER_TWO);
+    let command = poll_one(&mut stack);
+    assert_eq!(command.opcode(), op::REMOTE_OOB_EXTENDED_DATA_REQUEST_REPLY);
+    let packet = encode(&command);
+    assert_eq!(&packet[3..9], &PEER_TWO.octets());
+    assert_eq!(&packet[9..25], &[0x55; 16]);
+    assert_eq!(&packet[25..41], &[0x66; 16]);
+    assert_eq!(&packet[41..57], &[0x77; 16]);
+    assert_eq!(&packet[57..73], &[0x88; 16]);
+    controller.command_complete(&mut stack, now, command.opcode(), &[Status::SUCCESS.raw()]);
+
+    controller.remote_oob_data_request(&mut stack, now, PEER);
+    let command = poll_one(&mut stack);
+    assert_eq!(command.opcode(), op::REMOTE_OOB_EXTENDED_DATA_REQUEST_REPLY);
+    let packet = encode(&command);
+    assert_eq!(&packet[3..9], &PEER.octets());
+    assert_eq!(&packet[9..25], &[0x11; 16]);
+    assert_eq!(&packet[25..41], &[0x22; 16]);
+    assert_eq!(&packet[41..57], &[0; 16]);
+    assert_eq!(&packet[57..73], &[0; 16]);
 }
 
 #[test]

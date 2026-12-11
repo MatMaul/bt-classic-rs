@@ -176,6 +176,17 @@ SSP and legacy pairing:
   Complete, and keypress notifications.
 - Handle legacy PIN requests.
 - Do not log keys, PINs, or passkeys.
+- OOB data is configured per peer (`SecurityConfig::set_oob_data` or the
+  `with_oob_*` builders) and carries independent P-192 and P-256 C/R pairs. A
+  `Remote OOB Data Request` is answered automatically for the matching address.
+  When Secure Connections host support was accepted, the answer is always
+  `Remote OOB Extended Data Request Reply`; a missing P-192 or P-256 pair is
+  encoded as zeros, as Vol 4 Part E §7.1.53 requires. Without Secure
+  Connections, the host uses the legacy P-192 reply when P-192 data exists and
+  rejects a P-256-only entry, which the legacy command cannot carry.
+- The host does not issue `Read Local OOB Data` or `Read Local OOB Extended
+  Data`; generating local C/R values for an out-of-band exchange remains an
+  application/controller-side gap.
 
 Bondable mode (Vol 3 Part C §4.3):
 
