@@ -427,10 +427,13 @@ media when configured.
   and `accept_modes` (default `L2capModeMask::ALL`) is what the channel may
   settle on. `PsmPolicy::accept_modes` also defaults to both modes, so a service
   follows the peer's requested mode without extra configuration, in either role.
-  The retry after an `Unacceptable Parameters` response is a fallback for peers
-  that answer negatively instead of sending their own request: the channel
-  retries once in its other accepted mode (`local_cfg_retried`), and a second
-  rejection closes the channel. Narrow `accept_modes` to enforce a mode.
+  A negative Configure Response is retried with the acceptable values it
+  proposes for the rejected negotiable options (MTU, Flush Timeout, RFC mode and
+  parameters, FCS), keeping every other option unchanged (§7.1.4 rule 3). If the
+  response proposes no different value, the channel falls back to its other
+  accepted mode once (`local_cfg_retried`); a second rejection, or a rejection
+  with no acceptable alternative at all, closes the channel instead of sending
+  an identical request again. Narrow `accept_modes` to enforce a mode.
 - **Mode switch ordering:** when a Configure Request changes the mode, the
   replacement Configure Request must reach the peer before the Configure
   Response. The peer may open the channel as soon as it has the response, and

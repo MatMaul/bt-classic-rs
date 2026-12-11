@@ -1230,7 +1230,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
             if let Ok(options) = signal::parse_config_options(&command.data[6..]) {
                 // A Pending response carries the same wildcard return values and
                 // adjustments as a positive one (§4.5).
-                self.apply_configure_response_options(index, &options, true);
+                self.apply_configure_response_options(index, &options);
             }
             if let Some(channel) = self.channels[index].as_mut() {
                 channel.set_configuration_deadline(now, self.ertx);
@@ -1306,13 +1306,14 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
             channel.local_cfg_rsp_result = config_result::SUCCESS;
         }
 
-        // A Configure Response may adjust the parameters we proposed. The MTU
-        // option is the actual receive MTU for traffic into this device; the
-        // RFC/FCS options describe the peer's receive-side agreement and bound
-        // what this side may send.
-        if let Some(options) = options {
-            let success = result == config_result::SUCCESS;
-            self.apply_configure_response_options(index, &options, success);
+        // A positive Configure Response may adjust the parameters we proposed.
+        // The MTU option is the actual receive MTU for traffic into this
+        // device; the RFC/FCS options describe the peer's receive-side
+        // agreement and bound what this side may send.
+        if result == config_result::SUCCESS
+            && let Some(options) = options.as_ref()
+        {
+            self.apply_configure_response_options(index, options);
         }
 
         if result == config_result::SUCCESS {
@@ -1324,26 +1325,41 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                 channel.set_configuration_deadline(now, self.rtx);
             }
             self.try_open(index, effects);
-        } else if result == config_result::UNACCEPTABLE_PARAMETERS
-            && self.retry_configuration_in_other_mode(index, now)
-        {
-            // The peer refused our parameters. Basic mode is mandatory, so an
-            // ERTM preference can always retreat to it; the reverse switch
-            // covers a peer that only accepts Enhanced Retransmission mode.
-            debug!(
-                "l2cap",
-                "configuration retried in other mode",
-                u16("cid", source_cid)
-            );
-        } else if result == config_result::UNACCEPTABLE_PARAMETERS
-            && self.restart_configuration(index, now)
-        {
-            // The other mode is not acceptable to this channel. The rejection
-            // may still be an ordering artifact: the peer may have refused
-            // while its own request was outstanding, and accepts the same
-            // parameters once that transaction completes. Retry once before
-            // giving up; the configuration deadline still bounds the channel.
-            debug!("l2cap", "configuration restarted", u16("cid", source_cid));
+        } else if result == config_result::UNACCEPTABLE_PARAMETERS {
+            // §7.1.4 rule 3: the retry keeps every previously sent option but
+            // gives the explicitly rejected negotiable options the acceptable
+            // values the peer proposed. Apply those values first so the next
+            // request is not a byte-for-byte repeat of the rejected one.
+            let proposed_change = options.as_ref().is_some_and(|options| {
+                self.apply_negative_configure_response_options(index, options)
+            });
+            if proposed_change && self.restart_configuration(index, now) {
+                debug!(
+                    "l2cap",
+                    "configuration retried with proposed values",
+                    u16("cid", source_cid)
+                );
+            } else if self.retry_configuration_in_other_mode(index, now) {
+                // The negative response did not change any value (some peers
+                // reject a mode without proposing one). Basic mode is mandatory,
+                // so an ERTM preference can retreat to it, and the reverse
+                // switch covers a peer that only accepts ERTM.
+                debug!(
+                    "l2cap",
+                    "configuration retried in other mode",
+                    u16("cid", source_cid)
+                );
+            } else {
+                // No acceptable alternative exists: retrying would send the same
+                // rejected values and only burn an RTX interval.
+                warn!(
+                    "l2cap",
+                    "configuration failed",
+                    u16("cid", source_cid),
+                    text("no acceptable retry; closing channel")
+                );
+                self.remove_channel(index, Status::INVALID_HCI_COMMAND_PARAMETERS, effects);
+            }
         } else if result == config_result::FLOW_SPEC_REJECTED {
             // §4.5: the peer's Controller cannot support the requested flow
             // spec. This stack does not negotiate Extended Flow Specifications,
@@ -1381,12 +1397,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
         Ok(())
     }
 
-    fn apply_configure_response_options(
-        &mut self,
-        index: usize,
-        options: &signal::ConfigOptions,
-        success: bool,
-    ) {
+    fn apply_configure_response_options(&mut self, index: usize, options: &signal::ConfigOptions) {
         let Some(channel) = self.channels[index].as_mut() else {
             return;
         };
@@ -1397,7 +1408,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
             channel.params.mtu = agreed;
         }
 
-        if !success || !channel.mode.is_ertm() {
+        if !channel.mode.is_ertm() {
             return;
         }
 
@@ -1415,6 +1426,77 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
         if let Some(fcs) = options.fcs {
             channel.params.ertm.fcs |= fcs;
         }
+    }
+
+    /// Applies the acceptable values a peer proposed in a negative Configure
+    /// Response and reports whether they change the next Configure Request.
+    ///
+    /// §7.1.4 rules 3-5: a negative response carries new acceptable values for
+    /// the negotiable options it rejects, and options it omits are considered
+    /// accepted. MTU is non-negotiable but a lower value is still applied as an
+    /// adjustment. The reported change decides whether a retry can differ from
+    /// the request the peer just rejected.
+    fn apply_negative_configure_response_options(
+        &mut self,
+        index: usize,
+        options: &signal::ConfigOptions,
+    ) -> bool {
+        let Some(channel) = self.channels[index].as_mut() else {
+            return false;
+        };
+        let mut params = channel.params;
+        let mut changed = false;
+
+        if let Some(mtu) = options.mtu {
+            let agreed = channel.local_mtu.min(mtu);
+            if agreed != channel.local_mtu || agreed != params.mtu {
+                changed = true;
+            }
+            params.mtu = agreed;
+        }
+
+        // A proposed Retransmission and Flow Control option is the peer's
+        // acceptable mode; prefer it over guessing the other mode. It is only
+        // adopted when this channel may actually settle on it.
+        if let Some(mode) = options.mode
+            && (mode == params.mode || channel.accept_modes.contains(mode))
+        {
+            if mode != params.mode {
+                changed = true;
+            }
+            params.mode = mode;
+            if mode.is_ertm() {
+                if let Some(ertm) = options.ertm {
+                    if ertm_request_differs(&params.ertm, &ertm) {
+                        changed = true;
+                    }
+                    params.ertm = ertm;
+                }
+                // The flush timeout option is only valid in Basic mode.
+                if params.flush_timeout.take().is_some() {
+                    changed = true;
+                }
+            }
+        }
+
+        if let Some(flush_timeout) = options.flush_timeout
+            && !params.mode.is_ertm()
+            && params.flush_timeout != Some(flush_timeout)
+        {
+            params.flush_timeout = Some(flush_timeout);
+            changed = true;
+        }
+
+        if let Some(fcs) = options.fcs
+            && params.mode.is_ertm()
+            && params.ertm.fcs != fcs
+        {
+            params.ertm.fcs = fcs;
+            changed = true;
+        }
+
+        channel.set_params(params);
+        changed
     }
 
     /// Switches a rejected channel to its other accepted mode and re-queues its
@@ -1453,8 +1535,8 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
         true
     }
 
-    /// Re-queues the same Configure Request after an `Unacceptable Parameters`
-    /// response, when switching modes is not possible.
+    /// Re-queues the Configure Request after the peer's proposed acceptable
+    /// values have been applied, when switching modes is not possible.
     ///
     /// Returns whether the retry was started. A channel is restarted at most
     /// once; the configuration deadline bounds a peer that keeps rejecting the
@@ -1738,6 +1820,19 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
     }
 }
 
+/// Returns whether two ERTM parameter sets produce different Configure Request
+/// options.
+///
+/// Over ACL-U the Retransmission and Monitor timeout fields are always zero on
+/// the wire (§8.6.2.1), so a difference in them alone does not make the request
+/// differ from the one the peer just rejected.
+fn ertm_request_differs(current: &ErtmParams, proposed: &ErtmParams) -> bool {
+    current.tx_window != proposed.tx_window
+        || current.max_transmit != proposed.max_transmit
+        || current.mps != proposed.mps
+        || current.fcs != proposed.fcs
+}
+
 fn disconnection_data(destination_cid: u16, source_cid: u16) -> [u8; 4] {
     let destination = destination_cid.to_le_bytes();
     let source = source_cid.to_le_bytes();
@@ -1824,6 +1919,41 @@ mod tests {
         assert!(channel.local_cfg_sent);
         let local_cid = channel.local_cid;
         (state, handle, local_cid, configure[5])
+    }
+
+    /// Starts an outbound channel with explicit parameters, completes the
+    /// Connection Request/Response exchange, and returns the first local
+    /// Configure Request along with its identifier.
+    fn outbound_config_with(
+        params: L2capChannelParams,
+    ) -> (L2capState<2, 4, 64>, ConnHandle, u16, u8, std::vec::Vec<u8>) {
+        let now = Instant::from_micros(0);
+        let mut state =
+            L2capState::<2, 4, 64>::new(Duration::from_secs(30), Duration::from_secs(300));
+        let handle = ConnHandle::new(1).unwrap();
+        state.add_connection(handle).unwrap();
+        let cid = state.connect_with(handle, TEST_PSM, params, now).unwrap();
+        let request = poll_signaling(&mut state, now);
+        assert_eq!(request[4], code::CONNECTION_REQUEST);
+
+        let mut data = std::vec::Vec::new();
+        data.extend_from_slice(&PEER_CID.to_le_bytes());
+        data.extend_from_slice(&cid.raw().to_le_bytes());
+        data.extend_from_slice(&0u16.to_le_bytes());
+        data.extend_from_slice(&0u16.to_le_bytes());
+        state
+            .receive(
+                handle,
+                PbFlag::Complete,
+                &signal_pdu(&command(code::CONNECTION_RESPONSE, request[5], &data)),
+                now,
+            )
+            .unwrap();
+
+        let configure = poll_signaling(&mut state, now);
+        assert_eq!(configure[4], code::CONFIGURE_REQUEST);
+        let local_cid = state.channels.iter().flatten().next().unwrap().local_cid;
+        (state, handle, local_cid, configure[5], configure)
     }
 
     fn poll_signaling(state: &mut L2capState<2, 4, 64>, now: Instant) -> std::vec::Vec<u8> {
@@ -3848,17 +3978,151 @@ mod tests {
         assert!(!channel.local_cfg_rsp_received);
     }
 
-    /// When switching modes cannot settle the rejection, the channel re-sends
-    /// the same configuration once instead of closing immediately.
+    /// A rejected Flush Timeout is retried with the value the peer proposed in
+    /// its negative response, not with the rejected value again (§7.1.4 rule 3).
     #[test]
-    fn unacceptable_configure_response_restarts_same_request_once() {
+    fn unacceptable_configure_response_uses_proposed_flush_timeout() {
+        let now = Instant::from_micros(0);
+        let params = L2capChannelParams::basic(MIN_MTU).with_flush_timeout(500);
+        let (mut state, handle, local_cid, configure_id, rejected) = outbound_config_with(params);
+        assert_eq!(
+            signal::parse_config_options(&rejected[12..])
+                .unwrap()
+                .flush_timeout,
+            Some(500),
+            "the rejected request carries the local value"
+        );
+
+        let mut options = std::vec::Vec::new();
+        options.extend_from_slice(&[option::FLUSH_TIMEOUT, 2]);
+        options.extend_from_slice(&200u16.to_le_bytes());
+        state
+            .receive(
+                handle,
+                PbFlag::Complete,
+                &configure_response_with_flags(
+                    local_cid,
+                    configure_id,
+                    0,
+                    config_result::UNACCEPTABLE_PARAMETERS,
+                    &options,
+                ),
+                now,
+            )
+            .unwrap();
+
+        let retried = poll_signaling(&mut state, now);
+        assert_eq!(retried[4], code::CONFIGURE_REQUEST);
+        assert_ne!(retried, rejected, "the retry must not repeat the request");
+        let parsed = signal::parse_config_options(&retried[12..]).unwrap();
+        assert_eq!(parsed.flush_timeout, Some(200));
+        assert_eq!(parsed.mtu, Some(MIN_MTU));
+        let channel = state.channels.iter().flatten().next().unwrap();
+        assert_eq!(channel.params.flush_timeout, Some(200));
+        assert!(channel.local_cfg_retried);
+        assert!(channel.local_cfg_sent);
+    }
+
+    /// A rejected RFC option is retried with the mode and parameters the peer
+    /// proposed instead of switching modes or repeating the rejected values.
+    #[test]
+    fn unacceptable_configure_response_uses_proposed_ertm_parameters() {
+        let now = Instant::from_micros(0);
+        let params = L2capChannelParams::enhanced_retransmission(MIN_MTU, ErtmParams::new())
+            .with_accept_modes(L2capModeMask::ENHANCED_RETRANSMISSION);
+        let (mut state, handle, local_cid, configure_id, rejected) = outbound_config_with(params);
+
+        let proposed = ErtmParams {
+            tx_window: 4,
+            max_transmit: 2,
+            retransmission_timeout: 0,
+            monitor_timeout: 0,
+            mps: 128,
+            fcs: true,
+        };
+        let mut options = std::vec::Vec::new();
+        options.extend_from_slice(&signal::encode_rfc_option(&proposed));
+        options.extend_from_slice(&signal::encode_fcs_option(true));
+        state
+            .receive(
+                handle,
+                PbFlag::Complete,
+                &configure_response_with_flags(
+                    local_cid,
+                    configure_id,
+                    0,
+                    config_result::UNACCEPTABLE_PARAMETERS,
+                    &options,
+                ),
+                now,
+            )
+            .unwrap();
+
+        let retried = poll_signaling(&mut state, now);
+        assert_eq!(retried[4], code::CONFIGURE_REQUEST);
+        assert_ne!(retried, rejected, "the retry must not repeat the request");
+        let parsed = signal::parse_config_options(&retried[12..]).unwrap();
+        assert_eq!(parsed.mode, Some(L2capMode::EnhancedRetransmission));
+        let ertm = parsed.ertm.expect("an ERTM RFC option");
+        assert_eq!(ertm.tx_window, proposed.tx_window);
+        assert_eq!(ertm.max_transmit, proposed.max_transmit);
+        assert_eq!(ertm.mps, proposed.mps);
+        assert_eq!(
+            ertm.retransmission_timeout, 0,
+            "ACL-U request timeouts are zero"
+        );
+        let channel = state.channels.iter().flatten().next().unwrap();
+        assert_eq!(channel.mode, L2capMode::EnhancedRetransmission);
+        assert_eq!(channel.params.ertm.tx_window, proposed.tx_window);
+        assert!(channel.local_cfg_retried);
+    }
+
+    /// A rejected MTU is retried with the lower value the peer proposed.
+    #[test]
+    fn unacceptable_configure_response_uses_proposed_mtu() {
+        let now = Instant::from_micros(0);
+        let params = L2capChannelParams::basic(64);
+        let (mut state, handle, local_cid, configure_id, rejected) = outbound_config_with(params);
+
+        let mut options = std::vec::Vec::new();
+        options.extend_from_slice(&[option::MTU, 2]);
+        options.extend_from_slice(&MIN_MTU.to_le_bytes());
+        state
+            .receive(
+                handle,
+                PbFlag::Complete,
+                &configure_response_with_flags(
+                    local_cid,
+                    configure_id,
+                    0,
+                    config_result::UNACCEPTABLE_PARAMETERS,
+                    &options,
+                ),
+                now,
+            )
+            .unwrap();
+
+        let retried = poll_signaling(&mut state, now);
+        assert_eq!(retried[4], code::CONFIGURE_REQUEST);
+        assert_ne!(retried, rejected, "the retry must not repeat the request");
+        let parsed = signal::parse_config_options(&retried[12..]).unwrap();
+        assert_eq!(parsed.mtu, Some(MIN_MTU));
+        let channel = state.channels.iter().flatten().next().unwrap();
+        assert_eq!(channel.local_mtu, MIN_MTU);
+        assert_eq!(channel.params.mtu, MIN_MTU);
+    }
+
+    /// A negative response that proposes no acceptable alternative closes the
+    /// channel instead of re-sending the same rejected request.
+    #[test]
+    fn unacceptable_configure_response_without_new_values_closes() {
         let now = Instant::from_micros(0);
         let (mut state, handle, local_cid, configure_id) = configure_state(
             ChannelDirection::Outbound,
             L2capModeMask::ENHANCED_RETRANSMISSION,
         );
 
-        state
+        let effects = state
             .receive(
                 handle,
                 PbFlag::Complete,
@@ -3871,17 +4135,19 @@ mod tests {
             )
             .unwrap();
 
-        let retried = poll_signaling(&mut state, now);
-        assert_eq!(retried[4], code::CONFIGURE_REQUEST);
-        assert_eq!(
-            retried[16],
-            option::RETRANSMISSION_AND_FLOW_CONTROL,
-            "the retry must keep the requested mode"
+        let mut out = [0u8; 64];
+        assert!(
+            state.poll_tx(&mut out, 64, now).is_none(),
+            "no doomed retry may be sent"
         );
-        let channel = state.channels.iter().flatten().next().unwrap();
-        assert_eq!(channel.mode, L2capMode::EnhancedRetransmission);
-        assert!(channel.local_cfg_retried);
-        assert!(channel.local_cfg_sent);
+        assert!(
+            effects.iter().any(|effect| matches!(
+                effect,
+                L2capEvent::ChannelClosed { cid, .. } if cid.raw() == local_cid
+            )),
+            "the channel must close immediately: {effects:?}"
+        );
+        assert!(state.channels.iter().flatten().next().is_none());
     }
 
     /// A Pending response is supervised by ERTX, but the whole configuration
