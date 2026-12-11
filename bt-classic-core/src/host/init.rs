@@ -55,9 +55,10 @@ impl<
 
         // Drop what the failed attempt or fault left behind: the command whose
         // reply will never arrive, and anything queued behind it. A queued
-        // security reply keeps its pending prompt and reports the lost command.
+        // security reply keeps its pending prompt and reports the lost command;
+        // a queued configuration command reports that it was not applied.
         self.in_flight = None;
-        self.fail_queued_security_replies();
+        self.fail_queued_commands();
 
         // `HCI_Reset` returns the controller to its defaults, so the cached
         // view of it has to be discarded too: a stale ACL buffer count, flow
@@ -542,8 +543,9 @@ impl<
         // Queued commands belong to the old controller session. The reset
         // path replaces them rather than retrying completions that may have
         // been lost with the credit. Security replies still keep their pending
-        // prompts and report the dropped command.
-        self.fail_queued_security_replies();
+        // prompts and report the dropped command, and configuration commands
+        // report the same failure.
+        self.fail_queued_commands();
     }
 }
 

@@ -43,6 +43,7 @@ impl<
             self.in_flight = Some(InFlight {
                 opcode: queued.command.opcode(),
                 context: queued.context,
+                pending: queued.pending,
                 deadline: self.now.wrapping_add(self.config.command_timeout),
             });
             self.trace_command(&queued.command);
@@ -145,20 +146,59 @@ impl<
         context: CommandContext,
         command: Command,
     ) -> Result<(), Error> {
+        self.enqueue_pending(context, None, command)
+    }
+
+    /// Queues a runtime configuration command together with the value to apply
+    /// when the controller confirms it.
+    pub(super) fn enqueue_config(
+        &mut self,
+        kind: ConfigKind,
+        value: PendingConfig,
+        command: Command,
+    ) -> Result<(), Error> {
+        self.enqueue_pending(CommandContext::GapConfig(kind), Some(value), command)
+    }
+
+    fn enqueue_pending(
+        &mut self,
+        context: CommandContext,
+        pending: Option<PendingConfig>,
+        command: Command,
+    ) -> Result<(), Error> {
         self.commands
-            .push_back(QueuedCommand { context, command })
+            .push_back(QueuedCommand {
+                context,
+                pending,
+                command,
+            })
             .map_err(|_| Error::NoResources)
     }
 
-    /// Reports queued security replies that will never reach the controller.
+    /// Reports queued commands that will never reach the controller.
     ///
     /// Used when a transport fault or an initialization retry discards the
-    /// command queue: the pending request stays retryable and the application is
-    /// told which prompt lost its reply.
-    pub(super) fn fail_queued_security_replies(&mut self) {
+    /// command queue: a pending security request stays retryable, and a pending
+    /// configuration command reports that it was never applied.
+    pub(super) fn fail_queued_commands(&mut self) {
         while let Some(queued) = self.commands.pop_front() {
-            if let CommandContext::GapSecurity(reply) = queued.context {
-                self.fail_security_reply(reply, Status::HOST_TIMEOUT);
+            match queued.context {
+                CommandContext::GapSecurity(reply) => {
+                    self.fail_security_reply(reply, Status::HOST_TIMEOUT)
+                }
+                CommandContext::GapConfig(kind) => {
+                    self.push_event(EventMeta::ConfigChanged {
+                        kind,
+                        status: Status::HOST_TIMEOUT,
+                    });
+                }
+                CommandContext::GapLinkSupervision(_) => {
+                    self.push_event(EventMeta::ConfigChanged {
+                        kind: ConfigKind::LinkSupervisionTimeout,
+                        status: Status::HOST_TIMEOUT,
+                    });
+                }
+                _ => {}
             }
         }
     }
@@ -173,7 +213,7 @@ impl<
         addr: BdAddr,
         kind: Option<SecurityRequestKind>,
     ) -> bool {
-        if let Some(in_flight) = self.in_flight
+        if let Some(in_flight) = self.in_flight.as_ref()
             && Self::security_reply_matches(in_flight.context, addr, kind)
         {
             return true;
@@ -207,7 +247,7 @@ impl<
     /// Returns whether a key-size query for `handle` is already queued or in
     /// flight.
     pub(super) fn key_size_query_pending(&self, handle: ConnHandle) -> bool {
-        if let Some(in_flight) = self.in_flight
+        if let Some(in_flight) = self.in_flight.as_ref()
             && matches!(
                 in_flight.context,
                 CommandContext::GapReadEncryptionKeySize(pending) if pending == handle
@@ -281,8 +321,18 @@ impl<
             CommandContext::GapLinkInfo { handle, stage } => {
                 self.advance_link_info(handle, stage, false)
             }
-            CommandContext::GapLinkSupervision(_) => {}
-            CommandContext::GapConfig(_) => {}
+            CommandContext::GapLinkSupervision(_) => {
+                self.push_event(EventMeta::ConfigChanged {
+                    kind: ConfigKind::LinkSupervisionTimeout,
+                    status: Status::HOST_TIMEOUT,
+                });
+            }
+            CommandContext::GapConfig(kind) => {
+                self.push_event(EventMeta::ConfigChanged {
+                    kind,
+                    status: Status::HOST_TIMEOUT,
+                });
+            }
             CommandContext::GapAuthenticate(handle) => {
                 self.clear_security_procedure(handle);
                 self.emit_authentication_result(handle, Status::HOST_TIMEOUT);
@@ -322,7 +372,12 @@ impl<
         }
     }
 
-    fn handle_command_result(&mut self, context: CommandContext, status: Status) {
+    fn handle_command_result(
+        &mut self,
+        context: CommandContext,
+        status: Status,
+        pending: Option<PendingConfig>,
+    ) {
         if status.is_success() {
             // A security reply only counts as answered once the controller
             // confirms the command. The pending request is kept until then so a
@@ -336,6 +391,24 @@ impl<
             if matches!(context, CommandContext::GapInquiryCancel) && self.gap.inquiry.active {
                 self.gap.inquiry.active = false;
                 self.push_event(EventMeta::InquiryComplete { status });
+            }
+            // A configuration command only becomes the cached value once the
+            // controller accepts it. A rejection leaves the previous value in
+            // place and is reported instead of silently discarded.
+            match context {
+                CommandContext::GapConfig(kind) => {
+                    if let Some(pending) = pending {
+                        self.apply_config(pending);
+                    }
+                    self.push_event(EventMeta::ConfigChanged { kind, status });
+                }
+                CommandContext::GapLinkSupervision(_) => {
+                    self.push_event(EventMeta::ConfigChanged {
+                        kind: ConfigKind::LinkSupervisionTimeout,
+                        status,
+                    });
+                }
+                _ => {}
             }
             return;
         }
@@ -384,8 +457,17 @@ impl<
             CommandContext::GapLinkInfo { handle, stage } => {
                 self.advance_link_info(handle, stage, false)
             }
-            CommandContext::GapLinkSupervision(_) => {}
-            CommandContext::GapConfig(_) => {}
+            CommandContext::GapLinkSupervision(_) => {
+                self.push_event(EventMeta::ConfigChanged {
+                    kind: ConfigKind::LinkSupervisionTimeout,
+                    status,
+                });
+            }
+            CommandContext::GapConfig(kind) => {
+                // The pending value is dropped without being cached: the
+                // controller did not apply it.
+                self.push_event(EventMeta::ConfigChanged { kind, status });
+            }
             CommandContext::GapAuthenticate(handle) => {
                 if status == Status::COMMAND_DISALLOWED {
                     // The controller refuses a second authentication while one
@@ -489,7 +571,7 @@ impl<
             CommandContext::GapReadEncryptionKeySize(expected) => {
                 self.handle_read_encryption_key_size_complete(expected, params)?;
             }
-            context => self.handle_command_result(context, status),
+            context => self.handle_command_result(context, status, in_flight.pending),
         }
         Ok(())
     }
@@ -536,9 +618,24 @@ impl<
                     }
                 }
             }
-            context => self.handle_command_result(context, status),
+            context => self.handle_command_result(context, status, in_flight.pending),
         }
         Ok(())
+    }
+
+    /// Caches a configuration value the controller confirmed.
+    fn apply_config(&mut self, pending: PendingConfig) {
+        match pending {
+            PendingConfig::LocalName(value) => self.config.local_name = value,
+            PendingConfig::ClassOfDevice(value) => self.config.class_of_device = value,
+            PendingConfig::ExtendedInquiryResponse(value) => self.config.eir = Some(value),
+            PendingConfig::ScanEnable(value) => self.config.scan_enable = value,
+            PendingConfig::PageTimeout(value) => self.config.page_timeout = value,
+            PendingConfig::ConnectionAcceptTimeout(value) => {
+                self.config.connection_accept_timeout = value;
+            }
+            PendingConfig::VoiceSetting(value) => self.config.voice_setting = Some(value),
+        }
     }
 }
 
@@ -614,25 +711,32 @@ impl SecurityReply {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum ConfigKind {
-    LocalName,
-    ClassOfDevice,
-    ExtendedInquiryResponse,
-    ScanEnable,
-    PageTimeout,
-    ConnectionAcceptTimeout,
-    VoiceSetting,
-}
-
 pub(super) struct QueuedCommand {
     context: CommandContext,
+    pub(super) pending: Option<PendingConfig>,
     command: Command,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// The configuration value a command will cache once the controller confirms it.
+///
+/// The value travels with the queued command so a delayed completion applies the
+/// value that command actually carried, and a rejection or timeout leaves the
+/// cached configuration untouched.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum PendingConfig {
+    LocalName(String<248>),
+    ClassOfDevice(ClassOfDevice),
+    ExtendedInquiryResponse(EirAdvertisement),
+    ScanEnable(ScanEnable),
+    PageTimeout(u16),
+    ConnectionAcceptTimeout(u16),
+    VoiceSetting(VoiceSetting),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct InFlight {
     pub(super) opcode: u16,
     pub(super) context: CommandContext,
+    pub(super) pending: Option<PendingConfig>,
     pub(super) deadline: Instant,
 }

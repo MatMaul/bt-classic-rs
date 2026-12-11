@@ -247,6 +247,10 @@ impl<
     }
 
     /// Updates the local device name and queues `Write Local Name`.
+    ///
+    /// Returns `Ok` once the command is queued. The name is cached only after
+    /// the controller accepts it; the outcome is reported by
+    /// [`Event::ConfigChanged`].
     pub fn set_local_name(&mut self, name: &str) -> Result<(), Error> {
         self.require_ready()?;
         if name.len() > 248 {
@@ -255,23 +259,25 @@ impl<
 
         let mut value = String::new();
         value.push_str(name).map_err(|_| Error::InvalidParameter)?;
-        self.enqueue_command(
-            CommandContext::GapConfig(ConfigKind::LocalName),
-            Command::WriteLocalName(value.clone()),
-        )?;
-        self.config.local_name = value;
-        Ok(())
+        self.enqueue_config(
+            ConfigKind::LocalName,
+            PendingConfig::LocalName(value.clone()),
+            Command::WriteLocalName(value),
+        )
     }
 
     /// Updates the local Class of Device and queues `Write Class Of Device`.
+    ///
+    /// Returns `Ok` once the command is queued. The value is cached only after
+    /// the controller accepts it; the outcome is reported by
+    /// [`Event::ConfigChanged`].
     pub fn set_class_of_device(&mut self, class_of_device: ClassOfDevice) -> Result<(), Error> {
         self.require_ready()?;
-        self.enqueue_command(
-            CommandContext::GapConfig(ConfigKind::ClassOfDevice),
+        self.enqueue_config(
+            ConfigKind::ClassOfDevice,
+            PendingConfig::ClassOfDevice(class_of_device),
             Command::WriteClassOfDevice(class_of_device),
-        )?;
-        self.config.class_of_device = class_of_device;
-        Ok(())
+        )
     }
 
     /// Returns the configured local Extended Inquiry Response.
@@ -292,6 +298,10 @@ impl<
     /// Updates the local Extended Inquiry Response and queues
     /// `Write Extended Inquiry Response`.
     ///
+    /// Returns `Ok` once the command is queued. The advertisement is cached only
+    /// after the controller accepts it; the outcome is reported by
+    /// [`Event::ConfigChanged`].
+    ///
     /// Local EIR advertisement is optional; SDP discovery remains the supported
     /// service-discovery path when the controller does not support the command.
     pub fn set_eir(&mut self, eir: EirAdvertisement) -> Result<(), Error> {
@@ -299,59 +309,83 @@ impl<
         let mut data = [0u8; MAX_EIR_LEN];
         let bytes = eir.as_bytes();
         data[..bytes.len()].copy_from_slice(bytes);
-        self.enqueue_command(
-            CommandContext::GapConfig(ConfigKind::ExtendedInquiryResponse),
+        self.enqueue_config(
+            ConfigKind::ExtendedInquiryResponse,
+            PendingConfig::ExtendedInquiryResponse(eir),
             Command::WriteExtendedInquiryResponse {
                 fec_required: eir.fec_required(),
                 data,
             },
-        )?;
-        self.config.eir = Some(eir);
-        Ok(())
+        )
     }
 
     /// Updates the scan enable setting and queues `Write Scan Enable`.
+    ///
+    /// Returns `Ok` once the command is queued. The setting is cached only after
+    /// the controller accepts it; the outcome is reported by
+    /// [`Event::ConfigChanged`].
     pub fn set_scan_enable(&mut self, scan_enable: ScanEnable) -> Result<(), Error> {
         self.require_ready()?;
-        self.enqueue_command(
-            CommandContext::GapConfig(ConfigKind::ScanEnable),
+        self.enqueue_config(
+            ConfigKind::ScanEnable,
+            PendingConfig::ScanEnable(scan_enable),
             Command::WriteScanEnable(scan_enable),
-        )?;
-        self.config.scan_enable = scan_enable;
-        Ok(())
+        )
+    }
+
+    /// Returns the scan enable value the newest outstanding request targets.
+    fn requested_scan_enable(&self) -> ScanEnable {
+        let mut scan_enable = self.config.scan_enable;
+        if let Some(in_flight) = self.in_flight.as_ref()
+            && let Some(PendingConfig::ScanEnable(value)) = in_flight.pending.as_ref()
+        {
+            scan_enable = *value;
+        }
+        for queued in &self.commands {
+            if let Some(PendingConfig::ScanEnable(value)) = queued.pending.as_ref() {
+                scan_enable = *value;
+            }
+        }
+        scan_enable
     }
 
     /// Enables or disables general discoverability.
     pub fn set_discoverable(&mut self, discoverable: bool) -> Result<(), Error> {
-        self.set_scan_enable(self.config.scan_enable.with_inquiry_scan(discoverable))
+        self.set_scan_enable(self.requested_scan_enable().with_inquiry_scan(discoverable))
     }
 
     /// Enables or disables connectability (page scan).
     pub fn set_connectable(&mut self, connectable: bool) -> Result<(), Error> {
-        self.set_scan_enable(self.config.scan_enable.with_page_scan(connectable))
+        self.set_scan_enable(self.requested_scan_enable().with_page_scan(connectable))
     }
 
     /// Updates the page timeout and queues `Write Page Timeout`.
+    ///
+    /// Returns `Ok` once the command is queued. The value is cached only after
+    /// the controller accepts it; the outcome is reported by
+    /// [`Event::ConfigChanged`].
     pub fn set_page_timeout(&mut self, timeout: u16) -> Result<(), Error> {
         self.require_ready()?;
-        self.enqueue_command(
-            CommandContext::GapConfig(ConfigKind::PageTimeout),
+        self.enqueue_config(
+            ConfigKind::PageTimeout,
+            PendingConfig::PageTimeout(timeout),
             Command::WritePageTimeout(timeout),
-        )?;
-        self.config.page_timeout = timeout;
-        Ok(())
+        )
     }
 
     /// Updates the connection accept timeout and queues
     /// `Write Connection Accept Timeout`.
+    ///
+    /// Returns `Ok` once the command is queued. The value is cached only after
+    /// the controller accepts it; the outcome is reported by
+    /// [`Event::ConfigChanged`].
     pub fn set_connection_accept_timeout(&mut self, timeout: u16) -> Result<(), Error> {
         self.require_ready()?;
-        self.enqueue_command(
-            CommandContext::GapConfig(ConfigKind::ConnectionAcceptTimeout),
+        self.enqueue_config(
+            ConfigKind::ConnectionAcceptTimeout,
+            PendingConfig::ConnectionAcceptTimeout(timeout),
             Command::WriteConnectionAcceptTimeout(timeout),
-        )?;
-        self.config.connection_accept_timeout = timeout;
-        Ok(())
+        )
     }
 
     /// Sets the link supervision timeout of an established ACL link and queues
@@ -364,8 +398,10 @@ impl<
     ///
     /// This applies to the given link only. Set
     /// [`HostConfig::link_supervision_timeout`] to apply a timeout to every new
-    /// ACL link. Failure to apply the command is not reported; the link stays
-    /// usable with the controller's previous value.
+    /// ACL link. Returns `Ok` once the command is queued; the controller's
+    /// answer is reported by [`Event::ConfigChanged`] with
+    /// [`ConfigKind::LinkSupervisionTimeout`]. A rejection or timeout leaves the
+    /// link usable with the controller's previous value.
     pub fn set_link_supervision_timeout(
         &mut self,
         handle: ConnHandle,
@@ -386,14 +422,17 @@ impl<
 
     /// Updates the voice setting used for synchronous links and queues
     /// `Write Voice Setting`.
+    ///
+    /// Returns `Ok` once the command is queued. The value is cached only after
+    /// the controller accepts it; the outcome is reported by
+    /// [`Event::ConfigChanged`].
     pub fn set_voice_setting(&mut self, voice_setting: VoiceSetting) -> Result<(), Error> {
         self.require_ready()?;
-        self.enqueue_command(
-            CommandContext::GapConfig(ConfigKind::VoiceSetting),
+        self.enqueue_config(
+            ConfigKind::VoiceSetting,
+            PendingConfig::VoiceSetting(voice_setting),
             Command::WriteVoiceSetting(voice_setting),
-        )?;
-        self.config.voice_setting = Some(voice_setting);
-        Ok(())
+        )
     }
 
     /// Converts a baseband timeout in 0.625 ms slots to a host safety deadline

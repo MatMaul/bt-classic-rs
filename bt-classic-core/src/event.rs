@@ -5,7 +5,7 @@ use crate::gap::{
     AssociationModel, DeviceInfo, SecurityRequestKind, SecurityRequirements, SecurityState,
 };
 use crate::hci::{EncryptionEnabled, Status};
-use crate::host::InitStage;
+use crate::host::{ConfigKind, InitStage};
 use crate::l2cap::{ChannelDirection, ChannelId, OwnerId};
 use crate::sco::ScoLinkType;
 use crate::sdp::{AttributeList, SdpError};
@@ -31,6 +31,18 @@ pub enum Event<'a> {
         /// Stage that failed.
         stage: InitStage,
         /// Failure status. Host-internal failures use synthetic `HOST_*` values.
+        status: Status,
+    },
+    /// A runtime configuration command completed.
+    ///
+    /// The setters return `Ok` once the command is queued. This event reports
+    /// the controller's answer: [`Status::SUCCESS`] means the value was applied
+    /// and cached; any other value, including [`Status::HOST_TIMEOUT`], means
+    /// the cached configuration was left unchanged.
+    ConfigChanged {
+        /// Which configuration command completed.
+        kind: ConfigKind,
+        /// Controller status for that command.
         status: Status,
     },
     /// A device was discovered or an existing cache entry was updated.

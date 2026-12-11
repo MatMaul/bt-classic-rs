@@ -16,7 +16,7 @@ use crate::gap::{
     AssociationModel, DeviceInfo, Eir, SecurityRequestKind, SecurityRequirements, SecurityState,
 };
 use crate::hci::{EncryptionEnabled, Status};
-use crate::host::InitStage;
+use crate::host::{ConfigKind, InitStage};
 use crate::l2cap::{ChannelDirection, ChannelId};
 use crate::sco::ScoLinkType;
 use crate::sdp::{AttributeList, SdpError};
@@ -77,6 +77,13 @@ pub enum OwnedEvent {
         /// Stage that failed.
         stage: InitStage,
         /// Failure status.
+        status: Status,
+    },
+    /// A runtime configuration command completed.
+    ConfigChanged {
+        /// Which configuration command completed.
+        kind: ConfigKind,
+        /// Controller status for that command.
         status: Status,
     },
     /// A device was discovered or an existing cache entry was updated.
@@ -454,6 +461,7 @@ impl Event<'_> {
         match self {
             Self::Ready { bd_addr, acl_mtu } => OwnedEvent::Ready { bd_addr, acl_mtu },
             Self::InitFailed { stage, status } => OwnedEvent::InitFailed { stage, status },
+            Self::ConfigChanged { kind, status } => OwnedEvent::ConfigChanged { kind, status },
             Self::DeviceDiscovered(info) => {
                 OwnedEvent::DeviceDiscovered(OwnedDeviceInfo::from(info))
             }

@@ -265,6 +265,7 @@ pub fn event_name(event: &Event<'_>) -> &'static str {
     match event {
         Event::Ready { .. } => "Ready",
         Event::InitFailed { .. } => "InitFailed",
+        Event::ConfigChanged { .. } => "ConfigChanged",
         Event::DeviceDiscovered(_) => "DeviceDiscovered",
         Event::InquiryComplete { .. } => "InquiryComplete",
         Event::RemoteName { .. } => "RemoteName",

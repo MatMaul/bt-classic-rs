@@ -481,6 +481,10 @@ pub(super) enum EventMeta {
         stage: InitStage,
         status: Status,
     },
+    ConfigChanged {
+        kind: ConfigKind,
+        status: Status,
+    },
     DeviceDiscovered {
         slot: usize,
     },
@@ -693,6 +697,7 @@ impl EventMeta {
         match self {
             Self::Ready { bd_addr, acl_mtu } => Some(Event::Ready { bd_addr, acl_mtu }),
             Self::InitFailed { stage, status } => Some(Event::InitFailed { stage, status }),
+            Self::ConfigChanged { kind, status } => Some(Event::ConfigChanged { kind, status }),
             Self::InquiryComplete { status } => Some(Event::InquiryComplete { status }),
             Self::ConnectionRequest {
                 addr,

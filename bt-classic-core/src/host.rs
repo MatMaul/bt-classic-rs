@@ -59,7 +59,7 @@ mod security;
 
 #[cfg(feature = "raw-acl")]
 use acl::AclTxState;
-use command::{CommandContext, ConfigKind, InFlight, QueuedCommand, SecurityReply};
+use command::{CommandContext, InFlight, PendingConfig, QueuedCommand, SecurityReply};
 use events::EventMeta;
 use init::InitState;
 
@@ -273,6 +273,34 @@ impl Default for HostConfig {
             sdp: SdpConfig::default(),
         }
     }
+}
+
+/// A runtime configuration command whose outcome is reported by
+/// [`Event::ConfigChanged`].
+///
+/// Each variant names the value a setter queued. The setter returns `Ok` once
+/// the command is queued; the cached configuration changes, and the event is
+/// emitted, only when the controller answers. A non-success status (including
+/// [`Status::HOST_TIMEOUT`]) leaves the previous value in place.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub enum ConfigKind {
+    /// `Write Local Name`.
+    LocalName,
+    /// `Write Class Of Device`.
+    ClassOfDevice,
+    /// `Write Extended Inquiry Response`.
+    ExtendedInquiryResponse,
+    /// `Write Scan Enable`.
+    ScanEnable,
+    /// `Write Page Timeout`.
+    PageTimeout,
+    /// `Write Connection Accept Timeout`.
+    ConnectionAcceptTimeout,
+    /// `Write Link Supervision Timeout`.
+    LinkSupervisionTimeout,
+    /// `Write Voice Setting`.
+    VoiceSetting,
 }
 
 /// A stage of the HCI initialization sequence.
@@ -1029,6 +1057,106 @@ mod tests {
         assert_eq!(stack.command_credits(), 1);
         let command = stack.poll_command().unwrap();
         assert_eq!(command.opcode(), crate::hci::codes::op::RESET);
+    }
+
+    #[test]
+    fn config_command_applies_value_only_after_success() {
+        let mut stack = test_stack();
+        stack.init = InitState::Complete;
+        stack.hci.command_credits = 1;
+
+        let before = stack.config.page_timeout;
+        stack.set_page_timeout(0x1234).unwrap();
+        assert_eq!(
+            stack.config.page_timeout, before,
+            "the cached value must not move before the controller answers"
+        );
+
+        let command = stack.poll_command().expect("page timeout command");
+        assert_eq!(command.opcode(), crate::hci::codes::op::WRITE_PAGE_TIMEOUT);
+        stack
+            .handle_command_complete(1, command.opcode(), &[Status::SUCCESS.raw()])
+            .unwrap();
+
+        assert_eq!(stack.config.page_timeout, 0x1234);
+        assert_eq!(
+            stack.poll_event(),
+            Some(Event::ConfigChanged {
+                kind: ConfigKind::PageTimeout,
+                status: Status::SUCCESS,
+            })
+        );
+        assert!(stack.poll_event().is_none());
+    }
+
+    #[test]
+    fn rejected_config_command_keeps_cached_value_and_reports_failure() {
+        let mut stack = test_stack();
+        stack.init = InitState::Complete;
+        stack.hci.command_credits = 1;
+
+        let before = stack.config.scan_enable;
+        stack.set_scan_enable(ScanEnable::Both).unwrap();
+        assert_eq!(stack.config.scan_enable, before);
+
+        let command = stack.poll_command().expect("scan enable command");
+        stack
+            .handle_command_complete(1, command.opcode(), &[Status::COMMAND_DISALLOWED.raw()])
+            .unwrap();
+
+        assert_eq!(stack.config.scan_enable, before);
+        assert_eq!(
+            stack.poll_event(),
+            Some(Event::ConfigChanged {
+                kind: ConfigKind::ScanEnable,
+                status: Status::COMMAND_DISALLOWED,
+            })
+        );
+    }
+
+    #[test]
+    fn discoverable_and_connectable_compose_with_queued_scan_requests() {
+        let mut stack = test_stack();
+        stack.init = InitState::Complete;
+        stack.hci.command_credits = 1;
+
+        // Both requests are outstanding at once: the second must build on the
+        // first value even though it is not cached yet.
+        stack.set_discoverable(true).unwrap();
+        stack.set_connectable(true).unwrap();
+
+        let first = stack.poll_command().expect("discoverable command");
+        assert_eq!(first, Command::WriteScanEnable(ScanEnable::Inquiry));
+        stack
+            .handle_command_complete(1, first.opcode(), &[Status::SUCCESS.raw()])
+            .unwrap();
+        let _ = stack.poll_event();
+
+        let second = stack.poll_command().expect("connectable command");
+        assert_eq!(second, Command::WriteScanEnable(ScanEnable::Both));
+    }
+
+    #[test]
+    fn timed_out_config_command_keeps_cached_value_and_reports_failure() {
+        let mut stack = test_stack();
+        stack.init = InitState::Complete;
+        stack.hci.command_credits = 1;
+
+        let before = stack.config.page_timeout;
+        stack.set_page_timeout(0x1234).unwrap();
+        let _ = stack.poll_command().expect("page timeout command");
+
+        stack.handle_timeout(stack.next_deadline().expect("command deadline"));
+
+        assert!(stack.is_faulted());
+        assert_eq!(stack.config.page_timeout, before);
+        assert_eq!(
+            stack.poll_event(),
+            Some(Event::ConfigChanged {
+                kind: ConfigKind::PageTimeout,
+                status: Status::HOST_TIMEOUT,
+            })
+        );
     }
 
     #[test]

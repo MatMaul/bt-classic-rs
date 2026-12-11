@@ -8,8 +8,8 @@ mod support;
 
 use bt_classic_a2dp::sdp as a2dp_sdp;
 use bt_classic_core::{
-    ClassOfDevice, DefaultHost, EirAdvertisement, HostConfig, Instant, SdpConfig, ServiceRecord,
-    ServiceSet, Uuid,
+    ClassOfDevice, ConfigKind, DefaultHost, EirAdvertisement, Event, HostConfig, Instant,
+    SdpConfig, ServiceRecord, ServiceSet, Status, Uuid,
     hci::codes::op,
     sdp::{
         self, A2DP_HANDLE_RANGE, AVRCP_HANDLE_RANGE, Attribute, HFP_HANDLE_RANGE, HID_HANDLE_RANGE,
@@ -441,7 +441,20 @@ fn set_eir_queues_the_command() {
         &commands[0].packet[4..4 + advertisement.len()],
         advertisement.as_bytes()
     );
+    assert!(
+        stack.eir().is_none(),
+        "the advertisement is cached only after the controller accepts it"
+    );
+
+    controller.complete_default(&mut stack, now, &commands[0]);
     assert_eq!(stack.eir().unwrap().as_bytes(), advertisement.as_bytes());
+    assert_eq!(
+        stack.poll_event(),
+        Some(Event::ConfigChanged {
+            kind: ConfigKind::ExtendedInquiryResponse,
+            status: Status::SUCCESS,
+        })
+    );
 }
 
 #[test]

@@ -1,8 +1,8 @@
 mod support;
 
 use bt_classic_core::{
-    BdAddr, ClassOfDevice, ConnHandle, DefaultHost, Duration, Eir, Error, Event, HostConfig,
-    InquiryAccessCode, InquiryParams, Instant, Role, ScanEnable, Status,
+    BdAddr, ClassOfDevice, ConfigKind, ConnHandle, DefaultHost, Duration, Eir, Error, Event,
+    HostConfig, InquiryAccessCode, InquiryParams, Instant, Role, ScanEnable, Status,
     gap::{EIR_NAME_COMPLETE, EIR_NAME_SHORT, MAX_EIR_LEN},
     hci::codes::op,
 };
@@ -897,10 +897,17 @@ fn link_supervision_timeout_can_change_for_an_established_link() {
     );
 
     // A rejected command leaves the link in place: the controller keeps its
-    // previous timeout instead of the host pretending the link is gone.
+    // previous timeout instead of the host pretending the link is gone, and the
+    // failure is reported instead of being silently discarded.
     controller.command_complete(&mut stack, now, op::WRITE_LINK_SUPERVISION_TIMEOUT, &[0x01]);
     assert!(stack.connection(handle).is_some());
-    assert!(stack.poll_event().is_none());
+    assert_eq!(
+        stack.poll_event(),
+        Some(Event::ConfigChanged {
+            kind: ConfigKind::LinkSupervisionTimeout,
+            status: Status::new(0x01),
+        })
+    );
 
     assert_eq!(
         stack.set_link_supervision_timeout(handle, 0),

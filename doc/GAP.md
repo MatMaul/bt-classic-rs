@@ -22,9 +22,13 @@ Service discovery is SDP.
 - Link supervision timeout and the local role requested when auto-accepting an
   inbound ACL link (`accept_role`).
 
-Local configuration setters update state and queue the corresponding HCI
-command. They return `WouldBlock` or comparable if the command queue is full;
-they do not allocate.
+Local configuration setters queue the corresponding HCI command and return
+`Ok` once it is queued; `WouldBlock` or comparable reports a full command queue.
+They do not allocate. The cached value changes only after the controller accepts
+the command: a completion emits `Event::ConfigChanged`, and a rejection or
+timeout leaves the previous value in place and reports the failure with the same
+event. Callers that must observe the applied state should wait for that event
+rather than treating the setter result as confirmation.
 
 `Write Scan Enable` bits: bit 0 inquiry scan, bit 1 page scan. Discoverable
 implies inquiry scan; connectable implies page scan.
@@ -362,10 +366,10 @@ Pairing authorization:
 
 ## Events and accessors
 
-Representative events include `Ready`, `InitFailed`, `DeviceDiscovered`,
-`InquiryComplete`, `RemoteName`, `ConnectionRequest`, `Connected`,
-`ConnectionFailed`, `Disconnected`, security request/completion events, L2CAP
-channel/data events, SDP events, and hardware errors.
+Representative events include `Ready`, `InitFailed`, `ConfigChanged`,
+`DeviceDiscovered`, `InquiryComplete`, `RemoteName`, `ConnectionRequest`,
+`Connected`, `ConnectionFailed`, `Disconnected`, security request/completion
+events, L2CAP channel/data events, SDP events, and hardware errors.
 
 The core also emits SCO events (see [HCI](HCI.md); the exact event type is in
 the [core rustdoc](https://docs.rs/bt-classic-core/latest/bt_classic_core/)):

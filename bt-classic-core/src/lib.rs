@@ -131,7 +131,7 @@ pub use hci::{
 };
 #[cfg(feature = "alloc")]
 pub use host::HeapHost;
-pub use host::{AclTx, DefaultHost, Host, HostConfig, InitStage, LocalVersion};
+pub use host::{AclTx, ConfigKind, DefaultHost, Host, HostConfig, InitStage, LocalVersion};
 pub use l2cap::{
     ChannelDirection, ChannelId, ChannelInfo, ChannelState, ConnectionResult, DEFAULT_MTU,
     ERTM_ACL_U_MIN_MONITOR_TIMEOUT, ERTM_ACL_U_MIN_RETRANSMISSION_TIMEOUT,
