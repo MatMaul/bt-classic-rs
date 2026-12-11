@@ -4,7 +4,7 @@ use crate::error::Error;
 use crate::wire::Writer;
 
 use super::Uuid;
-use super::element::{Element, ElementType, Value};
+use super::element::{Element, ElementType, MAX_ELEMENTS, Value};
 use super::error::SdpError;
 
 /// SDP error response PDU.
@@ -161,6 +161,14 @@ pub struct UuidIter<'a> {
     inner: super::element::ElementIter<'a>,
 }
 
+impl UuidIter<'_> {
+    /// Returns whether the underlying element iterator hit [`MAX_ELEMENTS`].
+    #[must_use]
+    pub const fn truncated(&self) -> bool {
+        self.inner.truncated()
+    }
+}
+
 impl Iterator for UuidIter<'_> {
     type Item = Uuid;
 
@@ -212,6 +220,14 @@ impl<'a> AttributeRangeList<'a> {
 #[derive(Clone, Debug)]
 pub struct AttributeRangeIter<'a> {
     inner: super::element::ElementIter<'a>,
+}
+
+impl AttributeRangeIter<'_> {
+    /// Returns whether the underlying element iterator hit [`MAX_ELEMENTS`].
+    #[must_use]
+    pub const fn truncated(&self) -> bool {
+        self.inner.truncated()
+    }
 }
 
 impl Iterator for AttributeRangeIter<'_> {
@@ -295,11 +311,31 @@ pub struct AttributeIter<'a> {
     count: usize,
 }
 
+impl<'a> AttributeIter<'a> {
+    /// Returns the remaining unparsed bytes.
+    #[must_use]
+    pub const fn remaining(&self) -> &'a [u8] {
+        self.remaining
+    }
+
+    /// Returns whether iteration stopped at [`MAX_ELEMENTS`] with bytes left
+    /// unparsed.
+    ///
+    /// `true` means [`Iterator::next`] will keep returning `None` because of
+    /// the element bound, not because the list ended. Consumers that cannot
+    /// lose data should treat it as an error; [`Self::remaining`] holds the
+    /// attributes that were not yielded.
+    #[must_use]
+    pub const fn truncated(&self) -> bool {
+        self.count >= MAX_ELEMENTS && !self.remaining.is_empty()
+    }
+}
+
 impl<'a> Iterator for AttributeIter<'a> {
     type Item = (u16, Element<'a>);
 
     fn next(&mut self) -> Option<Self::Item> {
-        if self.remaining.is_empty() || self.count >= super::element::MAX_ELEMENTS {
+        if self.remaining.is_empty() || self.count >= MAX_ELEMENTS {
             return None;
         }
         let (id, used) = Element::decode(self.remaining).ok()?;
@@ -1324,6 +1360,35 @@ mod tests {
         assert_eq!(id, 0x0002);
         assert_eq!(value.as_text(), Some(b"x".as_slice()));
         assert!(attributes.next().is_none());
+    }
+
+    #[test]
+    fn attribute_iteration_reports_the_element_cap() {
+        fn pairs(count: usize) -> Vec<u8> {
+            // Attribute ID 0x0001 as a two-octet unsigned integer, then a Nil
+            // value: the smallest attribute pair, four octets.
+            let mut data = Vec::with_capacity(count * 4);
+            for _ in 0..count {
+                data.extend_from_slice(&[0x09, 0x00, 0x01, 0x00]);
+            }
+            data
+        }
+
+        // Exactly at the bound: every pair is yielded and the list is fully
+        // consumed, so the iterator is not truncated.
+        let at_cap = pairs(MAX_ELEMENTS);
+        let mut iter = AttributeList::new(&at_cap).iter();
+        assert_eq!(iter.by_ref().count(), MAX_ELEMENTS);
+        assert!(iter.remaining().is_empty());
+        assert!(!iter.truncated());
+
+        // One past the bound: iteration stops at the cap and leaves the extra
+        // pair unparsed instead of pretending the list ended.
+        let over_cap = pairs(MAX_ELEMENTS + 1);
+        let mut iter = AttributeList::new(&over_cap).iter();
+        assert_eq!(iter.by_ref().count(), MAX_ELEMENTS);
+        assert_eq!(iter.remaining().len(), 4);
+        assert!(iter.truncated());
     }
 
     #[test]

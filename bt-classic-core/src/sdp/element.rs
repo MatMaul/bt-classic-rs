@@ -12,7 +12,13 @@ use super::Uuid;
 pub const MAX_ELEMENT_DEPTH: u8 = 8;
 
 /// The maximum number of elements returned by one sequence iterator.
-pub const MAX_ELEMENTS: usize = 128;
+///
+/// This is the largest number of one-octet elements a single SDP PDU can
+/// carry: the common header's parameter length is a `u16`, so no valid PDU
+/// holds more than that many bytes. Iterators stop at this bound; call
+/// [`ElementIter::truncated`] to distinguish the bound from the end of the
+/// sequence.
+pub const MAX_ELEMENTS: usize = u16::MAX as usize;
 
 /// An SDP data-element type.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -839,11 +845,24 @@ impl<'a> ElementIter<'a> {
     pub const fn remaining(&self) -> &'a [u8] {
         self.remaining
     }
+
+    /// Returns whether iteration stopped at [`MAX_ELEMENTS`] with bytes left
+    /// unparsed.
+    ///
+    /// `true` means [`Iterator::next`] will keep returning `None` because of
+    /// the element bound, not because the sequence ended. Consumers that cannot
+    /// lose data should treat it as an error; [`Self::remaining`] holds the
+    /// elements that were not yielded.
+    #[must_use]
+    pub const fn truncated(&self) -> bool {
+        self.count >= MAX_ELEMENTS && !self.remaining.is_empty()
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    extern crate std;
 
     #[test]
     fn encodes_and_decodes_unsigned_integers() {
@@ -1009,6 +1028,25 @@ mod tests {
         assert!(Element::decode(&[0x0b, 0x00]).is_err());
         assert!(Element::decode(&[0x09, 0x00]).is_err());
         assert!(Element::decode(&[0x00, 0xff]).is_ok());
+    }
+
+    #[test]
+    fn element_iteration_reports_the_element_cap() {
+        // Exactly at the bound: every one-octet Nil element is yielded and the
+        // input is exhausted, so the iterator is not truncated.
+        let at_cap = std::vec![0u8; MAX_ELEMENTS];
+        let mut iter = Element::all(&at_cap);
+        assert_eq!(iter.by_ref().count(), MAX_ELEMENTS);
+        assert!(iter.remaining().is_empty());
+        assert!(!iter.truncated());
+
+        // One past the bound: iteration stops at the cap and leaves the extra
+        // element unparsed instead of pretending the sequence ended.
+        let over_cap = std::vec![0u8; MAX_ELEMENTS + 1];
+        let mut iter = Element::all(&over_cap);
+        assert_eq!(iter.by_ref().count(), MAX_ELEMENTS);
+        assert_eq!(iter.remaining().len(), 1);
+        assert!(iter.truncated());
     }
 
     #[test]

@@ -53,7 +53,11 @@ impl<'a> Element<'a> {
 }
 ```
 
-- Enforce a maximum nesting depth (for example 8) and a maximum element count.
+- Enforce a maximum nesting depth (`MAX_ELEMENT_DEPTH = 8`) and a maximum
+  element count (`MAX_ELEMENTS = u16::MAX`, the most one-octet elements an SDP
+  PDU can carry). `ElementIter::truncated()` and `AttributeIter::truncated()`
+  distinguish reaching that bound from the end of the sequence; `remaining()`
+  on either iterator reports the bytes that were not yielded.
 - Size index 0–4 means 1/2/4/8/16 bytes; 5–7 means an additional 1/2/4-byte
   length.
 - Reject truncated elements and invalid type/size combinations.
@@ -417,5 +421,10 @@ split across continuation chunks; see [Interoperability](INTEROP.md).
   SEQUENCE lengths pointing past the included bytes (CSR-based Bose headsets do
   this). The `AttributeListByteCount` field is authoritative: the parser clamps
   such elements and drops the incomplete trailing attribute instead of
-  returning `Malformed`. Do not reintroduce a strict `used == count` check;
+  `Malformed`. Do not reintroduce a strict `used == count` check;
   `sdp/pdu.rs` keeps a golden vector from a Bose capture.
+- **SDP element iteration bound:** `ElementIter` and `AttributeIter` stop at
+  `MAX_ELEMENTS` so a hostile length cannot drive unbounded work. The bound is
+  the maximum a `u16`-length SDP PDU can carry, so a valid PDU is never
+  truncated; direct callers that iterate larger buffers must check
+  `truncated()` instead of assuming `None` means end-of-sequence.
