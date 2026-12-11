@@ -1,5 +1,5 @@
 use super::*;
-use crate::debug;
+use crate::{debug, error};
 
 impl<
     const MAX_CONNECTIONS: usize,
@@ -435,12 +435,24 @@ impl<
     }
 
     pub(super) fn push_event(&mut self, event: EventMeta) -> bool {
-        if self.events.push_back(event).is_err() {
-            self.events_dropped = self.events_dropped.saturating_add(1);
-            false
+        let is_state = event.is_state_event();
+        // State events may use the whole queue. High-volume events must leave
+        // the reserved slots free so a burst cannot evict a state transition.
+        let limit = if is_state {
+            MAX_EVENTS
         } else {
-            true
+            MAX_EVENTS - Self::STATE_EVENT_RESERVE
+        };
+        if self.events.len() < limit && self.events.push_back(event).is_ok() {
+            return true;
         }
+
+        self.events_dropped = self.events_dropped.saturating_add(1);
+        if is_state {
+            self.state_events_dropped = self.state_events_dropped.saturating_add(1);
+            error!("hci", "state event queue full; state event dropped");
+        }
+        false
     }
 
     /// Returns a bitmask of device-cache slots referenced by unconsumed
@@ -693,6 +705,73 @@ pub(super) enum EventMeta {
 }
 
 impl EventMeta {
+    /// Returns whether the event reports a control or connection state
+    /// transition rather than high-volume data-path progress.
+    ///
+    /// The queue reserves [`Host::STATE_EVENT_RESERVE`] slots for these events,
+    /// so a burst of droppable events cannot push one out of the queue.
+    fn is_state_event(self) -> bool {
+        match self {
+            // Initialization, connection, and controller state.
+            Self::Ready { .. }
+            | Self::InitFailed { .. }
+            | Self::ConfigChanged { .. }
+            | Self::InquiryComplete { .. }
+            | Self::RemoteName { .. }
+            | Self::ConnectionRequest { .. }
+            | Self::Connected { .. }
+            | Self::ConnectionFailed { .. }
+            | Self::Disconnected { .. }
+            | Self::ScoConnectionRequest { .. }
+            | Self::ScoConnected { .. }
+            | Self::ScoConnectionFailed { .. }
+            | Self::ScoDisconnected { .. }
+            | Self::ScoConnectionChanged { .. }
+            | Self::HardwareError { .. }
+            | Self::DataBufferOverflow { .. }
+            | Self::FlushOccurred { .. }
+            // L2CAP and SDP channel/transaction lifecycle.
+            | Self::L2capChannelRequest { .. }
+            | Self::L2capChannelOpened { .. }
+            | Self::L2capChannelReconfiguring { .. }
+            | Self::L2capChannelReconfigured { .. }
+            | Self::L2capChannelClosed { .. }
+            | Self::L2capFlush { .. }
+            | Self::SdpComplete { .. }
+            | Self::SdpMore { .. }
+            | Self::SdpError { .. }
+            | Self::SdpServerConfigError { .. }
+            // Security and pairing requests/results.
+            | Self::LinkKeyRequest { .. }
+            | Self::LinkKeyNotification { .. }
+            | Self::IoCapabilityRequest { .. }
+            | Self::PairingRequest { .. }
+            | Self::UserConfirmationRequest { .. }
+            | Self::UserPasskeyRequest { .. }
+            | Self::UserPasskeyNotification { .. }
+            | Self::PinCodeRequest { .. }
+            | Self::AuthenticationComplete { .. }
+            | Self::EncryptionChanged { .. }
+            | Self::SecurityRequired { .. }
+            | Self::SecurityMismatch { .. }
+            | Self::SecurityReplyFailed { .. } => true,
+
+            // High-volume or repeatable data-path events. An overflow may drop
+            // these; the stack recovers the corresponding payload on the next
+            // poll or reports it through [`Self::ScoRxOverrun`]/
+            // [`Self::RxOverrun`].
+            Self::DeviceDiscovered { .. }
+            | Self::ScoData { .. }
+            | Self::ScoTxReady { .. }
+            | Self::ScoRxOverrun { .. }
+            | Self::L2capData { .. }
+            | Self::L2capTxReady { .. }
+            | Self::RxOverrun { .. }
+            | Self::SdpServiceRecord { .. }
+            | Self::SdpRawResponse { .. } => false,
+        }
+    }
+
     fn to_event(self) -> Option<Event<'static>> {
         match self {
             Self::Ready { bd_addr, acl_mtu } => Some(Event::Ready { bd_addr, acl_mtu }),
@@ -1008,6 +1087,56 @@ mod tests {
         }
         assert!(host.pending_payload.is_none());
         assert!(host.poll_event().is_none());
+    }
+
+    #[test]
+    fn state_events_survive_a_high_volume_burst() {
+        type TestHost = Host<4, 8, 1024, 672, 8, 64, 8>;
+        let mut host = TestHost::new(HostConfig::default());
+        let capacity = TestHost::EVENT_CAPACITY;
+        let reserve = TestHost::STATE_EVENT_RESERVE;
+        assert_eq!(reserve, 2);
+
+        // Fill every slot available to droppable events, then overflow them.
+        let droppable_capacity = capacity - reserve;
+        for _ in 0..droppable_capacity + 4 {
+            host.push_event(EventMeta::ScoTxReady { handle: handle() });
+        }
+        assert_eq!(host.events_dropped(), 4);
+        assert_eq!(host.state_events_dropped(), 0);
+
+        // The reserved slots still accept a control/state event.
+        assert!(host.push_event(EventMeta::Ready {
+            bd_addr: BdAddr::NULL,
+            acl_mtu: 672,
+        }));
+
+        let mut ready = false;
+        let mut delivered = 0;
+        while let Some(event) = host.poll_event() {
+            delivered += 1;
+            if matches!(event, Event::Ready { .. }) {
+                ready = true;
+            }
+        }
+        assert!(ready, "the state event was dropped");
+        assert_eq!(delivered, droppable_capacity + 1);
+    }
+
+    #[test]
+    fn state_event_overflow_is_counted_separately() {
+        type TestHost = Host<4, 8, 1024, 672, 4, 64, 8>;
+        let mut host = TestHost::new(HostConfig::default());
+        for _ in 0..TestHost::EVENT_CAPACITY {
+            assert!(host.push_event(EventMeta::HardwareError { code: 0x42 }));
+        }
+
+        assert!(!host.push_event(EventMeta::Ready {
+            bd_addr: BdAddr::NULL,
+            acl_mtu: 672,
+        }));
+        assert_eq!(host.events_dropped(), 1);
+        assert_eq!(host.state_events_dropped(), 1);
     }
 
     #[test]

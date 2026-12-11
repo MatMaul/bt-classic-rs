@@ -499,6 +499,7 @@ pub struct Host<
     events: Deque<EventMeta, MAX_EVENTS>,
     pending_payload: Option<EventMeta>,
     events_dropped: u32,
+    state_events_dropped: u32,
     /// Authentication requirements override applied to the next IO capability
     /// reply for the stored address.
     ///
@@ -631,6 +632,19 @@ impl<
     /// Capacity of the application event queue (`MAX_EVENTS`).
     pub const EVENT_CAPACITY: usize = MAX_EVENTS;
 
+    /// Number of event-queue slots reserved for control/state events.
+    ///
+    /// High-volume data-path events (inquiry results, SCO/L2CAP data and
+    /// readiness, SDP records, overruns) cannot occupy these slots, so a burst
+    /// of them cannot push a state transition such as `Ready`, `Connected`, or
+    /// `Disconnected` out of the queue. State events may use the whole queue;
+    /// this is the number of slots high-volume events must leave free.
+    pub const STATE_EVENT_RESERVE: usize = if MAX_EVENTS > 1 {
+        MAX_EVENTS.div_ceil(4)
+    } else {
+        0
+    };
+
     /// Maximum synchronous payload buffered per link (`SCO_MTU`).
     pub const SCO_PAYLOAD_CAPACITY: usize = SCO_MTU;
 
@@ -685,6 +699,7 @@ impl<
             events: Deque::new(),
             pending_payload: None,
             events_dropped: 0,
+            state_events_dropped: 0,
             pairing_authentication_requirements: None,
             commands: Deque::new(),
             in_flight: None,
@@ -836,9 +851,27 @@ impl<
     }
 
     /// Returns the number of events dropped because the event queue was full.
+    ///
+    /// This includes [`Self::state_events_dropped`]. High-volume data-path
+    /// events cannot consume the capacity reserved by
+    /// [`Self::STATE_EVENT_RESERVE`], so a non-zero value here is normally a
+    /// burst of droppable events.
     #[must_use]
     pub const fn events_dropped(&self) -> u32 {
         self.events_dropped
+    }
+
+    /// Returns the number of control/state events dropped because the event
+    /// queue was full.
+    ///
+    /// This is a subset of [`Self::events_dropped`]. It is non-zero only when
+    /// state events alone fill the queue, because the queue keeps
+    /// [`Self::STATE_EVENT_RESERVE`] slots free from high-volume events. A
+    /// non-zero value means the application missed a control or state
+    /// transition and should treat its view of the stack as stale.
+    #[must_use]
+    pub const fn state_events_dropped(&self) -> u32 {
+        self.state_events_dropped
     }
 
     /// Returns an iterator over established ACL connections.
@@ -1393,6 +1426,7 @@ mod tests {
         }
 
         assert_eq!(stack.events_dropped(), 1);
+        assert_eq!(stack.state_events_dropped(), 1);
         let mut count = 0;
         while stack.poll_event().is_some() {
             count += 1;

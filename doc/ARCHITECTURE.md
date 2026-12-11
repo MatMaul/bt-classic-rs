@@ -233,8 +233,10 @@ scheduling and flow control in detail.
 - `sco_send`/`poll_sco` use controller SCO credits and a bounded TX queue; no
   silent drops.
 - Malformed input returns `Err` without corrupting unrelated state.
-- Event queue overflow is observable through `events_dropped` and coalescing
-  where possible.
+- Event queue overflow is observable through `events_dropped`; a non-zero
+  `state_events_dropped` identifies lost control/state events. The queue
+  reserves `Host::STATE_EVENT_RESERVE` slots that high-volume data-path events
+  cannot occupy, so an inquiry/data burst cannot evict them.
 - Unknown HCI events, L2CAP signaling commands, and unsupported
   SDP/AVCTP/RFCOMM PDUs are handled per spec (ignore or reject), not treated as
   fatal.
