@@ -7,7 +7,7 @@ use std::collections::BTreeSet;
 use bt_classic_core::{
     AclHeader, AclPacket, AuthenticationRequirements, BdAddr, BroadcastFlag, ClassOfDevice,
     CodingFormat, Command, ConnHandle, Error, InquiryMode, IoCapabilities, LinkKey, PbFlag,
-    PinCode, Role, ScanEnable, ScoLinkType, ScoParams, ScoPcmIntParams, Status, VoiceSetting,
+    PinCode, Reason, Role, ScanEnable, ScoLinkType, ScoParams, ScoPcmIntParams, VoiceSetting,
     hci::{self, HciEvent},
 };
 use bt_classic_test_vectors::{
@@ -170,7 +170,7 @@ fn command_from(vector: &bt_classic_test_vectors::HciCommandVector) -> Command {
         },
         "RejectConnectionRequest" => Command::RejectConnectionRequest {
             addr: address(),
-            reason: Status::new(vector.arg_u8("reason")),
+            reason: Reason::new(vector.arg_u8("reason")).expect("assigned reject reason"),
         },
         "SetupSynchronousConnection" => Command::SetupSynchronousConnection {
             handle: handle(),
@@ -192,7 +192,7 @@ fn command_from(vector: &bt_classic_test_vectors::HciCommandVector) -> Command {
         },
         "RejectSynchronousConnectionRequest" => Command::RejectSynchronousConnectionRequest {
             addr: address(),
-            reason: Status::new(vector.arg_u8("reason")),
+            reason: Reason::new(vector.arg_u8("reason")).expect("assigned reject reason"),
         },
         "EnhancedSetupSynchronousConnection" => Command::EnhancedSetupSynchronousConnection {
             handle: handle(),
@@ -210,7 +210,7 @@ fn command_from(vector: &bt_classic_test_vectors::HciCommandVector) -> Command {
         }
         "Disconnect" => Command::Disconnect {
             handle: handle(),
-            reason: Status::new(vector.arg_u8("reason")),
+            reason: Reason::new(vector.arg_u8("reason")).expect("assigned disconnect reason"),
         },
         "ReadRemoteSupportedFeatures" => Command::ReadRemoteSupportedFeatures(handle()),
         "ReadRemoteExtendedFeatures" => Command::ReadRemoteExtendedFeatures {
@@ -247,7 +247,7 @@ fn command_from(vector: &bt_classic_test_vectors::HciCommandVector) -> Command {
         },
         "IoCapabilityRequestNegativeReply" => Command::IoCapabilityRequestNegativeReply {
             addr: address(),
-            reason: Status::new(vector.arg_u8("reason")),
+            reason: Reason::new(vector.arg_u8("reason")).expect("assigned reject reason"),
         },
         "UserConfirmationRequestReply" => Command::UserConfirmationRequestReply(address()),
         "UserConfirmationRequestNegativeReply" => {

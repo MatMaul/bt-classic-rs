@@ -28,7 +28,6 @@ pub use state::SecurityRequestKind;
 
 use crate::addr::{BdAddr, ClassOfDevice, ConnHandle, Role};
 use crate::error::Error;
-use crate::hci::Status;
 use crate::time::{Duration, Instant};
 
 /// Maximum length of a cached device name, in octets.
@@ -206,12 +205,6 @@ pub struct ConnectionInfo {
     /// Remote version information, once read.
     pub version: Option<RemoteVersion>,
 }
-
-/// A reason for disconnecting a link.
-pub type DisconnectReason = Status;
-
-/// A reason for rejecting an incoming connection.
-pub type RejectReason = Status;
 
 #[cfg(test)]
 mod tests {

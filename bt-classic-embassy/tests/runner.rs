@@ -12,8 +12,8 @@ use std::sync::Mutex;
 use bt_classic_a2dp::{A2dpSource, SourceConfig};
 use bt_classic_core::L2capAction;
 use bt_classic_core::{
-    BdAddr, DefaultHost, Event, HostConfig, Instant, IoCapabilities, PairingAuthorization,
-    RoutedEvent, SecurityConfig, Status,
+    BdAddr, DefaultHost, Event, HostConfig, Instant, IoCapabilities, PairingAuthorization, Reason,
+    RoutedEvent, SecurityConfig,
     hci::codes::{event_code, op},
 };
 use bt_classic_embassy::{Application, BlockingRunner, Error, HostAction, Runner};
@@ -715,7 +715,7 @@ impl Application for PairingApp {
                 PairingDecision::Reject => {
                     self.action = Some(HostAction::RejectPairing {
                         addr: *addr,
-                        reason: Status::AUTHENTICATION_FAILURE,
+                        reason: Reason::AUTHENTICATION_FAILURE,
                     });
                     self.rejected = true;
                 }

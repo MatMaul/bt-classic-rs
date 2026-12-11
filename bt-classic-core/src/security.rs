@@ -39,7 +39,7 @@ use crate::addr::{BdAddr, ConnHandle, LinkKey, LinkKeyType, PinCode};
 use crate::error::Error;
 use crate::event::Event;
 use crate::gap::{SecurityLevel, SecurityRequestKind, SecurityRequirements, link_key_meets_level};
-use crate::hci::{EncryptionEnabled, Status};
+use crate::hci::{EncryptionEnabled, Reason, Status};
 use crate::host::Host;
 use crate::time::Instant;
 
@@ -158,14 +158,14 @@ pub enum SecurityAction {
         /// Remote address.
         addr: BdAddr,
         /// Reason used by the negative reply.
-        reason: Status,
+        reason: Reason,
     },
     /// Disconnect a link whose authentication failed.
     Disconnect {
         /// Connection handle.
         handle: ConnHandle,
         /// Disconnection reason.
-        reason: Status,
+        reason: Reason,
     },
 }
 
@@ -731,7 +731,7 @@ impl SecurityManager {
                     }),
                     None => self.queue(SecurityAction::Reject {
                         addr: *addr,
-                        reason: Status::PIN_OR_KEY_MISSING,
+                        reason: Reason::PIN_OR_KEY_MISSING,
                     }),
                 }
                 self.notify(SecurityNotice::UserPasskeyRequest { addr: *addr });
@@ -781,7 +781,7 @@ impl SecurityManager {
                     if let Some(handle) = self.handle {
                         self.queue(SecurityAction::Disconnect {
                             handle,
-                            reason: Status::AUTHENTICATION_FAILURE,
+                            reason: Reason::AUTHENTICATION_FAILURE,
                         });
                     }
                 }
@@ -899,7 +899,7 @@ impl SecurityManager {
     /// Call this from the event handler; the negative reply is applied by the
     /// next [`Self::service`] pass. This is the queued equivalent of
     /// [`crate::Host::reject_pairing`].
-    pub fn reject_pairing(&mut self, addr: BdAddr, reason: Status) {
+    pub fn reject_pairing(&mut self, addr: BdAddr, reason: Reason) {
         self.queue(SecurityAction::Reject { addr, reason });
     }
 
@@ -907,7 +907,7 @@ impl SecurityManager {
     ///
     /// Call this from the event handler; the disconnect is applied by the next
     /// [`Self::service`] pass.
-    pub fn disconnect(&mut self, handle: ConnHandle, reason: Status) {
+    pub fn disconnect(&mut self, handle: ConnHandle, reason: Reason) {
         self.queue(SecurityAction::Disconnect { handle, reason });
     }
 
@@ -1020,7 +1020,7 @@ impl SecurityManager {
                 }
                 SecurityAction::ReplyLinkKey { addr, key } => stack.reply_link_key(addr, &key),
                 SecurityAction::RejectLinkKey { addr, require_mitm } => {
-                    let result = stack.reject_pairing(addr, Status::PIN_OR_KEY_MISSING);
+                    let result = stack.reject_pairing(addr, Reason::PIN_OR_KEY_MISSING);
                     if result.is_ok() && require_mitm {
                         // §7.7.23: ask for MITM protection in the pairing that
                         // follows the negative link-key reply.
@@ -1200,7 +1200,7 @@ mod tests {
             security.pop_action(),
             Some(SecurityAction::Reject {
                 addr: PEER,
-                reason: Status::PIN_OR_KEY_MISSING,
+                reason: Reason::PIN_OR_KEY_MISSING,
             })
         );
     }
@@ -1215,21 +1215,21 @@ mod tests {
             Some(SecurityAction::AcceptPairing { addr: PEER })
         );
 
-        security.reject_pairing(PEER, Status::AUTHENTICATION_FAILURE);
+        security.reject_pairing(PEER, Reason::AUTHENTICATION_FAILURE);
         assert_eq!(
             security.pop_action(),
             Some(SecurityAction::Reject {
                 addr: PEER,
-                reason: Status::AUTHENTICATION_FAILURE,
+                reason: Reason::AUTHENTICATION_FAILURE,
             })
         );
 
-        security.disconnect(handle(), Status::AUTHENTICATION_FAILURE);
+        security.disconnect(handle(), Reason::AUTHENTICATION_FAILURE);
         assert_eq!(
             security.pop_action(),
             Some(SecurityAction::Disconnect {
                 handle: handle(),
-                reason: Status::AUTHENTICATION_FAILURE,
+                reason: Reason::AUTHENTICATION_FAILURE,
             })
         );
     }
@@ -1691,7 +1691,7 @@ mod tests {
             security.pop_action(),
             Some(SecurityAction::Disconnect {
                 handle,
-                reason: Status::AUTHENTICATION_FAILURE,
+                reason: Reason::AUTHENTICATION_FAILURE,
             })
         );
     }

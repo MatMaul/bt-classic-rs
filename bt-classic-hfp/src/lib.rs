@@ -49,7 +49,8 @@ extern crate std;
 
 use bt_classic_core::{
     ConnHandle, Error as CoreError, Event, HostOps, Instant, L2capAction, Listening, OwnerId,
-    PendingActions, ProfileAction, Registrar, ScoParams, SecurityRequirements, Status, Timeline,
+    PendingActions, ProfileAction, Reason, Registrar, ScoParams, SecurityRequirements, Status,
+    Timeline,
 };
 pub use bt_classic_rfcomm::ServerChannel;
 use bt_classic_rfcomm::{RfcommConfig, RfcommSession};
@@ -628,7 +629,7 @@ pub enum HfpAction<'a> {
         /// ACL connection handle.
         handle: ConnHandle,
         /// Rejection status.
-        reason: Status,
+        reason: Reason,
     },
     /// Send one synchronous audio packet.
     SendSco {

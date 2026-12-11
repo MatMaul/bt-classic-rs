@@ -292,66 +292,83 @@ pub const EVENT_MASK_PAGE_2_DEFAULT: u64 = 1u64 << 0x19;
 #[display("{}", self.name())]
 pub struct Status(u8);
 
-impl Status {
-    /// Success.
-    pub const SUCCESS: Self = Self(0x00);
-    /// Unknown HCI command.
-    pub const UNKNOWN_HCI_COMMAND: Self = Self(0x01);
-    /// Unknown connection identifier.
-    pub const UNKNOWN_CONNECTION_IDENTIFIER: Self = Self(0x02);
-    /// Hardware failure.
-    pub const HARDWARE_FAILURE: Self = Self(0x03);
-    /// Page timeout.
-    pub const PAGE_TIMEOUT: Self = Self(0x04);
-    /// Authentication failure.
-    pub const AUTHENTICATION_FAILURE: Self = Self(0x05);
-    /// PIN or key missing.
-    pub const PIN_OR_KEY_MISSING: Self = Self(0x06);
-    /// Memory capacity exceeded.
-    pub const MEMORY_CAPACITY_EXCEEDED: Self = Self(0x07);
-    /// Connection timeout.
-    pub const CONNECTION_TIMEOUT: Self = Self(0x08);
-    /// Maximum number of connections reached.
-    pub const MAX_NUMBER_OF_CONNECTIONS: Self = Self(0x09);
-    /// Synchronous connection limit to a device exceeded.
-    pub const SYNCHRONOUS_CONNECTION_LIMIT_TO_DEVICE_EXCEEDED: Self = Self(0x0a);
-    /// Connection already exists.
-    pub const CONNECTION_ALREADY_EXISTS: Self = Self(0x0b);
-    /// Command disallowed.
-    pub const COMMAND_DISALLOWED: Self = Self(0x0c);
-    /// Connection rejected due to limited resources.
-    pub const CONNECTION_REJECTED_LIMITED_RESOURCES: Self = Self(0x0d);
-    /// Connection rejected for security reasons.
-    pub const CONNECTION_REJECTED_SECURITY_REASONS: Self = Self(0x0e);
-    /// Connection rejected due to an unacceptable BD_ADDR.
-    pub const CONNECTION_REJECTED_UNACCEPTABLE_BD_ADDR: Self = Self(0x0f);
-    /// Connection accept timeout exceeded.
-    pub const CONNECTION_ACCEPT_TIMEOUT_EXCEEDED: Self = Self(0x10);
-    /// Unsupported feature or parameter value.
-    pub const UNSUPPORTED_FEATURE: Self = Self(0x11);
-    /// Invalid HCI command parameters.
-    pub const INVALID_HCI_COMMAND_PARAMETERS: Self = Self(0x12);
-    /// Remote user terminated the connection.
-    pub const REMOTE_USER_TERMINATED_CONNECTION: Self = Self(0x13);
-    /// Connection terminated by the local host.
-    pub const CONNECTION_TERMINATED_BY_LOCAL_HOST: Self = Self(0x16);
-    /// Pairing not allowed.
-    pub const PAIRING_NOT_ALLOWED: Self = Self(0x18);
-    /// Unspecified error.
-    pub const UNSPECIFIED_ERROR: Self = Self(0x1f);
-    /// Role change not allowed.
-    pub const ROLE_CHANGE_NOT_ALLOWED: Self = Self(0x21);
-    /// LMP or LL response timeout.
-    pub const LMP_OR_LL_RESPONSE_TIMEOUT: Self = Self(0x22);
-    /// Link key cannot be changed.
-    pub const LINK_KEY_CANNOT_BE_CHANGED: Self = Self(0x26);
-    /// Insufficient security.
-    pub const INSUFFICIENT_SECURITY: Self = Self(0x2f);
-    /// Controller busy.
-    pub const CONTROLLER_BUSY: Self = Self(0x3a);
-    /// Connection failed to be established (synchronization timeout).
-    pub const CONNECTION_FAILED_TO_BE_ESTABLISHED: Self = Self(0x3e);
+/// Defines the assigned HCI status codes once and mirrors them on [`Status`]
+/// (the general event/status type) and [`Reason`] (the wire-safe, controller-bound
+/// type). Defining the list once keeps the two views from drifting apart.
+macro_rules! wire_statuses {
+    ($($(#[$doc:meta])* $name:ident = $value:literal;)*) => {
+        impl Status {
+            $($(#[$doc])* pub const $name: Self = Self($value);)*
+        }
 
+        impl Reason {
+            $($(#[$doc])* pub const $name: Self = Self(Status::$name);)*
+        }
+    };
+}
+
+wire_statuses! {
+    /// Success.
+    SUCCESS = 0x00;
+    /// Unknown HCI command.
+    UNKNOWN_HCI_COMMAND = 0x01;
+    /// Unknown connection identifier.
+    UNKNOWN_CONNECTION_IDENTIFIER = 0x02;
+    /// Hardware failure.
+    HARDWARE_FAILURE = 0x03;
+    /// Page timeout.
+    PAGE_TIMEOUT = 0x04;
+    /// Authentication failure.
+    AUTHENTICATION_FAILURE = 0x05;
+    /// PIN or key missing.
+    PIN_OR_KEY_MISSING = 0x06;
+    /// Memory capacity exceeded.
+    MEMORY_CAPACITY_EXCEEDED = 0x07;
+    /// Connection timeout.
+    CONNECTION_TIMEOUT = 0x08;
+    /// Maximum number of connections reached.
+    MAX_NUMBER_OF_CONNECTIONS = 0x09;
+    /// Synchronous connection limit to a device exceeded.
+    SYNCHRONOUS_CONNECTION_LIMIT_TO_DEVICE_EXCEEDED = 0x0a;
+    /// Connection already exists.
+    CONNECTION_ALREADY_EXISTS = 0x0b;
+    /// Command disallowed.
+    COMMAND_DISALLOWED = 0x0c;
+    /// Connection rejected due to limited resources.
+    CONNECTION_REJECTED_LIMITED_RESOURCES = 0x0d;
+    /// Connection rejected for security reasons.
+    CONNECTION_REJECTED_SECURITY_REASONS = 0x0e;
+    /// Connection rejected due to an unacceptable BD_ADDR.
+    CONNECTION_REJECTED_UNACCEPTABLE_BD_ADDR = 0x0f;
+    /// Connection accept timeout exceeded.
+    CONNECTION_ACCEPT_TIMEOUT_EXCEEDED = 0x10;
+    /// Unsupported feature or parameter value.
+    UNSUPPORTED_FEATURE = 0x11;
+    /// Invalid HCI command parameters.
+    INVALID_HCI_COMMAND_PARAMETERS = 0x12;
+    /// Remote user terminated the connection.
+    REMOTE_USER_TERMINATED_CONNECTION = 0x13;
+    /// Connection terminated by the local host.
+    CONNECTION_TERMINATED_BY_LOCAL_HOST = 0x16;
+    /// Pairing not allowed.
+    PAIRING_NOT_ALLOWED = 0x18;
+    /// Unspecified error.
+    UNSPECIFIED_ERROR = 0x1f;
+    /// Role change not allowed.
+    ROLE_CHANGE_NOT_ALLOWED = 0x21;
+    /// LMP or LL response timeout.
+    LMP_OR_LL_RESPONSE_TIMEOUT = 0x22;
+    /// Link key cannot be changed.
+    LINK_KEY_CANNOT_BE_CHANGED = 0x26;
+    /// Insufficient security.
+    INSUFFICIENT_SECURITY = 0x2f;
+    /// Controller busy.
+    CONTROLLER_BUSY = 0x3a;
+    /// Connection failed to be established (synchronization timeout).
+    CONNECTION_FAILED_TO_BE_ESTABLISHED = 0x3e;
+}
+
+impl Status {
     /// Host-internal: the command did not complete before the timeout.
     ///
     /// This value is synthesized by the host stack and is never sent by a
@@ -377,6 +394,17 @@ impl Status {
     #[must_use]
     pub const fn is_success(self) -> bool {
         self.0 == Self::SUCCESS.0
+    }
+
+    /// Returns whether this is a host-synthesized value.
+    ///
+    /// [`Self::HOST_TIMEOUT`] and [`Self::HOST_PROTOCOL_ERROR`] are produced by
+    /// the host stack to report local failures. They are not assigned HCI error
+    /// codes and must never be sent to a controller, for example as a
+    /// disconnect or reject reason.
+    #[must_use]
+    pub const fn is_host_internal(self) -> bool {
+        self.0 == Self::HOST_TIMEOUT.0 || self.0 == Self::HOST_PROTOCOL_ERROR.0
     }
 
     /// Returns a human-readable name for common status values.
@@ -423,6 +451,101 @@ impl Status {
     }
 }
 
+/// An HCI error or reason code that may be sent to a controller.
+///
+/// This is the wire-safe counterpart of [`Status`]. It cannot represent the
+/// host-synthesized sentinels [`Status::HOST_TIMEOUT`] and
+/// [`Status::HOST_PROTOCOL_ERROR`], so a host-internal failure can never be
+/// placed in a controller-bound reason field such as the one on `Disconnect`,
+/// `Reject Connection Request`, or `IO Capability Request Negative Reply`.
+///
+/// Codes that the Core specification leaves unassigned are accepted by
+/// [`Self::new`], matching the specification's forward-compatibility rule, but
+/// the two host sentinels are rejected.
+#[derive(
+    Clone,
+    Copy,
+    Default,
+    PartialEq,
+    Eq,
+    Hash,
+    PartialOrd,
+    Ord,
+    derive_more::Debug,
+    derive_more::Display,
+)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+#[debug("Reason(0x{:02x}: {})", _0.raw(), _0.name())]
+#[display("{}", _0)]
+pub struct Reason(Status);
+
+impl Reason {
+    /// Creates a reason from its raw octet.
+    ///
+    /// Returns `None` for the host-synthesized sentinels
+    /// [`Status::HOST_TIMEOUT`] and [`Status::HOST_PROTOCOL_ERROR`], which are
+    /// never valid on the wire. All other octets are accepted so that future
+    /// assigned codes continue to work.
+    #[must_use]
+    pub const fn new(code: u8) -> Option<Self> {
+        if Status::new(code).is_host_internal() {
+            None
+        } else {
+            Some(Self(Status::new(code)))
+        }
+    }
+
+    /// Converts a controller status into a wire reason.
+    ///
+    /// Returns `None` when `status` is a host-synthesized value.
+    #[must_use]
+    pub const fn from_status(status: Status) -> Option<Self> {
+        if status.is_host_internal() {
+            None
+        } else {
+            Some(Self(status))
+        }
+    }
+
+    /// Returns the raw reason octet.
+    #[must_use]
+    pub const fn raw(self) -> u8 {
+        self.0.raw()
+    }
+
+    /// Returns whether the reason is success.
+    #[must_use]
+    pub const fn is_success(self) -> bool {
+        self.0.is_success()
+    }
+
+    /// Returns the underlying status.
+    #[must_use]
+    pub const fn status(self) -> Status {
+        self.0
+    }
+
+    /// Returns a human-readable name for common reason values.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        self.0.name()
+    }
+}
+
+impl From<Reason> for Status {
+    fn from(reason: Reason) -> Self {
+        reason.0
+    }
+}
+
+impl TryFrom<Status> for Reason {
+    type Error = crate::error::Error;
+
+    fn try_from(status: Status) -> Result<Self, Self::Error> {
+        Self::from_status(status).ok_or(crate::error::Error::InvalidParameter)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -463,6 +586,31 @@ mod tests {
         assert_eq!(
             Status::CONNECTION_FAILED_TO_BE_ESTABLISHED.name(),
             "connection failed to be established"
+        );
+    }
+
+    #[test]
+    fn reason_rejects_host_sentinels() {
+        assert_eq!(Reason::new(0x04), Some(Reason::PAGE_TIMEOUT));
+        assert_eq!(Reason::new(0xfe), None);
+        assert_eq!(Reason::new(0xfd), None);
+        assert_eq!(Reason::from_status(Status::HOST_TIMEOUT), None);
+        assert_eq!(Reason::from_status(Status::HOST_PROTOCOL_ERROR), None);
+        assert_eq!(
+            Reason::from_status(Status::CONNECTION_TERMINATED_BY_LOCAL_HOST),
+            Some(Reason::CONNECTION_TERMINATED_BY_LOCAL_HOST)
+        );
+        // Unassigned codes may be assigned by a future revision, so they stay
+        // usable; only the two host-owned sentinels are rejected.
+        assert_eq!(Reason::new(0x40).map(Reason::raw), Some(0x40));
+        assert_eq!(Status::from(Reason::PAGE_TIMEOUT), Status::PAGE_TIMEOUT);
+        assert_eq!(
+            Reason::try_from(Status::UNSPECIFIED_ERROR),
+            Ok(Reason::UNSPECIFIED_ERROR)
+        );
+        assert_eq!(
+            Reason::try_from(Status::HOST_PROTOCOL_ERROR),
+            Err(crate::error::Error::InvalidParameter)
         );
     }
 

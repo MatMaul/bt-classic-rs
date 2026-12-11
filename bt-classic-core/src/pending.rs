@@ -18,7 +18,7 @@ use crate::collections::Deque;
 
 use crate::ops::authorize_l2cap;
 use crate::{
-    ChannelId, ConnHandle, Error, HostOps, Instant, L2capChannelParams, OwnerId, ScoParams, Status,
+    ChannelId, ConnHandle, Error, HostOps, Instant, L2capChannelParams, OwnerId, Reason, ScoParams,
 };
 
 const MAX_PENDING_CONNECTS: usize = 4;
@@ -319,7 +319,7 @@ enum PendingScoControl {
     },
     Reject {
         handle: ConnHandle,
-        reason: Status,
+        reason: Reason,
     },
     Disconnect {
         handle: ConnHandle,
@@ -389,7 +389,7 @@ impl PendingSco {
         &mut self,
         stack: &mut impl HostOps,
         handle: ConnHandle,
-        reason: Status,
+        reason: Reason,
     ) -> Result<(), Error> {
         if !self.control.is_empty() {
             return self.push_control(PendingScoControl::Reject { handle, reason });
@@ -662,7 +662,7 @@ mod tests {
     use super::{PendingL2cap, PendingSco, PendingSdp};
     use crate::{
         AttributeRange, ChannelId, ConnHandle, ConnectionResult, Error, HostOps, Instant,
-        L2capChannelParams, PsmPolicy, ScoParams, Status, Uuid,
+        L2capChannelParams, PsmPolicy, Reason, ScoParams, Uuid,
     };
     use std::cell::{Cell, RefCell};
 
@@ -862,7 +862,7 @@ mod tests {
             }
         }
 
-        fn reject_sco(&mut self, _handle: ConnHandle, _reason: Status) -> Result<(), Error> {
+        fn reject_sco(&mut self, _handle: ConnHandle, _reason: Reason) -> Result<(), Error> {
             self.record("reject");
             self.sco_result("reject")?;
             if self.missing.get() {
@@ -919,7 +919,7 @@ mod tests {
             .reject(
                 &mut fake,
                 handle,
-                Status::CONNECTION_REJECTED_LIMITED_RESOURCES,
+                Reason::CONNECTION_REJECTED_LIMITED_RESOURCES,
             )
             .unwrap();
         pending.disconnect(&mut fake, handle).unwrap();

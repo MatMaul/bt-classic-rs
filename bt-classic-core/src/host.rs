@@ -15,10 +15,10 @@ use crate::addr::{
 use crate::error::Error;
 use crate::event::{Event, RoutedEvent};
 use crate::gap::{
-    AssociationModel, AuthenticationRequirements, ConnectionInfo, DeviceInfo, DisconnectReason,
-    Eir, EirAdvertisement, InquiryParams, MAX_EIR_LEN, NameKind, PairingAuthorization,
-    RejectReason, RemoteVersion, ScanEnable, SecurityConfig, SecurityLevel, SecurityRequirements,
-    SecurityState, association_model, link_key_meets_level,
+    AssociationModel, AuthenticationRequirements, ConnectionInfo, DeviceInfo, Eir,
+    EirAdvertisement, InquiryParams, MAX_EIR_LEN, NameKind, PairingAuthorization, RemoteVersion,
+    ScanEnable, SecurityConfig, SecurityLevel, SecurityRequirements, SecurityState,
+    association_model, link_key_meets_level,
     state::{
         Connection, DEFAULT_MAX_DEVICES, GapState, InquiryState, LinkInfoStage, NameOrigin,
         PendingConnect, PendingIncoming, PendingPairing, PendingRemoteName, PendingSecurityRequest,
@@ -26,7 +26,7 @@ use crate::gap::{
     },
 };
 use crate::hci::{
-    Command, EncryptionEnabled, InquiryMode, PbFlag, ScoPcmIntParams, Status,
+    Command, EncryptionEnabled, InquiryMode, PbFlag, Reason, ScoPcmIntParams, Status,
     codes::{EVENT_MASK_DEFAULT, EVENT_MASK_PAGE_2_DEFAULT, manufacturer},
     event::{self, HciEvent, InquiryResult},
 };

@@ -519,7 +519,7 @@ impl<
                     CommandContext::GapReject(pending.addr),
                     Command::RejectConnectionRequest {
                         addr: pending.addr,
-                        reason: Status::CONNECTION_ACCEPT_TIMEOUT_EXCEEDED,
+                        reason: Reason::CONNECTION_ACCEPT_TIMEOUT_EXCEEDED,
                     },
                 );
             } else {
@@ -557,7 +557,7 @@ impl<
                     CommandContext::ScoReject { addr: pending.addr },
                     Command::RejectSynchronousConnectionRequest {
                         addr: pending.addr,
-                        reason: Status::CONNECTION_ACCEPT_TIMEOUT_EXCEEDED,
+                        reason: Reason::CONNECTION_ACCEPT_TIMEOUT_EXCEEDED,
                     },
                 );
             } else {

@@ -4,7 +4,7 @@ mod support;
 
 use bt_classic_core::{
     BdAddr, ConnHandle, DefaultHost, Error, EscoParams, Event, HostConfig, Instant,
-    PacketStatusFlag, ScoHeader, ScoLinkType, ScoParams, Status, VoiceSetting,
+    PacketStatusFlag, Reason, ScoHeader, ScoLinkType, ScoParams, Status, VoiceSetting,
     hci::EncryptionEnabled, hci::codes::op,
 };
 use support::fake_controller::FakeController;
@@ -337,7 +337,7 @@ fn incoming_sco_request_cannot_be_accepted_on_an_aes_ccm_link() {
     // The request is still pending, so the application can reject it with the
     // reason the core reported instead of waiting for the accept timeout.
     stack
-        .reject_sco(acl_handle(), Status::CONNECTION_REJECTED_SECURITY_REASONS)
+        .reject_sco(acl_handle(), Reason::CONNECTION_REJECTED_SECURITY_REASONS)
         .unwrap();
     let commands = controller.poll_commands(&mut stack);
     assert_eq!(commands.len(), 1);
@@ -1053,7 +1053,7 @@ fn incoming_sco_request_can_be_rejected() {
     while stack.poll_event().is_some() {}
 
     stack
-        .reject_sco(acl_handle(), Status::CONNECTION_REJECTED_LIMITED_RESOURCES)
+        .reject_sco(acl_handle(), Reason::CONNECTION_REJECTED_LIMITED_RESOURCES)
         .unwrap();
     let commands = controller.poll_commands(&mut stack);
     assert_eq!(commands.len(), 1);

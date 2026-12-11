@@ -376,7 +376,7 @@ mod tests {
         fn disconnect(
             &mut self,
             _handle: ConnHandle,
-            _reason: bt_classic_core::Status,
+            _reason: bt_classic_core::Reason,
         ) -> Result<(), CoreError> {
             Ok(())
         }
@@ -388,7 +388,7 @@ mod tests {
         fn reject_pairing(
             &mut self,
             _addr: bt_classic_core::BdAddr,
-            _reason: bt_classic_core::Status,
+            _reason: bt_classic_core::Reason,
         ) -> Result<(), CoreError> {
             Ok(())
         }

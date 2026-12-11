@@ -7,7 +7,7 @@ use crate::addr::{
     PinCode, Role,
 };
 use crate::error::Error;
-use crate::hci::codes::{self, Status};
+use crate::hci::codes::{self, Reason};
 use crate::sco::{ScoParams, VoiceSetting};
 use crate::wire::Writer;
 
@@ -255,7 +255,7 @@ pub enum Command {
         /// Remote address.
         addr: BdAddr,
         /// Rejection reason.
-        reason: Status,
+        reason: Reason,
     },
     /// Set up a synchronous connection to an established ACL link.
     SetupSynchronousConnection {
@@ -296,7 +296,7 @@ pub enum Command {
         /// Remote address.
         addr: BdAddr,
         /// Rejection reason.
-        reason: Status,
+        reason: Reason,
     },
     /// Set up an enhanced synchronous connection.
     EnhancedSetupSynchronousConnection {
@@ -323,7 +323,7 @@ pub enum Command {
         /// Connection handle.
         handle: ConnHandle,
         /// Disconnect reason.
-        reason: Status,
+        reason: Reason,
     },
     /// Read the remote supported features.
     ReadRemoteSupportedFeatures(ConnHandle),
@@ -385,7 +385,7 @@ pub enum Command {
         /// Remote address.
         addr: BdAddr,
         /// Rejection reason.
-        reason: Status,
+        reason: Reason,
     },
     /// Confirm a numeric comparison.
     UserConfirmationRequestReply(BdAddr),
@@ -1334,7 +1334,7 @@ mod tests {
             },
             Command::RejectSynchronousConnectionRequest {
                 addr: BdAddr::NULL,
-                reason: Status::SUCCESS,
+                reason: Reason::SUCCESS,
             },
             Command::EnhancedSetupSynchronousConnection {
                 handle: ConnHandle::new(1).unwrap(),

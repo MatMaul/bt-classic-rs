@@ -31,7 +31,7 @@ use bt_classic_core::sdp::{
 use bt_classic_core::{
     Attribute, AuthenticationRequirements, BdAddr, ClassOfDevice, ConnHandle, DeviceInfo, Duration,
     EirAdvertisement, Event, Host, HostConfig, InquiryMode, InquiryParams, Instant, IoCapabilities,
-    LinkKey, OwnerId, PairingAuthorization, PendingActions, PinCode, Role, RoutedEvent,
+    LinkKey, OwnerId, PairingAuthorization, PendingActions, PinCode, Reason, Role, RoutedEvent,
     RoutedHandler, ScanEnable, SdpConfig, SecurityConfig, SecurityManager, ServiceRecord,
     ServiceSet, Status, StoredLinkKey, Value, dispatch, sdp_services_from_records, well_known,
 };
@@ -478,7 +478,7 @@ impl App {
         let result = if accept {
             stack.accept_connection(addr, Role::Central)
         } else {
-            stack.reject_connection(addr, Status::CONNECTION_REJECTED_SECURITY_REASONS)
+            stack.reject_connection(addr, Reason::CONNECTION_REJECTED_SECURITY_REASONS)
         };
         match result {
             Ok(()) => {

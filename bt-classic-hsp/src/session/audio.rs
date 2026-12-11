@@ -52,7 +52,7 @@ impl<'a, const SCO_PACKET: usize, const EVENTS: usize> Engine<'a, SCO_PACKET, EV
             );
             return self.push_control(ControlAction::Reject {
                 handle,
-                reason: Status::CONNECTION_REJECTED_LIMITED_RESOURCES,
+                reason: Reason::CONNECTION_REJECTED_LIMITED_RESOURCES,
             });
         }
         let mut params = self.config.sco;

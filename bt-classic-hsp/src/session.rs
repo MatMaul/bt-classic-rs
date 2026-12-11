@@ -5,7 +5,7 @@ use bt_classic_core::{debug, info, warn};
 use bt_classic_core::collections::Deque;
 use bt_classic_core::{
     BdAddr, ChannelDirection, ConnHandle, Duration, EscoParams, Event, Instant, L2capAction,
-    L2capEvent, LinkEvent, ScoLinkType, ScoParams, SecurityState, Status, sdp::SDP_PSM,
+    L2capEvent, LinkEvent, Reason, ScoLinkType, ScoParams, SecurityState, Status, sdp::SDP_PSM,
 };
 use bt_classic_rfcomm::{MAX_DATA_EVENT, RfcommEvent, RfcommSession, ServerChannel};
 
@@ -32,7 +32,7 @@ enum ControlAction {
     },
     Reject {
         handle: ConnHandle,
-        reason: Status,
+        reason: Reason,
     },
     Disconnect {
         handle: ConnHandle,

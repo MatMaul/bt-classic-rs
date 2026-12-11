@@ -17,7 +17,7 @@ use bt_classic_avrcp::AvrcpConfig;
 use bt_classic_core::pcm::{PcmBuffers, PcmRing};
 use bt_classic_core::{
     AttributeRange, ChannelDirection, ChannelId, ConnHandle, ConnectionResult, Error, HostOps,
-    L2capAction, L2capChannelParams, OwnerId, PendingActions, PsmPolicy, Role, RoutedEvent,
+    L2capAction, L2capChannelParams, OwnerId, PendingActions, PsmPolicy, Reason, Role, RoutedEvent,
     ScoParams, Status, Uuid,
 };
 use bt_classic_hfp::HfpConfig;
@@ -212,7 +212,7 @@ impl HostOps for FakeStack {
         Ok(())
     }
 
-    fn reject_sco(&mut self, _handle: ConnHandle, _reason: Status) -> Result<(), Error> {
+    fn reject_sco(&mut self, _handle: ConnHandle, _reason: Reason) -> Result<(), Error> {
         Ok(())
     }
 

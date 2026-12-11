@@ -25,7 +25,7 @@
 use crate::action::ActionSource;
 use crate::{
     AttributeRange, ChannelId, ConnHandle, ConnectionResult, Error, Event, Host, Instant,
-    L2capChannelParams, OwnerId, Psm, PsmPolicy, RoutedEvent, ScoParams, Status, Uuid,
+    L2capChannelParams, OwnerId, Psm, PsmPolicy, Reason, RoutedEvent, ScoParams, Uuid,
 };
 
 /// A profile facade that consumes core events.
@@ -252,7 +252,7 @@ pub trait HostOps {
     ) -> Result<(), Error>;
 
     /// Rejects an inbound synchronous connection request on `handle`.
-    fn reject_sco(&mut self, handle: ConnHandle, reason: Status) -> Result<(), Error>;
+    fn reject_sco(&mut self, handle: ConnHandle, reason: Reason) -> Result<(), Error>;
 
     /// Disconnects the synchronous audio link on `handle`.
     fn disconnect_sco(&mut self, handle: ConnHandle) -> Result<(), Error>;
@@ -380,7 +380,7 @@ impl<
         Host::accept_sco(self, now, handle, params)
     }
 
-    fn reject_sco(&mut self, handle: ConnHandle, reason: Status) -> Result<(), Error> {
+    fn reject_sco(&mut self, handle: ConnHandle, reason: Reason) -> Result<(), Error> {
         Host::reject_sco(self, handle, reason)
     }
 

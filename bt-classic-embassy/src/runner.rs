@@ -10,7 +10,7 @@ use bt_classic_core::{debug, info, warn};
 
 use bt_classic_core::{
     AclTx, BdAddr, Command, ConnHandle, Error as CoreError, Event, Host, Instant, OwnerId, PbFlag,
-    PendingActions, RoutedEvent, ScoHeader, ScoTx, Status,
+    PendingActions, Reason, RoutedEvent, ScoHeader, ScoTx,
 };
 use bt_hci::ControllerToHostPacket;
 use bt_hci::transport::Transport;
@@ -82,13 +82,13 @@ pub trait HostAccess {
     fn poll_routed_event(&mut self) -> Option<RoutedEvent<'_>>;
 
     /// Disconnects an established ACL link.
-    fn disconnect(&mut self, handle: ConnHandle, reason: Status) -> Result<(), CoreError>;
+    fn disconnect(&mut self, handle: ConnHandle, reason: Reason) -> Result<(), CoreError>;
 
     /// Accepts a pairing request reported as [`Event::PairingRequest`].
     fn accept_pairing(&mut self, addr: BdAddr) -> Result<(), CoreError>;
 
     /// Rejects a pairing request or an outstanding security prompt.
-    fn reject_pairing(&mut self, addr: BdAddr, reason: Status) -> Result<(), CoreError>;
+    fn reject_pairing(&mut self, addr: BdAddr, reason: Reason) -> Result<(), CoreError>;
 }
 
 impl<
@@ -202,7 +202,7 @@ impl<
         Host::poll_routed_event(self)
     }
 
-    fn disconnect(&mut self, handle: ConnHandle, reason: Status) -> Result<(), CoreError> {
+    fn disconnect(&mut self, handle: ConnHandle, reason: Reason) -> Result<(), CoreError> {
         Host::disconnect(self, handle, reason)
     }
 
@@ -210,7 +210,7 @@ impl<
         Host::accept_pairing(self, addr)
     }
 
-    fn reject_pairing(&mut self, addr: BdAddr, reason: Status) -> Result<(), CoreError> {
+    fn reject_pairing(&mut self, addr: BdAddr, reason: Reason) -> Result<(), CoreError> {
         Host::reject_pairing(self, addr, reason)
     }
 }
@@ -288,7 +288,7 @@ pub enum HostAction {
         /// Connection handle.
         handle: ConnHandle,
         /// Disconnect reason.
-        reason: Status,
+        reason: Reason,
     },
     /// Accept a pairing request reported as `Event::PairingRequest`.
     AcceptPairing {
@@ -300,7 +300,7 @@ pub enum HostAction {
         /// Remote address.
         addr: BdAddr,
         /// Rejection status, used by the IO capability negative reply.
-        reason: Status,
+        reason: Reason,
     },
 }
 

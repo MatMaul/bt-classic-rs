@@ -386,7 +386,7 @@ impl<
     }
 
     /// Rejects an incoming synchronous connection request for an ACL link.
-    pub fn reject_sco(&mut self, handle: ConnHandle, reason: Status) -> Result<(), Error> {
+    pub fn reject_sco(&mut self, handle: ConnHandle, reason: Reason) -> Result<(), Error> {
         self.require_ready()?;
         let Some(index) = self.sco.pending_incoming_for_acl(handle) else {
             return Err(Error::NotFound);
@@ -414,7 +414,7 @@ impl<
             CommandContext::ScoDisconnect { handle },
             Command::Disconnect {
                 handle,
-                reason: Status::CONNECTION_TERMINATED_BY_LOCAL_HOST,
+                reason: Reason::CONNECTION_TERMINATED_BY_LOCAL_HOST,
             },
         )?;
         if let Some(link) = self.sco.link_mut(handle) {
@@ -465,7 +465,7 @@ impl<
                 CommandContext::ScoReject { addr },
                 Command::RejectSynchronousConnectionRequest {
                     addr,
-                    reason: Status::UNSUPPORTED_FEATURE,
+                    reason: Reason::UNSUPPORTED_FEATURE,
                 },
             );
             return Ok(());
@@ -480,7 +480,7 @@ impl<
                 CommandContext::ScoReject { addr },
                 Command::RejectSynchronousConnectionRequest {
                     addr,
-                    reason: Status::CONNECTION_REJECTED_LIMITED_RESOURCES,
+                    reason: Reason::CONNECTION_REJECTED_LIMITED_RESOURCES,
                 },
             );
             return Ok(());
@@ -494,9 +494,9 @@ impl<
             || self.sco.pending_incoming.is_full();
         if occupied {
             let reason = if self.sco.accept_incoming {
-                Status::CONNECTION_REJECTED_LIMITED_RESOURCES
+                Reason::CONNECTION_REJECTED_LIMITED_RESOURCES
             } else {
-                Status::UNSUPPORTED_FEATURE
+                Reason::UNSUPPORTED_FEATURE
             };
             let _ = self.enqueue_command(
                 CommandContext::ScoReject { addr },
@@ -579,7 +579,7 @@ impl<
                 CommandContext::ScoDisconnectRaw(handle),
                 Command::Disconnect {
                     handle,
-                    reason: Status::CONNECTION_REJECTED_LIMITED_RESOURCES,
+                    reason: Reason::CONNECTION_REJECTED_LIMITED_RESOURCES,
                 },
             );
             return;
@@ -594,7 +594,7 @@ impl<
                 CommandContext::ScoDisconnectRaw(handle),
                 Command::Disconnect {
                     handle,
-                    reason: Status::UNSUPPORTED_FEATURE,
+                    reason: Reason::UNSUPPORTED_FEATURE,
                 },
             );
             return;
@@ -605,7 +605,7 @@ impl<
                 CommandContext::ScoDisconnectRaw(handle),
                 Command::Disconnect {
                     handle,
-                    reason: Status::CONNECTION_REJECTED_LIMITED_RESOURCES,
+                    reason: Reason::CONNECTION_REJECTED_LIMITED_RESOURCES,
                 },
             );
             self.push_event(EventMeta::ScoConnectionFailed {
@@ -642,7 +642,7 @@ impl<
                 CommandContext::ScoDisconnectRaw(handle),
                 Command::Disconnect {
                     handle,
-                    reason: Status::MEMORY_CAPACITY_EXCEEDED,
+                    reason: Reason::MEMORY_CAPACITY_EXCEEDED,
                 },
             );
             self.push_event(EventMeta::ScoConnectionFailed {

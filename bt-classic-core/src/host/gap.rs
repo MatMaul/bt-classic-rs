@@ -159,7 +159,7 @@ impl<
     }
 
     /// Rejects a pending incoming connection request.
-    pub fn reject_connection(&mut self, addr: BdAddr, reason: RejectReason) -> Result<(), Error> {
+    pub fn reject_connection(&mut self, addr: BdAddr, reason: Reason) -> Result<(), Error> {
         self.require_ready()?;
         let Some(index) = self
             .gap
@@ -179,11 +179,7 @@ impl<
     }
 
     /// Disconnects an established ACL link.
-    pub fn disconnect(
-        &mut self,
-        handle: ConnHandle,
-        reason: DisconnectReason,
-    ) -> Result<(), Error> {
+    pub fn disconnect(&mut self, handle: ConnHandle, reason: Reason) -> Result<(), Error> {
         self.require_ready()?;
         let Some(connection) = self.gap.connection(handle) else {
             return Err(Error::NotFound);
