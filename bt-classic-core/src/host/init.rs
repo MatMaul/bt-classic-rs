@@ -107,7 +107,7 @@ impl<
     /// `Read Local Supported Features` runs before the pairing-mode stages, so
     /// the page 0 mask is always available here. Bits above 63 live in the
     /// extended feature pages, which this stack does not read.
-    fn local_feature(&self, bit: u8) -> bool {
+    pub(super) fn local_feature(&self, bit: u8) -> bool {
         let Some(byte) = self.hci.local_features.get(usize::from(bit / 8)) else {
             return false;
         };

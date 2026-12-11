@@ -948,9 +948,7 @@ mod tests {
 
         // Without LMP feature bit 63 the peer does not implement extended
         // features, so the version stage follows directly.
-        let command = host
-            .poll_command()
-            .expect("queued version command");
+        let command = host.poll_command().expect("queued version command");
         assert!(matches!(
             command,
             Command::ReadRemoteVersionInformation(h) if h == handle

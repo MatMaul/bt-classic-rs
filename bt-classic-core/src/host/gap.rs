@@ -1,4 +1,7 @@
 use super::*;
+use crate::gap::{
+    ACL_PACKET_DH1, ACL_PACKET_DH3, ACL_PACKET_DH5, ACL_PACKET_DM1, ACL_PACKET_DM3, ACL_PACKET_DM5,
+};
 
 impl<
     const MAX_CONNECTIONS: usize,
@@ -65,6 +68,24 @@ impl<
         self.enqueue_command(CommandContext::GapInquiryCancel, Command::InquiryCancel)
     }
 
+    /// Returns the ACL packet types to request for an outbound connection.
+    ///
+    /// DM1 and DH1 are mandatory for BR/EDR and are always requested. The
+    /// 3-slot (DM3/DH3) and 5-slot (DM5/DH5) types are only requested when the
+    /// controller advertises the corresponding LMP feature bit (0 and 1), so
+    /// the Host never specifies a packet type the local Controller does not
+    /// support (Vol 4 Part E §7.1.5, Vol 2 Part C §3.3).
+    fn acl_packet_types(&self) -> u16 {
+        let mut mask = ACL_PACKET_DM1 | ACL_PACKET_DH1;
+        if self.local_feature(0) {
+            mask |= ACL_PACKET_DM3 | ACL_PACKET_DH3;
+        }
+        if self.local_feature(1) {
+            mask |= ACL_PACKET_DM5 | ACL_PACKET_DH5;
+        }
+        mask
+    }
+
     /// Starts an outbound ACL connection to `addr`.
     pub fn connect(&mut self, now: Instant, addr: BdAddr) -> Result<(), Error> {
         self.now = now;
@@ -93,7 +114,7 @@ impl<
             CommandContext::GapConnect(addr),
             Command::CreateConnection {
                 addr,
-                packet_type: 0xcc18,
+                packet_type: self.acl_packet_types(),
                 page_scan_repetition_mode,
                 clock_offset,
                 allow_role_switch: self.config.allow_role_switch,
@@ -457,5 +478,51 @@ impl<
     /// with the command timeout as margin.
     pub(super) fn timeout_from_slots(&self, slots: u16) -> Duration {
         Duration::from_micros(u64::from(slots) * 625 + self.config.command_timeout.as_micros())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::gap::BR_EDR_ACL_PACKET_TYPES;
+
+    type TestHost = Host<4, 8, 1024, 672, 16, 64>;
+
+    fn host() -> TestHost {
+        TestHost::new(HostConfig::default())
+    }
+
+    #[test]
+    fn acl_packet_types_match_the_full_br_set_when_features_allow_it() {
+        let mut stack = host();
+        stack.hci.local_features = [0xff; 8];
+        assert_eq!(stack.acl_packet_types(), BR_EDR_ACL_PACKET_TYPES);
+    }
+
+    #[test]
+    fn acl_packet_types_follow_the_controller_slot_features() {
+        let mut stack = host();
+
+        // Neither 3-slot nor 5-slot support: only the mandatory 1-slot types.
+        stack.hci.local_features = [0; 8];
+        assert_eq!(
+            stack.acl_packet_types(),
+            ACL_PACKET_DM1 | ACL_PACKET_DH1,
+            "a restricted controller must not be sent unsupported types"
+        );
+
+        // LMP feature bit 0: 3-slot packets (DM3/DH3).
+        stack.hci.local_features[0] = 0x01;
+        assert_eq!(
+            stack.acl_packet_types(),
+            ACL_PACKET_DM1 | ACL_PACKET_DH1 | ACL_PACKET_DM3 | ACL_PACKET_DH3
+        );
+
+        // LMP feature bit 1: 5-slot packets (DM5/DH5).
+        stack.hci.local_features[0] = 0x02;
+        assert_eq!(
+            stack.acl_packet_types(),
+            ACL_PACKET_DM1 | ACL_PACKET_DH1 | ACL_PACKET_DM5 | ACL_PACKET_DH5
+        );
     }
 }

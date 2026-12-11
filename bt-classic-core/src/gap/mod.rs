@@ -41,6 +41,32 @@ pub const DEVICE_NAME_MAX: usize = 64;
 /// Maximum length of cached EIR data, in octets.
 pub const MAX_EIR_LEN: usize = 240;
 
+// `Create Connection` / `Change Connection Packet Type` packet-type bits
+// (Vol 4 Part E §7.1.5). DM1 is always allowed regardless of its bit, but the
+// bit is still set so the request matches the conventional BlueZ mask.
+pub(crate) const ACL_PACKET_DM1: u16 = 1 << 3;
+pub(crate) const ACL_PACKET_DH1: u16 = 1 << 4;
+pub(crate) const ACL_PACKET_DM3: u16 = 1 << 10;
+pub(crate) const ACL_PACKET_DH3: u16 = 1 << 11;
+pub(crate) const ACL_PACKET_DM5: u16 = 1 << 14;
+pub(crate) const ACL_PACKET_DH5: u16 = 1 << 15;
+
+/// The Basic Rate ACL packet types requested for `Create Connection`.
+///
+/// The mask covers DM1, DH1, DM3, DH3, DM5, and DH5. Enhanced Data Rate
+/// (2-DH/3-DH) types are deliberately left out, matching the conventional
+/// BlueZ-style Basic Rate request.
+///
+/// Vol 4 Part E §7.1.5 requires the Host not to specify packet types the local
+/// Controller does not support, so [`crate::Host::connect`] intersects this set
+/// with the controller's 3-slot and 5-slot LMP feature bits.
+pub const BR_EDR_ACL_PACKET_TYPES: u16 = ACL_PACKET_DM1
+    | ACL_PACKET_DH1
+    | ACL_PACKET_DM3
+    | ACL_PACKET_DH3
+    | ACL_PACKET_DM5
+    | ACL_PACKET_DH5;
+
 /// A Bluetooth inquiry access code (LAP).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]

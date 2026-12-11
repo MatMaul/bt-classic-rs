@@ -1026,7 +1026,7 @@ mod tests {
         let mut buffer = [0u8; 32];
         let command = Command::CreateConnection {
             addr: BdAddr::new([0x06, 0x05, 0x04, 0x03, 0x02, 0x01]),
-            packet_type: 0xcc18,
+            packet_type: crate::gap::BR_EDR_ACL_PACKET_TYPES,
             page_scan_repetition_mode: 0x01,
             clock_offset: 0x1234,
             allow_role_switch: true,

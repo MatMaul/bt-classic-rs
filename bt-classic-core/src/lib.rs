@@ -119,11 +119,11 @@ pub use driver::Driver;
 pub use error::Error;
 pub use event::{Event, L2capEvent, LinkEvent, RoutedEvent, SdpEvent};
 pub use gap::{
-    AssociationModel, ConnectionInfo, DeviceInfo, Eir, EirAdvertisement, EirRecord, EirRecords,
-    InquiryAccessCode, InquiryParams, MAX_OOB_DATA, NameKind, OobData, PairingAuthorization,
-    PeerOobData, RemoteFeatures, RemoteVersion, SecurityConfig, SecurityLevel, SecurityRequestKind,
-    SecurityRequirements, SecurityState, Uuids16, Uuids32, Uuids128, association_model,
-    link_key_meets_level,
+    AssociationModel, BR_EDR_ACL_PACKET_TYPES, ConnectionInfo, DeviceInfo, Eir, EirAdvertisement,
+    EirRecord, EirRecords, InquiryAccessCode, InquiryParams, MAX_OOB_DATA, NameKind, OobData,
+    PairingAuthorization, PeerOobData, RemoteFeatures, RemoteVersion, SecurityConfig,
+    SecurityLevel, SecurityRequestKind, SecurityRequirements, SecurityState, Uuids16, Uuids32,
+    Uuids128, association_model, link_key_meets_level,
 };
 pub use hci::{
     AclHeader, AclPacket, BroadcastFlag, Command, EncryptionEnabled, FlowControlEnable, HciEvent,
