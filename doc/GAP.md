@@ -130,7 +130,12 @@ size, so `key_size` stays zero (unknown) rather than assuming 16 octets;
 `Event::EncryptionChanged::key_size` is `None` in that case. `key_type` is
 `None` until the controller reports a `Link Key Notification`; a `Changed
 Combination` key keeps the previous type because it preserves the strength of
-the key it replaces.
+the key it replaces, and re-applies that type's `authenticated` and
+`mitm_protected` state. An authenticated prior key restores both flags even
+when the change is reported before `Authentication Complete`; an
+unauthenticated prior key clears `mitm_protected` but leaves `authenticated`
+to the HCI authentication result. With no remembered type, the existing state
+is left unchanged.
 
 Link key handling:
 

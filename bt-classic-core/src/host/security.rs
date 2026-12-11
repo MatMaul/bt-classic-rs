@@ -671,8 +671,27 @@ impl<
                     connection.security.mitm_protected = true;
                 }
                 // A changed combination key keeps the authentication
-                // properties of the key it replaces.
-                LinkKeyType::ChangedCombination => {}
+                // properties of the key it replaces. Re-apply them from the
+                // type remembered for this peer so the flags are restored
+                // even when the change is reported before the link has been
+                // marked authenticated in this session. An unreported or
+                // non-authenticated prior type cannot prove MITM protection;
+                // it leaves the link's authenticated flag alone because that
+                // flag reflects the HCI authentication result, not the key
+                // type.
+                LinkKeyType::ChangedCombination => {
+                    if let Some(previous) = connection.security.key_type {
+                        let authenticated = matches!(
+                            previous,
+                            LinkKeyType::AuthenticatedCombination
+                                | LinkKeyType::AuthenticatedCombinationP256
+                        );
+                        connection.security.mitm_protected = authenticated;
+                        if authenticated {
+                            connection.security.authenticated = true;
+                        }
+                    }
+                }
                 // Every other key type is either legacy (combination) or
                 // explicitly unauthenticated (Just Works / debug). Clear both
                 // flags so a previous authenticated pairing cannot leak into
@@ -1816,5 +1835,98 @@ mod tests {
             Some(Event::LinkKeyNotification { .. })
         ));
         assert_eq!(host.poll_event(), None);
+    }
+
+    #[test]
+    fn changed_combination_key_restores_the_remembered_authenticated_state() {
+        // The key type is remembered per connection when the key is reported.
+        // If the link has not been marked authenticated yet (for example the
+        // change is reported before authentication completes), the changed key
+        // must restore the authenticated/MITM state from that type.
+        let mut host = host_with(HostConfig::default(), None);
+        let connection = host.gap.connection_mut(link_handle()).expect("connection");
+        connection.security.key_type = Some(LinkKeyType::AuthenticatedCombination);
+
+        host.handle_link_key_notification(
+            link_addr(),
+            LinkKey::new([0x44; 16]),
+            LinkKeyType::ChangedCombination,
+        );
+
+        assert!(matches!(
+            host.poll_event(),
+            Some(Event::LinkKeyNotification { .. })
+        ));
+        let security = host.security(link_handle()).expect("security");
+        assert!(security.authenticated);
+        assert!(security.mitm_protected);
+        assert_eq!(
+            security.key_type,
+            Some(LinkKeyType::AuthenticatedCombination)
+        );
+    }
+
+    #[test]
+    fn changed_combination_key_inherits_a_remembered_unauthenticated_type() {
+        // A changed key that replaces an unauthenticated key cannot claim MITM
+        // protection, but it must not clear the link's authenticated flag:
+        // that flag records the HCI authentication result, not the key type.
+        let mut host = host_with(HostConfig::default(), None);
+        let connection = host.gap.connection_mut(link_handle()).expect("connection");
+        connection.security.authenticated = true;
+        connection.security.mitm_protected = true;
+        connection.security.key_type = Some(LinkKeyType::UnauthenticatedCombination);
+
+        host.handle_link_key_notification(
+            link_addr(),
+            LinkKey::new([0x45; 16]),
+            LinkKeyType::ChangedCombination,
+        );
+
+        let security = host.security(link_handle()).expect("security");
+        assert!(security.authenticated);
+        assert!(!security.mitm_protected);
+        assert_eq!(
+            security.key_type,
+            Some(LinkKeyType::UnauthenticatedCombination)
+        );
+    }
+
+    #[test]
+    fn changed_combination_key_does_not_borrow_another_peer_state() {
+        // Only the notification's own peer contributes the remembered type. A
+        // peer with no remembered type keeps its existing state even when
+        // another connection has an authenticated key type.
+        let other_addr = BdAddr::new([0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f]);
+        let other_handle = ConnHandle::new(2).expect("valid handle");
+        let mut host = host_with(HostConfig::default(), None);
+        let mut connection = *host.gap.connection(link_handle()).expect("connection");
+        connection.handle = other_handle;
+        connection.addr = other_addr;
+        connection.security = SecurityState {
+            authenticated: true,
+            ..SecurityState::NONE
+        };
+        assert!(host.gap.insert_connection(connection).is_some());
+        host.gap
+            .connection_mut(link_handle())
+            .expect("connection")
+            .security
+            .key_type = Some(LinkKeyType::AuthenticatedCombination);
+
+        host.handle_link_key_notification(
+            other_addr,
+            LinkKey::new([0x46; 16]),
+            LinkKeyType::ChangedCombination,
+        );
+
+        let security = host.security(other_handle).expect("security");
+        assert!(security.authenticated);
+        assert!(!security.mitm_protected);
+        assert_eq!(security.key_type, None);
+        assert_eq!(
+            host.security(link_handle()).expect("security").key_type,
+            Some(LinkKeyType::AuthenticatedCombination)
+        );
     }
 }
