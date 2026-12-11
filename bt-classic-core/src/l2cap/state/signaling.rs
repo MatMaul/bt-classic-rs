@@ -2038,6 +2038,86 @@ mod tests {
         required_mode_is_rejected(ChannelDirection::Outbound);
     }
 
+    #[test]
+    fn best_effort_qos_is_accepted_without_a_qos_response() {
+        let now = Instant::from_micros(0);
+        for service_type in [0x00, 0x01] {
+            let (mut state, handle, local_cid) = basic_inbound_config();
+
+            let mut qos = [0u8; signal::QOS_OPTION_LEN + 2];
+            qos[0] = option::QOS;
+            qos[1] = signal::QOS_OPTION_LEN as u8;
+            qos[3] = service_type;
+            let mut options = std::vec::Vec::new();
+            options.extend_from_slice(&[option::MTU, 2]);
+            options.extend_from_slice(&MIN_MTU.to_le_bytes());
+            options.extend_from_slice(&qos);
+
+            state
+                .receive(
+                    handle,
+                    PbFlag::Complete,
+                    &configure_request_with_flags(local_cid, 9, 0, &options),
+                    now,
+                )
+                .unwrap();
+
+            let response = poll_signaling(&mut state, now);
+            assert_eq!(response[4], code::CONFIGURE_RESPONSE);
+            assert_eq!(
+                u16::from_le_bytes([response[12], response[13]]),
+                config_result::SUCCESS,
+                "service type {service_type:#04x}"
+            );
+            assert_eq!(
+                &response[14..],
+                &[],
+                "Best effort may omit the QoS option from the response"
+            );
+        }
+    }
+
+    #[test]
+    fn guaranteed_qos_is_rejected_with_a_best_effort_proposal() {
+        let now = Instant::from_micros(0);
+        let (mut state, handle, local_cid) = basic_inbound_config();
+
+        let mut qos = [0u8; signal::QOS_OPTION_LEN + 2];
+        qos[0] = option::QOS;
+        qos[1] = signal::QOS_OPTION_LEN as u8;
+        qos[3] = 0x02; // Guaranteed
+        let mut options = std::vec::Vec::new();
+        options.extend_from_slice(&[option::MTU, 2]);
+        options.extend_from_slice(&MIN_MTU.to_le_bytes());
+        options.extend_from_slice(&qos);
+
+        state
+            .receive(
+                handle,
+                PbFlag::Complete,
+                &configure_request_with_flags(local_cid, 9, 0, &options),
+                now,
+            )
+            .unwrap();
+
+        let response = poll_signaling(&mut state, now);
+        assert_eq!(response[4], code::CONFIGURE_RESPONSE);
+        assert_eq!(response[5], 9);
+        assert_eq!(
+            u16::from_le_bytes([response[12], response[13]]),
+            config_result::UNACCEPTABLE_PARAMETERS
+        );
+        assert_eq!(
+            &response[14..],
+            &signal::encode_qos_best_effort_option(),
+            "the rejection must propose Best effort"
+        );
+
+        // The requester may retry; the channel stays in CONFIG.
+        let channel = state.channels.iter().flatten().next().unwrap();
+        assert_eq!(channel.state, ChannelState::Config);
+    }
+
     /// Returns a channel in CONFIG with no outstanding signaling request.
     fn settled_config(direction: ChannelDirection) -> (L2capState<2, 4, 64>, ConnHandle, u16) {
         let (mut state, handle, local_cid, _) = configure_state(direction, L2capModeMask::ALL);

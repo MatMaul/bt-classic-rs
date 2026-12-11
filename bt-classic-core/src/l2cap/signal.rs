@@ -97,6 +97,15 @@ pub(crate) const RFC_OPTION_LEN: usize = 9;
 /// The length of the FCS option value.
 pub(crate) const FCS_OPTION_LEN: usize = 1;
 
+/// The length of the QoS option value.
+pub(crate) const QOS_OPTION_LEN: usize = 22;
+
+/// QoS service types (Core Vol 3 Part A §5.3 Table 5.1).
+mod qos_service_type {
+    pub const NO_TRAFFIC: u8 = 0x00;
+    pub const BEST_EFFORT: u8 = 0x01;
+}
+
 /// The length of the Extended Flow Specification option value.
 pub(crate) const EFS_OPTION_LEN: usize = 16;
 
@@ -255,6 +264,8 @@ pub(crate) struct ConfigOptions {
     pub rfc_rejected: bool,
     /// Whether the peer's FCS option was rejected.
     pub fcs_rejected: bool,
+    /// Whether the peer's QoS option used a service type this host cannot honour.
+    pub qos_rejected: bool,
     /// Raw unknown non-hint options (types `0x00`-`0x7F`) to echo back.
     ///
     /// Hint options (`0x80`-`0xFF`) are ignored during parsing and never
@@ -315,6 +326,26 @@ pub(crate) fn encode_fcs_option(fcs: bool) -> [u8; 3] {
     [option::FCS, FCS_OPTION_LEN as u8, u8::from(fcs)]
 }
 
+/// Encodes the Best-effort QoS option (type `0x03`) used in a negative
+/// Configure Response.
+///
+/// The host performs no admission control and only supports the Best-effort
+/// service type (§5.3), so this proposal carries wildcard or "do not care"
+/// flow parameters. The peer remains free to use whatever resources actually
+/// remain.
+#[must_use]
+pub(crate) fn encode_qos_best_effort_option() -> [u8; QOS_OPTION_LEN + 2] {
+    let mut bytes = [0xff; QOS_OPTION_LEN + 2];
+    bytes[0] = option::QOS;
+    bytes[1] = QOS_OPTION_LEN as u8;
+    bytes[2] = 0; // Flags: reserved.
+    bytes[3] = qos_service_type::BEST_EFFORT;
+    // Peak Bandwidth 0 means "do not care"; the remaining flow fields keep
+    // their wildcard value.
+    bytes[12..16].fill(0);
+    bytes
+}
+
 /// Encodes a Retransmission and Flow Control option proposing `mode`.
 ///
 /// Basic mode carries a zeroed parameter block; the peer ignores the values
@@ -344,12 +375,13 @@ pub(crate) fn encode_mode_option(mode: super::L2capMode, params: &ErtmParams) ->
 
 /// Parses configuration options.
 ///
-/// The MTU is accepted, flush timeout and QoS are stored or accepted, and the
+/// The MTU is accepted, the flush timeout is stored, and the QoS option is
+/// checked against the only service types this host can honour. The
 /// Retransmission and Flow Control and FCS options are decoded for mode
 /// negotiation. Unknown option types produce `Unknown Options` and are echoed
 /// back. Structurally invalid option lengths are malformed; option values that
-/// are out of range or use an unsupported mode produce `Unacceptable
-/// Parameters`.
+/// are out of range, use an unsupported mode, or require admission control
+/// produce `Unacceptable Parameters`.
 pub(crate) fn parse_config_options(data: &[u8]) -> Result<ConfigOptions, Error> {
     let mut options = ConfigOptions {
         mtu: None,
@@ -362,6 +394,7 @@ pub(crate) fn parse_config_options(data: &[u8]) -> Result<ConfigOptions, Error> 
         mtu_rejected: false,
         rfc_rejected: false,
         fcs_rejected: false,
+        qos_rejected: false,
         unknown: Vec::new(),
         fcs_bytes: None,
     };
@@ -394,8 +427,21 @@ pub(crate) fn parse_config_options(data: &[u8]) -> Result<ConfigOptions, Error> 
                 options.flush_timeout = Some(Reader::new(value).le_u16()?);
             }
             option::QOS => {
-                if length != 22 {
+                if length != QOS_OPTION_LEN {
                     return Err(Error::Malformed);
+                }
+                // Flags is reserved for future use; Service Type follows it.
+                // Without admission control the host can only honour No
+                // traffic and Best effort (§5.3 Table 5.1). Guaranteed (and any
+                // reserved value) is answered with Unacceptable Parameters and
+                // a Best-effort proposal.
+                let service_type = *value.get(1).ok_or(Error::Malformed)?;
+                if !matches!(
+                    service_type,
+                    qos_service_type::NO_TRAFFIC | qos_service_type::BEST_EFFORT
+                ) {
+                    options.qos_rejected = true;
+                    mark_failure(&mut options, config_result::UNACCEPTABLE_PARAMETERS, raw);
                 }
             }
             option::EXTENDED_FLOW_SPECIFICATION => {
@@ -510,6 +556,8 @@ pub(crate) fn parse_config_options(data: &[u8]) -> Result<ConfigOptions, Error> 
 /// * a rejected FCS option is answered with the local FCS preference when the
 ///   local mode is ERTM, or with the local Basic-mode mode proposal otherwise
 ///   (FCS is not valid in Basic mode);
+/// * a rejected QoS option is answered with a Best-effort proposal, the only
+///   service type this host can honour without admission control;
 /// * unknown non-hint options are echoed unchanged so the peer learns which
 ///   option types to drop before retrying.
 ///
@@ -531,6 +579,9 @@ pub(crate) fn append_negative_response_options(
     }
     if options.fcs_rejected && local_mode.is_ertm() {
         let _ = out.extend_from_slice(&encode_fcs_option(local_ertm.fcs));
+    }
+    if options.qos_rejected {
+        let _ = out.extend_from_slice(&encode_qos_best_effort_option());
     }
     let _ = out.extend_from_slice(&options.unknown);
 }
@@ -885,6 +936,49 @@ mod tests {
         let options = parse_config_options(&data).unwrap();
         assert_eq!(options.result, config_result::SUCCESS);
         assert!(options.echo.is_empty());
+    }
+
+    fn qos_option(service_type: u8) -> [u8; QOS_OPTION_LEN + 2] {
+        let mut data = [0u8; QOS_OPTION_LEN + 2];
+        data[0] = option::QOS;
+        data[1] = QOS_OPTION_LEN as u8;
+        data[3] = service_type;
+        data
+    }
+
+    #[test]
+    fn config_options_accept_no_traffic_and_best_effort_qos() {
+        for service_type in [qos_service_type::NO_TRAFFIC, qos_service_type::BEST_EFFORT] {
+            let data = qos_option(service_type);
+            let options = parse_config_options(&data).unwrap();
+            assert_eq!(
+                options.result,
+                config_result::SUCCESS,
+                "service type {service_type:#04x}"
+            );
+            assert!(!options.qos_rejected);
+            assert!(options.echo.is_empty());
+        }
+    }
+
+    #[test]
+    fn config_options_reject_guaranteed_qos_with_a_best_effort_proposal() {
+        let data = qos_option(0x02);
+        let options = parse_config_options(&data).unwrap();
+        assert_eq!(options.result, config_result::UNACCEPTABLE_PARAMETERS);
+        assert!(options.qos_rejected);
+        assert_eq!(options.echo.as_slice(), &data[..]);
+
+        let mut response = Vec::<u8, MAX_PDU>::new();
+        append_negative_response_options(
+            &options,
+            672,
+            super::super::L2capMode::Basic,
+            &ErtmParams::new(),
+            &mut response,
+        );
+        assert_eq!(response.as_slice(), &encode_qos_best_effort_option());
+        assert_eq!(response[3], qos_service_type::BEST_EFFORT);
     }
 
     #[test]

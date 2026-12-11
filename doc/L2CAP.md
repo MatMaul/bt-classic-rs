@@ -198,18 +198,22 @@ stateDiagram-v2
 - Send a Configure Request with the MTU option carrying the local RX MTU.
 - Parse MTU, flush timeout, QoS, and Retransmission/Flow Control options.
   Basic-mode peers keep working unchanged; ERTM is requested only by callers
-  that need it.
+  that need it. The QoS option's Service Type is checked: No traffic and Best
+  effort are accepted, while Guaranteed (and reserved values) is rejected
+  because this sans-IO host performs no admission control (§5.3).
 - Unknown option types (`0x00`-`0x7F`) receive an "Unknown Options" response
   containing only those offending option bytes. Hint options (`0x80`-`0xFF`)
   are ignored and never echoed.
 - A negative Configure Response proposes values this device accepts rather than
   echoing the rejected ones (§7.1.4 rule 2): a rejected MTU is answered with the
-  local receive MTU (at least 48), and a rejected mode with the local
+  local receive MTU (at least 48), a rejected mode with the local
   preferred/required Retransmission and Flow Control option and its validated
-  parameters (§5.4 part two). Accepted options are omitted, which the peer
-  treats as accepted (§7.1.4 rule 5). `ConfigOptions::echo` still records the
-  raw rejected bytes for diagnostics and the golden vectors; the response is
-  built from `mtu_rejected`/`rfc_rejected`/`fcs_rejected`/`unknown`.
+  parameters (§5.4 part two), and a rejected QoS service type with a Best-effort
+  QoS proposal. Accepted options are omitted, which the peer treats as accepted
+  (§7.1.4 rule 5); a Best-effort QoS may also be omitted from a positive
+  response (§5.3). `ConfigOptions::echo` still records the raw rejected bytes
+  for diagnostics and the golden vectors; the response is built from
+  `mtu_rejected`/`rfc_rejected`/`fcs_rejected`/`qos_rejected`/`unknown`.
 - Record the peer's MTU for TX sizing. Validate option lengths and reject
   malformed options.
 - Decode the Configure Request/Response Flags continuation bit (C, §4.4/§4.5).
