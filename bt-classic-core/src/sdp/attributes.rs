@@ -84,9 +84,16 @@ pub fn profile_version(attributes: AttributeList<'_>, profile: Uuid) -> Option<u
 
 /// Returns the L2CAP PSM from a decoded `ProtocolDescriptorList`.
 ///
-/// The element must be a sequence of protocol descriptor sequences.
+/// The element may be a sequence of protocol descriptors or, when more than one
+/// protocol stack is offered, a data element alternative whose members are
+/// candidate protocol-stack sequences (Core Spec Vol 3 Part B §5.1.5). The
+/// first usable PSM wins.
 pub fn protocol_psm(element: Element<'_>) -> Option<u16> {
-    for protocol in element.sequence()? {
+    first_in_protocol_stacks(element, psm_in_stack)
+}
+
+fn psm_in_stack(stack: Element<'_>) -> Option<u16> {
+    for protocol in stack.sequence()? {
         let Some(mut fields) = protocol.sequence() else {
             continue;
         };
@@ -112,11 +119,20 @@ pub fn l2cap_psm(attributes: AttributeList<'_>) -> Option<u16> {
 
 /// Returns the RFCOMM server channel from a decoded `ProtocolDescriptorList`.
 ///
+/// The element may be a sequence of protocol descriptors or, when more than one
+/// protocol stack is offered, a data element alternative whose members are
+/// candidate protocol-stack sequences (Core Spec Vol 3 Part B §5.1.5). The
+/// first usable channel wins.
+///
 /// RFCOMM server channels are numbered 1 through 30; channel 0 (the
 /// multiplexer control channel) and values above 30 are rejected.
 pub fn protocol_rfcomm_channel(element: Element<'_>) -> Option<u8> {
+    first_in_protocol_stacks(element, rfcomm_channel_in_stack)
+}
+
+fn rfcomm_channel_in_stack(stack: Element<'_>) -> Option<u8> {
     const MAX_RFCOMM_SERVER_CHANNEL: u8 = 30;
-    for protocol in element.sequence()? {
+    for protocol in stack.sequence()? {
         let Some(mut fields) = protocol.sequence() else {
             continue;
         };
@@ -132,6 +148,20 @@ pub fn protocol_rfcomm_channel(element: Element<'_>) -> Option<u8> {
         }
     }
     None
+}
+
+/// Applies `extract` to the protocol stack described by `element`.
+///
+/// A sequence is a single stack; a data element alternative lists one or more
+/// candidate stacks, and the first stack that yields a value wins.
+fn first_in_protocol_stacks<'a, T>(
+    element: Element<'a>,
+    mut extract: impl FnMut(Element<'a>) -> Option<T>,
+) -> Option<T> {
+    match element.alternative() {
+        Some(mut stacks) => stacks.find_map(extract),
+        None => extract(element),
+    }
 }
 
 /// Returns the RFCOMM server channel advertised by a service record.
@@ -170,5 +200,41 @@ mod tests {
         assert_eq!(channel_for(1), Some(1));
         assert_eq!(channel_for(30), Some(30));
         assert_eq!(channel_for(31), None);
+    }
+
+    #[test]
+    fn decodes_an_alternative_of_protocol_stacks() {
+        let l2cap = [Value::Uuid(well_known::L2CAP), Value::Uint16(0x0003)];
+        let rfcomm = [Value::Uuid(well_known::RFCOMM), Value::Uint(5)];
+        let stack = [Value::Sequence(&l2cap), Value::Sequence(&rfcomm)];
+        let stacks = [Value::Sequence(&stack)];
+        let mut buffer = [0u8; 128];
+        let len = Value::Alternative(&stacks).encode(&mut buffer).unwrap();
+        let (element, _) = Element::decode(&buffer[..len]).unwrap();
+
+        assert_eq!(protocol_psm(element), Some(0x0003));
+        assert_eq!(protocol_rfcomm_channel(element), Some(5));
+    }
+
+    #[test]
+    fn alternative_skips_unusable_stacks() {
+        // The first stack advertises L2CAP without a PSM and RFCOMM channel 0;
+        // the second stack is usable.
+        let unusable_l2cap = [Value::Uuid(well_known::L2CAP)];
+        let unusable_rfcomm = [Value::Uuid(well_known::RFCOMM), Value::Uint(0)];
+        let unusable = [
+            Value::Sequence(&unusable_l2cap),
+            Value::Sequence(&unusable_rfcomm),
+        ];
+        let l2cap = [Value::Uuid(well_known::L2CAP), Value::Uint16(0x0007)];
+        let rfcomm = [Value::Uuid(well_known::RFCOMM), Value::Uint(9)];
+        let usable = [Value::Sequence(&l2cap), Value::Sequence(&rfcomm)];
+        let stacks = [Value::Sequence(&unusable), Value::Sequence(&usable)];
+        let mut buffer = [0u8; 128];
+        let len = Value::Alternative(&stacks).encode(&mut buffer).unwrap();
+        let (element, _) = Element::decode(&buffer[..len]).unwrap();
+
+        assert_eq!(protocol_psm(element), Some(0x0007));
+        assert_eq!(protocol_rfcomm_channel(element), Some(9));
     }
 }

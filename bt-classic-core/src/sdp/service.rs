@@ -124,27 +124,43 @@ impl Service {
         let primary = self
             .record
             .attribute(PROTOCOL_DESCRIPTOR_LIST)
-            .and_then(|attribute| match attribute.value {
-                Value::Sequence(protocols) => Some(protocols),
-                _ => None,
-            });
+            .map(|attribute| stack_slices(&attribute.value))
+            .into_iter()
+            .flatten();
 
         let additional = self
             .record
             .attribute(ADDITIONAL_PROTOCOL_DESCRIPTOR_LIST)
-            .and_then(|attribute| match attribute.value {
-                Value::Sequence(lists) => Some(lists),
-                _ => None,
-            })
             .into_iter()
-            .flatten()
-            .filter_map(|list| match list {
-                Value::Sequence(protocols) => Some(*protocols),
-                _ => None,
-            });
+            .flat_map(|attribute| match attribute.value {
+                Value::Sequence(lists) => lists,
+                _ => &[],
+            })
+            .flat_map(stack_slices);
 
-        primary.into_iter().chain(additional)
+        primary.chain(additional)
     }
+}
+
+/// Returns the candidate protocol-stack sequences in a descriptor-list value.
+///
+/// A `ProtocolDescriptorList` is a sequence of protocol descriptors or, when
+/// more than one stack is offered, a data element alternative whose members are
+/// protocol-stack sequences (Core Spec Vol 3 Part B §5.1.5).
+fn stack_slices(value: &'static Value<'static>) -> impl Iterator<Item = &'static [Value<'static>]> {
+    let (single, members): (Option<&'static Value<'static>>, &'static [Value<'static>]) =
+        match *value {
+            Value::Sequence(_) => (Some(value), &[]),
+            Value::Alternative(members) => (None, members),
+            _ => (None, &[]),
+        };
+    single
+        .into_iter()
+        .chain(members)
+        .filter_map(|stack| match stack {
+            Value::Sequence(protocols) => Some(*protocols),
+            _ => None,
+        })
 }
 
 fn protocol_uuid(fields: &[Value<'_>]) -> Option<Uuid> {
@@ -325,6 +341,30 @@ mod tests {
             service.rfcomm_channels().collect::<std::vec::Vec<_>>(),
             [7, 9]
         );
+    }
+
+    #[test]
+    fn alternative_protocol_descriptor_lists_contribute_bearers() {
+        const ALT_L2CAP: &[Value<'static>] =
+            &[Value::Uuid(well_known::L2CAP), Value::Uint16(0x0019)];
+        const ALT_RFCOMM: &[Value<'static>] = &[Value::Uuid(well_known::RFCOMM), Value::Uint(11)];
+        const ALT_PROTOCOLS: &[Value<'static>] =
+            &[Value::Sequence(ALT_L2CAP), Value::Sequence(ALT_RFCOMM)];
+        const STACKS: &[Value<'static>] = &[Value::Sequence(ALT_PROTOCOLS)];
+        const ATTRIBUTES: &[Attribute] = &[
+            Attribute::new(0x0001, Value::Sequence(CLASSES)),
+            Attribute::new(0x0004, Value::Alternative(STACKS)),
+        ];
+        static RECORD: ServiceRecord = ServiceRecord::new(0x0006_0003, ATTRIBUTES);
+
+        let service = Service::new(&RECORD);
+        assert_eq!(service.l2cap_psms().collect::<std::vec::Vec<_>>(), [0x0019]);
+        assert_eq!(
+            service.rfcomm_channels().collect::<std::vec::Vec<_>>(),
+            [11]
+        );
+        assert_eq!(service.primary_l2cap_psm(), Some(0x0019));
+        assert_eq!(service.primary_rfcomm_channel(), Some(11));
     }
 
     #[test]
