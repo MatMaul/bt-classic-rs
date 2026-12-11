@@ -49,8 +49,8 @@ extern crate std;
 
 use bt_classic_core::{
     ConnHandle, Error as CoreError, Event, HostOps, Instant, L2capAction, Listening, OwnerId,
-    PendingActions, ProfileAction, Reason, Registrar, ScoParams, SecurityRequirements, Status,
-    Timeline,
+    PendingActions, ProfileAction, Reason, Registrar, RetransmissionEffort, ScoParams,
+    SecurityRequirements, Status, Timeline,
 };
 pub use bt_classic_rfcomm::ServerChannel;
 use bt_classic_rfcomm::{RfcommConfig, RfcommSession};
@@ -330,7 +330,10 @@ impl Default for HfpConfig {
             // enhanced parameters fall back to the legacy command inside the
             // engine.
             sco_msbc: ScoParams::transparent_esco(bt_classic_core::EscoParams::transparent(
-                8_000, 60, 13, 0x02,
+                8_000,
+                60,
+                13,
+                RetransmissionEffort::OptimizeLinkQuality,
             )),
             security: None,
             server_channel: ServerChannel::new(3).unwrap(),

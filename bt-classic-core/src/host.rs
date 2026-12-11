@@ -10,7 +10,7 @@
 use crate::collections::{Deque, String, Vec};
 
 use crate::addr::{
-    BdAddr, ClassOfDevice, ConnHandle, IoCapabilities, LinkKey, LinkKeyType, PinCode, Role,
+    BdAddr, ClassOfDevice, ConnHandle, IoCapabilities, LinkKey, LinkKeyType, Passkey, PinCode, Role,
 };
 use crate::error::Error;
 use crate::event::{Event, RoutedEvent};
@@ -26,7 +26,8 @@ use crate::gap::{
     },
 };
 use crate::hci::{
-    Command, EncryptionEnabled, InquiryMode, PbFlag, Reason, ScoPcmIntParams, Status,
+    Command, EncryptionEnabled, FlowControlEnable, InquiryMode, PbFlag, Reason, ScoPcmIntParams,
+    Status,
     codes::{EVENT_MASK_DEFAULT, EVENT_MASK_PAGE_2_DEFAULT, manufacturer},
     event::{self, HciEvent, InquiryResult},
 };
@@ -36,8 +37,8 @@ use crate::l2cap::{
     PsmPolicy,
 };
 use crate::sco::{
-    ESCO_LINK_TYPE, PendingScoIncoming, PendingScoSetup, SCO_LINK_TYPE, ScoInfo, ScoLink,
-    ScoLinkType, ScoParams, ScoState, ScoTx, VoiceSetting,
+    ESCO_LINK_TYPE, PendingScoIncoming, PendingScoSetup, RetransmissionEffort, SCO_LINK_TYPE,
+    ScoInfo, ScoLink, ScoLinkType, ScoParams, ScoState, ScoTx, VoiceSetting,
 };
 use crate::sdp::{
     AttributeList, AttributeRange, ClientEvent, SDP_EFFECTS, SDP_PSM, SdpConfig, SdpError,

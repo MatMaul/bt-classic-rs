@@ -225,9 +225,9 @@ impl<
                 // value is rejected, `sco_flow_control_fallback` makes the
                 // retry use ACL-only.
                 let enable = if self.config.sco_over_hci && !self.hci.sco_flow_control_fallback {
-                    0x03
+                    FlowControlEnable::Both
                 } else {
-                    0x01
+                    FlowControlEnable::Acl
                 };
                 Command::SetControllerToHostFlowControl(enable)
             }

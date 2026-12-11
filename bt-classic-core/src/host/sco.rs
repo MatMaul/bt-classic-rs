@@ -567,7 +567,7 @@ impl<
                 },
                 voice_setting: VoiceSetting::CVSD,
                 max_latency: 0xffff,
-                retransmission_effort: 0x00,
+                retransmission_effort: RetransmissionEffort::None,
                 esco: None,
             });
             (pending.acl_handle, params)
@@ -987,7 +987,8 @@ mod tests {
 
     #[test]
     fn setup_allows_esco_on_aes_ccm() {
-        let esco = EscoParams::transparent(8_000, 60, 13, 0x02);
+        let esco =
+            EscoParams::transparent(8_000, 60, 13, RetransmissionEffort::OptimizeLinkQuality);
         for params in [
             ScoParams::transparent_esco(esco),
             // The basic command reaches an eSCO link through the packet-type
@@ -1049,7 +1050,12 @@ mod tests {
         let acl_handle = pending_request(&mut stack, ScoLinkType::Esco);
         acl_link(&mut stack, EncryptionEnabled::OnAesCcm);
 
-        let params = ScoParams::transparent_esco(EscoParams::transparent(8_000, 60, 13, 0x02));
+        let params = ScoParams::transparent_esco(EscoParams::transparent(
+            8_000,
+            60,
+            13,
+            RetransmissionEffort::OptimizeLinkQuality,
+        ));
         assert_eq!(stack.accept_sco(now, acl_handle, params), Ok(()));
         assert!(matches!(
             stack.poll_command(),
@@ -1123,7 +1129,12 @@ mod tests {
 
         // Enhanced parameters would select the Enhanced Accept command for an
         // SCO request.
-        let params = ScoParams::transparent_esco(EscoParams::transparent(8_000, 60, 13, 0x02));
+        let params = ScoParams::transparent_esco(EscoParams::transparent(
+            8_000,
+            60,
+            13,
+            RetransmissionEffort::OptimizeLinkQuality,
+        ));
         assert_eq!(
             stack.accept_sco(now, acl_handle, params),
             Err(Error::InvalidParameter)
@@ -1151,7 +1162,12 @@ mod tests {
         let mut stack = ready_host();
         let acl_handle = pending_request(&mut stack, ScoLinkType::Esco);
 
-        let params = ScoParams::transparent_esco(EscoParams::transparent(8_000, 60, 13, 0x02));
+        let params = ScoParams::transparent_esco(EscoParams::transparent(
+            8_000,
+            60,
+            13,
+            RetransmissionEffort::OptimizeLinkQuality,
+        ));
         assert_eq!(stack.accept_sco(now, acl_handle, params), Ok(()));
         assert!(matches!(
             stack.poll_command(),

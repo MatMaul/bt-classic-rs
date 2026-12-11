@@ -173,9 +173,7 @@ impl<
     /// Replies to [`Event::UserPasskeyRequest`].
     pub fn reply_passkey(&mut self, addr: BdAddr, passkey: u32) -> Result<(), Error> {
         self.require_ready()?;
-        if passkey > 999_999 {
-            return Err(Error::InvalidParameter);
-        }
+        let passkey = Passkey::new(passkey).ok_or(Error::InvalidParameter)?;
         self.ensure_security_request(addr, SecurityRequestKind::UserPasskey)?;
 
         self.enqueue_command(

@@ -493,6 +493,44 @@ impl defmt::Format for PinCode {
     }
 }
 
+/// The `Numeric_Value` (passkey) sent in `User Passkey Request Reply`
+/// (Vol 4 Part E §7.1.32).
+///
+/// Valid values are the six-digit decimal range `000000`–`999999`; larger
+/// values are reserved. A passkey is secret material, so its `Debug` and
+/// `defmt` representations are always redacted.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, derive_more::Debug)]
+#[debug("Passkey(***)")]
+pub struct Passkey(u32);
+
+impl Passkey {
+    /// The largest valid passkey, `999999`.
+    pub const MAX: u32 = 999_999;
+
+    /// Creates a passkey if `value` is at most [`Self::MAX`].
+    #[must_use]
+    pub const fn new(value: u32) -> Option<Self> {
+        if value <= Self::MAX {
+            Some(Self(value))
+        } else {
+            None
+        }
+    }
+
+    /// Returns the passkey value.
+    #[must_use]
+    pub const fn raw(self) -> u32 {
+        self.0
+    }
+}
+
+#[cfg(feature = "defmt")]
+impl defmt::Format for Passkey {
+    fn format(&self, f: defmt::Formatter<'_>) {
+        defmt::write!(f, "Passkey(***)");
+    }
+}
+
 /// The type of a link key reported by the controller.
 ///
 /// Vol 4 Part E §7.7.24 assigns `0x00` and `0x03`–`0x08`; all other values are
@@ -667,6 +705,72 @@ impl AuthenticationRequirements {
     }
 }
 
+/// The `OOB_Data_Present` value sent in `IO Capability Request Reply`
+/// (Vol 4 Part E §7.1.29).
+///
+/// The parameter is a two-bit mask: bit 0 means P-192 OOB data from the remote
+/// device is present and bit 1 means P-256 OOB data is present. Only `0x00` to
+/// `0x03` are defined; [`Self::new`] rejects the reserved values.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+#[repr(transparent)]
+pub struct OobDataPresent(u8);
+
+impl OobDataPresent {
+    /// No OOB authentication data is present.
+    pub const NONE: Self = Self(0x00);
+    /// P-192 OOB authentication data from the remote device is present.
+    pub const P192: Self = Self(0x01);
+    /// P-256 OOB authentication data from the remote device is present.
+    pub const P256: Self = Self(0x02);
+    /// Both P-192 and P-256 OOB authentication data are present.
+    pub const BOTH: Self = Self(0x03);
+
+    /// Creates a value if `raw` is one of the four defined values.
+    #[must_use]
+    pub const fn new(raw: u8) -> Option<Self> {
+        if raw <= 0x03 { Some(Self(raw)) } else { None }
+    }
+
+    /// Returns the HCI value.
+    #[must_use]
+    pub const fn raw(self) -> u8 {
+        self.0
+    }
+
+    /// Returns whether P-192 OOB data is present.
+    #[must_use]
+    pub const fn p192(self) -> bool {
+        self.0 & 0x01 != 0
+    }
+
+    /// Returns whether P-256 OOB data is present.
+    #[must_use]
+    pub const fn p256(self) -> bool {
+        self.0 & 0x02 != 0
+    }
+
+    /// Returns this value with the P-192 flag set or cleared.
+    #[must_use]
+    pub const fn with_p192(self, present: bool) -> Self {
+        if present {
+            Self(self.0 | 0x01)
+        } else {
+            Self(self.0 & !0x01)
+        }
+    }
+
+    /// Returns this value with the P-256 flag set or cleared.
+    #[must_use]
+    pub const fn with_p256(self, present: bool) -> Self {
+        if present {
+            Self(self.0 | 0x02)
+        } else {
+            Self(self.0 & !0x02)
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -772,6 +876,38 @@ mod tests {
         assert!(PinCode::new(&[0u8; 16]).is_ok());
         assert_eq!(PinCode::new(&[0u8; 17]), Err(Error::InvalidParameter));
         assert_eq!(PinCode::default().as_bytes(), b"0000");
+    }
+
+    #[test]
+    fn passkey_is_a_six_digit_decimal_and_redacted() {
+        assert_eq!(Passkey::new(0).map(Passkey::raw), Some(0));
+        assert_eq!(Passkey::new(999_999).map(Passkey::raw), Some(999_999));
+        assert_eq!(Passkey::new(1_000_000), None);
+        assert_eq!(Passkey::new(u32::MAX), None);
+        assert_eq!(format!("{:?}", Passkey::new(42).unwrap()), "Passkey(***)");
+    }
+
+    #[test]
+    fn oob_data_present_accepts_only_the_two_bit_mask() {
+        for (raw, value) in [
+            (0x00, OobDataPresent::NONE),
+            (0x01, OobDataPresent::P192),
+            (0x02, OobDataPresent::P256),
+            (0x03, OobDataPresent::BOTH),
+        ] {
+            assert_eq!(OobDataPresent::new(raw), Some(value));
+            assert_eq!(value.raw(), raw);
+        }
+        for raw in [0x04, 0x05, 0xff] {
+            assert_eq!(OobDataPresent::new(raw), None, "value {raw:#04x}");
+        }
+
+        let both = OobDataPresent::NONE.with_p192(true).with_p256(true);
+        assert_eq!(both, OobDataPresent::BOTH);
+        assert!(both.p192() && both.p256());
+        let none = both.with_p192(false).with_p256(false);
+        assert_eq!(none, OobDataPresent::NONE);
+        assert!(!none.p192() && !none.p256());
     }
 
     #[test]

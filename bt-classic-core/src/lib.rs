@@ -113,7 +113,7 @@ mod log_noop;
 pub use action::{ActionSource, L2capAction, ProfileAction, drive, drive_for};
 pub use addr::{
     AuthenticationRequirements, BdAddr, ClassOfDevice, ConnHandle, IoCapabilities, LinkKey,
-    LinkKeyType, MajorDeviceClass, PinCode, Role, ServiceClass,
+    LinkKeyType, MajorDeviceClass, OobDataPresent, Passkey, PinCode, Role, ServiceClass,
 };
 pub use driver::Driver;
 pub use error::Error;
@@ -126,8 +126,9 @@ pub use gap::{
     link_key_meets_level,
 };
 pub use hci::{
-    AclHeader, AclPacket, BroadcastFlag, Command, EncryptionEnabled, HciEvent, InquiryMode,
-    PacketStatusFlag, PbFlag, Reason, ScanEnable, ScoHeader, ScoPacket, ScoPcmIntParams, Status,
+    AclHeader, AclPacket, BroadcastFlag, Command, EncryptionEnabled, FlowControlEnable, HciEvent,
+    InquiryMode, PacketStatusFlag, PbFlag, Reason, ScanEnable, ScoHeader, ScoPacket,
+    ScoPcmIntParams, Status,
 };
 #[cfg(feature = "alloc")]
 pub use host::HeapHost;
@@ -150,7 +151,8 @@ pub use ops::{
 pub use owned_event::{OwnedDeviceInfo, OwnedEvent};
 pub use pending::{PendingActions, PendingL2cap, PendingSco, PendingSdp};
 pub use sco::{
-    CodingFormat, DataPath, EscoParams, ScoInfo, ScoLinkType, ScoParams, ScoTx, VoiceSetting,
+    CodingFormat, DataPath, EscoParams, RetransmissionEffort, ScoInfo, ScoLinkType, ScoParams,
+    ScoTx, VoiceSetting,
 };
 pub use sdp::{
     A2DP_HANDLE_RANGE, AVRCP_HANDLE_RANGE, Attribute, AttributeList, AttributeLists,

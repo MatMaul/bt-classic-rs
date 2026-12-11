@@ -4,8 +4,8 @@ mod support;
 
 use bt_classic_core::{
     BdAddr, ConnHandle, DefaultHost, Error, EscoParams, Event, HostConfig, Instant,
-    PacketStatusFlag, Reason, ScoHeader, ScoLinkType, ScoParams, Status, VoiceSetting,
-    hci::EncryptionEnabled, hci::codes::op,
+    PacketStatusFlag, Reason, RetransmissionEffort, ScoHeader, ScoLinkType, ScoParams, Status,
+    VoiceSetting, hci::EncryptionEnabled, hci::codes::op,
 };
 use support::fake_controller::FakeController;
 use support::stack::{
@@ -103,7 +103,8 @@ fn establish_sco_on_acl(
             "enhanced setup packet type"
         );
         assert_eq!(
-            commands[0].packet[61], esco.retransmission_effort,
+            commands[0].packet[61],
+            esco.retransmission_effort.to_hci(),
             "enhanced setup retransmission effort"
         );
     }
@@ -212,7 +213,10 @@ fn setup_uses_enhanced_command_for_esco() {
     let mut stack = connected(&controller, now);
 
     let params = ScoParams::transparent_esco(bt_classic_core::EscoParams::transparent(
-        8_000, 60, 0xffff, 0x02,
+        8_000,
+        60,
+        0xffff,
+        RetransmissionEffort::OptimizeLinkQuality,
     ));
     establish_sco(&mut stack, &controller, now, params);
 
@@ -227,7 +231,12 @@ fn transparent_basic_setup_sends_transparent_air_and_linear_input() {
     let controller = FakeController::default();
     let mut stack = connected(&controller, now);
 
-    let params = ScoParams::transparent_basic(EscoParams::transparent(8_000, 60, 8, 0x02));
+    let params = ScoParams::transparent_basic(EscoParams::transparent(
+        8_000,
+        60,
+        8,
+        RetransmissionEffort::OptimizeLinkQuality,
+    ));
     stack.setup_sco(now, acl_handle(), params).unwrap();
 
     let commands = controller.poll_commands(&mut stack);
@@ -279,7 +288,12 @@ fn esco_setup_is_allowed_on_an_aes_ccm_link() {
     let mut stack = connected(&controller, now);
     set_encryption(&mut stack, &controller, now, EncryptionEnabled::OnAesCcm);
 
-    let params = ScoParams::transparent_esco(EscoParams::transparent(8_000, 60, 13, 0x02));
+    let params = ScoParams::transparent_esco(EscoParams::transparent(
+        8_000,
+        60,
+        13,
+        RetransmissionEffort::OptimizeLinkQuality,
+    ));
     assert_eq!(stack.setup_sco(now, acl_handle(), params), Ok(()));
     let commands = controller.poll_commands(&mut stack);
     assert_eq!(commands.len(), 1);
@@ -370,7 +384,12 @@ fn incoming_esco_request_can_be_accepted_on_an_aes_ccm_link() {
         })
     ));
 
-    let params = ScoParams::transparent_esco(EscoParams::transparent(8_000, 60, 13, 0x02));
+    let params = ScoParams::transparent_esco(EscoParams::transparent(
+        8_000,
+        60,
+        13,
+        RetransmissionEffort::OptimizeLinkQuality,
+    ));
     assert_eq!(stack.accept_sco(now, acl_handle(), params), Ok(()));
     let commands = controller.poll_commands(&mut stack);
     assert_eq!(commands.len(), 1);
@@ -827,7 +846,8 @@ fn enhanced_setup_rejects_inconsistent_transport_unit_sizes() {
     let controller = FakeController::default();
     let mut stack = connected(&controller, now);
 
-    let mut esco = EscoParams::transparent(8_000, 60, 13, 0x02);
+    let mut esco =
+        EscoParams::transparent(8_000, 60, 13, RetransmissionEffort::OptimizeLinkQuality);
     esco.input_transport_unit_size = 1;
     esco.output_transport_unit_size = 1;
     assert_eq!(
@@ -856,7 +876,8 @@ fn enhanced_accept_rejects_inconsistent_transport_unit_sizes() {
         Some(Event::ScoConnectionRequest { .. })
     ));
 
-    let mut esco = EscoParams::transparent(8_000, 60, 13, 0x02);
+    let mut esco =
+        EscoParams::transparent(8_000, 60, 13, RetransmissionEffort::OptimizeLinkQuality);
     esco.input_transport_unit_size = 1;
     esco.output_transport_unit_size = 1;
     assert_eq!(
@@ -892,7 +913,12 @@ fn incoming_esco_request_uses_the_enhanced_accept_layout() {
         other => panic!("expected ScoConnectionRequest, got {other:?}"),
     }
 
-    let params = ScoParams::transparent_esco(EscoParams::transparent(8_000, 60, 13, 0x02));
+    let params = ScoParams::transparent_esco(EscoParams::transparent(
+        8_000,
+        60,
+        13,
+        RetransmissionEffort::OptimizeLinkQuality,
+    ));
     stack.accept_sco(now, acl_handle(), params).unwrap();
     // The strict controller peer validates the enhanced-accept payload and
     // completes the link.
@@ -928,7 +954,12 @@ fn incoming_esco_accept_carries_zero_transport_unit_sizes() {
         Some(Event::ScoConnectionRequest { .. })
     ));
 
-    let params = ScoParams::transparent_esco(EscoParams::transparent(8_000, 60, 13, 0x02));
+    let params = ScoParams::transparent_esco(EscoParams::transparent(
+        8_000,
+        60,
+        13,
+        RetransmissionEffort::OptimizeLinkQuality,
+    ));
     stack.accept_sco(now, acl_handle(), params).unwrap();
 
     let commands = controller.poll_commands(&mut stack);
@@ -1028,7 +1059,12 @@ fn incoming_sco_request_rejects_esco_parameters() {
 
     // Enhanced parameters would send the Enhanced Accept command for an SCO
     // request.
-    let params = ScoParams::transparent_esco(EscoParams::transparent(8_000, 60, 13, 0x02));
+    let params = ScoParams::transparent_esco(EscoParams::transparent(
+        8_000,
+        60,
+        13,
+        RetransmissionEffort::OptimizeLinkQuality,
+    ));
     assert_eq!(
         stack.accept_sco(now, acl_handle(), params),
         Err(Error::InvalidParameter)

@@ -48,6 +48,45 @@ impl ScoLinkType {
     }
 }
 
+/// The `Retransmission_Effort` value of the synchronous setup commands
+/// (Vol 4 Part E §7.1.26/§7.1.27).
+///
+/// Only `0x00`, `0x01`, `0x02`, and `0xFF` are defined; the other values are
+/// reserved for future use.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+#[repr(u8)]
+pub enum RetransmissionEffort {
+    /// No retransmissions (SCO or eSCO connection allowed).
+    #[default]
+    None = 0x00,
+    /// At least one retransmission, optimized for power consumption.
+    OptimizePower = 0x01,
+    /// At least one retransmission, optimized for link quality.
+    OptimizeLinkQuality = 0x02,
+    /// Don't care (SCO or eSCO connection allowed).
+    DontCare = 0xFF,
+}
+
+impl RetransmissionEffort {
+    /// Decodes a defined HCI retransmission effort value.
+    pub const fn from_hci(value: u8) -> Option<Self> {
+        match value {
+            0x00 => Some(Self::None),
+            0x01 => Some(Self::OptimizePower),
+            0x02 => Some(Self::OptimizeLinkQuality),
+            0xFF => Some(Self::DontCare),
+            _ => None,
+        }
+    }
+
+    /// Returns the HCI retransmission effort value.
+    #[must_use]
+    pub const fn to_hci(self) -> u8 {
+        self as u8
+    }
+}
+
 /// An HCI `Voice_Setting` value.
 ///
 /// Vol 4 Part E §6.12 defines the 10 meaningful bits:
@@ -272,7 +311,7 @@ pub struct EscoParams {
     /// Maximum latency in milliseconds.
     pub max_latency: u16,
     /// Retransmission effort value.
-    pub retransmission_effort: u8,
+    pub retransmission_effort: RetransmissionEffort,
 }
 
 impl EscoParams {
@@ -291,7 +330,7 @@ impl EscoParams {
         bandwidth: u32,
         codec_frame_size: u16,
         max_latency: u16,
-        retransmission_effort: u8,
+        retransmission_effort: RetransmissionEffort,
     ) -> Self {
         Self {
             transmit_bandwidth: bandwidth,
@@ -332,7 +371,7 @@ impl EscoParams {
         bandwidth: u32,
         codec_frame_size: u16,
         max_latency: u16,
-        retransmission_effort: u8,
+        retransmission_effort: RetransmissionEffort,
     ) -> Self {
         Self {
             transmit_bandwidth: bandwidth,
@@ -412,7 +451,7 @@ pub struct ScoParams {
     ///
     /// Only used by `Setup Synchronous Connection`; the enhanced command
     /// carries its own value in [`Self::esco`].
-    pub retransmission_effort: u8,
+    pub retransmission_effort: RetransmissionEffort,
     /// Enhanced eSCO parameters.
     ///
     /// When present, the stack sends `Enhanced Setup Synchronous Connection`
@@ -480,7 +519,7 @@ impl ScoParams {
             packet_type: Self::SCO_PACKET_HV3,
             voice_setting: VoiceSetting::CVSD,
             max_latency: 0xffff,
-            retransmission_effort: 0x00,
+            retransmission_effort: RetransmissionEffort::None,
             esco: None,
         }
     }
@@ -789,6 +828,27 @@ mod tests {
     }
 
     #[test]
+    fn retransmission_effort_accepts_only_defined_values() {
+        // Core Vol 4 Part E §7.1.26/§7.1.27 define 0x00/0x01/0x02/0xFF.
+        for (raw, effort) in [
+            (0x00, RetransmissionEffort::None),
+            (0x01, RetransmissionEffort::OptimizePower),
+            (0x02, RetransmissionEffort::OptimizeLinkQuality),
+            (0xFF, RetransmissionEffort::DontCare),
+        ] {
+            assert_eq!(RetransmissionEffort::from_hci(raw), Some(effort));
+            assert_eq!(effort.to_hci(), raw);
+        }
+        for raw in [0x03, 0x04, 0xfe] {
+            assert_eq!(
+                RetransmissionEffort::from_hci(raw),
+                None,
+                "value {raw:#04x}"
+            );
+        }
+    }
+
+    #[test]
     fn packet_type_bits_match_hci() {
         // Packet_Type is a bitmask, not an index.
         assert_eq!(ScoParams::SCO_PACKET_HV3, 0x0004);
@@ -820,8 +880,7 @@ mod tests {
         // The Linux kernel sends this block for a transparent host-side codec.
         // The data path is HCI, so Vol 4 Part E 7.1.45 requires both transport
         // unit sizes to be zero ("not applicable").
-        let esco = EscoParams::transparent(8_000, 60, 8, 0x02);
-        assert_eq!(esco.transmit_coding_format, CodingFormat::TRANSPARENT);
+        let esco = EscoParams::transparent(8_000, 60, 8, RetransmissionEffort::OptimizeLinkQuality);
         assert_eq!(esco.receive_coding_format, CodingFormat::TRANSPARENT);
         assert_eq!(esco.input_coding_format, CodingFormat::TRANSPARENT);
         assert_eq!(esco.output_coding_format, CodingFormat::TRANSPARENT);
@@ -832,13 +891,16 @@ mod tests {
         assert_eq!(esco.input_transport_unit_size, 0);
         assert_eq!(esco.output_transport_unit_size, 0);
         assert_eq!(esco.max_latency, 8);
-        assert_eq!(esco.retransmission_effort, 0x02);
+        assert_eq!(
+            esco.retransmission_effort,
+            RetransmissionEffort::OptimizeLinkQuality
+        );
         assert_eq!(esco.validate(), Ok(()));
     }
 
     #[test]
     fn cvsd_esco_carries_controller_coded_audio() {
-        let esco = EscoParams::cvsd(8_000, 60, 0xffff, 0x00);
+        let esco = EscoParams::cvsd(8_000, 60, 0xffff, RetransmissionEffort::None);
         // The controller codes CVSD, so the air coding is CVSD and the HCI
         // data path carries linear PCM.
         assert_eq!(esco.transmit_coding_format, CodingFormat::CVSD);
@@ -865,7 +927,8 @@ mod tests {
 
     #[test]
     fn transport_unit_sizes_follow_the_data_path() {
-        let mut esco = EscoParams::transparent(8_000, 60, 8, 0x02);
+        let mut esco =
+            EscoParams::transparent(8_000, 60, 8, RetransmissionEffort::OptimizeLinkQuality);
         assert!(esco.transport_unit_sizes_valid());
 
         // A non-HCI transport carries a bit count; 16 is the common PCM value.
@@ -904,7 +967,12 @@ mod tests {
         // Packet_Type bits 0-5 select types; bits 6-9 forbid them. HFP T1/T2
         // use EV3 and 2-EV3, so EV3 is selected and the 2-EV3 forbid bit stays
         // clear; 3-EV3, 2-EV5 and 3-EV5 are forbidden.
-        let params = ScoParams::transparent_esco(EscoParams::transparent(8_000, 60, 8, 0x02));
+        let params = ScoParams::transparent_esco(EscoParams::transparent(
+            8_000,
+            60,
+            8,
+            RetransmissionEffort::OptimizeLinkQuality,
+        ));
         assert_eq!(params.packet_type, ScoParams::ESCO_PACKET_MASK);
         assert_eq!(ScoParams::ESCO_PACKET_MASK, 0x0388);
         assert_eq!(ScoParams::ESCO_PACKET_MASK & 0x0008, 0x0008);
@@ -915,12 +983,20 @@ mod tests {
     fn transparent_basic_uses_the_legacy_command_fields() {
         // The basic setup carries the eSCO packet types and the transparent
         // voice setting; the controller still creates an eSCO link.
-        let params = ScoParams::transparent_basic(EscoParams::transparent(8_000, 60, 8, 0x02));
+        let params = ScoParams::transparent_basic(EscoParams::transparent(
+            8_000,
+            60,
+            8,
+            RetransmissionEffort::OptimizeLinkQuality,
+        ));
         assert_eq!(params.link_type, ScoLinkType::Sco);
         assert_eq!(params.packet_type, ScoParams::ESCO_PACKET_MASK);
         assert_eq!(params.voice_setting, VoiceSetting::TRANSPARENT);
         assert_eq!(params.max_latency, 8);
-        assert_eq!(params.retransmission_effort, 0x02);
+        assert_eq!(
+            params.retransmission_effort,
+            RetransmissionEffort::OptimizeLinkQuality
+        );
         assert!(params.esco.is_none());
     }
 
@@ -931,7 +1007,12 @@ mod tests {
         // Vol 4 Part E 6.12: bits 0-1 are the air coding format and bits 8-9
         // the input coding format. Transparent air coding is 3, but input
         // coding 3 is reserved, so the legacy command must keep linear input.
-        let params = ScoParams::transparent_basic(EscoParams::transparent(8_000, 60, 8, 0x02));
+        let params = ScoParams::transparent_basic(EscoParams::transparent(
+            8_000,
+            60,
+            8,
+            RetransmissionEffort::OptimizeLinkQuality,
+        ));
         assert_eq!(params.voice_setting.air_coding_format(), 3);
         assert_eq!(params.voice_setting.input_coding_format(), 0);
 

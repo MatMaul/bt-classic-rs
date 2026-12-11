@@ -3,7 +3,7 @@
 //! Discovery, connection management, and security procedures are implemented
 //! by [`crate::Host`].
 
-use crate::addr::{AuthenticationRequirements, BdAddr, IoCapabilities};
+use crate::addr::{AuthenticationRequirements, BdAddr, IoCapabilities, OobDataPresent};
 use crate::error::Error;
 use crate::gap::security::{MAX_OOB_DATA, OobData, PeerOobData};
 
@@ -41,7 +41,7 @@ pub struct SecurityConfig {
     /// Local Secure Simple Pairing IO capability.
     pub io_capability: IoCapabilities,
     /// OOB data present flags reported to the peer.
-    pub oob_data_present: u8,
+    pub oob_data_present: OobDataPresent,
     /// Authentication requirements reported to the peer.
     pub authentication_requirements: AuthenticationRequirements,
     /// Whether the local device accepts bonding (Vol 3 Part C §4.3).
@@ -85,7 +85,7 @@ impl SecurityConfig {
             secure_connections: true,
             authentication: false,
             io_capability: IoCapabilities::NoInputNoOutput,
-            oob_data_present: 0,
+            oob_data_present: OobDataPresent::NONE,
             authentication_requirements: AuthenticationRequirements::NONE,
             bondable: true,
             auto_reply_io_capability: false,
@@ -177,19 +177,20 @@ impl SecurityConfig {
     /// When a matching entry exists, the flags describe the P-192 and P-256
     /// values it actually carries. P-256 is only advertised when Secure
     /// Connections is enabled, because the host cannot use it otherwise. With
-    /// no matching entry the configured raw [`Self::oob_data_present`] value is
+    /// no matching entry the configured [`Self::oob_data_present`] value is
     /// reported, so an application that manages OOB data itself can still
     /// advertise it.
     #[must_use]
-    pub fn reported_oob_data_present_for(&self, addr: BdAddr, secure_connections: bool) -> u8 {
+    pub fn reported_oob_data_present_for(
+        &self,
+        addr: BdAddr,
+        secure_connections: bool,
+    ) -> OobDataPresent {
         match self.oob_data_for(addr) {
             Some(entry) => {
-                let mut flags = 0;
-                if entry.p192().is_some() {
-                    flags |= 0x01;
-                }
+                let mut flags = OobDataPresent::NONE.with_p192(entry.p192().is_some());
                 if secure_connections && entry.p256().is_some() {
-                    flags |= 0x02;
+                    flags = flags.with_p256(true);
                 }
                 flags
             }
@@ -200,13 +201,13 @@ impl SecurityConfig {
     /// Returns whether local OOB authentication data is configured.
     #[must_use]
     pub fn has_oob_data(&self) -> bool {
-        self.oob_data_present != 0 || self.oob_data.iter().any(Option::is_some)
+        self.oob_data_present != OobDataPresent::NONE || self.oob_data.iter().any(Option::is_some)
     }
 
     /// Returns whether local OOB authentication data is configured for `addr`.
     #[must_use]
     pub fn has_oob_data_for(&self, addr: BdAddr) -> bool {
-        self.oob_data_present != 0 || self.oob_data_for(addr).is_some()
+        self.oob_data_present != OobDataPresent::NONE || self.oob_data_for(addr).is_some()
     }
 
     /// Sets how pairing prompts are authorized.
@@ -313,7 +314,7 @@ mod tests {
                 .has_oob_data()
         );
         let config = SecurityConfig {
-            oob_data_present: 0x01,
+            oob_data_present: OobDataPresent::P192,
             ..SecurityConfig::new()
         };
         assert!(config.has_oob_data());
@@ -333,19 +334,34 @@ mod tests {
 
         assert_eq!(config.oob_data_for(peer).unwrap().p192(), Some(p192));
         assert_eq!(config.oob_data_for(peer).unwrap().p256(), Some(p256));
-        assert_eq!(config.reported_oob_data_present_for(peer, true), 0x03);
-        assert_eq!(config.reported_oob_data_present_for(other, true), 0x01);
-        assert_eq!(config.reported_oob_data_present_for(other, false), 0x01);
+        assert_eq!(
+            config.reported_oob_data_present_for(peer, true),
+            OobDataPresent::BOTH
+        );
+        assert_eq!(
+            config.reported_oob_data_present_for(other, true),
+            OobDataPresent::P192
+        );
+        assert_eq!(
+            config.reported_oob_data_present_for(other, false),
+            OobDataPresent::P192
+        );
         assert_eq!(
             config.reported_oob_data_present_for(BdAddr::new([9; 6]), true),
-            0x00
+            OobDataPresent::NONE
         );
         // P-256 is not advertised when Secure Connections is disabled.
         let p256_only = SecurityConfig::new()
             .with_p256_oob_data(peer, p256)
             .unwrap();
-        assert_eq!(p256_only.reported_oob_data_present_for(peer, true), 0x02);
-        assert_eq!(p256_only.reported_oob_data_present_for(peer, false), 0x00);
+        assert_eq!(
+            p256_only.reported_oob_data_present_for(peer, true),
+            OobDataPresent::P256
+        );
+        assert_eq!(
+            p256_only.reported_oob_data_present_for(peer, false),
+            OobDataPresent::NONE
+        );
     }
 
     #[test]

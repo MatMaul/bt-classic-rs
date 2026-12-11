@@ -13,7 +13,7 @@ pub mod event;
 mod sco;
 
 pub use acl::{AclHeader, AclPacket, BroadcastFlag, PbFlag};
-pub use cmd::{Command, InquiryMode, ScanEnable, ScoPcmIntParams};
+pub use cmd::{Command, FlowControlEnable, InquiryMode, ScanEnable, ScoPcmIntParams};
 pub use codes::{Reason, Status};
 pub use event::{
     CompletedPackets, EncryptionEnabled, HciEvent, InquiryResult, InquiryResults,

@@ -6,8 +6,9 @@ use std::collections::BTreeSet;
 
 use bt_classic_core::{
     AclHeader, AclPacket, AuthenticationRequirements, BdAddr, BroadcastFlag, ClassOfDevice,
-    CodingFormat, Command, ConnHandle, Error, InquiryMode, IoCapabilities, LinkKey, PbFlag,
-    PinCode, Reason, Role, ScanEnable, ScoLinkType, ScoParams, ScoPcmIntParams, VoiceSetting,
+    CodingFormat, Command, ConnHandle, Error, FlowControlEnable, InquiryMode, IoCapabilities,
+    LinkKey, OobDataPresent, Passkey, PbFlag, PinCode, Reason, RetransmissionEffort, Role,
+    ScanEnable, ScoLinkType, ScoParams, ScoPcmIntParams, VoiceSetting,
     hci::{self, HciEvent},
 };
 use bt_classic_test_vectors::{
@@ -77,7 +78,7 @@ fn command_from(vector: &bt_classic_test_vectors::HciCommandVector) -> Command {
         packet_type: vector.arg_u16("packet_type"),
         voice_setting: VoiceSetting::new(vector.arg_u16("voice_setting")),
         max_latency: 0xffff,
-        retransmission_effort: 0x00,
+        retransmission_effort: RetransmissionEffort::None,
         esco: esco(),
     };
 
@@ -121,9 +122,9 @@ fn command_from(vector: &bt_classic_test_vectors::HciCommandVector) -> Command {
         "WriteAuthenticationEnable" => {
             Command::WriteAuthenticationEnable(vector.arg_bool("enabled"))
         }
-        "SetControllerToHostFlowControl" => {
-            Command::SetControllerToHostFlowControl(vector.arg_u8("mode"))
-        }
+        "SetControllerToHostFlowControl" => Command::SetControllerToHostFlowControl(
+            FlowControlEnable::from_hci(vector.arg_u8("mode")).expect("known flow-control mode"),
+        ),
         "HostBufferSize" => Command::HostBufferSize {
             acl_mtu: vector.arg_u16("acl_mtu"),
             sco_mtu: vector.arg_u8("sco_mtu"),
@@ -178,7 +179,10 @@ fn command_from(vector: &bt_classic_test_vectors::HciCommandVector) -> Command {
             receive_bandwidth: vector.arg_u32("receive_bandwidth"),
             max_latency: vector.arg_u16("max_latency"),
             voice_setting: VoiceSetting::new(vector.arg_u16("voice_setting")),
-            retransmission_effort: vector.arg_u8("retransmission_effort"),
+            retransmission_effort: RetransmissionEffort::from_hci(
+                vector.arg_u8("retransmission_effort"),
+            )
+            .expect("known retransmission effort"),
             packet_type: vector.arg_u16("packet_type"),
         },
         "AcceptSynchronousConnectionRequest" => Command::AcceptSynchronousConnectionRequest {
@@ -187,7 +191,10 @@ fn command_from(vector: &bt_classic_test_vectors::HciCommandVector) -> Command {
             receive_bandwidth: vector.arg_u32("receive_bandwidth"),
             max_latency: vector.arg_u16("max_latency"),
             voice_setting: VoiceSetting::new(vector.arg_u16("voice_setting")),
-            retransmission_effort: vector.arg_u8("retransmission_effort"),
+            retransmission_effort: RetransmissionEffort::from_hci(
+                vector.arg_u8("retransmission_effort"),
+            )
+            .expect("known retransmission effort"),
             packet_type: vector.arg_u16("packet_type"),
         },
         "RejectSynchronousConnectionRequest" => Command::RejectSynchronousConnectionRequest {
@@ -240,7 +247,8 @@ fn command_from(vector: &bt_classic_test_vectors::HciCommandVector) -> Command {
             addr: address(),
             io_capability: IoCapabilities::from_hci(vector.arg_u8("io_capability"))
                 .expect("known IO capability"),
-            oob_data_present: vector.arg_u8("oob_data_present"),
+            oob_data_present: OobDataPresent::new(vector.arg_u8("oob_data_present"))
+                .expect("known OOB data present value"),
             authentication_requirements: AuthenticationRequirements::from_hci(
                 vector.arg_u8("authentication_requirements"),
             ),
@@ -255,7 +263,7 @@ fn command_from(vector: &bt_classic_test_vectors::HciCommandVector) -> Command {
         }
         "UserPasskeyRequestReply" => Command::UserPasskeyRequestReply {
             addr: address(),
-            passkey: vector.arg_u32("passkey"),
+            passkey: Passkey::new(vector.arg_u32("passkey")).expect("passkey is six digits"),
         },
         "UserPasskeyRequestNegativeReply" => Command::UserPasskeyRequestNegativeReply(address()),
         "RemoteOobDataRequestReply" => Command::RemoteOobDataRequestReply {
@@ -320,7 +328,8 @@ fn esco_params_from(bytes: &[u8], id: &str) -> bt_classic_core::EscoParams {
         input_transport_unit_size: bytes[50],
         output_transport_unit_size: bytes[51],
         max_latency: u16_at(52),
-        retransmission_effort: bytes[54],
+        retransmission_effort: RetransmissionEffort::from_hci(bytes[54])
+            .expect("known retransmission effort"),
     }
 }
 

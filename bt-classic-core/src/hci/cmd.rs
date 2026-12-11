@@ -4,11 +4,11 @@ use crate::collections::String;
 
 use crate::addr::{
     AuthenticationRequirements, BdAddr, ClassOfDevice, ConnHandle, IoCapabilities, LinkKey,
-    PinCode, Role,
+    OobDataPresent, Passkey, PinCode, Role,
 };
 use crate::error::Error;
 use crate::hci::codes::{self, Reason};
-use crate::sco::{ScoParams, VoiceSetting};
+use crate::sco::{RetransmissionEffort, ScoParams, VoiceSetting};
 use crate::wire::Writer;
 
 /// Scan enable modes for the `Write Scan Enable` command.
@@ -83,6 +83,45 @@ pub enum InquiryMode {
 }
 
 impl InquiryMode {
+    /// Returns the HCI parameter value.
+    #[must_use]
+    pub const fn to_hci(self) -> u8 {
+        self as u8
+    }
+}
+
+/// The `Flow_Control_Enable` value of `Set Controller to Host Flow Control`
+/// (Vol 4 Part E §7.3.38).
+///
+/// The parameter is a two-bit mask: bit 0 enables flow control for ACL data and
+/// bit 1 enables it for synchronous data. Only `0x00`–`0x03` are defined.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+#[repr(u8)]
+pub enum FlowControlEnable {
+    /// Flow control off in the controller-to-host direction.
+    #[default]
+    Off = 0x00,
+    /// Flow control on for ACL data, off for synchronous data.
+    Acl = 0x01,
+    /// Flow control off for ACL data, on for synchronous data.
+    Synchronous = 0x02,
+    /// Flow control on for both ACL and synchronous data.
+    Both = 0x03,
+}
+
+impl FlowControlEnable {
+    /// Decodes a defined HCI flow-control value.
+    pub const fn from_hci(value: u8) -> Option<Self> {
+        match value {
+            0x00 => Some(Self::Off),
+            0x01 => Some(Self::Acl),
+            0x02 => Some(Self::Synchronous),
+            0x03 => Some(Self::Both),
+            _ => None,
+        }
+    }
+
     /// Returns the HCI parameter value.
     #[must_use]
     pub const fn to_hci(self) -> u8 {
@@ -178,7 +217,7 @@ pub enum Command {
     /// Set the legacy authentication enable policy.
     WriteAuthenticationEnable(bool),
     /// Configure controller-to-host flow control.
-    SetControllerToHostFlowControl(u8),
+    SetControllerToHostFlowControl(FlowControlEnable),
     /// Configure the host's ACL/SCO buffer sizes.
     HostBufferSize {
         /// Host ACL data packet length.
@@ -270,7 +309,7 @@ pub enum Command {
         /// Voice setting.
         voice_setting: VoiceSetting,
         /// Retransmission effort.
-        retransmission_effort: u8,
+        retransmission_effort: RetransmissionEffort,
         /// Packet-type bitmask.
         packet_type: u16,
     },
@@ -287,7 +326,7 @@ pub enum Command {
         /// Voice setting.
         voice_setting: VoiceSetting,
         /// Retransmission effort.
-        retransmission_effort: u8,
+        retransmission_effort: RetransmissionEffort,
         /// Packet-type bitmask.
         packet_type: u16,
     },
@@ -376,7 +415,7 @@ pub enum Command {
         /// Local IO capabilities.
         io_capability: IoCapabilities,
         /// OOB data present flags.
-        oob_data_present: u8,
+        oob_data_present: OobDataPresent,
         /// Authentication requirements.
         authentication_requirements: AuthenticationRequirements,
     },
@@ -396,7 +435,7 @@ pub enum Command {
         /// Remote address.
         addr: BdAddr,
         /// Passkey value.
-        passkey: u32,
+        passkey: Passkey,
     },
     /// Reject a passkey request.
     UserPasskeyRequestNegativeReply(BdAddr),
@@ -656,7 +695,7 @@ impl Command {
             Self::WriteSimplePairingMode(enabled)
             | Self::WriteSecureConnectionsHostSupport(enabled)
             | Self::WriteAuthenticationEnable(enabled) => out.u8(u8::from(*enabled))?,
-            Self::SetControllerToHostFlowControl(mode) => out.u8(*mode)?,
+            Self::SetControllerToHostFlowControl(mode) => out.u8(mode.to_hci())?,
             Self::WriteSynchronousFlowControlEnable(enabled) => out.u8(u8::from(*enabled))?,
             // Vendor-defined 5-octet block, not Core: routing, rate, frame
             // type, sync mode, clock mode. Matches BlueZ `monitor/broadcom.c`
@@ -743,7 +782,7 @@ impl Command {
                 out.le_u32(*receive_bandwidth)?;
                 out.le_u16(*max_latency)?;
                 out.le_u16(voice_setting.raw())?;
-                out.u8(*retransmission_effort)?;
+                out.u8(retransmission_effort.to_hci())?;
                 out.le_u16(*packet_type)?;
             }
             Self::AcceptSynchronousConnectionRequest {
@@ -760,7 +799,7 @@ impl Command {
                 out.le_u32(*receive_bandwidth)?;
                 out.le_u16(*max_latency)?;
                 out.le_u16(voice_setting.raw())?;
-                out.u8(*retransmission_effort)?;
+                out.u8(retransmission_effort.to_hci())?;
                 out.le_u16(*packet_type)?;
             }
             Self::RejectSynchronousConnectionRequest { addr, reason } => {
@@ -817,7 +856,7 @@ impl Command {
             } => {
                 out.addr(*addr)?;
                 out.u8(io_capability.to_hci())?;
-                out.u8(*oob_data_present)?;
+                out.u8(oob_data_present.raw())?;
                 out.u8((*authentication_requirements).raw())?;
             }
             Self::IoCapabilityRequestNegativeReply { addr, reason } => {
@@ -830,7 +869,7 @@ impl Command {
             | Self::RemoteOobDataRequestNegativeReply(addr) => out.addr(*addr)?,
             Self::UserPasskeyRequestReply { addr, passkey } => {
                 out.addr(*addr)?;
-                out.le_u32(*passkey)?;
+                out.le_u32(passkey.raw())?;
             }
             Self::RemoteOobDataRequestReply { addr, c, r } => {
                 out.addr(*addr)?;
@@ -888,7 +927,7 @@ fn encode_esco_parameters(out: &mut Writer<'_>, params: ScoParams) -> Result<(),
     out.u8(esco.output_transport_unit_size)?;
     out.le_u16(esco.max_latency)?;
     out.le_u16(params.packet_type)?;
-    out.u8(esco.retransmission_effort)?;
+    out.u8(esco.retransmission_effort.to_hci())?;
     Ok(())
 }
 
@@ -927,6 +966,21 @@ mod tests {
             encoded(&Command::WriteScanEnable(ScanEnable::Both), &mut buffer),
             &[0x1a, 0x0c, 0x01, 0x03]
         );
+    }
+
+    #[test]
+    fn set_controller_to_host_flow_control_encodes_the_two_bit_mask() {
+        for (mode, raw) in [
+            (FlowControlEnable::Off, 0x00),
+            (FlowControlEnable::Acl, 0x01),
+            (FlowControlEnable::Synchronous, 0x02),
+            (FlowControlEnable::Both, 0x03),
+        ] {
+            let mut buffer = [0u8; 8];
+            let packet = encoded(&Command::SetControllerToHostFlowControl(mode), &mut buffer);
+            assert_eq!(packet, &[0x31, 0x0c, 0x01, raw], "{mode:?}");
+            assert_eq!(FlowControlEnable::from_hci(raw), Some(mode));
+        }
     }
 
     #[test]
@@ -1071,7 +1125,7 @@ mod tests {
             let command = Command::IoCapabilityRequestReply {
                 addr: BdAddr::new([1, 2, 3, 4, 5, 6]),
                 io_capability: capability,
-                oob_data_present: 0x00,
+                oob_data_present: OobDataPresent::NONE,
                 authentication_requirements: AuthenticationRequirements::from_hci(0x05),
             };
             let packet = encoded(&command, &mut buffer);
@@ -1082,6 +1136,41 @@ mod tests {
             assert_eq!(packet[10], 0x00);
             assert_eq!(packet[11], 0x05);
         }
+    }
+
+    #[test]
+    fn io_capability_reply_encodes_the_oob_mask() {
+        for (oob, raw) in [
+            (OobDataPresent::NONE, 0x00),
+            (OobDataPresent::P192, 0x01),
+            (OobDataPresent::P256, 0x02),
+            (OobDataPresent::BOTH, 0x03),
+        ] {
+            let mut buffer = [0u8; 16];
+            let command = Command::IoCapabilityRequestReply {
+                addr: BdAddr::new([1, 2, 3, 4, 5, 6]),
+                io_capability: IoCapabilities::NoInputNoOutput,
+                oob_data_present: oob,
+                authentication_requirements: AuthenticationRequirements::from_hci(0x05),
+            };
+            let packet = encoded(&command, &mut buffer);
+            assert_eq!(packet[10], raw, "{oob:?}");
+        }
+    }
+
+    #[test]
+    fn user_passkey_request_reply_encodes_the_numeric_value() {
+        let mut buffer = [0u8; 16];
+        let command = Command::UserPasskeyRequestReply {
+            addr: BdAddr::new([1, 2, 3, 4, 5, 6]),
+            passkey: Passkey::new(999_999).unwrap(),
+        };
+        let packet = encoded(&command, &mut buffer);
+        // Opcode 0x042e (OGF Link Control, OCF 0x2e), parameter length 10.
+        assert_eq!(
+            packet,
+            &[0x2e, 0x04, 0x0a, 1, 2, 3, 4, 5, 6, 0x3f, 0x42, 0x0f, 0x00]
+        );
     }
 
     #[test]
@@ -1123,7 +1212,7 @@ mod tests {
             receive_bandwidth: 8_000,
             max_latency: 0xffff,
             voice_setting: VoiceSetting::CVSD,
-            retransmission_effort: 0x00,
+            retransmission_effort: RetransmissionEffort::None,
             packet_type: 0x0004,
         };
         assert_eq!(
@@ -1169,7 +1258,12 @@ mod tests {
     #[test]
     fn enhanced_synchronous_connection_uses_esco_parameters() {
         let mut buffer = [0u8; 64];
-        let params = ScoParams::transparent_esco(EscoParams::transparent(8_000, 60, 0xffff, 0x02));
+        let params = ScoParams::transparent_esco(EscoParams::transparent(
+            8_000,
+            60,
+            0xffff,
+            RetransmissionEffort::OptimizeLinkQuality,
+        ));
         let command = Command::EnhancedSetupSynchronousConnection {
             handle: ConnHandle::new(0x0123).unwrap(),
             params,
@@ -1195,7 +1289,12 @@ mod tests {
     #[test]
     fn enhanced_synchronous_connection_uses_zero_transport_unit_sizes() {
         let mut buffer = [0u8; 72];
-        let params = ScoParams::transparent_esco(EscoParams::transparent(8_000, 60, 0xffff, 0x02));
+        let params = ScoParams::transparent_esco(EscoParams::transparent(
+            8_000,
+            60,
+            0xffff,
+            RetransmissionEffort::OptimizeLinkQuality,
+        ));
 
         let setup = Command::EnhancedSetupSynchronousConnection {
             handle: ConnHandle::new(0x0123).unwrap(),
@@ -1221,7 +1320,8 @@ mod tests {
     #[test]
     fn enhanced_synchronous_connection_encodes_non_hci_transport_units() {
         let mut buffer = [0u8; 64];
-        let mut esco = EscoParams::transparent(8_000, 60, 0xffff, 0x02);
+        let mut esco =
+            EscoParams::transparent(8_000, 60, 0xffff, RetransmissionEffort::OptimizeLinkQuality);
         esco.input_data_path = DataPath::new(0x01);
         esco.output_data_path = DataPath::new(0x01);
         esco.input_transport_unit_size = 16;
@@ -1237,7 +1337,8 @@ mod tests {
     #[test]
     fn enhanced_synchronous_connection_rejects_invalid_transport_unit_sizes() {
         let mut buffer = [0u8; 64];
-        let mut esco = EscoParams::transparent(8_000, 60, 0xffff, 0x02);
+        let mut esco =
+            EscoParams::transparent(8_000, 60, 0xffff, RetransmissionEffort::OptimizeLinkQuality);
         esco.input_transport_unit_size = 1;
         esco.output_transport_unit_size = 1;
         let command = Command::EnhancedSetupSynchronousConnection {
@@ -1272,7 +1373,12 @@ mod tests {
 
     #[test]
     fn opcode_and_lengths_are_consistent() {
-        let esco = ScoParams::transparent_esco(EscoParams::transparent(8_000, 60, 0xffff, 0x02));
+        let esco = ScoParams::transparent_esco(EscoParams::transparent(
+            8_000,
+            60,
+            0xffff,
+            RetransmissionEffort::OptimizeLinkQuality,
+        ));
         let commands = [
             Command::Reset,
             Command::ReadLocalVersionInformation,
@@ -1298,7 +1404,7 @@ mod tests {
             Command::WriteSimplePairingMode(false),
             Command::WriteSecureConnectionsHostSupport(false),
             Command::WriteAuthenticationEnable(false),
-            Command::SetControllerToHostFlowControl(0),
+            Command::SetControllerToHostFlowControl(FlowControlEnable::Off),
             Command::HostBufferSize {
                 acl_mtu: 0,
                 sco_mtu: 0,
@@ -1320,7 +1426,7 @@ mod tests {
                 receive_bandwidth: 8_000,
                 max_latency: 0xffff,
                 voice_setting: VoiceSetting::CVSD,
-                retransmission_effort: 0,
+                retransmission_effort: RetransmissionEffort::None,
                 packet_type: 0x20,
             },
             Command::AcceptSynchronousConnectionRequest {
@@ -1329,7 +1435,7 @@ mod tests {
                 receive_bandwidth: 8_000,
                 max_latency: 0xffff,
                 voice_setting: VoiceSetting::CVSD,
-                retransmission_effort: 0,
+                retransmission_effort: RetransmissionEffort::None,
                 packet_type: 0x20,
             },
             Command::RejectSynchronousConnectionRequest {
