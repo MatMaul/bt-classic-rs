@@ -54,7 +54,9 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                                 .enumerate()
                                 .find_map(|(index, slot)| {
                                     let channel = slot.as_mut()?;
-                                    if channel.handle != handle {
+                                    if channel.handle != handle
+                                        || !application_tx_allowed(channel.state)
+                                    {
                                         return None;
                                     }
                                     let Channel { ertm, tx_buf, .. } = channel;
@@ -69,7 +71,10 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                             Some(source) => source,
                             None => match self.channels.iter().position(|slot| {
                                 slot.as_ref().is_some_and(|ch| {
-                                    ch.handle == handle && ch.tx_pending && ch.ertm.is_none()
+                                    ch.handle == handle
+                                        && ch.tx_pending
+                                        && ch.ertm.is_none()
+                                        && application_tx_allowed(ch.state)
                                 })
                             }) {
                                 Some(index) => TxSource::Channel(index),
@@ -196,6 +201,18 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
     }
 }
 
+/// Whether application PDUs may still be emitted on a channel in `state`.
+///
+/// `OPEN` carries SDUs, and `CONFIG` keeps draining an SDU accepted before a
+/// peer-initiated reconfiguration (Vol 3 Part A §6.1.5 Table 6.7). Once the
+/// channel enters `WAIT_DISCONNECT`, §4.6 discards outgoing data, so no
+/// application PDU may follow the Disconnection Request; the earlier states
+/// have no accepted application data. Signaling PDUs are queued on the
+/// connection and are not affected by this check.
+fn application_tx_allowed(state: ChannelState) -> bool {
+    matches!(state, ChannelState::Open | ChannelState::Config)
+}
+
 /// Writes the `offset`-relative slice of `header` followed by `payload` into
 /// `out`.
 ///
@@ -217,5 +234,185 @@ fn write_pdu(out: &mut [u8], header: &[u8; 4], payload: &[u8], offset: usize) {
         let count = end - offset.max(header_len);
         out[written..written + count]
             .copy_from_slice(&payload[payload_start..payload_start + count]);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const TEST_PSM: u16 = 0x1001;
+    const PEER_CID: u16 = 0x0042;
+
+    fn state_with_channel(channel_state: ChannelState) -> (L2capState<2, 4, 64>, ConnHandle, u16) {
+        let mut state =
+            L2capState::<2, 4, 64>::new(Duration::from_secs(30), Duration::from_secs(300));
+        let handle = ConnHandle::new(1).unwrap();
+        state.add_connection(handle).unwrap();
+        let local_cid = MIN_DYNAMIC_CID;
+        let params = L2capChannelParams::basic(672);
+        let index = state.free_channel_slot().expect("free channel slot");
+        state.channels[index] = Some(Channel::new(
+            handle,
+            local_cid,
+            Some(PEER_CID),
+            TEST_PSM,
+            OwnerId::UNOWNED,
+            ChannelDirection::Inbound,
+            channel_state,
+            params,
+            params.accept_modes,
+            None,
+        ));
+        (state, handle, local_cid)
+    }
+
+    fn state_with_ertm_channel(
+        channel_state: ChannelState,
+    ) -> (L2capState<2, 4, 64>, ConnHandle, u16) {
+        let mut state =
+            L2capState::<2, 4, 64>::new(Duration::from_secs(30), Duration::from_secs(300));
+        let handle = ConnHandle::new(1).unwrap();
+        state.add_connection(handle).unwrap();
+        let local_cid = MIN_DYNAMIC_CID;
+        let params = L2capChannelParams::enhanced_retransmission(
+            64,
+            ErtmParams {
+                mps: 16,
+                fcs: true,
+                ..ErtmParams::new()
+            },
+        );
+        let index = state.free_channel_slot().expect("free channel slot");
+        let mut channel = Channel::new(
+            handle,
+            local_cid,
+            Some(PEER_CID),
+            TEST_PSM,
+            OwnerId::UNOWNED,
+            ChannelDirection::Inbound,
+            channel_state,
+            params,
+            params.accept_modes,
+            None,
+        );
+        channel.ertm = Some(ErtmChannel::new(&params.ertm, &params.ertm));
+        state.channels[index] = Some(channel);
+        (state, handle, local_cid)
+    }
+
+    fn channel(state: &L2capState<2, 4, 64>, cid: u16) -> &Channel<64> {
+        state
+            .channels
+            .iter()
+            .flatten()
+            .find(|channel| channel.local_cid == cid)
+            .expect("channel")
+    }
+
+    fn next_tx(state: &mut L2capState<2, 4, 64>, now: Instant) -> Option<std::vec::Vec<u8>> {
+        let mut out = [0u8; 64];
+        let capacity = out.len();
+        state.poll_tx(&mut out, capacity, now).map(|tx| {
+            assert_eq!(tx.pb, PbFlag::Complete);
+            out[..tx.len].to_vec()
+        })
+    }
+
+    fn assert_disconnect_then_silence(
+        state: &mut L2capState<2, 4, 64>,
+        local_cid: u16,
+        now: Instant,
+    ) {
+        let request = next_tx(state, now).expect("expected a Disconnection Request");
+        assert_eq!(request[4], code::DISCONNECTION_REQUEST);
+        assert_eq!(
+            u16::from_le_bytes([request[10], request[11]]),
+            local_cid,
+            "the request must name the local channel"
+        );
+        assert!(
+            next_tx(state, now).is_none(),
+            "no application data may follow the Disconnection Request"
+        );
+    }
+
+    #[test]
+    fn local_disconnect_in_open_discards_queued_sdu() {
+        let now = Instant::from_micros(0);
+        let (mut state, _handle, local_cid) = state_with_channel(ChannelState::Open);
+        let cid = ChannelId::from_raw(local_cid);
+        state.send(cid, &[0xaa, 0xbb, 0xcc]).unwrap();
+
+        let effects = state.disconnect(cid, now).unwrap();
+        assert_eq!(
+            effects.as_slice(),
+            &[L2capEvent::TxReady {
+                cid,
+                owner: OwnerId::UNOWNED,
+            }]
+        );
+
+        let channel = channel(&state, local_cid);
+        assert_eq!(channel.state, ChannelState::WaitDisconnect);
+        assert!(!channel.tx_pending);
+        assert!(channel.tx_buf.is_empty());
+
+        assert_disconnect_then_silence(&mut state, local_cid, now);
+    }
+
+    #[test]
+    fn local_disconnect_in_config_discards_queued_sdu() {
+        let now = Instant::from_micros(0);
+        let (mut state, _handle, local_cid) = state_with_channel(ChannelState::Config);
+        let cid = ChannelId::from_raw(local_cid);
+
+        // An SDU accepted before a reconfiguration keeps draining in CONFIG.
+        let queued = state.channels.iter_mut().flatten().next().unwrap();
+        queued
+            .tx_buf
+            .extend_from_slice(&[0xaa, 0xbb, 0xcc])
+            .unwrap();
+        queued.tx_pending = true;
+
+        let effects = state.disconnect(cid, now).unwrap();
+        assert_eq!(
+            effects.as_slice(),
+            &[L2capEvent::TxReady {
+                cid,
+                owner: OwnerId::UNOWNED,
+            }]
+        );
+
+        let channel = channel(&state, local_cid);
+        assert_eq!(channel.state, ChannelState::WaitDisconnect);
+        assert!(!channel.tx_pending);
+        assert!(channel.tx_buf.is_empty());
+
+        assert_disconnect_then_silence(&mut state, local_cid, now);
+    }
+
+    #[test]
+    fn local_disconnect_in_open_discards_ertm_sdu() {
+        let now = Instant::from_micros(0);
+        let (mut state, _handle, local_cid) = state_with_ertm_channel(ChannelState::Open);
+        let cid = ChannelId::from_raw(local_cid);
+        state.send(cid, &[0xaa, 0xbb, 0xcc]).unwrap();
+
+        let effects = state.disconnect(cid, now).unwrap();
+        assert_eq!(
+            effects.as_slice(),
+            &[L2capEvent::TxReady {
+                cid,
+                owner: OwnerId::UNOWNED,
+            }]
+        );
+
+        let channel = channel(&state, local_cid);
+        assert_eq!(channel.state, ChannelState::WaitDisconnect);
+        assert!(!channel.ertm.as_ref().expect("ERTM state").tx_active());
+        assert!(channel.tx_buf.is_empty());
+
+        assert_disconnect_then_silence(&mut state, local_cid, now);
     }
 }

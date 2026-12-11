@@ -362,6 +362,62 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
         Ok(())
     }
 
+    /// Discards application data queued for channel `index` and releases its
+    /// owner.
+    ///
+    /// Vol 3 Part A §4.6: once a Disconnection Request is issued, outgoing
+    /// data is discarded. An SDU accepted before the teardown must not be
+    /// transmitted afterwards, and a partially emitted PDU is cancelled so the
+    /// Disconnection Request can take its place. Signaling PDUs are never
+    /// touched: the Disconnection Request is queued on the connection, not the
+    /// channel.
+    fn discard_queued_tx(&mut self, index: usize, effects: &mut Effects) {
+        let conn_index = self
+            .channels
+            .get(index)
+            .and_then(|slot| slot.as_ref())
+            .and_then(|channel| self.connection_index(channel.handle));
+        if let Some(conn_index) = conn_index
+            && let Some(conn) = self.connections[conn_index].as_mut()
+        {
+            let active_channel = conn.tx_active.is_some_and(|active| match active.source {
+                TxSource::Channel(active_index) => active_index == index,
+                TxSource::Ertm {
+                    index: active_index,
+                    ..
+                } => active_index == index,
+                TxSource::Signal => false,
+            });
+            if active_channel {
+                conn.tx_active = None;
+            }
+        }
+
+        let Some(channel) = self.channels[index].as_mut() else {
+            return;
+        };
+        // ERTM tracks the accepted SDU in its reliability state; aborting stops
+        // retransmissions and polls so only the Disconnection Request follows.
+        let released = if let Some(ertm) = channel.ertm.as_mut() {
+            let active = ertm.tx_active();
+            ertm.abort();
+            active
+        } else {
+            channel.tx_pending
+        };
+        channel.tx_pending = false;
+        channel.tx_buf.clear();
+        if released {
+            emit(
+                effects,
+                L2capEvent::TxReady {
+                    cid: ChannelId::from_raw(channel.local_cid),
+                    owner: channel.owner,
+                },
+            );
+        }
+    }
+
     /// Closes a channel, sending a Disconnection Request when appropriate.
     pub(crate) fn disconnect(&mut self, cid: ChannelId, now: Instant) -> Result<Effects, Error> {
         let mut effects = Effects::new();
@@ -393,6 +449,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                         channel.disconnect_deferred = true;
                         channel.deadline = Some(now.wrapping_add(self.rtx));
                     }
+                    self.discard_queued_tx(index, &mut effects);
                     debug!("l2cap", "disconnect deferred", u16("cid", cid.raw()));
                     return Ok(effects);
                 }
@@ -413,6 +470,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                     channel.state = ChannelState::WaitDisconnect;
                     channel.deadline = Some(now.wrapping_add(self.rtx));
                 }
+                self.discard_queued_tx(index, &mut effects);
                 Ok(effects)
             }
             ChannelState::WaitDisconnect => Err(Error::WouldBlock),
