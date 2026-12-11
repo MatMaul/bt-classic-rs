@@ -1,5 +1,7 @@
 target/
 
+/spec/
+
 /conformance/
 
 /testing/bt-classic-interop-tests/interop/.*
