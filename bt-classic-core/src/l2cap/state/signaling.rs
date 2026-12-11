@@ -40,6 +40,19 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
             };
             let command = command?;
             rest = commands.remaining();
+            // §4: signaling identifier 0x00 is invalid and shall never be used
+            // in any command. A response carrying it cannot be correlated and
+            // shall be silently discarded, so drop either kind before dispatch
+            // and count the violation instead of echoing the identifier.
+            if command.identifier == 0 {
+                warn!(
+                    "l2cap",
+                    "invalid signaling identifier",
+                    u8("code", command.code)
+                );
+                self.protocol_errors = self.protocol_errors.saturating_add(1);
+                continue;
+            }
             self.handle_command(conn_index, command, now, effects)?;
         }
         Ok(())
@@ -3781,6 +3794,42 @@ mod tests {
             "a response must not be answered"
         );
         assert_eq!(state.protocol_errors, 0);
+    }
+
+    /// §4: identifier 0x00 is invalid and shall never be used in any command or
+    /// response. A command carrying it is dropped without an answer; the rest of
+    /// the frame is still handled, and the violation is counted.
+    #[test]
+    fn identifier_zero_is_dropped_and_counted() {
+        let now = Instant::from_micros(0);
+        let (mut state, handle) = linked_state();
+
+        let payload = frame(&[
+            command(code::ECHO_REQUEST, 0, &[]),
+            command(code::ECHO_REQUEST, 7, &[]),
+        ]);
+        state
+            .receive(handle, PbFlag::Complete, &signal_pdu(&payload), now)
+            .unwrap();
+
+        let responses = poll_all_signaling(&mut state, now);
+        assert_eq!(responses.len(), 1, "the identifier-0 command is dropped");
+        assert_eq!(responses[0][4], code::ECHO_RESPONSE);
+        assert_eq!(responses[0][5], 7, "the rest of the frame is answered");
+        assert_eq!(state.protocol_errors, 1);
+
+        // An uncorrelated response is normally ignored without a counter bump,
+        // but identifier 0x00 is invalid and is counted.
+        state
+            .receive(
+                handle,
+                PbFlag::Complete,
+                &signal_pdu(&command(code::ECHO_RESPONSE, 0, &[])),
+                now,
+            )
+            .unwrap();
+        assert!(poll_all_signaling(&mut state, now).is_empty());
+        assert_eq!(state.protocol_errors, 2);
     }
 
     /// The response queue is shared with the single outstanding local request.

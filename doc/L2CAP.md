@@ -44,6 +44,10 @@ Implementation details:
   requests are answered independently.
 - Match responses by identifier and expected command type. Unknown identifiers
   are ignored and counted.
+- Signaling identifier `0x00` is invalid (§4). Inbound commands and responses
+  carrying it are dropped before dispatch: a command is not answered, the rest
+  of the C-frame is still processed, and the protocol-error counter is
+  incremented.
 - A Disconnection Request is matched by DCID. If the SCID does not equal the
   resolved channel's remote CID the request is silently discarded: no response
   is sent and the channel is left untouched (§4.6). A matching request is
