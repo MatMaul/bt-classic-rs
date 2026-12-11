@@ -29,35 +29,93 @@ impl<
             link.delivered = None;
         }
 
-        if self.pending_payload.is_none() {
-            loop {
-                let meta = self.next_event_meta()?;
-                match meta {
-                    EventMeta::DeviceDiscovered { .. }
-                    | EventMeta::RemoteName { .. }
-                    | EventMeta::L2capData { .. }
-                    | EventMeta::ScoData { .. }
-                    | EventMeta::SdpServiceRecord { .. }
-                    | EventMeta::SdpRawResponse { .. } => {
+        let meta = self.next_deliverable_meta()?;
+        let owner = meta.owner();
+        if let Some(event) = meta.to_event() {
+            debug!("event", crate::log::event_name(&event));
+            return Some(RoutedEvent { event, owner });
+        }
+
+        // `next_deliverable_meta` only returns a payload-bearing meta after its
+        // backing payload was found present, so this resolution cannot fail.
+        let meta = self.pending_payload.take()?;
+        match self.resolve_payload(meta) {
+            Some(event) => {
+                debug!("event", crate::log::event_name(&event));
+                Some(RoutedEvent { event, owner })
+            }
+            None => {
+                debug_assert!(false, "payload vanished between check and resolve");
+                None
+            }
+        }
+    }
+
+    /// Returns the next queued event whose backing payload is still present.
+    ///
+    /// Payload-bearing events whose backing slot, buffer, or link has since
+    /// disappeared are discarded here so a stale event does not make
+    /// `poll_event` report an empty queue while valid events remain behind it.
+    fn next_deliverable_meta(&mut self) -> Option<EventMeta> {
+        loop {
+            if let Some(meta) = self.pending_payload {
+                if self.payload_ready(meta) {
+                    return Some(meta);
+                }
+                self.pending_payload = None;
+            }
+
+            let meta = self.next_event_meta()?;
+            match meta {
+                EventMeta::DeviceDiscovered { .. }
+                | EventMeta::RemoteName { .. }
+                | EventMeta::L2capData { .. }
+                | EventMeta::ScoData { .. }
+                | EventMeta::SdpServiceRecord { .. }
+                | EventMeta::SdpRawResponse { .. } => {
+                    if self.payload_ready(meta) {
                         self.pending_payload = Some(meta);
-                        break;
+                        return Some(meta);
                     }
-                    meta => {
-                        if let Some(event) = meta.to_event() {
-                            let owner = meta.owner();
-                            debug!("event", crate::log::event_name(&event));
-                            return Some(RoutedEvent { event, owner });
-                        }
+                }
+                meta => {
+                    if meta.to_event().is_some() {
+                        return Some(meta);
                     }
                 }
             }
         }
+    }
 
-        let meta = self.pending_payload.take()?;
-        let owner = meta.owner();
-        let event = self.resolve_payload(meta)?;
-        debug!("event", crate::log::event_name(&event));
-        Some(RoutedEvent { event, owner })
+    /// Reports whether [`Self::resolve_payload`] can still build an event from
+    /// `meta`.
+    ///
+    /// The checks mirror the failure conditions in `resolve_payload`; a meta is
+    /// only promoted to `pending_payload` after this returns `true`, so the
+    /// immediate resolution cannot fail.
+    fn payload_ready(&mut self, meta: EventMeta) -> bool {
+        match meta {
+            EventMeta::DeviceDiscovered { slot } => self.gap.device_info(slot).is_some(),
+            EventMeta::RemoteName { .. } => true,
+            EventMeta::L2capData { cid, .. } => self.l2cap.has_rx(cid),
+            EventMeta::ScoData { handle } => self
+                .sco
+                .link_mut(handle)
+                .is_some_and(|link| link.rx_queued && link.rx.is_some()),
+            EventMeta::SdpServiceRecord {
+                handle,
+                offset,
+                len,
+                ..
+            }
+            | EventMeta::SdpRawResponse {
+                handle,
+                offset,
+                len,
+                ..
+            } => self.sdp.attributes(handle, offset, len).is_some(),
+            _ => false,
+        }
     }
 
     /// Returns the next queued event, or pulls one from a parsed SDP response.
@@ -926,6 +984,25 @@ mod tests {
         for meta in metas {
             assert_eq!(meta.owner(), Some(owner));
         }
+    }
+
+    #[test]
+    fn poll_event_drains_past_unresolvable_payload_events() {
+        let mut host: Host<4, 8, 1024, 672, 16, 64, 8> = Host::new(HostConfig::default());
+        // The device cache is empty, so this payload-bearing event cannot
+        // resolve. A valid event is queued behind it.
+        assert!(host.push_event(EventMeta::DeviceDiscovered { slot: 0 }));
+        assert!(host.push_event(EventMeta::Ready {
+            bd_addr: BdAddr::NULL,
+            acl_mtu: 672,
+        }));
+
+        match host.poll_event() {
+            Some(Event::Ready { acl_mtu, .. }) => assert_eq!(acl_mtu, 672),
+            other => panic!("expected the queued Ready event, got {other:?}"),
+        }
+        assert!(host.pending_payload.is_none());
+        assert!(host.poll_event().is_none());
     }
 
     #[test]
