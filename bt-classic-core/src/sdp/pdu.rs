@@ -705,7 +705,15 @@ fn sequence_payload(input: &[u8]) -> &[u8] {
 }
 
 fn parse_sequence(input: &[u8]) -> Result<(Element<'_>, &[u8]), SdpError> {
-    let (element, used) = Element::decode(input).map_err(|_| SdpError::InvalidPduSize)?;
+    // No bytes at all means the mandatory sequence parameter is missing, so the
+    // parameter length is inconsistent with the request structure (0x0004).
+    if input.is_empty() {
+        return Err(SdpError::InvalidPduSize);
+    }
+    // The parameter length was validated by `parse_pdu`, so a data element that
+    // is present but fails to decode is a syntax error in the request body
+    // (0x0003), not a PDU-size inconsistency.
+    let (element, used) = Element::decode(input).map_err(|_| SdpError::InvalidRequestSyntax)?;
     if element.element_type() != ElementType::Sequence {
         return Err(SdpError::InvalidRequestSyntax);
     }
@@ -1365,6 +1373,40 @@ mod tests {
         assert_eq!(
             parse_request(header.pdu_id, parameters),
             Err(SdpError::InvalidRequestSyntax)
+        );
+    }
+
+    #[test]
+    fn malformed_request_element_is_invalid_syntax() {
+        // A reserved data-element type descriptor (0xf8) in an otherwise
+        // correctly sized service search request.
+        const REQUEST: [u8; 10] = [0x02, 0x00, 0x01, 0x00, 0x05, 0xf8, 0x00, 0x00, 0x00, 0x00];
+
+        let (header, parameters) = parse_pdu(&REQUEST).unwrap();
+        assert_eq!(
+            parse_request(header.pdu_id, parameters),
+            Err(SdpError::InvalidRequestSyntax)
+        );
+    }
+
+    #[test]
+    fn missing_request_parameter_body_is_invalid_pdu_size() {
+        assert_eq!(
+            parse_request(PDU_SERVICE_SEARCH_REQUEST, &[]),
+            Err(SdpError::InvalidPduSize)
+        );
+    }
+
+    #[test]
+    fn truncated_request_parameter_keeps_pdu_size_error() {
+        // A valid pattern sequence and max-record count would need two more
+        // parameter bytes; their absence is a length inconsistency.
+        const REQUEST: [u8; 10] = [0x02, 0x00, 0x01, 0x00, 0x05, 0x35, 0x03, 0x19, 0x11, 0x01];
+
+        let (header, parameters) = parse_pdu(&REQUEST).unwrap();
+        assert_eq!(
+            parse_request(header.pdu_id, parameters),
+            Err(SdpError::InvalidPduSize)
         );
     }
 
