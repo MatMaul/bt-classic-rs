@@ -219,7 +219,11 @@ impl PinCode {
     }
 
     /// Returns the PIN length in octets.
+    ///
+    /// A `PinCode` always holds at least one octet ([`Self::new`] rejects an
+    /// empty slice), so there is no meaningful `is_empty` counterpart.
     #[must_use]
+    #[allow(clippy::len_without_is_empty)]
     pub const fn len(&self) -> usize {
         self.len as usize
     }

@@ -511,7 +511,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_DEVICES: usize>
         let mut index = 0;
         while index < self.cancelled_connects.len() {
             if Instant::reached(now, self.cancelled_connects[index].deadline) {
-                self.cancelled_connects.swap_remove(index);
+                let _ = self.cancelled_connects.swap_remove(index);
             } else {
                 index += 1;
             }
@@ -571,7 +571,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_DEVICES: usize>
         let mut index = 0;
         while index < self.pending_security.len() {
             if Instant::reached(now, self.pending_security[index].deadline) {
-                self.pending_security.swap_remove(index);
+                let _ = self.pending_security.swap_remove(index);
             } else {
                 index += 1;
             }

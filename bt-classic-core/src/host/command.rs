@@ -749,6 +749,9 @@ pub(super) struct QueuedCommand {
 /// The value travels with the queued command so a delayed completion applies the
 /// value that command actually carried, and a rejection or timeout leaves the
 /// cached configuration untouched.
+// The large variant stays inline because this crate also builds without an
+// allocator, and only a handful of these values are queued at once.
+#[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum PendingConfig {
     LocalName(String<248>),

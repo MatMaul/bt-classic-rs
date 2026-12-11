@@ -12,9 +12,9 @@ Run from the repository root:
     python3 scripts/check-docs.py
 
 External URLs (``http:``, ``https:``, ``mailto:``, ``tel:``), anchors, and links
-inside fenced code blocks are ignored. Hidden directories, ``target``, and
-``node_modules`` are excluded because they contain generated output or vendored
-peer sources.
+inside fenced code blocks are ignored. Hidden directories, ``target``,
+``node_modules``, and ``conformance`` are excluded because they contain
+generated output, vendored peer sources, or local-only working notes.
 """
 
 from __future__ import annotations
@@ -27,7 +27,7 @@ from urllib.parse import unquote
 
 ROOT = Path(__file__).resolve().parent.parent
 ROOT_DOC = ROOT / "AGENTS.md"
-SKIP_DIRS = {"target", "node_modules"}
+SKIP_DIRS = {"target", "node_modules", "conformance"}
 LINK_RE = re.compile(r"\[[^\]]*\]\(([^)]+)\)")
 FENCE_RE = re.compile(r"^\s*(```|~~~)")
 

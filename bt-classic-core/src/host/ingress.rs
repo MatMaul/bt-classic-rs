@@ -469,20 +469,20 @@ impl<
             .in_flight
             .as_ref()
             .is_some_and(|in_flight| Instant::reached(now, in_flight.deadline));
-        if command_expired {
-            if let Some(in_flight) = self.in_flight.take() {
-                warn!("hci", "command timeout", u16("opcode", in_flight.opcode));
-                // An initialization command has its own recovery path: `fail_init`
-                // records the stage and emits `InitFailed`, and `retry_init` restarts
-                // the sequence. A runtime command that timed out leaves the command
-                // channel without the credit the controller never returned, so the
-                // host enters an explicit fault rather than pretending the credit
-                // came back.
-                let is_init = matches!(in_flight.context, CommandContext::HciInit(_));
-                self.expire_command(in_flight.context);
-                if !is_init {
-                    self.enter_transport_fault(in_flight.opcode);
-                }
+        if command_expired
+            && let Some(in_flight) = self.in_flight.take()
+        {
+            warn!("hci", "command timeout", u16("opcode", in_flight.opcode));
+            // An initialization command has its own recovery path: `fail_init`
+            // records the stage and emits `InitFailed`, and `retry_init` restarts
+            // the sequence. A runtime command that timed out leaves the command
+            // channel without the credit the controller never returned, so the
+            // host enters an explicit fault rather than pretending the credit
+            // came back.
+            let is_init = matches!(in_flight.context, CommandContext::HciInit(_));
+            self.expire_command(in_flight.context);
+            if !is_init {
+                self.enter_transport_fault(in_flight.opcode);
             }
         }
 

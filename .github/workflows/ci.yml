@@ -18,8 +18,8 @@ env:
   RUST_BACKTRACE: 1
 
 jobs:
-  format-and-docs:
-    name: Format and documentation
+  format:
+    name: Format
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -28,14 +28,6 @@ jobs:
         with:
           components: rustfmt
       - run: cargo fmt --all -- --check
-      - name: Documentation links
-        run: python3 scripts/check-docs.py
-      - name: Rustdoc
-        env:
-          RUSTDOCFLAGS: -D warnings
-        run: |
-          cargo doc --workspace --no-deps --all-features
-          cargo doc --workspace --no-deps --no-default-features
 
   clippy:
     name: Clippy
@@ -48,6 +40,27 @@ jobs:
           components: clippy
       - uses: Swatinem/rust-cache@v2
       - run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+
+  doc:
+    name: Documentation
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      RUSTDOCFLAGS: "-D warnings"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: rustdoc
+      - name: Rustdoc
+        env:
+          RUSTDOCFLAGS: -D warnings
+        run: |
+          cargo doc --workspace --no-deps --all-features
+          cargo doc --workspace --no-deps --no-default-features
+      - name: Documentation links
+        run: python3 scripts/check-docs.py
 
   test:
     name: Test (${{ matrix.name }})
@@ -161,20 +174,6 @@ jobs:
         run: |
           cargo build --locked --target ${{ matrix.target }} --no-default-features -p bt-classic-embassy
           cargo build --locked --target ${{ matrix.target }} --no-default-features --features alloc -p bt-classic-embassy
-
-  rustdoc:
-    name: Rustdoc
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    env:
-      RUSTDOCFLAGS: "-D warnings"
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-        with:
-          key: rustdoc
-      - run: cargo doc --workspace --no-deps --all-features --locked
 
   examples:
     name: Examples

@@ -17,6 +17,12 @@
 //! Enabling `alloc` requires a global allocator in the final binary, exactly
 //! like any other `alloc` user. The library crates stay `no_std`.
 
+// The re-export below is feature-gated, which Cargo's unused-dependency lint
+// does not account for when `alloc` is enabled. Reference the crate in every
+// configuration so the dependency is still seen as used.
+#[allow(unused_imports)]
+use heapless as _;
+
 #[cfg(not(feature = "alloc"))]
 pub use heapless::{CapacityError, Deque, String, Vec};
 
