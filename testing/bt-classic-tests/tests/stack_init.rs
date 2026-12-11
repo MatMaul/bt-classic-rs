@@ -99,7 +99,6 @@ fn flow_control_and_host_buffers_omit_sco_when_not_routed_over_hci() {
         controller_to_host_flow_control: true,
         host_acl_mtu: 512,
         host_sco_mtu: 40,
-        host_sco_packets: 3,
         ..HostConfig::default()
     };
 
@@ -176,8 +175,8 @@ fn sco_over_hci_routes_synchronous_audio_on_a_broadcom_controller() {
         .expect("Host Buffer Size should be sent");
     assert_eq!(
         &host_buffers.packet[3..],
-        &[0x00, 0x04, 60, 0x08, 0x00, 0x04, 0x00],
-        "the configured synchronous buffers are advertised when SCO is over HCI"
+        &[0x00, 0x04, 60, 0x08, 0x00, 0x01, 0x00],
+        "the single synchronous RX slot is advertised when SCO is over HCI"
     );
 
     let flow_control = outcome

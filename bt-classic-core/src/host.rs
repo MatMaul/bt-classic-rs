@@ -140,8 +140,8 @@ pub struct HostConfig {
     /// Configure controller-to-host flow control during initialization.
     ///
     /// The stack advertises the [`Self::host_acl_packets`] buffers and, when
-    /// [`Self::sco_over_hci`] is set, the [`Self::host_sco_packets`] buffers,
-    /// then returns them to the controller with
+    /// [`Self::sco_over_hci`] is set, the single synchronous RX slot each link
+    /// can hold, then returns them to the controller with
     /// `Host Number Of Completed Packets` as inbound data is consumed.
     ///
     /// `Host Buffer Size` is sent even when this is `false`: the host buffers
@@ -165,7 +165,7 @@ pub struct HostConfig {
     /// matching manufacturer, so other controllers are unaffected. When
     /// [`Self::controller_to_host_flow_control`] is also set, the
     /// initialization sequence enables synchronous flow control reporting and
-    /// advertises the configured synchronous buffers. A controller that rejects
+    /// advertises one synchronous RX buffer per link. A controller that rejects
     /// the combined flow-control value falls back to ACL-only flow control and
     /// zero synchronous buffers.
     pub sco_over_hci: bool,
@@ -191,12 +191,6 @@ pub struct HostConfig {
     /// Buffer Size` length, and at least one octet. A zero value means "use
     /// `SCO_MTU`".
     pub host_sco_mtu: u8,
-    /// Host synchronous data packet count advertised when controller-to-host
-    /// flow control is configured and SCO is routed over HCI.
-    ///
-    /// Clamped to at least one when synchronous flow control is active. Zero
-    /// tells the controller the host does not support SCO over HCI.
-    pub host_sco_packets: u16,
     /// Keep SCO/eSCO audio flowing on a controller that accepts `Write
     /// Synchronous Flow Control Enable` but never reports completions for
     /// synchronous handles.
@@ -269,7 +263,6 @@ impl Default for HostConfig {
             host_acl_mtu: 1024,
             host_acl_packets: 8,
             host_sco_mtu: 64,
-            host_sco_packets: 4,
             sco_missing_completion_quirk: false,
             voice_setting: None,
             accept_incoming_sco: false,

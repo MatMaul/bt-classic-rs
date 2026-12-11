@@ -281,8 +281,11 @@ SCO/eSCO support belongs to the core. Profiles use it as follows:
   path. Advertising more than `ACL_MTU` would make the controller send packets
   that `handle_acl_data` rejects with `BufferTooSmall`; advertising more than the
   controller's length is rejected by some controllers. A zero
-  `host_acl_mtu`/`host_sco_mtu` means "use the const capacity", and zero packet
-  counts are repaired to the spec minimum of one. The clamp is an upper bound
+  `host_acl_mtu`/`host_sco_mtu` means "use the const capacity", and a zero ACL
+  packet count is repaired to the spec minimum of one. The synchronous packet
+  count is always one: the core stores one inbound synchronous packet per link
+  (`ScoLink::rx`) and drops a second with `ScoRxOverrun`, so advertising more
+  would promise buffering the host does not have. The clamp is an upper bound
   only: some controllers reject a host ACL length *smaller* than their own ACL
   MTU. The ESP32 in dual mode, for example, returns `Unsupported Feature or
   Parameter Value` (0x11) below 1021 bytes, so configure `host_acl_mtu` at least
