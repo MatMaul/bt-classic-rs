@@ -478,7 +478,10 @@ media when configured.
   (`local || remote`) and uses that setting in both directions. Our reliability
   state uses the same union; negotiating each direction independently makes us
   omit the FCS that such a peer still expects. The extended-features mask uses
-  the specification bit positions: ERTM is bit 3 and FCS is bit 5 (`0x28`).
+  the specification bit positions: ERTM is bit 3, FCS is bit 5, and Fixed
+  Channels over BR/EDR is bit 7 (`0xa8`). The last bit must stay set because the
+  stack answers InfoType `0x0003`, and §4.10 forbids peers from asking until
+  they have seen it.
 - **ERTM timers on ACL-U:** the Retransmission and Monitor timeout fields in a
   Configure Request are zero over ACL-U (Core Vol 3 Part A §8.6.2.1), and the
   stack always encodes them that way via `encode_rfc_request_option`. The

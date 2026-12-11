@@ -1014,7 +1014,8 @@ fn echo_and_information_requests_are_answered() {
     assert_eq!(&extended[4..8], &[0x0b, 2, 0x08, 0x00]);
     assert_eq!(&extended[8..10], &[0x02, 0x00]); // info type
     assert_eq!(&extended[10..12], &[0x00, 0x00]); // success
-    assert_eq!(&extended[12..16], &[0x28, 0x00, 0x00, 0x00]); // ERTM (bit 3) + FCS (bit 5)
+    // ERTM (bit 3) + FCS (bit 5) + Fixed Channels over BR/EDR (bit 7).
+    assert_eq!(&extended[12..16], &[0xa8, 0x00, 0x00, 0x00]);
 
     inject_signaling(
         &mut stack,

@@ -110,8 +110,14 @@ pub(crate) mod extended_features {
     pub const ENHANCED_RETRANSMISSION: u32 = 1 << 3;
     /// Bit 5: the FCS option.
     pub const FCS: u32 = 1 << 5;
+    /// Bit 7: Fixed Channels supported over BR/EDR.
+    ///
+    /// §4.10 forbids requesting InfoType `0x0003` until this bit is seen, so it
+    /// must be set whenever the stack answers that request (it does, reporting
+    /// the mandatory signaling channel).
+    pub const FIXED_CHANNELS: u32 = 1 << 7;
     /// The features supported by this implementation.
-    pub const SUPPORTED: u32 = ENHANCED_RETRANSMISSION | FCS;
+    pub const SUPPORTED: u32 = ENHANCED_RETRANSMISSION | FCS | FIXED_CHANNELS;
 }
 
 /// Returns whether `code` identifies a signaling response.
@@ -540,6 +546,18 @@ fn mark_failure(options: &mut ConfigOptions, result: u16, raw: &[u8]) {
 mod tests {
     use super::*;
     use crate::l2cap::ERTM_INFINITE_MAX_TRANSMIT;
+
+    #[test]
+    fn extended_features_advertise_fixed_channels() {
+        // §4.12 Table 4.12: ERTM is bit 3, FCS is bit 5, and Fixed Channels
+        // over BR/EDR is bit 7. The Fixed Channels bit is required because the
+        // signaling channel answers InfoType 0x0003 (§4.10).
+        assert_eq!(extended_features::SUPPORTED, 0x00a8);
+        assert_ne!(
+            extended_features::SUPPORTED & extended_features::FIXED_CHANNELS,
+            0
+        );
+    }
 
     #[test]
     fn command_iter_parses_multiple_commands() {
