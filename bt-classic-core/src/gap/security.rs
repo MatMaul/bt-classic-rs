@@ -75,8 +75,7 @@ impl AssociationModel {
 /// sides' IO capabilities, OOB data, and authentication requirements.
 ///
 /// Returns `None` when the model cannot be determined from the recorded values,
-/// for example when the peer's IO capability is unknown or either side reported
-/// `KeyboardDisplay` (`0x04`), which BR/EDR Table 5.7 does not define.
+/// for example when the peer's IO capability is unknown.
 #[must_use]
 pub fn association_model(
     local_io_capability: IoCapabilities,
@@ -99,11 +98,6 @@ pub fn association_model(
     }
 
     use IoCapabilities::{DisplayOnly, DisplayYesNo, KeyboardOnly, NoInputNoOutput};
-    if matches!(local_io_capability, IoCapabilities::KeyboardDisplay)
-        || matches!(remote_io_capability, IoCapabilities::KeyboardDisplay)
-    {
-        return None;
-    }
 
     // The authenticated/unauthenticated result of Table 5.7 is symmetric in
     // the two roles, so only the capability pair matters here.
@@ -116,7 +110,6 @@ pub fn association_model(
         (DisplayOnly, DisplayOnly) | (DisplayOnly, DisplayYesNo) | (DisplayYesNo, DisplayOnly) => {
             Some(AssociationModel::NumericComparisonAutoConfirm)
         }
-        _ => None,
     }
 }
 
@@ -621,20 +614,7 @@ mod tests {
             );
         }
 
-        // KeyboardDisplay (0x04) is not part of BR/EDR Table 5.7 and cannot be
-        // mapped conservatively.
-        assert_eq!(
-            association_model(
-                IoCapabilities::KeyboardDisplay,
-                false,
-                AuthenticationRequirements::from_hci(0x01),
-                Some(DisplayOnly),
-                false,
-                AuthenticationRequirements::NONE
-            ),
-            None
-        );
-        // An unknown remote IO capability also prevents mapping.
+        // An unknown remote IO capability prevents mapping.
         assert_eq!(
             association_model(
                 DisplayOnly,

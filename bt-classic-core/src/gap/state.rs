@@ -189,6 +189,9 @@ pub(crate) struct Connection {
     /// Set by [`crate::Host::accept_pairing`]; cleared when the link is
     /// released, so the next connection asks for a decision again.
     pub pairing_authorized: bool,
+    /// Peer IO capability from `IO Capability Response`, normalized to a
+    /// defined BR/EDR value (`0x00`..=`0x03`); reserved values are recorded as
+    /// `NoInputNoOutput`.
     pub remote_io_capability: Option<u8>,
     pub remote_oob_data_present: u8,
     pub remote_authentication_requirements: AuthenticationRequirements,

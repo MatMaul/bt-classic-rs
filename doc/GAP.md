@@ -171,8 +171,9 @@ Part E §7.1.29):
 - The recorded peer IO capability/OOB/authentication requirements and the
   local configuration are mapped to an `AssociationModel` (OOB, Just Works,
   Numeric Comparison, Numeric Comparison with automatic confirmation, Passkey
-  Entry). `KeyboardDisplay` (`0x04`) is not defined by BR/EDR Table 5.7, so it
-  yields no model rather than guessing. When either side requires MITM
+  Entry). BR/EDR defines only `0x00`–`0x03`; the LE-only `KeyboardDisplay`
+  (`0x04`) and other reserved peer values are recorded as `NoInputNoOutput`
+  rather than mapped to an undefined model. When either side requires MITM
   protection and the mapping yields an unauthenticated model, the IO capability
   request is declined with `Insufficient Security` instead of pairing a key that
   cannot satisfy the requirement.

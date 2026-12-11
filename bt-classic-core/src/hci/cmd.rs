@@ -1029,6 +1029,31 @@ mod tests {
     }
 
     #[test]
+    fn io_capability_reply_encodes_defined_br_edr_values() {
+        for (capability, raw) in [
+            (IoCapabilities::DisplayOnly, 0x00),
+            (IoCapabilities::DisplayYesNo, 0x01),
+            (IoCapabilities::KeyboardOnly, 0x02),
+            (IoCapabilities::NoInputNoOutput, 0x03),
+        ] {
+            let mut buffer = [0u8; 16];
+            let command = Command::IoCapabilityRequestReply {
+                addr: BdAddr::new([1, 2, 3, 4, 5, 6]),
+                io_capability: capability,
+                oob_data_present: 0x00,
+                authentication_requirements: AuthenticationRequirements::from_hci(0x05),
+            };
+            let packet = encoded(&command, &mut buffer);
+            assert_eq!(packet[0..2], [0x2b, 0x04]);
+            assert_eq!(packet[2], 9);
+            assert_eq!(&packet[3..9], &[1, 2, 3, 4, 5, 6]);
+            assert_eq!(packet[9], raw, "{capability:?}");
+            assert_eq!(packet[10], 0x00);
+            assert_eq!(packet[11], 0x05);
+        }
+    }
+
+    #[test]
     fn buffer_too_small_is_reported() {
         let mut buffer = [0u8; 2];
         assert_eq!(

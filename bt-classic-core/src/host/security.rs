@@ -583,6 +583,15 @@ impl<
         oob_data_present: u8,
         authentication_requirements: AuthenticationRequirements,
     ) {
+        // Vol 4 Part E §7.7.41 defines only 0x00-0x03 for BR/EDR. Do not let a
+        // reserved peer value select an undefined association model; record the
+        // conservative capability instead. The event itself still carries the
+        // raw byte for the application.
+        let io_capability = if event::is_known_io_capability(io_capability) {
+            io_capability
+        } else {
+            IoCapabilities::NoInputNoOutput.to_hci()
+        };
         if let Some(connection) = self.gap.connection_mut_by_addr(addr) {
             connection.remote_io_capability = Some(io_capability);
             connection.remote_oob_data_present = oob_data_present;
@@ -1533,6 +1542,22 @@ mod tests {
         assert!(security.encrypted());
         assert_eq!(security.key_size, 16);
         assert_encryption_event(&mut host);
+    }
+
+    #[test]
+    fn reserved_peer_io_capability_is_recorded_as_no_input_no_output() {
+        // 0x04 is an LE-only KeyboardDisplay value, reserved for BR/EDR.
+        let mut host = host_with(HostConfig::default(), None);
+        host.handle_io_capability_response(link_addr(), 0x04, 0, AuthenticationRequirements::NONE);
+
+        let connection = host
+            .gap
+            .connection_by_addr(link_addr())
+            .expect("connection");
+        assert_eq!(
+            connection.remote_io_capability,
+            Some(IoCapabilities::NoInputNoOutput.to_hci())
+        );
     }
 
     #[test]

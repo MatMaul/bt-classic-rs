@@ -300,7 +300,11 @@ impl LinkKeyType {
     }
 }
 
-/// Secure Simple Pairing IO capabilities.
+/// Secure Simple Pairing IO capabilities for BR/EDR.
+///
+/// Vol 4 Part E §7.1.29 and §7.7.41 define only `0x00`–`0x03`; all other
+/// values are reserved. In particular, `KeyboardDisplay` (`0x04`) is an LE-only
+/// capability and is not valid in a BR/EDR IO capability field.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 #[repr(u8)]
@@ -313,19 +317,19 @@ pub enum IoCapabilities {
     KeyboardOnly = 0x02,
     /// No input and no output.
     NoInputNoOutput = 0x03,
-    /// Keyboard and display.
-    KeyboardDisplay = 0x04,
 }
 
 impl IoCapabilities {
-    /// Decodes the HCI IO capability value.
+    /// Decodes a defined BR/EDR HCI IO capability value.
+    ///
+    /// Returns `None` for reserved values, including the LE-only
+    /// `KeyboardDisplay` (`0x04`).
     pub const fn from_hci(value: u8) -> Option<Self> {
         match value {
             0x00 => Some(Self::DisplayOnly),
             0x01 => Some(Self::DisplayYesNo),
             0x02 => Some(Self::KeyboardOnly),
             0x03 => Some(Self::NoInputNoOutput),
-            0x04 => Some(Self::KeyboardDisplay),
             _ => None,
         }
     }
@@ -449,6 +453,23 @@ mod tests {
         assert!(PinCode::new(&[0u8; 16]).is_ok());
         assert_eq!(PinCode::new(&[0u8; 17]), Err(Error::InvalidParameter));
         assert_eq!(PinCode::default().as_bytes(), b"0000");
+    }
+
+    #[test]
+    fn io_capabilities_reject_reserved_br_edr_values() {
+        // Core Vol 4 Part E §7.1.29/§7.7.41 define 0x00-0x03 for BR/EDR.
+        for (raw, capability) in [
+            (0x00, IoCapabilities::DisplayOnly),
+            (0x01, IoCapabilities::DisplayYesNo),
+            (0x02, IoCapabilities::KeyboardOnly),
+            (0x03, IoCapabilities::NoInputNoOutput),
+        ] {
+            assert_eq!(IoCapabilities::from_hci(raw), Some(capability));
+            assert_eq!(capability.to_hci(), raw);
+        }
+        for raw in [0x04, 0x05, 0xff] {
+            assert_eq!(IoCapabilities::from_hci(raw), None, "value {raw:#04x}");
+        }
     }
 
     #[test]

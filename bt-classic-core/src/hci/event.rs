@@ -354,7 +354,8 @@ pub enum HciEvent<'a> {
     IoCapabilityResponse {
         /// Remote address.
         addr: BdAddr,
-        /// Peer IO capability value.
+        /// Peer IO capability value, kept raw so reserved values can be
+        /// inspected.
         io_capability: u8,
         /// OOB data present flags.
         oob_data_present: u8,
@@ -1056,6 +1057,33 @@ mod tests {
             ReadEncryptionKeySizeComplete::parse(&[0x00, 0x23]),
             Err(Error::Malformed)
         );
+    }
+
+    #[test]
+    fn io_capability_response_preserves_reserved_br_edr_values() {
+        // Vol 4 Part E §7.7.41 defines 0x00-0x03 for BR/EDR. 0x04 is the
+        // LE-only KeyboardDisplay value; it is reserved here but must not fail
+        // the whole event parse.
+        let params = [1, 2, 3, 4, 5, 6, 0x04, 0x00, 0x02];
+        let event = parse(codes::event_code::IO_CAPABILITY_RESPONSE, &params)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            event,
+            HciEvent::IoCapabilityResponse {
+                addr: BdAddr::new([1, 2, 3, 4, 5, 6]),
+                io_capability: 0x04,
+                oob_data_present: 0x00,
+                authentication_requirements: AuthenticationRequirements::from_hci(0x02),
+            }
+        );
+
+        for value in 0x00..=0x03 {
+            assert!(is_known_io_capability(value), "value {value:#04x}");
+        }
+        for value in [0x04, 0x05, 0xff] {
+            assert!(!is_known_io_capability(value), "value {value:#04x}");
+        }
     }
 
     #[test]

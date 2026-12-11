@@ -238,7 +238,7 @@ fn ssp_numeric_comparison_flow_completes() {
     let controller = FakeController::default();
     let config = HostConfig {
         security: bt_classic_core::SecurityConfig::new()
-            .with_io_capability(IoCapabilities::KeyboardDisplay)
+            .with_io_capability(IoCapabilities::DisplayYesNo)
             .with_authentication_requirements(AuthenticationRequirements::from_hci(0x01)),
         ..HostConfig::default()
     };
@@ -252,20 +252,21 @@ fn ssp_numeric_comparison_flow_completes() {
         Some(Event::IoCapabilityRequest { addr: PEER })
     );
     stack
-        .reply_io_capability(PEER, IoCapabilities::KeyboardDisplay)
+        .reply_io_capability(PEER, IoCapabilities::DisplayYesNo)
         .unwrap();
     let command = poll_one(&mut stack);
     assert_eq!(command.opcode(), op::IO_CAPABILITY_REQUEST_REPLY);
     let packet = encode(&command);
     assert_eq!(&packet[3..9], &PEER.octets());
-    assert_eq!(packet[9], IoCapabilities::KeyboardDisplay.to_hci());
+    assert_eq!(packet[9], IoCapabilities::DisplayYesNo.to_hci());
     assert_eq!(packet[10], 0); // OOB data present
     // MITM Protection Required - No Bonding (Core Vol 4 Part E §7.1.29).
     assert_eq!(packet[11], 0x01);
     assert_eq!(packet[11], AuthenticationRequirements::from_hci(0x01).raw());
     controller.command_complete(&mut stack, now, command.opcode(), &[Status::SUCCESS.raw()]);
 
-    controller.io_capability_response(&mut stack, now, PEER, 0x02, 0x00, 0x02);
+    // DisplayYesNo + DisplayYesNo selects Numeric Comparison (Table 5.7).
+    controller.io_capability_response(&mut stack, now, PEER, 0x01, 0x00, 0x02);
 
     controller.user_confirmation_request(&mut stack, now, PEER, 123456);
     assert_eq!(
@@ -460,7 +461,7 @@ fn security_manager_uses_the_stack_io_capability() {
     let controller = FakeController::default();
     let config = HostConfig {
         security: bt_classic_core::SecurityConfig::new()
-            .with_io_capability(IoCapabilities::KeyboardDisplay),
+            .with_io_capability(IoCapabilities::DisplayYesNo),
         ..HostConfig::default()
     };
     let mut stack = initialized_with(&controller, config, now);
@@ -479,7 +480,7 @@ fn security_manager_uses_the_stack_io_capability() {
     let packet = encode(&command);
     assert_eq!(
         packet[9],
-        IoCapabilities::KeyboardDisplay.to_hci(),
+        IoCapabilities::DisplayYesNo.to_hci(),
         "the manager replies with the stack's configured capability"
     );
 }
