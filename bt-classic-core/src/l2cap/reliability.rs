@@ -38,6 +38,9 @@ pub(crate) enum ErtmTxFrame {
         data_len: usize,
         /// SDU length prefix for a Start frame.
         sdu_length: Option<u16>,
+        /// Final bit. Only the first I-frame retransmitted in response to a
+        /// polled REJ/SREJ sets it (§8.6.5.6 `Retransmit-I-frames`).
+        final_bit: bool,
     },
     /// A supervisory frame.
     S {
@@ -581,6 +584,11 @@ impl ErtmChannel {
         let new = seq == self.next_seq && offset == self.unacked;
         let count = self.tx_counts[usize::from(seq)].saturating_add(1);
         self.tx_counts[usize::from(seq)] = count;
+        // §8.6.5.6 `Retransmit-I-frames`/`Retransmit-Requested-I-frame`: the
+        // first I-frame retransmitted in response to a polled REJ/SREJ carries
+        // F=1. Any later frame sent in the same recovery carries F=0 because
+        // `respond_poll` has been consumed.
+        let final_bit = !new && core::mem::take(&mut self.respond_poll);
 
         if new {
             self.next_seq = seq.wrapping_add(1) & MAX_SEQ;
@@ -608,6 +616,7 @@ impl ErtmChannel {
             data_offset,
             data_len,
             sdu_length,
+            final_bit,
         })
     }
 
@@ -677,6 +686,27 @@ impl ErtmChannel {
             return Some(true);
         }
         Some(false)
+    }
+
+    /// Returns whether retransmitting `count` I-frames starting at `seq` would
+    /// exceed the peer's MaxTransmit limit.
+    ///
+    /// `RetryIframes[seq]` is set to 1 by `Send-Data` and incremented for each
+    /// retransmission, so a frame already transmitted MaxTransmit times must
+    /// not be resent (§8.6.5.3, §8.6.5.6 `Retransmit-I-frames`). A value of 0
+    /// means infinite transmissions and never trips the limit.
+    fn retransmit_exhausted(&self, seq: u8, count: u8) -> bool {
+        if self.max_transmit == 0 {
+            return false;
+        }
+        let mut seq = seq;
+        for _ in 0..count {
+            if self.tx_counts[usize::from(seq)] >= self.max_transmit {
+                return true;
+            }
+            seq = seq.wrapping_add(1) & MAX_SEQ;
+        }
+        false
     }
 
     /// Handles a retransmission or monitor timer expiry.
@@ -1166,6 +1196,7 @@ impl ErtmChannel {
                 let Control::S { function, poll, .. } = control else {
                     return result;
                 };
+                let mut retransmitting = false;
                 match function {
                     Supervisory::Rr => self.remote_busy = false,
                     Supervisory::Rnr => {
@@ -1181,16 +1212,40 @@ impl ErtmChannel {
                         // retransmission is not delayed to a later F=1.
                         self.exit_wait_f();
                         if self.unacked > 0 {
+                            // §8.6.5.9/§8.6.5.10/§8.6.5.11: before
+                            // retransmitting, close the channel when any frame
+                            // in the go-back range has already used
+                            // MaxTransmit (RetryIframes[i] >= MaxTransmit).
+                            if self.retransmit_exhausted(self.base_seq, self.unacked) {
+                                self.counters.max_transmit_exceeded =
+                                    self.counters.max_transmit_exceeded.saturating_add(1);
+                                return ErtmRxResult {
+                                    fatal: true,
+                                    ..result
+                                };
+                            }
                             self.send_seq = self.base_seq;
                             self.retransmission_deadline =
                                 Some(now.wrapping_add(self.retransmission_timeout));
+                            retransmitting = true;
                         }
                     }
                     Supervisory::Srej => {
                         self.remote_busy = false;
                         self.exit_wait_f();
                         if distance(self.base_seq, req_seq) < self.unacked {
+                            // §8.6.5.9/§8.6.5.10/§8.6.5.11: the requested
+                            // frame must not exceed MaxTransmit.
+                            if self.retransmit_exhausted(req_seq, 1) {
+                                self.counters.max_transmit_exceeded =
+                                    self.counters.max_transmit_exceeded.saturating_add(1);
+                                return ErtmRxResult {
+                                    fatal: true,
+                                    ..result
+                                };
+                            }
                             self.selective = Some(req_seq);
+                            retransmitting = true;
                         } else {
                             self.counters.sequence_errors =
                                 self.counters.sequence_errors.saturating_add(1);
@@ -1198,15 +1253,20 @@ impl ErtmChannel {
                     }
                 }
                 if poll {
-                    if self.local_busy {
+                    if retransmitting {
+                        // §8.6.5.6 Retransmit-I-frames: F=1 travels on the
+                        // first retransmitted I-frame, not on a separate RR.
+                        self.respond_poll = true;
+                    } else if self.local_busy {
                         // §8.6.5.6 Send IorRRorRNR(F=1): answer with an RNR
                         // when LocalBusy is TRUE. `respond_poll` puts the F bit
                         // on the RNR built by `select_frame`.
                         self.pending_rnr = true;
+                        self.respond_poll = true;
                     } else {
                         self.pending_ack = true;
+                        self.respond_poll = true;
                     }
-                    self.respond_poll = true;
                 }
             }
             // InvalidTxSeq is handled before the ReqSeq is processed.
@@ -1506,12 +1566,16 @@ fn frame_header(frame: &ErtmTxFrame, cid: u16, fcs: bool) -> [u8; 6] {
     let cid = cid.to_le_bytes();
     let control = match *frame {
         ErtmTxFrame::I {
-            seq, req_seq, sar, ..
+            seq,
+            req_seq,
+            sar,
+            final_bit,
+            ..
         } => Control::I {
             sar,
             req_seq,
             tx_seq: seq,
-            final_bit: false,
+            final_bit,
         },
         ErtmTxFrame::S {
             function,
@@ -1642,6 +1706,7 @@ mod tests {
             data_offset: 0,
             data_len: 8,
             sdu_length: Some(40),
+            final_bit: false,
         };
         let mut encoded = [0u8; 32];
         let len = write_frame(&frame, 0x0040, true, &sdu, 0, &mut encoded);
@@ -2324,6 +2389,134 @@ mod tests {
         }
     }
 
+    fn channel_with_max_transmit(max_transmit: u8) -> (ErtmChannel, [u8; 38]) {
+        let mut local = ErtmParams::new();
+        local.mps = 8;
+        local.tx_window = 8;
+        let mut remote = ErtmParams::new();
+        remote.mps = 8;
+        remote.tx_window = 8;
+        // §5.4: the peer's Configure Request sets the retransmission limit.
+        remote.max_transmit = max_transmit;
+        let mut channel = ErtmChannel::new(&local, &remote);
+        let payload = [0xaau8; 38];
+        channel.start_sdu(payload.len()).unwrap();
+        for _ in 0..5 {
+            let frame = channel
+                .next_frame(Instant::ZERO, &payload)
+                .expect("no I-frame");
+            assert!(matches!(frame, ErtmTxFrame::I { .. }));
+        }
+        (channel, payload)
+    }
+
+    #[test]
+    fn repeated_rej_closes_at_max_transmit() {
+        // MaxTransmit counts total transmissions: the initial send sets
+        // RetryIframes to 1, and each REJ-triggered resend adds one.
+        let (mut channel, payload) = channel_with_max_transmit(3);
+        let mut sdu = Vec::<u8, 1024>::new();
+        assert_eq!(channel.tx_counts[0], 1);
+
+        // Two REJs take the count from 1 to 3 without closing.
+        for expected in 2..=3u8 {
+            let result = receive(
+                &mut channel,
+                &mut sdu,
+                s_frame_with_req(Supervisory::Rej, 0, false),
+                &[],
+                true,
+            );
+            assert!(!result.fatal, "REJ {expected} closed too early");
+            let frame = channel
+                .next_frame(Instant::ZERO, &payload)
+                .expect("no retransmission");
+            assert!(matches!(frame, ErtmTxFrame::I { seq: 0, .. }));
+            assert_eq!(channel.tx_counts[0], expected);
+        }
+
+        // The third REJ would be the fourth transmission and must close.
+        let result = receive(
+            &mut channel,
+            &mut sdu,
+            s_frame_with_req(Supervisory::Rej, 0, false),
+            &[],
+            true,
+        );
+        assert!(result.fatal, "a REJ exceeded MaxTransmit without closing");
+        assert_eq!(channel.counters().max_transmit_exceeded, 1);
+    }
+
+    #[test]
+    fn infinite_max_transmit_never_closes_on_rej() {
+        // §5.4: MaxTransmit 0 means infinite retransmissions.
+        let (mut channel, payload) = channel_with_max_transmit(0);
+        let mut sdu = Vec::<u8, 1024>::new();
+
+        for _ in 0..10 {
+            let result = receive(
+                &mut channel,
+                &mut sdu,
+                s_frame_with_req(Supervisory::Rej, 0, false),
+                &[],
+                true,
+            );
+            assert!(!result.fatal, "MaxTransmit = 0 must never close");
+            assert!(channel.next_frame(Instant::ZERO, &payload).is_some());
+        }
+        assert!(channel.tx_counts[0] > 3);
+    }
+
+    #[test]
+    fn polled_rej_sets_final_bit_on_first_retransmitted_iframe() {
+        let (mut channel, payload) = channel_with_max_transmit(3);
+        let mut sdu = Vec::<u8, 1024>::new();
+
+        let result = receive(
+            &mut channel,
+            &mut sdu,
+            s_frame_with_req(Supervisory::Rej, 0, true),
+            &[],
+            true,
+        );
+        assert!(!result.fatal);
+        assert!(
+            !channel.pending_ack,
+            "an RR answered the poll before the retransmission"
+        );
+        assert!(channel.respond_poll);
+
+        let first = channel
+            .next_frame(Instant::ZERO, &payload)
+            .expect("no retransmission");
+        assert!(
+            matches!(
+                first,
+                ErtmTxFrame::I {
+                    seq: 0,
+                    final_bit: true,
+                    ..
+                }
+            ),
+            "the first retransmitted I-frame did not carry F=1: {first:?}"
+        );
+
+        let second = channel
+            .next_frame(Instant::ZERO, &payload)
+            .expect("no go-back continuation");
+        assert!(
+            matches!(
+                second,
+                ErtmTxFrame::I {
+                    seq: 1,
+                    final_bit: false,
+                    ..
+                }
+            ),
+            "a later retransmission also carried F=1: {second:?}"
+        );
+    }
+
     #[test]
     fn srej_without_poll_does_not_acknowledge() {
         // §8.6.1.4: an SREJ with P=0 does not acknowledge I-frames; its ReqSeq
@@ -2385,7 +2578,28 @@ mod tests {
             "an acknowledged retry counter survived"
         );
         assert_eq!(channel.selective, Some(1));
-        assert!(channel.pending_ack, "an SREJ(P=1) must answer the poll");
+        assert!(
+            !channel.pending_ack,
+            "the poll must be answered by the retransmitted I-frame"
+        );
+        assert!(channel.respond_poll, "the F=1 response was not kept");
+
+        // §8.6.5.6 `Retransmit-Requested-I-frame`: the retransmitted I-frame
+        // carries F=1 and no separate RR is sent first.
+        let frame = channel
+            .next_frame(Instant::ZERO, &[0xaa; 38])
+            .expect("no selective retransmission");
+        assert!(
+            matches!(
+                frame,
+                ErtmTxFrame::I {
+                    seq: 1,
+                    final_bit: true,
+                    ..
+                }
+            ),
+            "the retransmitted I-frame did not carry F=1: {frame:?}"
+        );
     }
 
     #[test]

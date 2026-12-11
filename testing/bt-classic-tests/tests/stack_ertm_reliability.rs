@@ -1302,20 +1302,20 @@ fn srej_with_poll_acknowledges_up_to_req_seq() {
     let srej = ertm::s_frame(cid_a.raw(), ertm::Supervisory::Srej, 3, true, false, true);
     inject(&mut pair, false, &srej);
 
-    // The poll is answered with F=1, then the named frame is retransmitted.
+    // §8.6.5.6 `Retransmit-Requested-I-frame`: the poll is answered by F=1
+    // on the retransmitted I-frame itself, not by a separate RR.
     let answer = poll_all(&mut pair, true);
     assert_eq!(
         answer.len(),
-        2,
-        "expected an F=1 response and a retransmission: {answer:?}"
+        1,
+        "expected a single retransmission carrying F=1: {answer:?}"
     );
-    assert!(ertm::is_supervisory(&answer[0].2));
+    assert!(!ertm::is_supervisory(&answer[0].2));
+    assert_eq!(ertm::tx_seq(&answer[0].2), 3);
     assert!(
         ertm::final_bit(&answer[0].2),
-        "the SREJ(P=1) poll was not answered with F=1"
+        "the SREJ(P=1) poll was not answered with F=1 on the I-frame"
     );
-    assert!(!ertm::is_supervisory(&answer[1].2));
-    assert_eq!(ertm::tx_seq(&answer[1].2), 3);
     assert!(
         !drain(&mut pair.a)
             .iter()
@@ -1428,6 +1428,56 @@ fn rej_restarts_transmission_from_the_requested_sequence() {
         pair.a.l2cap_ertm_counters(cid_a).unwrap().retransmissions,
         3,
         "expected go-back-N over the three outstanding frames"
+    );
+}
+
+#[test]
+fn rej_retransmissions_respect_max_transmit() {
+    let sdu = [0x33u8; 80];
+    let (mut pair, cid_a, _) = establish_pair(1024, params(4, 64, 2, 200, 12_000));
+    pair.a.l2cap_send(cid_a, &sdu).unwrap();
+    while pair.poll_pdu(true).is_some() {}
+
+    // The initial send already used one transmission, so one REJ may resend.
+    let rej = ertm::s_frame(cid_a.raw(), ertm::Supervisory::Rej, 0, false, false, true);
+    inject(&mut pair, false, &rej);
+    let retransmissions = poll_all(&mut pair, true);
+    assert!(!retransmissions.is_empty(), "no retransmission");
+    assert_eq!(ertm::tx_seq(&retransmissions[0].2), 0);
+
+    // The next REJ would be the third transmission of MaxTransmit = 2, so the
+    // channel must close instead of retransmitting again (§8.6.5.9).
+    inject(&mut pair, false, &rej);
+    let reason = complete_fatal_disconnection(&mut pair, true, cid_a);
+    assert_eq!(reason, Status::CONNECTION_TERMINATED_BY_LOCAL_HOST);
+    assert_eq!(pair.a.l2cap_ertm_totals().max_transmit_exceeded, 1);
+}
+
+#[test]
+fn polled_rej_sets_final_bit_on_the_first_retransmitted_iframe() {
+    let sdu = [0x44u8; 80];
+    let (mut pair, cid_a, _) = establish_pair(1024, params(4, 64, 3, 200, 12_000));
+    pair.a.l2cap_send(cid_a, &sdu).unwrap();
+    while pair.poll_pdu(true).is_some() {}
+
+    let rej = ertm::s_frame(cid_a.raw(), ertm::Supervisory::Rej, 0, true, false, true);
+    inject(&mut pair, false, &rej);
+
+    // §8.6.5.6 `Retransmit-I-frames`: F=1 goes on the first retransmitted
+    // I-frame, with no separate RR ahead of it.
+    let answer = poll_all(&mut pair, true);
+    assert!(!answer.is_empty(), "no retransmission was sent");
+    assert!(
+        !ertm::is_supervisory(&answer[0].2),
+        "an RR answered the poll before the retransmission: {answer:?}"
+    );
+    assert!(
+        ertm::final_bit(&answer[0].2),
+        "the first retransmitted I-frame did not carry F=1"
+    );
+    assert!(
+        answer[1..].iter().all(|packet| !ertm::final_bit(&packet.2)),
+        "a later frame in the same recovery carried F=1"
     );
 }
 
