@@ -1,5 +1,13 @@
 //! HCI event parsing.
 //!
+//! The parser receives the one-octet `Event_Code` and the already-delimited
+//! `Event_Parameter` octets; it never sees the HCI Event packet header. Framing
+//! is the transport's responsibility: the transport strips the packet type
+//! indicator, reads `Parameter_Total_Length`, and passes exactly that many
+//! parameter octets (Vol 4 Part E §5.4.4). [`parse`] does not read or validate a
+//! length octet, so it cannot detect a `Parameter_Total_Length` that disagrees
+//! with the delivered slice.
+//!
 //! Parsers are byte-oriented and bounds-checked. Unknown event codes are
 //! ignored, as required by the HCI specification. Known events with too few
 //! parameter bytes are rejected with [`Error::Malformed`]; extra trailing bytes
@@ -615,7 +623,16 @@ fn short_connection_params(reader: &mut Reader<'_>) -> Result<(ConnHandle, BdAdd
     }
 }
 
-/// Parses an HCI event.
+/// Parses an HCI event from its code and `Event_Parameter` octets.
+///
+/// `params` is the already-framed parameter payload, excluding the HCI Event
+/// packet header. The caller (normally the HCI transport) is responsible for
+/// reading the packet type indicator and the one-octet `Parameter_Total_Length`
+/// from the wire and passing exactly those parameter octets (Vol 4 Part E
+/// §5.4.4). This function does not read a length octet, so it cannot detect a
+/// `Parameter_Total_Length` that disagrees with `params`: a slice too short for
+/// the event's fixed fields returns [`Error::Malformed`], while extra trailing
+/// octets are ignored.
 ///
 /// Returns `Ok(None)` for event codes that this core does not recognize.
 pub fn parse(code: u8, params: &[u8]) -> Result<Option<HciEvent<'_>>, Error> {

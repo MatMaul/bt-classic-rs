@@ -14,6 +14,13 @@ impl<
 {
     /// Handles an HCI event.
     ///
+    /// `code` is the one-octet `Event_Code` and `params` is the already-framed
+    /// `Event_Parameter` payload, excluding the HCI Event packet header. The
+    /// transport is responsible for reading `Parameter_Total_Length` and
+    /// delivering exactly that many parameter octets (Vol 4 Part E §5.4.4); this
+    /// method does not re-check the length. A slice too short for the event's
+    /// fixed fields is malformed, while extra trailing octets are ignored.
+    ///
     /// Malformed known events return [`Error::Malformed`] and leave protocol
     /// state unchanged. Unknown event codes are ignored.
     pub fn handle_hci_event(&mut self, now: Instant, code: u8, params: &[u8]) -> Result<(), Error> {

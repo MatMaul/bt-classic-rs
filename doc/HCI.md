@@ -13,6 +13,12 @@ lists the ingress and egress shapes. The adapter maps them to `bt-hci`, a
 blocking UART, or a simulator. H4 framing uses indicator `0x01` for commands,
 `0x02` for ACL, and `0x03` for synchronous data.
 
+Event ingress is framed by the transport: it reads the one-octet
+`Event_Code` and `Parameter_Total_Length`, then passes exactly that many
+parameter octets to `Host::handle_hci_event`. The core's `hci::event::parse`
+does not see the length octet, so it rejects a short payload but accepts
+unexpected trailing octets (Vol 4 Part E §5.4.4).
+
 ## Command subset
 
 Implemented controller/baseband, discovery, connection, link-information, and
