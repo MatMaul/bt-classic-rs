@@ -554,23 +554,12 @@ impl<
             return;
         }
 
-        let (acl_handle, params) = if let Some(index) = setup_index {
+        let (acl_handle, requested) = if let Some(index) = setup_index {
             let pending = self.sco.pending_setups.swap_remove(index);
-            (pending.acl_handle, pending.params)
+            (pending.acl_handle, Some(pending.params))
         } else if let Some(index) = incoming_index {
             let pending = self.sco.pending_incoming.swap_remove(index);
-            let params = pending.params.unwrap_or(ScoParams {
-                link_type: pending.link_type,
-                packet_type: match pending.link_type {
-                    ScoLinkType::Sco => ScoParams::SCO_PACKET_HV3,
-                    ScoLinkType::Esco => ScoParams::ESCO_PACKET_EV3,
-                },
-                voice_setting: VoiceSetting::CVSD,
-                max_latency: 0xffff,
-                retransmission_effort: RetransmissionEffort::None,
-                esco: None,
-            });
-            (pending.acl_handle, params)
+            (pending.acl_handle, pending.params)
         } else {
             // No request is outstanding; the controller established an
             // unexpected link. Tear it down without exposing it.
@@ -620,7 +609,7 @@ impl<
             acl_handle,
             addr,
             link_type,
-            params,
+            requested,
             transmission_interval,
             retransmission_window,
             rx_packet_length,
@@ -723,7 +712,7 @@ impl<
 mod tests {
     use super::*;
     use crate::hci::codes::event_code;
-    use crate::sco::EscoParams;
+    use crate::sco::{EscoParams, RetransmissionEffort};
 
     type TestHost = Host<4, 8, 1024, 672, 16, 64>;
 
@@ -739,7 +728,7 @@ mod tests {
             acl_handle: ConnHandle::new(1).unwrap(),
             addr: BdAddr::NULL,
             link_type: ScoLinkType::Sco,
-            params: ScoParams::default(),
+            requested: Some(ScoParams::default()),
             transmission_interval: 0x0c,
             retransmission_window: 4,
             rx_packet_length: 60,

@@ -37,8 +37,8 @@ use crate::l2cap::{
     PsmPolicy,
 };
 use crate::sco::{
-    ESCO_LINK_TYPE, PendingScoIncoming, PendingScoSetup, RetransmissionEffort, SCO_LINK_TYPE,
-    ScoInfo, ScoLink, ScoLinkType, ScoParams, ScoState, ScoTx, VoiceSetting,
+    ESCO_LINK_TYPE, PendingScoIncoming, PendingScoSetup, SCO_LINK_TYPE, ScoInfo, ScoLink,
+    ScoLinkType, ScoParams, ScoState, ScoTx, VoiceSetting,
 };
 use crate::sdp::{
     AttributeList, AttributeRange, ClientEvent, SDP_EFFECTS, SDP_PSM, SdpConfig, SdpError,

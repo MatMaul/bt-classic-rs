@@ -440,7 +440,13 @@ pub struct ScoParams {
     pub link_type: ScoLinkType,
     /// Packet-type bitmask offered to the controller.
     pub packet_type: u16,
-    /// Voice setting used for controller-side audio.
+    /// Voice setting for the basic setup/accept command.
+    ///
+    /// Only the basic `Setup Synchronous Connection` and `Accept
+    /// Synchronous Connection Request` commands carry a `Voice_Setting`; the
+    /// enhanced commands carry coding formats in [`Self::esco`] instead. When
+    /// `esco` is `Some`, this value is not transmitted and has no meaning for
+    /// the resulting link.
     pub voice_setting: VoiceSetting,
     /// Maximum latency for the basic setup command, in milliseconds.
     ///
@@ -582,6 +588,13 @@ impl Default for ScoParams {
 }
 
 /// A snapshot of an established synchronous link.
+///
+/// The negotiated fields come from the `Synchronous Connection Complete`
+/// event. That event reports the link type, timing, packet lengths, and air
+/// mode, but not which packet type the controller selected, and the enhanced
+/// setup commands carry coding formats instead of a `Voice_Setting`. The
+/// `requested_*` fields therefore describe the host's offer, not the on-air
+/// result.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct ScoInfo {
@@ -593,10 +606,18 @@ pub struct ScoInfo {
     pub addr: BdAddr,
     /// SCO or eSCO.
     pub link_type: ScoLinkType,
-    /// Voice setting used for the link.
-    pub voice_setting: VoiceSetting,
-    /// Packet-type bitmask.
-    pub packet_type: u16,
+    /// Packet-type mask offered to the controller, when the host issued the
+    /// setup or accept command for this link.
+    ///
+    /// This is the requested mask, not the negotiated on-air packet type: the
+    /// `Synchronous Connection Complete` event does not report the selected
+    /// packet type.
+    pub requested_packet_type: Option<u16>,
+    /// `Voice_Setting` sent with a basic setup or accept command.
+    ///
+    /// `None` for enhanced links, whose command carries coding formats
+    /// instead, and when the host did not issue a command for the link.
+    pub requested_voice_setting: Option<VoiceSetting>,
     /// Transmission interval in slots (eSCO only).
     pub transmission_interval: u8,
     /// Retransmission window in slots (eSCO only).
@@ -661,7 +682,11 @@ pub(crate) struct ScoLink<const SCO_MTU: usize> {
     pub acl_handle: ConnHandle,
     pub addr: BdAddr,
     pub link_type: ScoLinkType,
-    pub params: ScoParams,
+    /// Parameters the host requested when it set up or accepted this link.
+    ///
+    /// `None` when the controller reported a link the host never issued a
+    /// command for.
+    pub requested: Option<ScoParams>,
     pub transmission_interval: u8,
     pub retransmission_window: u8,
     pub rx_packet_length: u16,
@@ -692,13 +717,22 @@ pub(crate) struct ScoLink<const SCO_MTU: usize> {
 impl<const SCO_MTU: usize> ScoLink<SCO_MTU> {
     #[must_use]
     pub fn info(&self) -> ScoInfo {
+        let (requested_packet_type, requested_voice_setting) = match self.requested {
+            Some(params) => (
+                Some(params.packet_type),
+                // The enhanced commands carry coding formats instead of a
+                // `Voice_Setting`, so there is nothing to report for them.
+                params.esco.is_none().then_some(params.voice_setting),
+            ),
+            None => (None, None),
+        };
         ScoInfo {
             handle: self.handle,
             acl_handle: self.acl_handle,
             addr: self.addr,
             link_type: self.link_type,
-            voice_setting: self.params.voice_setting,
-            packet_type: self.params.packet_type,
+            requested_packet_type,
+            requested_voice_setting,
             transmission_interval: self.transmission_interval,
             retransmission_window: self.retransmission_window,
             rx_packet_length: self.rx_packet_length,
@@ -1078,7 +1112,7 @@ mod tests {
             acl_handle: ConnHandle::new(2).unwrap(),
             addr: BdAddr::NULL,
             link_type: ScoLinkType::Sco,
-            params: ScoParams::default(),
+            requested: Some(ScoParams::default()),
             transmission_interval: 0,
             retransmission_window: 0,
             rx_packet_length: 0,
@@ -1102,7 +1136,7 @@ mod tests {
             acl_handle: ConnHandle::new(4).unwrap(),
             addr: BdAddr::NULL,
             link_type: ScoLinkType::Esco,
-            params: ScoParams::default(),
+            requested: Some(ScoParams::default()),
             transmission_interval: 0,
             retransmission_window: 0,
             rx_packet_length: 0,

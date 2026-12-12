@@ -174,7 +174,8 @@ fn setup_and_teardown_sco_link() {
     assert_eq!(info.acl_handle, acl_handle());
     assert_eq!(info.addr, PEER_A);
     assert_eq!(info.link_type, ScoLinkType::Sco);
-    assert_eq!(info.voice_setting, VoiceSetting::CVSD);
+    assert_eq!(info.requested_packet_type, Some(ScoParams::SCO_PACKET_HV3));
+    assert_eq!(info.requested_voice_setting, Some(VoiceSetting::CVSD));
     assert_eq!(info.tx_packet_length, 60);
     assert_eq!(info.rx_packet_length, 60);
     assert_eq!(stack.sco_connections().count(), 1);
@@ -222,7 +223,10 @@ fn setup_uses_enhanced_command_for_esco() {
 
     let info = stack.sco_connection(sco_handle()).unwrap();
     assert_eq!(info.link_type, ScoLinkType::Esco);
-    assert_eq!(info.voice_setting, VoiceSetting::TRANSPARENT);
+    // The enhanced command carries coding formats, not a Voice_Setting, so
+    // there is no requested voice setting to report.
+    assert_eq!(info.requested_voice_setting, None);
+    assert_eq!(info.requested_packet_type, Some(params.packet_type));
 }
 
 #[test]
