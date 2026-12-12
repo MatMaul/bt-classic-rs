@@ -468,6 +468,23 @@ fn packet_flow_uses_controller_credits() {
 }
 
 #[test]
+fn sco_send_allows_a_zero_length_payload() {
+    let now = Instant::from_micros(0);
+    let controller = FakeController::default();
+    let mut stack = connected(&controller, now);
+    establish_sco(&mut stack, &controller, now, ScoParams::default());
+    while stack.poll_event().is_some() {}
+
+    stack.sco_send(sco_handle(), &[]).unwrap();
+
+    let mut out = [0u8; 64];
+    let tx = stack.poll_sco(&mut out).expect("empty synchronous packet");
+    assert_eq!(tx.header.handle, sco_handle());
+    assert_eq!(tx.header.packet_status, PacketStatusFlag::CorrectlyReceived);
+    assert!(tx.data.is_empty());
+}
+
+#[test]
 fn sco_send_rejects_payloads_over_the_negotiated_length() {
     let now = Instant::from_micros(0);
     let controller = FakeController::default();

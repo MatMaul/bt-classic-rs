@@ -46,11 +46,12 @@ impl<
     /// [`Error::BufferTooSmall`]. Returns [`Error::WouldBlock`] when the
     /// per-link TX queue is full; [`Event::ScoTxReady`] reports when space is
     /// available again.
+    ///
+    /// An empty payload is accepted: `Data_Total_Length` is a plain one-octet
+    /// length with no minimum (Core spec, Vol 4, Part E, section 5.4.3), so a
+    /// zero-length synchronous packet is representable and is sent as such.
     pub fn sco_send(&mut self, handle: ConnHandle, data: &[u8]) -> Result<(), Error> {
         self.require_ready()?;
-        if data.is_empty() {
-            return Err(Error::InvalidParameter);
-        }
         if let Some(link) = self.sco.link(handle)
             && link.tx_packet_length != 0
             && data.len() > usize::from(link.tx_packet_length)
@@ -94,11 +95,10 @@ impl<
     /// the host never overruns the controller's synchronous buffers unless the
     /// caller accepts that risk for a specific controller.
     pub fn poll_sco<'a>(&'a mut self, out: &'a mut [u8]) -> Option<ScoTx<'a>> {
+        // A zero-length payload needs no output space, so an empty `out` still
+        // lets a queued empty packet be returned. Non-empty packets are skipped
+        // by `take_pending_sco` when `max` is zero.
         let max = self.max_sco_packet().min(out.len());
-        if max == 0 {
-            return None;
-        }
-
         let (handle, len) = self.take_pending_sco(out, max)?;
         self.hci.sco_outstanding = self.hci.sco_outstanding.saturating_add(1);
         trace!(
@@ -891,6 +891,35 @@ mod tests {
         // An unreported (zero) negotiated length does not constrain the link.
         stack.sco.link_mut(handle).unwrap().tx_packet_length = 0;
         assert_eq!(stack.sco_send(handle, &[0, 1, 2, 3]), Ok(()));
+    }
+
+    #[test]
+    fn sco_send_accepts_an_empty_payload() {
+        let handle = ConnHandle::new(2).unwrap();
+        let mut stack = ready_host();
+        stack.sco.insert(link(handle, &[])).expect("free SCO slot");
+
+        assert_eq!(stack.sco_send(handle, &[]), Ok(()));
+
+        let mut out = [0u8; 64];
+        let tx = stack.poll_sco(&mut out).expect("empty packet");
+        assert_eq!(tx.header.handle, handle);
+        assert_eq!(tx.data, &[]);
+    }
+
+    #[test]
+    fn empty_payload_survives_an_empty_output_buffer() {
+        let handle = ConnHandle::new(2).unwrap();
+        let mut stack = ready_host();
+        stack.sco.insert(link(handle, &[])).expect("free SCO slot");
+
+        assert_eq!(stack.sco_send(handle, &[]), Ok(()));
+
+        let mut out = [0u8; 0];
+        let tx = stack
+            .poll_sco(&mut out)
+            .expect("empty packet needs no output space");
+        assert_eq!(tx.data, &[]);
     }
 
     #[test]
