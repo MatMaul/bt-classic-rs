@@ -1106,8 +1106,6 @@ pub enum SdpResponseExpect {
     Error {
         /// Error variant name.
         error: String,
-        /// Additional information bytes.
-        info: Vec<u8>,
     },
 }
 
@@ -5818,18 +5816,12 @@ fn parse_sdp_response(ctx: Ctx, value: &Json) -> Result<SdpResponseExpect, LoadE
             })
         }
         "Error" => {
-            check_known_keys(ctx, object, &["type", "error", "info"])?;
+            check_known_keys(ctx, object, &["type", "error"])?;
             let error = required_string(ctx, object, "error")?;
             if sdp_error_from_name(&error).is_none() {
                 return Err(ctx.err(format!("unknown SDP error `{error}`")));
             }
-            Ok(SdpResponseExpect::Error {
-                error,
-                info: optional(object, "info")
-                    .map(|value| bytes_value(ctx, value, "info"))
-                    .transpose()?
-                    .unwrap_or_default(),
-            })
+            Ok(SdpResponseExpect::Error { error })
         }
         other => Err(ctx.err(format!("unknown SDP response type `{other}`"))),
     }

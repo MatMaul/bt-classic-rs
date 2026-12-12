@@ -1110,7 +1110,7 @@ impl<const MAX_CHANNELS: usize> ServerState<MAX_CHANNELS> {
         if !error.is_protocol_error() {
             return 0;
         }
-        pdu::encode_error_response(out, transaction_id, error, &[]).unwrap_or(0)
+        pdu::encode_error_response(out, transaction_id, error).unwrap_or(0)
     }
 }
 

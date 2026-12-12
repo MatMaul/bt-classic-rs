@@ -442,7 +442,7 @@ fn response_vectors_match_the_corpus() {
                     vector.id
                 );
             }
-            (Response::Error(actual), SdpResponseExpect::Error { error, info }) => {
+            (Response::Error(actual), SdpResponseExpect::Error { error }) => {
                 let code = sdp_error_code(error).expect("validated error name");
                 assert_eq!(
                     actual.error,
@@ -450,7 +450,6 @@ fn response_vectors_match_the_corpus() {
                     "{}",
                     vector.id
                 );
-                assert_eq!(actual.info, info.as_slice(), "{}: info", vector.id);
             }
             _ => panic!("{}: response type mismatch", vector.id),
         }
@@ -492,10 +491,10 @@ fn response_vectors_match_the_corpus() {
                     continuation,
                 )
             }
-            SdpResponseExpect::Error { error, info } => {
+            SdpResponseExpect::Error { error } => {
                 let code = sdp_error_code(error).expect("validated error name");
                 let error = SdpError::from_raw(code).expect("known error");
-                pdu::encode_error_response(&mut out, vector.transaction_id, error, info)
+                pdu::encode_error_response(&mut out, vector.transaction_id, error)
             }
         }
         .unwrap_or_else(|error| panic!("{}: {error:?}", vector.id));

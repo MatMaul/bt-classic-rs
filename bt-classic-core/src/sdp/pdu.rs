@@ -472,7 +472,7 @@ pub enum Response<'a> {
     /// Service search attribute response.
     ServiceSearchAttribute(ServiceSearchAttributeResponse<'a>),
     /// Error response.
-    Error(ErrorResponse<'a>),
+    Error(ErrorResponse),
 }
 
 /// A service search response.
@@ -596,12 +596,13 @@ impl<'a> Iterator for AttributeListsIter<'a> {
 }
 
 /// An error response.
+///
+/// The specification defines only a 2-byte `ErrorCode` parameter for
+/// `SDP_ERROR_RSP`; there are no additional parameters.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct ErrorResponse<'a> {
+pub struct ErrorResponse {
     /// Error code.
     pub error: SdpError,
-    /// Optional additional information.
-    pub info: &'a [u8],
 }
 
 /// Parses the parameters of an SDP response PDU.
@@ -613,10 +614,9 @@ pub fn parse_response(pdu_id: u8, parameters: &[u8]) -> Result<Response<'_>, Sdp
             }
             let code = u16::from_be_bytes([parameters[0], parameters[1]]);
             let error = SdpError::from_raw(code).unwrap_or(SdpError::InvalidRequestSyntax);
-            Ok(Response::Error(ErrorResponse {
-                error,
-                info: &parameters[2..],
-            }))
+            // Be lenient about trailing bytes: the specification defines only
+            // `ErrorCode`, but some peers append implementation-defined data.
+            Ok(Response::Error(ErrorResponse { error }))
         }
         PDU_SERVICE_SEARCH_RESPONSE => {
             if parameters.len() < 4 {
@@ -1256,18 +1256,15 @@ pub fn encode_error_response(
     out: &mut [u8],
     transaction_id: u16,
     error: SdpError,
-    info: &[u8],
 ) -> Result<usize, Error> {
     if out.len() < HEADER_LEN {
         return Err(Error::BufferTooSmall);
     }
-    let code = error.as_raw();
-    if !error.is_protocol_error() || info.len() + 2 > u16::MAX as usize {
+    if !error.is_protocol_error() {
         return Err(Error::InvalidParameter);
     }
     let mut offset = HEADER_LEN;
-    offset += write_u16(&mut out[offset..], code)?;
-    offset += write_slice(&mut out[offset..], info)?;
+    offset += write_u16(&mut out[offset..], error.as_raw())?;
     let parameter_length = u16::try_from(offset - HEADER_LEN).map_err(|_| Error::BufferTooSmall)?;
     write_header(out, PDU_ERROR_RESPONSE, transaction_id, parameter_length)?;
     Ok(offset)
@@ -1513,8 +1510,7 @@ mod tests {
     #[test]
     fn rejects_inconsistent_lengths() {
         let mut buffer = [0u8; 32];
-        let len =
-            encode_error_response(&mut buffer, 1, SdpError::InvalidRequestSyntax, &[]).unwrap();
+        let len = encode_error_response(&mut buffer, 1, SdpError::InvalidRequestSyntax).unwrap();
         buffer[4] = buffer[4].wrapping_add(1);
         assert_eq!(parse_pdu(&buffer[..len]), Err(SdpError::InvalidPduSize));
     }
