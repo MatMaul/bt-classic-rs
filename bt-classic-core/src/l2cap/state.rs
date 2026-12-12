@@ -645,6 +645,21 @@ impl<const L2CAP_MTU: usize> Channel<L2CAP_MTU> {
         self.local_mtu = params.mtu;
         self.params = params;
     }
+
+    /// Whether this channel's PDUs must be marked non-automatically-flushable.
+    ///
+    /// Vol 3 Part A §7.5 requires the non-flushable Packet_Boundary_Flag for a
+    /// reliable connection, and §5.2 defines a reliable channel as one with an
+    /// infinite Flush Timeout (`0xFFFF`, also the default when the option is
+    /// absent). Enhanced Retransmission mode recovers lost PDUs through its own
+    /// ARQ, so its frames are never at the Controller's mercy.
+    fn is_reliable(&self) -> bool {
+        self.mode.is_ertm()
+            || match self.params.flush_timeout {
+                None | Some(u16::MAX) => true,
+                Some(_) => false,
+            }
+    }
 }
 
 /// The L2CAP layer state owned by the stack.

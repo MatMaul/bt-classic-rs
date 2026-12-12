@@ -116,9 +116,15 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
 
             let len = (total - offset).min(max);
             // Vol 3 Part A §7.5: every PDU on a reliable connection is
-            // non-automatically-flushable. The signaling channel and ERTM
-            // are reliable; Basic-mode data channels are not.
-            let reliable = matches!(source, TxSource::Signal | TxSource::Ertm { .. });
+            // non-automatically-flushable. The signaling channel and ERTM are
+            // always reliable; a Basic-mode channel is reliable only while its
+            // negotiated Flush Timeout is infinite (§5.2).
+            let reliable = match source {
+                TxSource::Signal | TxSource::Ertm { .. } => true,
+                TxSource::Channel(index) => self.channels[index]
+                    .as_ref()
+                    .is_some_and(Channel::is_reliable),
+            };
             let pb = if offset != 0 {
                 PbFlag::Continuing
             } else if reliable {
@@ -312,6 +318,16 @@ mod tests {
             .expect("channel")
     }
 
+    fn set_flush_timeout(state: &mut L2capState<2, 4, 64>, cid: u16, timeout: Option<u16>) {
+        let channel = state
+            .channels
+            .iter_mut()
+            .flatten()
+            .find(|channel| channel.local_cid == cid)
+            .expect("channel");
+        channel.params.flush_timeout = timeout;
+    }
+
     fn next_tx(state: &mut L2capState<2, 4, 64>, now: Instant) -> Option<std::vec::Vec<u8>> {
         next_tx_fragment(state, 64, now).map(|(_, bytes)| bytes)
     }
@@ -375,9 +391,33 @@ mod tests {
     }
 
     #[test]
-    fn basic_pdu_uses_the_flushable_pb_flag() {
+    fn basic_pdu_without_a_flush_timeout_uses_the_non_flushable_pb_flag() {
         let now = Instant::from_micros(0);
         let (mut state, _handle, local_cid) = state_with_channel(ChannelState::Open);
+        let cid = ChannelId::from_raw(local_cid);
+        state.send(cid, &[0xaa, 0xbb, 0xcc]).unwrap();
+
+        let (pb, _) = next_tx_fragment(&mut state, 64, now).expect("expected a PDU");
+        assert_eq!(pb, PbFlag::FirstNonFlushable);
+    }
+
+    #[test]
+    fn basic_pdu_with_an_infinite_flush_timeout_uses_the_non_flushable_pb_flag() {
+        let now = Instant::from_micros(0);
+        let (mut state, _handle, local_cid) = state_with_channel(ChannelState::Open);
+        set_flush_timeout(&mut state, local_cid, Some(u16::MAX));
+        let cid = ChannelId::from_raw(local_cid);
+        state.send(cid, &[0xaa, 0xbb, 0xcc]).unwrap();
+
+        let (pb, _) = next_tx_fragment(&mut state, 64, now).expect("expected a PDU");
+        assert_eq!(pb, PbFlag::FirstNonFlushable);
+    }
+
+    #[test]
+    fn basic_pdu_with_a_finite_flush_timeout_uses_the_flushable_pb_flag() {
+        let now = Instant::from_micros(0);
+        let (mut state, _handle, local_cid) = state_with_channel(ChannelState::Open);
+        set_flush_timeout(&mut state, local_cid, Some(100));
         let cid = ChannelId::from_raw(local_cid);
         state.send(cid, &[0xaa, 0xbb, 0xcc]).unwrap();
 
@@ -386,14 +426,28 @@ mod tests {
     }
 
     #[test]
-    fn fragmented_basic_pdu_stays_flushable() {
+    fn fragmented_basic_pdu_with_a_finite_flush_timeout_stays_flushable() {
+        let now = Instant::from_micros(0);
+        let (mut state, _handle, local_cid) = state_with_channel(ChannelState::Open);
+        set_flush_timeout(&mut state, local_cid, Some(100));
+        let cid = ChannelId::from_raw(local_cid);
+        state.send(cid, &[0xaa; 16]).unwrap();
+
+        let (first, _) = next_tx_fragment(&mut state, 8, now).expect("first fragment");
+        assert_eq!(first, PbFlag::FirstFlushable);
+        let (second, _) = next_tx_fragment(&mut state, 8, now).expect("second fragment");
+        assert_eq!(second, PbFlag::Continuing);
+    }
+
+    #[test]
+    fn fragmented_basic_pdu_without_a_flush_timeout_stays_non_flushable() {
         let now = Instant::from_micros(0);
         let (mut state, _handle, local_cid) = state_with_channel(ChannelState::Open);
         let cid = ChannelId::from_raw(local_cid);
         state.send(cid, &[0xaa; 16]).unwrap();
 
         let (first, _) = next_tx_fragment(&mut state, 8, now).expect("first fragment");
-        assert_eq!(first, PbFlag::FirstFlushable);
+        assert_eq!(first, PbFlag::FirstNonFlushable);
         let (second, _) = next_tx_fragment(&mut state, 8, now).expect("second fragment");
         assert_eq!(second, PbFlag::Continuing);
     }
