@@ -897,6 +897,26 @@ pub struct ErtmCounters {
     pub framing_errors: u32,
     /// Controller flushes that affected this channel.
     pub flushes: u32,
+    /// I-frames handed to the transmit path, including retransmissions.
+    pub iframes_sent: u32,
+    /// Well-formed I-frames received from the peer, including duplicates and
+    /// out-of-order frames.
+    pub iframes_received: u32,
+    /// Supervisory frames handed to the transmit path.
+    pub sframes_sent: u32,
+    /// Well-formed supervisory frames received from the peer.
+    pub sframes_received: u32,
+    /// SREJ frames sent to request selective retransmission.
+    pub srej_sent: u32,
+    /// REJ frames sent to request go-back-N retransmission.
+    pub rej_sent: u32,
+    /// RNR frames sent to report a local receive-busy condition.
+    pub rnr_sent: u32,
+    /// RR frames sent to acknowledge received I-frames or answer a poll.
+    pub rr_sent: u32,
+    /// Peak value of the §8.6.5.3 `UnackedFrames` variable observed on this
+    /// channel. Aggregation reports the maximum across channels.
+    pub max_unacked_frames: u32,
 }
 
 impl ErtmCounters {
@@ -914,6 +934,19 @@ impl ErtmCounters {
         self.fcs_errors = self.fcs_errors.saturating_add(other.fcs_errors);
         self.framing_errors = self.framing_errors.saturating_add(other.framing_errors);
         self.flushes = self.flushes.saturating_add(other.flushes);
+        self.iframes_sent = self.iframes_sent.saturating_add(other.iframes_sent);
+        self.iframes_received = self.iframes_received.saturating_add(other.iframes_received);
+        self.sframes_sent = self.sframes_sent.saturating_add(other.sframes_sent);
+        self.sframes_received = self.sframes_received.saturating_add(other.sframes_received);
+        self.srej_sent = self.srej_sent.saturating_add(other.srej_sent);
+        self.rej_sent = self.rej_sent.saturating_add(other.rej_sent);
+        self.rnr_sent = self.rnr_sent.saturating_add(other.rnr_sent);
+        self.rr_sent = self.rr_sent.saturating_add(other.rr_sent);
+        // A peak gauge does not sum: the aggregate reports the largest
+        // outstanding window seen on any channel.
+        if other.max_unacked_frames > self.max_unacked_frames {
+            self.max_unacked_frames = other.max_unacked_frames;
+        }
     }
 }
 

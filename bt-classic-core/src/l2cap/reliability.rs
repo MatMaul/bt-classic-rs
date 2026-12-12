@@ -344,6 +344,25 @@ impl ErtmChannel {
         self.counters
     }
 
+    /// Records a supervisory frame handed to the transmit path.
+    fn note_s_frame_sent(&mut self, function: Supervisory) {
+        self.counters.sframes_sent = self.counters.sframes_sent.saturating_add(1);
+        match function {
+            Supervisory::Srej => {
+                self.counters.srej_sent = self.counters.srej_sent.saturating_add(1);
+            }
+            Supervisory::Rej => {
+                self.counters.rej_sent = self.counters.rej_sent.saturating_add(1);
+            }
+            Supervisory::Rnr => {
+                self.counters.rnr_sent = self.counters.rnr_sent.saturating_add(1);
+            }
+            Supervisory::Rr => {
+                self.counters.rr_sent = self.counters.rr_sent.saturating_add(1);
+            }
+        }
+    }
+
     /// Returns whether the channel has a control or information frame ready.
     #[must_use]
     pub(crate) fn has_tx(&self) -> bool {
@@ -452,6 +471,7 @@ impl ErtmChannel {
             } else {
                 Supervisory::Rr
             };
+            self.note_s_frame_sent(function);
             return Some(ErtmTxFrame::S {
                 function,
                 req_seq: self.rx_expected,
@@ -470,6 +490,7 @@ impl ErtmChannel {
             self.rx_missing &= !frame;
             self.rx_srej_requested |= frame;
             let final_bit = core::mem::take(&mut self.respond_poll);
+            self.note_s_frame_sent(Supervisory::Srej);
             return Some(ErtmTxFrame::S {
                 function: Supervisory::Srej,
                 req_seq: self.rx_expected.wrapping_add(offset) & MAX_SEQ,
@@ -494,6 +515,7 @@ impl ErtmChannel {
             // except that an F=1 must travel in its own frame (§8.6.1.5), so
             // leave `respond_poll` set to emit a trailing RR(F=1) when owed.
             self.pending_ack = self.respond_poll;
+            self.note_s_frame_sent(function);
             return Some(ErtmTxFrame::S {
                 function,
                 req_seq: self.rx_expected,
@@ -507,6 +529,7 @@ impl ErtmChannel {
             self.pending_ack = false;
             self.rnr_sent |= self.local_busy;
             let final_bit = core::mem::take(&mut self.respond_poll);
+            self.note_s_frame_sent(Supervisory::Rnr);
             return Some(ErtmTxFrame::S {
                 function: Supervisory::Rnr,
                 req_seq: self.rx_expected,
@@ -524,6 +547,7 @@ impl ErtmChannel {
             } else {
                 Supervisory::Rr
             };
+            self.note_s_frame_sent(function);
             return Some(ErtmTxFrame::S {
                 function,
                 req_seq: self.rx_expected,
@@ -594,6 +618,9 @@ impl ErtmChannel {
             self.next_seq = seq.wrapping_add(1) & MAX_SEQ;
             self.send_seq = self.next_seq;
             self.unacked = self.unacked.saturating_add(1);
+            if u32::from(self.unacked) > self.counters.max_unacked_frames {
+                self.counters.max_unacked_frames = u32::from(self.unacked);
+            }
         } else {
             self.counters.retransmissions = self.counters.retransmissions.saturating_add(1);
             if advance {
@@ -609,6 +636,7 @@ impl ErtmChannel {
         // arms it when the Retransmission Timer turns into a poll.
         self.update_stall();
 
+        self.counters.iframes_sent = self.counters.iframes_sent.saturating_add(1);
         Some(ErtmTxFrame::I {
             seq,
             req_seq: self.rx_expected,
@@ -1059,6 +1087,18 @@ impl ErtmChannel {
                 tx_complete: false,
                 fatal: true,
             };
+        }
+
+        // Count every well-formed frame that passed the FCS and length checks,
+        // including duplicates, out-of-order I-frames, and frames later rejected
+        // by the sequence checks below.
+        match control {
+            Control::I { .. } => {
+                self.counters.iframes_received = self.counters.iframes_received.saturating_add(1);
+            }
+            Control::S { .. } => {
+                self.counters.sframes_received = self.counters.sframes_received.saturating_add(1);
+            }
         }
 
         // §8.6.5.9: an I-frame whose TxSeq is outside the receive window is
@@ -2841,6 +2881,48 @@ mod tests {
             &[0, 1, 3],
             "each gap must be requested once"
         );
+        assert_eq!(channel.counters().srej_sent, 3);
+        assert_eq!(channel.counters().sframes_sent, 3);
+        assert_eq!(channel.counters().iframes_received, 2);
+    }
+
+    #[test]
+    fn frame_counters_track_traffic_and_peak_window() {
+        // Five I-frames are outstanding together, so the peak UnackedFrames
+        // gauge matches the transmit sequence span.
+        let mut channel = channel_with_five_unacked();
+        let counters = channel.counters();
+        assert_eq!(counters.iframes_sent, 5);
+        assert_eq!(counters.max_unacked_frames, 5);
+
+        // A complete I-frame from the peer counts in the receive direction.
+        let mut sdu = Vec::<u8, 1024>::new();
+        let result = receive(
+            &mut channel,
+            &mut sdu,
+            i_frame(Sar::Complete, 0),
+            &[0x11, 0x22],
+            true,
+        );
+        assert!(result.data);
+        assert_eq!(channel.counters().iframes_received, 1);
+
+        // The in-order I-frame owes an acknowledgement, sent as an RR.
+        let frame = channel
+            .next_frame(Instant::ZERO, &[0xaa; 38])
+            .expect("no acknowledgement");
+        assert!(matches!(
+            frame,
+            ErtmTxFrame::S {
+                function: Supervisory::Rr,
+                ..
+            }
+        ));
+        let counters = channel.counters();
+        assert_eq!(counters.sframes_sent, 1);
+        assert_eq!(counters.rr_sent, 1);
+        assert_eq!(counters.srej_sent, 0);
+        assert_eq!(counters.sframes_received, 0);
     }
 
     #[test]
