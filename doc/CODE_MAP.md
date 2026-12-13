@@ -28,7 +28,9 @@ Where the implementation lives. Paths are relative to the repository root.
 - `bt-classic-core/src/l2cap/` — public types, signaling, ERTM codec, and
   reliability state. The per-stack state machine (`state.rs`) is split into
   `api`, `rx`, `tx`, `configuration`, `signaling`, `timers`, and `lifecycle`
-  submodules.
+  submodules. `state/signaling.rs` keeps ingress, dispatch, and the shared
+  rejection helpers, with the handlers split by family under
+  `state/signaling/` (`connection`, `configure`, `disconnection`, `information`).
 - `bt-classic-core/src/sco.rs` — SCO/eSCO public types, the bounded link
   table, TX/RX buffers, and packet-credit state.
 - `bt-classic-core/src/security.rs` — `SecurityManager`, the bounded
