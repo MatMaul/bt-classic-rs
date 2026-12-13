@@ -7,6 +7,7 @@ next to the specification it belongs to (for example `../../spec/core/`,
 
 | Script | Purpose |
 | --- | --- |
+| [`download_specs.py`](../download_specs.py) | Download the specification PDFs from bluetooth.com into `spec/_pdfs` |
 | [`convert_spec.py`](../convert_spec.py) | Convert every PDF in `spec/_pdfs` (wrapper) |
 | [`convert.py`](convert.py) | Unified entry point: `convert.py a2dp`, `convert.py hfp`, `convert.py core --all` |
 | [`convert_core.py`](convert_core.py) | Bluetooth Core Specification converter |
@@ -21,6 +22,27 @@ the shared extraction/rendering helpers from `convert_core.py`.
 ```sh
 python3 -m pip install -r scripts/spec/requirements.txt
 ```
+
+## Downloading the PDFs
+
+`spec/_pdfs/` is not checked in, so fetch the source PDFs first:
+
+```sh
+# every specification in the downloader's SPECS manifest
+python3 scripts/download_specs.py
+
+# a subset, or just show the known target keys
+python3 scripts/download_specs.py --only a2dp --only hfp
+python3 scripts/download_specs.py --list
+```
+
+The downloader reads each specification's detail page, follows the SIG's
+download-confirmation hop, and names the file from the server's
+`Content-Disposition` header (for example `A2DP_v1.4.1.pdf`), which is the
+naming the converters expect. The version of each spec is pinned by the detail
+page URL in `SPECS`; update that entry when the stack adopts a newer version.
+Use `--dry-run` to resolve links without downloading, `--dest` to choose another
+directory, and `--force` to re-download existing files.
 
 ## Quick start
 
