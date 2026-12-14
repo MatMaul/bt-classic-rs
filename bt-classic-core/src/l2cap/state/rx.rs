@@ -579,6 +579,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                 // truncated frame is not identifiable, so it is dropped.
                 if signal_head_len == signal::HEADER_LEN
                     && !signal::is_response(signal_head[0])
+                    && signal_head[1] != 0
                     && self
                         .send_signaling_mtu_reject(conn_index, signal_head[1])
                         .is_err()
@@ -758,6 +759,21 @@ mod tests {
             poll_signaling(&mut state, now).is_none(),
             "an oversized frame earns exactly one reject"
         );
+    }
+
+    #[test]
+    fn oversized_command_with_zero_identifier_is_dropped() {
+        let now = Instant::from_micros(0);
+        let (mut state, handle) = state_with_link();
+
+        // §4: identifier 0 is invalid and must never be emitted in a reject.
+        let oversized = command(code::ECHO_REQUEST, 0, &[0u8; 72]);
+        let packet = signaling_pdu(&oversized);
+        state
+            .receive(handle, PbFlag::Complete, &packet, now)
+            .unwrap();
+
+        assert!(poll_signaling(&mut state, now).is_none());
     }
 
     #[test]
