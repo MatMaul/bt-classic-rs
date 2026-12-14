@@ -202,6 +202,8 @@ pub enum OwnedEvent {
     ScoConnectionChanged {
         /// SCO/eSCO connection handle.
         handle: ConnHandle,
+        /// Completion status of the reconfiguration.
+        status: Status,
         /// Transmission interval in slots.
         transmission_interval: u8,
         /// Retransmission window in slots.
@@ -562,12 +564,14 @@ impl Event<'_> {
             Self::ScoRxOverrun { handle } => OwnedEvent::ScoRxOverrun { handle },
             Self::ScoConnectionChanged {
                 handle,
+                status,
                 transmission_interval,
                 retransmission_window,
                 rx_packet_length,
                 tx_packet_length,
             } => OwnedEvent::ScoConnectionChanged {
                 handle,
+                status,
                 transmission_interval,
                 retransmission_window,
                 rx_packet_length,

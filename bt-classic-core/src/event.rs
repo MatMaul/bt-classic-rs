@@ -169,9 +169,15 @@ pub enum Event<'a> {
         handle: ConnHandle,
     },
     /// The parameters of a synchronous link changed.
+    ///
+    /// Reports the controller's `Synchronous Connection Changed` event. A
+    /// failed reconfiguration reports a non-success `status`; the link state is
+    /// left unchanged and the parameter fields report its current values.
     ScoConnectionChanged {
         /// SCO/eSCO connection handle.
         handle: ConnHandle,
+        /// Completion status of the reconfiguration.
+        status: Status,
         /// Transmission interval in slots.
         transmission_interval: u8,
         /// Retransmission window in slots.

@@ -463,16 +463,57 @@ fn synchronous_link_change_updates_the_link() {
     while let Some(event) = stack.poll_event() {
         if let Event::ScoConnectionChanged {
             handle,
+            status,
             retransmission_window,
             ..
         } = event
         {
             assert_eq!(handle, sco_handle());
+            assert_eq!(status, Status::SUCCESS);
             assert_eq!(retransmission_window, 0x08);
             changed = true;
         }
     }
     assert!(changed);
+}
+
+#[test]
+fn failed_synchronous_link_change_is_reported_without_updating_the_link() {
+    let now = Instant::from_micros(0);
+    let controller = FakeController::default();
+    let mut stack = connected(&controller, now);
+    establish_sco(&mut stack, &controller, now, ScoParams::default());
+    while stack.poll_event().is_some() {}
+    let before = stack.sco_connection(sco_handle()).unwrap();
+
+    controller.synchronous_connection_changed(
+        &mut stack,
+        now,
+        Status::REJECTED_DUE_TO_LIMITED_RESOURCES,
+        sco_handle(),
+        0x0c,
+        0x08,
+        72,
+        72,
+    );
+
+    assert_eq!(stack.sco_connection(sco_handle()).unwrap(), before);
+    assert!(matches!(
+        stack.poll_event(),
+        Some(Event::ScoConnectionChanged {
+            handle,
+            status,
+            transmission_interval,
+            retransmission_window,
+            rx_packet_length,
+            tx_packet_length,
+        }) if handle == sco_handle()
+            && status == Status::REJECTED_DUE_TO_LIMITED_RESOURCES
+            && transmission_interval == before.transmission_interval
+            && retransmission_window == before.retransmission_window
+            && rx_packet_length == before.rx_packet_length
+            && tx_packet_length == before.tx_packet_length
+    ));
 }
 
 #[test]

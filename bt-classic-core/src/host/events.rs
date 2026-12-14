@@ -558,6 +558,7 @@ pub(super) enum EventMeta {
     },
     ScoConnectionChanged {
         handle: ConnHandle,
+        status: Status,
         transmission_interval: u8,
         retransmission_window: u8,
         rx_packet_length: u16,
@@ -850,12 +851,14 @@ impl EventMeta {
             Self::ScoRxOverrun { handle } => Some(Event::ScoRxOverrun { handle }),
             Self::ScoConnectionChanged {
                 handle,
+                status,
                 transmission_interval,
                 retransmission_window,
                 rx_packet_length,
                 tx_packet_length,
             } => Some(Event::ScoConnectionChanged {
                 handle,
+                status,
                 transmission_interval,
                 retransmission_window,
                 rx_packet_length,

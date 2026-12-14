@@ -664,19 +664,40 @@ impl<
         rx_packet_length: u16,
         tx_packet_length: u16,
     ) {
-        if !status.is_success() {
-            return;
-        }
         let Some(link) = self.sco.link_mut(handle) else {
             self.sco.protocol_errors = self.sco.protocol_errors.saturating_add(1);
             return;
         };
-        link.transmission_interval = transmission_interval;
-        link.retransmission_window = retransmission_window;
-        link.rx_packet_length = rx_packet_length;
-        link.tx_packet_length = tx_packet_length;
+        if status.is_success() {
+            link.transmission_interval = transmission_interval;
+            link.retransmission_window = retransmission_window;
+            link.rx_packet_length = rx_packet_length;
+            link.tx_packet_length = tx_packet_length;
+            self.push_event(EventMeta::ScoConnectionChanged {
+                handle,
+                status,
+                transmission_interval,
+                retransmission_window,
+                rx_packet_length,
+                tx_packet_length,
+            });
+            return;
+        }
+        warn!(
+            "sco",
+            "synchronous connection change failed",
+            u16("handle", handle.raw()),
+            u8("status", status.raw())
+        );
+        // Leave the link untouched and report its current parameters with the
+        // failure status, mirroring `EncryptionChanged`.
+        let transmission_interval = link.transmission_interval;
+        let retransmission_window = link.retransmission_window;
+        let rx_packet_length = link.rx_packet_length;
+        let tx_packet_length = link.tx_packet_length;
         self.push_event(EventMeta::ScoConnectionChanged {
             handle,
+            status,
             transmission_interval,
             retransmission_window,
             rx_packet_length,
