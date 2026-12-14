@@ -2009,6 +2009,86 @@ fn fragmented_configure_request_is_processed_only_at_c0() {
     );
 }
 
+/// §4.4: the Continuation flag exists so an option list larger than the
+/// receiver's `MTU_sig` can be spread over several Configure Requests. The join
+/// must therefore not be capped at the signaling MTU.
+#[test]
+fn fragmented_configure_request_may_exceed_the_signaling_mtu() {
+    let now = Instant::from_micros(0);
+    let (mut state, handle, local_cid) = basic_inbound_config();
+
+    // First fragment: a large hint option (type 0x80), ignored by the parser.
+    // Its 52 value octets plus the two header octets still fit one C-frame.
+    let mut first = std::vec::Vec::new();
+    first.extend_from_slice(&[0x80, 52]);
+    first.extend_from_slice(&[0u8; 52]);
+
+    state
+        .receive(
+            handle,
+            PbFlag::Complete,
+            &configure_request_with_flags(
+                local_cid,
+                10,
+                signal::configure_flags::CONTINUATION,
+                &first,
+            ),
+            now,
+        )
+        .unwrap();
+    let response = poll_signaling(&mut state, now);
+    assert_eq!(response[4], code::CONFIGURE_RESPONSE);
+    assert_eq!(response_result(&response), config_result::SUCCESS);
+    assert_eq!(
+        response_flags(&response),
+        signal::configure_flags::CONTINUATION
+    );
+
+    // Final fragment: the MTU plus another hint option. The two fragments
+    // together exceed the signaling PDU limit, which the join must tolerate.
+    let mut last = std::vec::Vec::new();
+    last.extend_from_slice(&[option::MTU, 2]);
+    last.extend_from_slice(&MIN_MTU.to_le_bytes());
+    last.extend_from_slice(&[0x81, 10]);
+    last.extend_from_slice(&[0u8; 10]);
+    assert!(
+        first.len() + last.len() > signal::MAX_PDU,
+        "the joined option list exceeds MTU_sig"
+    );
+    assert!(
+        first.len() + last.len() <= signal::MAX_CONFIG_OPTIONS,
+        "the joined option list fits the dedicated buffer"
+    );
+
+    state
+        .receive(
+            handle,
+            PbFlag::Complete,
+            &configure_request_with_flags(local_cid, 11, 0, &last),
+            now,
+        )
+        .unwrap();
+
+    let response = poll_signaling(&mut state, now);
+    assert_eq!(response[4], code::CONFIGURE_RESPONSE);
+    assert_eq!(
+        response_result(&response),
+        config_result::SUCCESS,
+        "a fragment list larger than MTU_sig is still accepted"
+    );
+    assert_eq!(response_flags(&response), 0);
+
+    let channel = state
+        .channels
+        .iter()
+        .flatten()
+        .next()
+        .expect("the channel survives a join larger than MTU_sig");
+    assert!(channel.remote_cfg_received);
+    assert_eq!(channel.remote_mtu, Some(MIN_MTU));
+    assert!(channel.remote_cfg_options.is_empty());
+}
+
 /// A Configure Response with C=1 keeps the transaction alive: the stack
 /// sends a null-option Configure Request and only processes the final C=0
 /// response.
@@ -2072,55 +2152,111 @@ fn fragmented_configure_response_keeps_the_transaction_alive() {
     );
 }
 
-/// Observations joined from C=1 fragments are bounded; an oversized
-/// accumulation is rejected and closes the channel without ever opening it.
+/// §4.5: a fragmented Configure Response may also carry an option list larger
+/// than `MTU_sig`; the join uses the same dedicated buffer as the request
+/// direction.
 #[test]
-fn oversized_configure_request_accumulation_is_rejected() {
+fn fragmented_configure_response_may_exceed_the_signaling_mtu() {
     let now = Instant::from_micros(0);
-    let (mut state, handle, local_cid) = basic_inbound_config();
+    let (mut state, handle, local_cid, configure_id) =
+        configure_state(ChannelDirection::Outbound, L2capModeMask::ALL);
 
-    // 56 bytes of an ignored hint option (type 0xBF, 54-byte value): the
-    // most a single fragment can carry once the signaling headers are
-    // accounted for.
+    // A hint option (type 0x80), ignored by the parser, fills most of a frame.
     let mut hint = std::vec::Vec::new();
-    hint.push(0xbf);
-    hint.push(54);
-    hint.extend_from_slice(&[0u8; 54]);
-    assert_eq!(hint.len(), 56);
+    hint.extend_from_slice(&[0x80, 52]);
+    hint.extend_from_slice(&[0u8; 52]);
+
     state
         .receive(
             handle,
             PbFlag::Complete,
-            &configure_request_with_flags(
+            &configure_response_with_flags(
                 local_cid,
-                12,
+                configure_id,
                 signal::configure_flags::CONTINUATION,
+                config_result::SUCCESS,
                 &hint,
             ),
             now,
         )
         .unwrap();
-    let response = poll_signaling(&mut state, now);
-    assert_eq!(response_result(&response), config_result::SUCCESS);
-    assert_eq!(
-        response_flags(&response),
-        signal::configure_flags::CONTINUATION
-    );
 
-    // A further 12 bytes push the join past the bounded buffer.
-    let mut options = std::vec::Vec::new();
-    options.extend_from_slice(&[option::MTU, 2]);
-    options.extend_from_slice(&MIN_MTU.to_le_bytes());
-    options.extend_from_slice(&[option::FLUSH_TIMEOUT, 2]);
-    options.extend_from_slice(&0u16.to_le_bytes());
-    options.extend_from_slice(&[option::FLUSH_TIMEOUT, 2]);
-    options.extend_from_slice(&0u16.to_le_bytes());
-    assert_eq!(options.len(), 12);
+    let follow_up = poll_signaling(&mut state, now);
+    assert_eq!(follow_up[4], code::CONFIGURE_REQUEST);
+
+    // Two fragments together exceed MTU_sig but still fit the join buffer.
+    assert!(2 * hint.len() > signal::MAX_PDU);
+    assert!(2 * hint.len() <= signal::MAX_CONFIG_OPTIONS);
+    state
+        .receive(
+            handle,
+            PbFlag::Complete,
+            &configure_response_with_flags(
+                local_cid,
+                follow_up[5],
+                0,
+                config_result::SUCCESS,
+                &hint,
+            ),
+            now,
+        )
+        .unwrap();
+
+    let channel = state.channels.iter().flatten().next().unwrap();
+    assert!(
+        channel.local_cfg_rsp_received,
+        "a response join larger than MTU_sig still completes the transaction"
+    );
+    assert!(channel.local_cfg_rsp_options.is_empty());
+}
+
+/// Observations joined from C=1 fragments are bounded; an accumulation beyond
+/// the dedicated configuration buffer is rejected and closes the channel
+/// without ever opening it.
+#[test]
+fn oversized_configure_request_accumulation_is_rejected() {
+    let now = Instant::from_micros(0);
+    let (mut state, handle, local_cid) = basic_inbound_config();
+
+    // 56 bytes of an ignored hint option (type 0xBF, 54-byte value): the most a
+    // single fragment can carry once the signaling headers are accounted for.
+    let mut hint = std::vec::Vec::new();
+    hint.push(0xbf);
+    hint.push(54);
+    hint.extend_from_slice(&[0u8; 54]);
+    assert_eq!(hint.len(), 56);
+
+    // Two fragments fill 112 octets, still inside the configuration buffer.
+    for identifier in [12u8, 13] {
+        state
+            .receive(
+                handle,
+                PbFlag::Complete,
+                &configure_request_with_flags(
+                    local_cid,
+                    identifier,
+                    signal::configure_flags::CONTINUATION,
+                    &hint,
+                ),
+                now,
+            )
+            .unwrap();
+        let response = poll_signaling(&mut state, now);
+        assert_eq!(response_result(&response), config_result::SUCCESS);
+        assert_eq!(
+            response_flags(&response),
+            signal::configure_flags::CONTINUATION
+        );
+    }
+
+    // A third fragment pushes the join past the dedicated buffer despite each
+    // fragment fitting one signaling frame.
+    assert!(3 * hint.len() > signal::MAX_CONFIG_OPTIONS);
     let effects = state
         .receive(
             handle,
             PbFlag::Complete,
-            &configure_request_with_flags(local_cid, 13, 0, &options),
+            &configure_request_with_flags(local_cid, 14, 0, &hint),
             now,
         )
         .unwrap();

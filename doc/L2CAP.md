@@ -228,10 +228,12 @@ stateDiagram-v2
   state machine and is parsed as a whole. A response with `C=1` keeps the
   transaction alive: the stack sends a null-option Configure Request with
   `C=0` and waits for the peer's final `C=0` response, applying the joined
-  response options then. The join buffers are bounded by the signaling PDU
-  limit; malformed or oversized accumulations close the channel without
-  opening it. Outgoing requests and ordinary `C=0` single-fragment exchanges
-  are unchanged.
+  response options then. The join buffers use a dedicated per-channel budget
+  (`MAX_CONFIG_OPTIONS`, larger than `MTU_sig`): §4.4 lets a fragmented option
+  list exceed one signaling frame, so it must not be capped at the signaling
+  MTU. Malformed options, or an accumulation beyond that budget, close the
+  channel without opening it. Outgoing requests and ordinary `C=0`
+  single-fragment exchanges are unchanged.
 - Data that arrives while the channel is still in CONFIG is not a protocol
   error: it is buffered and reported with `Event::L2capData` immediately after
   `Event::L2capChannelOpened`, so a peer that sends right after its Configure

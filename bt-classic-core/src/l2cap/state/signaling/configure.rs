@@ -81,14 +81,15 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
         }
 
         // Join this fragment onto the options of earlier C=1 fragments. The
-        // join buffer is bounded by the signaling PDU limit; a configuration
-        // that does not fit is rejected without ever advancing the channel.
+        // join buffer is a dedicated per-channel budget, not the signaling PDU
+        // limit: §4.4 allows the total option list to exceed `MTU_sig`, which is
+        // exactly why the Continuation flag exists. A configuration that does
+        // not fit is rejected without ever advancing the channel.
         let fits = self.channels[index].as_mut().is_some_and(|channel| {
-            channel.remote_cfg_options.len() + fragment.len() <= signal::MAX_PDU
-                && channel
-                    .remote_cfg_options
-                    .extend_from_slice(fragment)
-                    .is_ok()
+            channel
+                .remote_cfg_options
+                .extend_from_slice(fragment)
+                .is_ok()
         });
         if !fits {
             warn!(
@@ -655,11 +656,10 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
         if continuation {
             let fragment = &command.data[6..];
             let fits = self.channels[index].as_mut().is_some_and(|channel| {
-                channel.local_cfg_rsp_options.len() + fragment.len() <= signal::MAX_PDU
-                    && channel
-                        .local_cfg_rsp_options
-                        .extend_from_slice(fragment)
-                        .is_ok()
+                channel
+                    .local_cfg_rsp_options
+                    .extend_from_slice(fragment)
+                    .is_ok()
             });
             if !fits {
                 self.protocol_errors = self.protocol_errors.saturating_add(1);
@@ -679,15 +679,14 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
         }
 
         // Join the final fragment onto earlier C=1 response options. The join
-        // is bounded like the request direction; an oversized response closes
-        // the channel instead of opening it.
+        // uses the same dedicated per-channel budget as the request direction;
+        // an oversized response closes the channel instead of opening it.
         let fragment = &command.data[6..];
         let fits = self.channels[index].as_mut().is_some_and(|channel| {
-            channel.local_cfg_rsp_options.len() + fragment.len() <= signal::MAX_PDU
-                && channel
-                    .local_cfg_rsp_options
-                    .extend_from_slice(fragment)
-                    .is_ok()
+            channel
+                .local_cfg_rsp_options
+                .extend_from_slice(fragment)
+                .is_ok()
         });
         if !fits {
             self.protocol_errors = self.protocol_errors.saturating_add(1);

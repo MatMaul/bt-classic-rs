@@ -21,6 +21,18 @@ pub(crate) const HEADER_LEN: usize = 4;
 /// The largest signaling PDU accepted or produced by the core.
 pub(crate) const MAX_PDU: usize = 64;
 
+/// The largest Configuration option list retained across Continuation fragments,
+/// per channel.
+///
+/// §4.4/§4.5 let the total option list of a Configure Request/Response exceed the
+/// receiver's `MTU_sig`: the Continuation flag exists precisely so a list that
+/// does not fit in one signaling frame can be spread over several. The join is
+/// therefore bounded by this dedicated per-channel budget, not by [`MAX_PDU`].
+/// It holds every option this stack emits or decodes (MTU, flush timeout, QoS,
+/// Retransmission and Flow Control, FCS) with room for unknown options a peer may
+/// interleave.
+pub(crate) const MAX_CONFIG_OPTIONS: usize = 128;
+
 /// Signaling command codes.
 pub(crate) mod code {
     pub const COMMAND_REJECT: u8 = 0x01;

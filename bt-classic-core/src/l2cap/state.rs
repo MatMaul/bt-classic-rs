@@ -10,8 +10,8 @@ use crate::collections::{Deque, Vec};
 
 use super::reliability::{self, ErtmChannel, ErtmRxResult, ErtmTimeout, ErtmTxFrame};
 use super::signal::{
-    self, Command, CommandIter, MAX_PDU, code, config_result, extended_features, info_result,
-    info_type, option,
+    self, Command, CommandIter, MAX_CONFIG_OPTIONS, MAX_PDU, code, config_result,
+    extended_features, info_result, info_type, option,
 };
 use super::{
     ChannelDirection, ChannelId, ChannelInfo, ChannelState, ConnectionResult, DEFAULT_MTU,
@@ -495,12 +495,14 @@ struct Channel<const L2CAP_MTU: usize> {
     deferred_config_response: Option<u8>,
     /// Configuration option bytes received from the peer that are not yet
     /// complete: fragments whose Continuation flag (C) was set. They are joined
-    /// with later fragments and parsed as a whole once C=0 arrives (§4.4).
-    remote_cfg_options: Vec<u8, MAX_PDU>,
+    /// with later fragments and parsed as a whole once C=0 arrives (§4.4). The
+    /// join is bounded by [`MAX_CONFIG_OPTIONS`], not by `MTU_sig`, because a
+    /// fragmented list may legitimately exceed one signaling frame.
+    remote_cfg_options: Vec<u8, MAX_CONFIG_OPTIONS>,
     /// Configuration option bytes received from the peer in Configure Responses
     /// whose Continuation flag (C) was set, joined until the final C=0 response
-    /// (§4.5).
-    local_cfg_rsp_options: Vec<u8, MAX_PDU>,
+    /// (§4.5). Bounded by [`MAX_CONFIG_OPTIONS`] for the same reason.
+    local_cfg_rsp_options: Vec<u8, MAX_CONFIG_OPTIONS>,
     /// The first non-success result seen in a fragmented Configure Response, so
     /// the result of the transaction is failure if any fragment failed (§4.4).
     local_cfg_rsp_result: u16,
