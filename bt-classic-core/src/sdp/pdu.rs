@@ -725,6 +725,10 @@ pub(crate) fn attribute_region(parameters: &[u8]) -> Result<&[u8], SdpError> {
         return Err(SdpError::InvalidPduSize);
     }
     let count = usize::from(u16::from_be_bytes([parameters[0], parameters[1]]));
+    // §4.6.2/§4.7.2: the byte count range is 0x0002..=0xFFFF.
+    if count < 2 {
+        return Err(SdpError::InvalidPduSize);
+    }
     let end = 2 + count;
     if end > parameters.len() {
         return Err(SdpError::InvalidPduSize);
@@ -1760,6 +1764,22 @@ mod tests {
         assert_eq!(
             parse_request(header.pdu_id, parameters),
             Err(SdpError::InvalidRequestSyntax)
+        );
+    }
+
+    #[test]
+    fn attribute_byte_count_below_two_is_rejected() {
+        assert_eq!(
+            attribute_region(&[0x00, 0x00]),
+            Err(SdpError::InvalidPduSize)
+        );
+        assert_eq!(
+            attribute_region(&[0x00, 0x01, 0x00]),
+            Err(SdpError::InvalidPduSize)
+        );
+        assert_eq!(
+            attribute_region(&[0x00, 0x02, 0x00, 0x00]),
+            Ok(&[0x00, 0x00][..])
         );
     }
 
