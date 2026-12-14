@@ -193,6 +193,12 @@ pub(crate) enum LinkInfoStage {
     Version,
 }
 
+/// Highest LMP feature page defined by the specification.
+///
+/// Feature pages 0, 1 and 2 carry bits 0-63, 64-127 and 128-191 respectively
+/// ([Vol 2] Part C §3.3, Tables 3.2-3.4).
+pub(crate) const MAX_FEATURE_PAGE: u8 = 2;
+
 /// An established ACL connection.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Connection {
@@ -214,7 +220,10 @@ pub(crate) struct Connection {
     pub remote_oob_data_present: u8,
     pub remote_authentication_requirements: AuthenticationRequirements,
     pub features: Option<[u8; 8]>,
-    pub extended_features: [Option<[u8; 8]>; 2],
+    /// Feature pages 0-2 from `Read Remote Extended Features`, indexed by
+    /// page number. Page 0 duplicates [`Self::features`].
+    pub extended_features: [Option<[u8; 8]>; MAX_FEATURE_PAGE as usize + 1],
+    /// Highest feature page the peer reports it implements.
     pub max_feature_page: u8,
     pub version: Option<RemoteVersion>,
     pub link_info: Option<LinkInfoStage>,
@@ -269,6 +278,7 @@ impl Connection {
             features: self.features.map(|page0| RemoteFeatures {
                 page0,
                 page1: self.extended_features[1],
+                page2: self.extended_features[2],
             }),
             version: self.version,
         }
@@ -900,7 +910,7 @@ mod tests {
             remote_oob_data_present: 0,
             remote_authentication_requirements: AuthenticationRequirements::NONE,
             features: None,
-            extended_features: [None; 2],
+            extended_features: [None; MAX_FEATURE_PAGE as usize + 1],
             max_feature_page: 0,
             version: None,
             link_info: Some(LinkInfoStage::Features),

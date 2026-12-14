@@ -227,6 +227,8 @@ pub struct RemoteFeatures {
     pub page0: [u8; 8],
     /// Feature page 1, when the peer exposes it.
     pub page1: Option<[u8; 8]>,
+    /// Feature page 2, when the peer exposes it.
+    pub page2: Option<[u8; 8]>,
 }
 
 /// A snapshot of an established ACL connection.

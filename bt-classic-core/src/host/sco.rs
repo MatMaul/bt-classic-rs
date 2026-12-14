@@ -978,7 +978,7 @@ mod tests {
                 remote_oob_data_present: 0,
                 remote_authentication_requirements: AuthenticationRequirements::NONE,
                 features: None,
-                extended_features: [None; 2],
+                extended_features: [None; MAX_FEATURE_PAGE as usize + 1],
                 max_feature_page: 0,
                 version: None,
                 link_info: None,

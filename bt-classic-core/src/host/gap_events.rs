@@ -345,7 +345,7 @@ impl<
             remote_oob_data_present: 0,
             remote_authentication_requirements: AuthenticationRequirements::NONE,
             features: None,
-            extended_features: [None; 2],
+            extended_features: [None; MAX_FEATURE_PAGE as usize + 1],
             max_feature_page: 0,
             version: None,
             link_info: Some(LinkInfoStage::Features),
@@ -646,8 +646,12 @@ impl<
                     }
                 }
                 LinkInfoStage::ExtendedFeatures { page } => {
-                    if success && page == 0 && connection.max_feature_page >= 1 {
-                        Some(LinkInfoStage::ExtendedFeatures { page: 1 })
+                    // Page 0 carries the normal features; every later page up
+                    // to the peer-reported maximum (and the last page the
+                    // specification defines) is read in turn.
+                    let last_page = connection.max_feature_page.min(MAX_FEATURE_PAGE);
+                    if success && page < last_page {
+                        Some(LinkInfoStage::ExtendedFeatures { page: page + 1 })
                     } else {
                         Some(LinkInfoStage::Version)
                     }
@@ -732,6 +736,51 @@ mod tests {
         params[1] = 1; // Num_HCI_Command_Packets
         params[2..].copy_from_slice(&opcode.to_le_bytes());
         params
+    }
+
+    /// Asserts the queued command reads the given extended-features page and
+    /// acknowledges it so the next command can be polled.
+    fn expect_extended_page(host: &mut TestHost, wanted: ConnHandle, page: u8) {
+        let command = host
+            .poll_command()
+            .expect("queued extended-features command");
+        assert!(
+            matches!(
+                command,
+                Command::ReadRemoteExtendedFeatures {
+                    handle,
+                    page_number,
+                } if handle == wanted && page_number == page
+            ),
+            "unexpected command: {command:?}"
+        );
+        host.handle_hci_event(
+            Instant::ZERO,
+            crate::hci::codes::event_code::COMMAND_STATUS,
+            &command_status(command.opcode(), Status::SUCCESS),
+        )
+        .unwrap();
+    }
+
+    fn complete_extended_features(
+        host: &mut TestHost,
+        wanted: ConnHandle,
+        page: u8,
+        max_page: u8,
+        features: [u8; 8],
+    ) {
+        let mut params = [0u8; 13];
+        params[0] = Status::SUCCESS.raw();
+        params[1..3].copy_from_slice(&wanted.raw().to_le_bytes());
+        params[3] = page;
+        params[4] = max_page;
+        params[5..].copy_from_slice(&features);
+        host.handle_hci_event(
+            Instant::ZERO,
+            crate::hci::codes::event_code::READ_REMOTE_EXTENDED_FEATURES_COMPLETE,
+            &params,
+        )
+        .unwrap();
     }
 
     #[test]
@@ -974,6 +1023,88 @@ mod tests {
                 handle: h,
                 page_number: 0,
             } if h == handle
+        ));
+    }
+
+    #[test]
+    fn extended_features_reads_every_peer_page() {
+        let mut features = [0u8; 8];
+        features[7] = 0x80;
+        let (mut host, handle) = start_link_info(features);
+
+        // Page 0 repeats the normal features, then pages 1 and 2 follow.
+        expect_extended_page(&mut host, handle, 0);
+        complete_extended_features(&mut host, handle, 0, 2, [0u8; 8]);
+        expect_extended_page(&mut host, handle, 1);
+        complete_extended_features(&mut host, handle, 1, 2, [0x01; 8]);
+        expect_extended_page(&mut host, handle, 2);
+        complete_extended_features(&mut host, handle, 2, 2, [0x02; 8]);
+
+        // Page 2 is the last one the specification defines.
+        let command = host.poll_command().expect("queued version command");
+        assert!(matches!(
+            command,
+            Command::ReadRemoteVersionInformation(h) if h == handle
+        ));
+
+        let features = host
+            .gap
+            .connection(handle)
+            .unwrap()
+            .info()
+            .features
+            .unwrap();
+        assert_eq!(features.page1, Some([0x01; 8]));
+        assert_eq!(features.page2, Some([0x02; 8]));
+    }
+
+    #[test]
+    fn extended_features_stop_at_peer_maximum() {
+        let mut features = [0u8; 8];
+        features[7] = 0x80;
+        let (mut host, handle) = start_link_info(features);
+
+        expect_extended_page(&mut host, handle, 0);
+        complete_extended_features(&mut host, handle, 0, 1, [0u8; 8]);
+        expect_extended_page(&mut host, handle, 1);
+        complete_extended_features(&mut host, handle, 1, 1, [0x01; 8]);
+
+        // The peer only implements pages 0 and 1.
+        let command = host.poll_command().expect("queued version command");
+        assert!(matches!(
+            command,
+            Command::ReadRemoteVersionInformation(h) if h == handle
+        ));
+
+        let features = host
+            .gap
+            .connection(handle)
+            .unwrap()
+            .info()
+            .features
+            .unwrap();
+        assert_eq!(features.page1, Some([0x01; 8]));
+        assert_eq!(features.page2, None);
+    }
+
+    #[test]
+    fn extended_features_maximum_page_is_clamped_to_defined_pages() {
+        let mut features = [0u8; 8];
+        features[7] = 0x80;
+        let (mut host, handle) = start_link_info(features);
+
+        expect_extended_page(&mut host, handle, 0);
+        complete_extended_features(&mut host, handle, 0, u8::MAX, [0u8; 8]);
+        expect_extended_page(&mut host, handle, 1);
+        complete_extended_features(&mut host, handle, 1, u8::MAX, [0x01; 8]);
+        expect_extended_page(&mut host, handle, 2);
+        complete_extended_features(&mut host, handle, 2, u8::MAX, [0x02; 8]);
+
+        // A bogus peer maximum does not make the host read page 3.
+        let command = host.poll_command().expect("queued version command");
+        assert!(matches!(
+            command,
+            Command::ReadRemoteVersionInformation(h) if h == handle
         ));
     }
 

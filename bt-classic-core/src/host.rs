@@ -20,9 +20,9 @@ use crate::gap::{
     ScanEnable, SecurityConfig, SecurityLevel, SecurityRequirements, SecurityState,
     association_model, link_key_meets_level,
     state::{
-        Connection, DEFAULT_MAX_DEVICES, GapState, InquiryState, LinkInfoStage, NameOrigin,
-        PendingConnect, PendingIncoming, PendingPairing, PendingRemoteName, PendingSecurityRequest,
-        SecurityProcedure, SecurityRequestKind,
+        Connection, DEFAULT_MAX_DEVICES, GapState, InquiryState, LinkInfoStage, MAX_FEATURE_PAGE,
+        NameOrigin, PendingConnect, PendingIncoming, PendingPairing, PendingRemoteName,
+        PendingSecurityRequest, SecurityProcedure, SecurityRequestKind,
     },
 };
 use crate::hci::{
