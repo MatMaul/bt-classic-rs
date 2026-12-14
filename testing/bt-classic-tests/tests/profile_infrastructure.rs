@@ -8,7 +8,7 @@ mod support;
 
 use bt_classic_a2dp::sdp as a2dp_sdp;
 use bt_classic_core::{
-    ClassOfDevice, ConfigKind, DefaultHost, EirAdvertisement, Event, HostConfig, Instant,
+    ClassOfDevice, ConfigKind, DefaultHost, Eir, EirAdvertisement, Event, HostConfig, Instant,
     SdpConfig, ServiceRecord, ServiceSet, Status, Uuid,
     hci::codes::op,
     sdp::{
@@ -365,6 +365,9 @@ fn initialization_writes_the_configured_eir() {
     let now = Instant::from_micros(0);
     let controller = FakeController::default();
     let config = HostConfig {
+        // The host appends the name record from `local_name`; use the same name
+        // the vector already carries so the encoded advertisement is unchanged.
+        local_name: "Audio Sink".try_into().expect("name fits"),
         eir: Some(advertisement),
         scan_enable: bt_classic_core::ScanEnable::Both,
         ..HostConfig::default()
@@ -437,9 +440,15 @@ fn set_eir_queues_the_command() {
     assert_eq!(commands.len(), 1);
     assert_eq!(commands[0].opcode, op::WRITE_EXTENDED_INQUIRY_RESPONSE);
     assert_eq!(commands[0].packet[3], 1);
+    // The host appends the device name from `local_name` to every EIR it writes.
+    let written = advertisement.with_local_name("bt-classic-core");
     assert_eq!(
-        &commands[0].packet[4..4 + advertisement.len()],
-        advertisement.as_bytes()
+        written.len(),
+        advertisement.len() + 2 + "bt-classic-core".len()
+    );
+    assert_eq!(
+        &commands[0].packet[4..4 + written.len()],
+        written.as_bytes()
     );
     assert!(
         stack.eir().is_none(),
@@ -455,6 +464,61 @@ fn set_eir_queues_the_command() {
             status: Status::SUCCESS,
         })
     );
+}
+
+#[test]
+fn set_local_name_rewrites_the_eir_name() {
+    let now = Instant::from_micros(0);
+    let controller = FakeController::default();
+    let mut stack = DefaultHost::new(HostConfig::default());
+    stack.init(now);
+    controller
+        .run_until_ready(&mut stack, now)
+        .expect("initialization should succeed");
+
+    let mut advertisement = EirAdvertisement::new();
+    advertisement.add_flags(0x06).unwrap();
+    stack.set_eir(advertisement).expect("EIR update");
+    let commands = controller.poll_commands(&mut stack);
+    controller.complete_default(&mut stack, now, &commands[0]);
+    assert!(matches!(
+        stack.poll_event(),
+        Some(Event::ConfigChanged {
+            kind: ConfigKind::ExtendedInquiryResponse,
+            ..
+        })
+    ));
+
+    stack.set_local_name("renamed").expect("name update");
+    let commands = controller.poll_commands(&mut stack);
+    assert_eq!(commands.len(), 1);
+    assert_eq!(commands[0].opcode, op::WRITE_LOCAL_NAME);
+    controller.complete_default(&mut stack, now, &commands[0]);
+    assert!(matches!(
+        stack.poll_event(),
+        Some(Event::ConfigChanged {
+            kind: ConfigKind::LocalName,
+            ..
+        })
+    ));
+
+    // The rename rewrites the EIR so its name record follows `local_name`.
+    let commands = controller.poll_commands(&mut stack);
+    assert_eq!(commands.len(), 1);
+    assert_eq!(commands[0].opcode, op::WRITE_EXTENDED_INQUIRY_RESPONSE);
+    let eir = Eir::new(&commands[0].packet[4..]);
+    assert_eq!(
+        eir.local_name_with_kind(),
+        Some((bt_classic_core::NameKind::Complete, &b"renamed"[..]))
+    );
+    controller.complete_default(&mut stack, now, &commands[0]);
+    assert!(matches!(
+        stack.poll_event(),
+        Some(Event::ConfigChanged {
+            kind: ConfigKind::ExtendedInquiryResponse,
+            ..
+        })
+    ));
 }
 
 #[test]

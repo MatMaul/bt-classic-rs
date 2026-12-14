@@ -211,6 +211,69 @@ impl EirAdvertisement {
         self.add_record(EIR_NAME_SHORT, name.as_bytes())
     }
 
+    /// Returns a copy whose local-name record reflects `name`.
+    ///
+    /// The device name sent in the EIR is owned by the Host
+    /// ([`HostConfig::local_name`]), not by the advertisement, so any complete
+    /// (`0x09`) or shortened (`0x08`) name record already present is dropped and
+    /// a fresh one is appended following the rules in Vol 3 Part C §8:
+    ///
+    /// - A name that fits is sent as a complete name.
+    /// - A name that does not fit is sent as a shortened name, truncated to the
+    ///   space that remains.
+    /// - An empty name produces a zero-length complete-name record when it fits.
+    /// - When no room is left for a name record, no name is sent (§8 rule 1b/2a).
+    ///
+    /// [`HostConfig::local_name`]: crate::HostConfig::local_name
+    #[must_use]
+    pub fn with_local_name(&self, name: &str) -> Self {
+        let mut result = Self {
+            data: [0; MAX_EIR_LEN],
+            len: 0,
+            fec_required: self.fec_required,
+        };
+        // Every record comes from a valid advertisement, so re-adding it without
+        // the name records always fits.
+        for record in Eir::new(self.as_bytes()).records() {
+            if matches!(record.data_type, EIR_NAME_COMPLETE | EIR_NAME_SHORT) {
+                continue;
+            }
+            let _ = result.add_record(record.data_type, record.data);
+        }
+        result.append_name(name);
+        result
+    }
+
+    /// Appends the name record for `name` within the remaining space.
+    fn append_name(&mut self, name: &str) {
+        let remaining = MAX_EIR_LEN - usize::from(self.len);
+        let bytes = name.as_bytes();
+
+        if bytes.is_empty() {
+            // Rule 1a: a zero-length complete-name record when it fits.
+            if remaining >= 2 {
+                let _ = self.add_record(EIR_NAME_COMPLETE, &[]);
+            }
+            return;
+        }
+
+        if bytes.len() + 2 <= remaining {
+            let _ = self.add_record(EIR_NAME_COMPLETE, bytes);
+            return;
+        }
+
+        // Rule 2a: mark the name shortened and truncate it to the space left.
+        // A tag plus one length octet still has to fit, but a zero-octet
+        // shortened name is allowed.
+        if remaining >= 2 {
+            let mut end = remaining - 2;
+            while end > 0 && !name.is_char_boundary(end) {
+                end -= 1;
+            }
+            let _ = self.add_record(EIR_NAME_SHORT, &bytes[..end]);
+        }
+    }
+
     /// Appends a Class of Device record.
     pub fn add_class_of_device(&mut self, class_of_device: ClassOfDevice) -> Result<(), Error> {
         self.add_record(EIR_CLASS_OF_DEVICE, &class_of_device.to_hci_bytes())
@@ -781,6 +844,62 @@ mod tests {
             vec![0x110a, 0x110d]
         );
         assert_eq!(view.local_name(), Some(&b"Audio Sink"[..]));
+    }
+
+    #[test]
+    fn with_local_name_replaces_any_name_record() {
+        let mut advertisement = EirAdvertisement::new();
+        advertisement.set_fec_required(true);
+        advertisement.add_flags(0x06).unwrap();
+        advertisement.add_local_name("Old").unwrap();
+
+        let named = advertisement.with_local_name("New Name");
+        assert!(named.fec_required());
+        let view = Eir::new(named.as_bytes());
+        assert_eq!(view.flags(), Some(0x06));
+        assert_eq!(
+            view.local_name_with_kind(),
+            Some((NameKind::Complete, &b"New Name"[..]))
+        );
+        assert_eq!(
+            view.records()
+                .filter(|record| matches!(record.data_type, EIR_NAME_COMPLETE | EIR_NAME_SHORT))
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn with_local_name_shortens_when_it_does_not_fit() {
+        let mut advertisement = EirAdvertisement::new();
+        // Leave seven octets: the six-byte name needs eight, so it is truncated
+        // to the five octets left after the shortened tag and length.
+        advertisement.add_record(0xff, &[0u8; 231]).unwrap();
+        assert_eq!(advertisement.len(), MAX_EIR_LEN - 7);
+
+        let named = advertisement.with_local_name("abcdef");
+        let view = Eir::new(named.as_bytes());
+        assert_eq!(
+            view.local_name_with_kind(),
+            Some((NameKind::Shortened, &b"abcde"[..]))
+        );
+    }
+
+    #[test]
+    fn with_local_name_emits_an_empty_complete_name() {
+        let named = EirAdvertisement::new().with_local_name("");
+        assert_eq!(named.as_bytes(), &[0x01, EIR_NAME_COMPLETE]);
+    }
+
+    #[test]
+    fn with_local_name_is_skipped_when_full() {
+        let mut advertisement = EirAdvertisement::new();
+        advertisement.add_record(0xff, &[0u8; 238]).unwrap();
+        assert_eq!(advertisement.len(), MAX_EIR_LEN);
+
+        let named = advertisement.with_local_name("name");
+        assert_eq!(named.as_bytes(), advertisement.as_bytes());
+        assert_eq!(Eir::new(named.as_bytes()).local_name(), None);
     }
 
     #[test]

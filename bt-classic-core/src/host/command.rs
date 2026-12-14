@@ -420,6 +420,12 @@ impl<
                         self.apply_config(pending);
                     }
                     self.push_event(EventMeta::ConfigChanged { kind, status });
+                    // The device name is mirrored in the EIR (Vol 3 Part C §8),
+                    // so a rename has to rewrite the advertisement once the
+                    // controller has accepted the new name.
+                    if kind == ConfigKind::LocalName {
+                        self.refresh_eir();
+                    }
                 }
                 CommandContext::GapLinkSupervision(_) => {
                     if let Some(pending) = pending {

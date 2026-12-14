@@ -288,16 +288,7 @@ impl<
             InitStage::WriteClassOfDevice => {
                 Command::WriteClassOfDevice(self.config.class_of_device)
             }
-            InitStage::WriteExtendedInquiryResponse => {
-                let eir = self.config.eir?;
-                let mut data = [0u8; MAX_EIR_LEN];
-                let bytes = eir.as_bytes();
-                data[..bytes.len()].copy_from_slice(bytes);
-                Command::WriteExtendedInquiryResponse {
-                    fec_required: eir.fec_required(),
-                    data,
-                }
-            }
+            InitStage::WriteExtendedInquiryResponse => self.configured_eir_command()?,
             InitStage::WriteInquiryMode => Command::WriteInquiryMode(
                 self.config
                     .inquiry_mode

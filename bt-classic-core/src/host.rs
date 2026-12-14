@@ -89,6 +89,12 @@ pub struct HostConfig {
     ///
     /// When `None`, the controller keeps its default (empty) EIR. SDP discovery
     /// remains the authoritative service-discovery path either way.
+    ///
+    /// The device-name record is host-managed: any complete (`0x09`) or
+    /// shortened (`0x08`) record in this advertisement is replaced by one built
+    /// from [`Self::local_name`] when the EIR is written, as Vol 3 Part C §8
+    /// requires. Set the name through [`Self::local_name`] (or
+    /// [`Host::set_local_name`]), not through the advertisement.
     pub eir: Option<EirAdvertisement>,
     /// Inquiry result reporting mode written during initialization.
     ///

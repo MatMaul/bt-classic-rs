@@ -192,13 +192,13 @@ const TARGET_ADDR: Option<BdAddr> = None;
 
 /// Advertises the Audio Source in the Extended Inquiry Response.
 ///
-/// SDP remains the authoritative discovery path, but the service UUID, name,
-/// and class of device make the board recognizable in an inquiry list.
+/// SDP remains the authoritative discovery path, but the service UUID and
+/// class of device make the board recognizable in an inquiry list. The host
+/// adds the device-name record from `HostConfig::local_name` itself.
 fn eir() -> EirAdvertisement {
     let mut eir = EirAdvertisement::new();
     // Audio Source (0x110A) and A/V Remote Control Target (0x110C).
     let _ = eir.add_service_uuids16(true, &[0x110a, 0x110c]);
-    let _ = eir.add_local_name(DEVICE_NAME);
     let _ = eir.add_class_of_device(LOCAL_CLASS_OF_DEVICE);
     eir
 }

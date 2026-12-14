@@ -272,7 +272,9 @@ impl<
     ///
     /// Returns `Ok` once the command is queued. The name is cached only after
     /// the controller accepts it; the outcome is reported by
-    /// [`Event::ConfigChanged`].
+    /// [`Event::ConfigChanged`]. If an EIR is configured, the host then rewrites
+    /// it so its name record matches, which reports a second
+    /// [`Event::ConfigChanged`] for [`ConfigKind::ExtendedInquiryResponse`].
     pub fn set_local_name(&mut self, name: &str) -> Result<(), Error> {
         self.require_ready()?;
         if name.len() > 248 {
@@ -302,9 +304,60 @@ impl<
         )
     }
 
-    /// Returns the configured local Extended Inquiry Response.
+    /// Returns the configured local Extended Inquiry Response records.
+    ///
+    /// The device name is not part of this value: it is taken from
+    /// [`HostConfig::local_name`](crate::HostConfig::local_name) and added when
+    /// the advertisement is written to the controller (Vol 3 Part C §8).
     pub const fn eir(&self) -> Option<&EirAdvertisement> {
         self.config.eir.as_ref()
+    }
+
+    /// Builds the `Write Extended Inquiry Response` command for `eir`.
+    ///
+    /// The local name is host-managed: any name record in the caller's
+    /// advertisement is dropped and a fresh one is appended from
+    /// [`HostConfig::local_name`](crate::HostConfig::local_name), so the name in
+    /// the EIR cannot drift from the name written with `Write Local Name`.
+    fn eir_command(&self, eir: &EirAdvertisement) -> Command {
+        let effective = eir.with_local_name(&self.config.local_name);
+        let mut data = [0u8; MAX_EIR_LEN];
+        let bytes = effective.as_bytes();
+        data[..bytes.len()].copy_from_slice(bytes);
+        Command::WriteExtendedInquiryResponse {
+            fec_required: effective.fec_required(),
+            data,
+        }
+    }
+
+    /// Builds the configured advertisement command, if an advertisement is
+    /// configured.
+    pub(super) fn configured_eir_command(&self) -> Option<Command> {
+        self.config.eir.as_ref().map(|eir| self.eir_command(eir))
+    }
+
+    /// Re-queues `Write Extended Inquiry Response` after a rename so the name
+    /// record inside the EIR follows [`HostConfig::local_name`].
+    ///
+    /// [`HostConfig::local_name`]: crate::HostConfig::local_name
+    pub(super) fn refresh_eir(&mut self) {
+        let Some(eir) = self.config.eir else {
+            return;
+        };
+        let command = self.eir_command(&eir);
+        if self
+            .enqueue_config(
+                ConfigKind::ExtendedInquiryResponse,
+                PendingConfig::ExtendedInquiryResponse(eir),
+                command,
+            )
+            .is_err()
+        {
+            self.push_event(EventMeta::ConfigChanged {
+                kind: ConfigKind::ExtendedInquiryResponse,
+                status: Status::MEMORY_CAPACITY_EXCEEDED,
+            });
+        }
     }
 
     /// Returns the security configuration.
@@ -326,18 +379,19 @@ impl<
     ///
     /// Local EIR advertisement is optional; SDP discovery remains the supported
     /// service-discovery path when the controller does not support the command.
+    ///
+    /// The device-name record is host-managed: any name record in `eir` is
+    /// replaced by the one built from
+    /// [`HostConfig::local_name`](crate::HostConfig::local_name) when the
+    /// advertisement is written (Vol 3 Part C §8). [`Self::eir`] still returns
+    /// the advertisement as configured, without that injected record.
     pub fn set_eir(&mut self, eir: EirAdvertisement) -> Result<(), Error> {
         self.require_ready()?;
-        let mut data = [0u8; MAX_EIR_LEN];
-        let bytes = eir.as_bytes();
-        data[..bytes.len()].copy_from_slice(bytes);
+        let command = self.eir_command(&eir);
         self.enqueue_config(
             ConfigKind::ExtendedInquiryResponse,
             PendingConfig::ExtendedInquiryResponse(eir),
-            Command::WriteExtendedInquiryResponse {
-                fec_required: eir.fec_required(),
-                data,
-            },
+            command,
         )
     }
 
