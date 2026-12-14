@@ -25,11 +25,14 @@
 //! persistence. Secret values are redacted from `Debug` output by [`LinkKey`]
 //! and [`PinCode`].
 //!
-//! Readiness follows GAP Security Mode 4 (Vol 3 Part C §5.2.2):
-//! [`SecurityManager::is_ready`] is only true once the link is authenticated
-//! **and** encrypted, unless the configured [`SecurityLevel`] is
-//! [`SecurityLevel::Level0`]. An authenticated but unencrypted link stays in
-//! [`SecurityStage::Authenticated`], is not ready, and is reported through
+//! Readiness follows GAP Security Mode 4 (Vol 3 Part C §5.2.2 and Table 5.8):
+//! [`SecurityManager::is_ready`] is only true once the link's authoritative
+//! [`SecurityState`] proves the configured [`SecurityLevel`] **and** the most
+//! recent per-service [`SecurityRequirements`]. That check covers
+//! authentication, MITM protection, encryption, the reported encryption key
+//! size, and the link-key type reported by the controller (Vol 3 Part C
+//! §5.2.2.6, Vol 4 Part E §7.1.29). An authenticated but unencrypted link stays
+//! in [`SecurityStage::Authenticated`], is not ready, and is reported through
 //! [`SecurityNotice::AuthenticatedUnencrypted`] so an application cannot start
 //! a profile on a plaintext link by accident.
 
@@ -38,7 +41,9 @@ use crate::collections::{Deque, Vec};
 use crate::addr::{BdAddr, ConnHandle, LinkKey, LinkKeyType, PinCode};
 use crate::error::Error;
 use crate::event::Event;
-use crate::gap::{SecurityLevel, SecurityRequestKind, SecurityRequirements, link_key_meets_level};
+use crate::gap::{
+    SecurityLevel, SecurityRequestKind, SecurityRequirements, SecurityState, link_key_meets_level,
+};
 use crate::hci::{EncryptionEnabled, Reason, Status};
 use crate::host::Host;
 use crate::time::Instant;
@@ -78,11 +83,15 @@ pub enum SecurityStage {
     /// [`SecurityManager::is_authenticated_unencrypted`] to distinguish this
     /// from a failure, and retry encryption through `Event::SecurityRequired`.
     Authenticated,
-    /// The link satisfies the configured [`SecurityLevel`]; a profile may
-    /// start. This means authenticated and encrypted, or authenticated and
-    /// unencrypted when the level is [`SecurityLevel::Level0`].
+    /// The link's [`SecurityState`] proves the configured [`SecurityLevel`]
+    /// and the most recent per-service requirements; a profile may start.
+    /// Reaching this stage requires the controller-reported key type, MITM
+    /// protection, encryption, and encryption key size to satisfy them.
     Ready,
-    /// Security failed; a profile must not start on this link.
+    /// Security failed, or the link's reported [`SecurityState`] cannot prove
+    /// the configured level (for example the controller produced an
+    /// unauthenticated key under a MITM requirement); a profile must not start
+    /// on this link.
     Failed,
 }
 
@@ -412,10 +421,16 @@ impl StoredLinkKey {
 pub struct SecurityManager {
     stage: SecurityStage,
     handle: Option<ConnHandle>,
+    /// Address of the tracked link, learned from the events that carry one.
+    addr: Option<BdAddr>,
     authentication_requested: bool,
     encryption_requested: bool,
-    authenticated: bool,
-    encrypted: bool,
+    /// Authoritative security snapshot reported by the controller.
+    ///
+    /// Readiness is derived from this state rather than from local boolean
+    /// flags, so the key type, MITM protection, and encryption key size that
+    /// the controller reported are all enforced.
+    security: SecurityState,
     level: SecurityLevel,
     /// Most recent per-service requirements reported by
     /// `Event::SecurityRequired`; cleared when the link state is reset.
@@ -440,10 +455,10 @@ impl SecurityManager {
         Self {
             stage: SecurityStage::Idle,
             handle: None,
+            addr: None,
             authentication_requested: false,
             encryption_requested: false,
-            authenticated: false,
-            encrypted: false,
+            security: SecurityState::NONE,
             // Security Mode 4 requires an encrypted link for every level
             // except Level 0. Applications that only use SDP/Level 0 links opt
             // out explicitly with [`Self::with_level`] or [`Self::set_level`].
@@ -458,11 +473,12 @@ impl SecurityManager {
 
     /// Returns the configured GAP Security Mode 4 level.
     ///
-    /// The level decides readiness (whether encryption is required) and the
-    /// minimum link-key strength accepted in a `Link Key Request`. The most
-    /// recent per-service [`SecurityRequirements`] raise the effective level
-    /// for the key-strength check. Encryption-key-size constraints remain the
-    /// responsibility of [`crate::gap::SecurityState::satisfies`] and L2CAP.
+    /// The level decides readiness together with the most recent per-service
+    /// [`SecurityRequirements`]. Both are checked against the link's reported
+    /// [`SecurityState`], which enforces the Table 5.8 link-key type,
+    /// authentication, MITM, encryption, and encryption-key-size rules, and
+    /// they also decide the minimum link-key strength accepted in a
+    /// `Link Key Request`.
     #[must_use]
     pub const fn level(&self) -> SecurityLevel {
         self.level
@@ -536,7 +552,7 @@ impl SecurityManager {
     /// the configured level before starting a profile.
     #[must_use]
     pub const fn is_authenticated_unencrypted(&self) -> bool {
-        self.authenticated && !self.encrypted
+        self.security.authenticated && !self.security.encrypted()
     }
 
     /// Returns whether security failed on the current link.
@@ -627,10 +643,10 @@ impl SecurityManager {
     pub fn reset(&mut self) {
         self.stage = SecurityStage::Idle;
         self.handle = None;
+        self.addr = None;
         self.authentication_requested = false;
         self.encryption_requested = false;
-        self.authenticated = false;
-        self.encrypted = false;
+        self.security = SecurityState::NONE;
         self.requirements = SecurityRequirements::NONE;
         self.actions.clear();
         self.notices.clear();
@@ -753,7 +769,7 @@ impl SecurityManager {
                 handle,
                 addr,
                 status,
-                ..
+                security,
             } if self.tracks_link(*handle) => {
                 // Queue the event notice before any derived notice so a
                 // caller draining the queue sees them in event order.
@@ -762,21 +778,19 @@ impl SecurityManager {
                     addr: *addr,
                     status: *status,
                 });
+                self.addr = Some(*addr);
+                self.record_security(Some(*addr), *security);
                 if status.is_success() {
-                    self.authenticated = true;
                     self.authentication_requested = false;
-                    if self.encryption_required() {
-                        self.stage = SecurityStage::Encrypting;
-                    } else {
-                        // Level 0 does not require encryption, so do not delay
-                        // readiness waiting for an encryption procedure.
-                        self.stage = SecurityStage::Ready;
-                        if !self.encrypted {
-                            self.notify_unencrypted();
-                        }
-                    }
+                    // The controller sends this event twice during Secure
+                    // Simple Pairing: once when the pairing phase ends and
+                    // once when authentication finishes. Readiness is decided
+                    // from the recorded state, so a pairing-phase event with
+                    // no authentication result only moves the manager on to
+                    // encryption, while the final event and its authenticated
+                    // state decide whether the level is met.
+                    self.advance();
                 } else {
-                    self.authenticated = false;
                     self.stage = SecurityStage::Failed;
                     if let Some(handle) = self.handle {
                         self.queue(SecurityAction::Disconnect {
@@ -790,7 +804,7 @@ impl SecurityManager {
                 handle,
                 encryption,
                 key_size,
-                ..
+                security,
             } if self.handle == Some(*handle) => {
                 // Queue the event notice before the derived plaintext notice.
                 self.notify(SecurityNotice::EncryptionChanged {
@@ -798,21 +812,24 @@ impl SecurityManager {
                     encryption: *encryption,
                     key_size: *key_size,
                 });
-                self.encrypted = encryption.is_enabled();
+                self.record_security(self.addr, *security);
+                self.encryption_requested = false;
                 if encryption.is_enabled() {
-                    if self.authenticated {
-                        self.encryption_requested = false;
-                        self.stage = SecurityStage::Ready;
-                    }
-                } else if self.authenticated {
+                    // Only judge the link once authentication has completed: a
+                    // peer-triggered encryption can arrive while the
+                    // authentication procedure is still running.
+                    self.settle_if_ready_to_decide();
+                } else if self.security.authenticated || !self.authentication_required() {
                     // The peer accepted an unencrypted link or the controller
                     // rejected encryption. Never report this as ready unless
-                    // the configured level permits a plaintext link.
-                    self.encryption_requested = false;
+                    // the configured level and requirements permit a plaintext
+                    // link; otherwise wait for a retried `SecurityRequired`.
                     if self.encryption_required() {
                         self.stage = SecurityStage::Authenticated;
-                    } else {
+                    } else if self.satisfied() {
                         self.stage = SecurityStage::Ready;
+                    } else {
+                        self.stage = SecurityStage::Failed;
                     }
                     self.notify_unencrypted();
                 }
@@ -839,10 +856,10 @@ impl SecurityManager {
             } => {
                 self.handle = Some(*handle);
                 self.requirements = *requirements;
-                if requirements.requires_authentication() && !self.authenticated {
+                if requirements.requires_authentication() && !self.security.authenticated {
                     self.stage = SecurityStage::Authenticating;
                     self.authentication_requested = false;
-                } else if requirements.requires_encryption() {
+                } else if requirements.requires_encryption() && !self.security.encrypted() {
                     self.stage = SecurityStage::Encrypting;
                     self.encryption_requested = false;
                 }
@@ -982,9 +999,100 @@ impl SecurityManager {
         });
     }
 
-    /// Returns whether the configured level requires an encrypted link.
+    /// Records the authoritative link security carried by an event.
+    ///
+    /// A link reusing a stored bond does not report the link-key type again,
+    /// so when the event leaves it unknown it is filled in from the type the
+    /// manager stored for the peer. That keeps the GAP level check meaningful
+    /// across reconnections, where the controller only reports the
+    /// authentication result and the encryption state.
+    fn record_security(&mut self, addr: Option<BdAddr>, mut state: SecurityState) {
+        if state.key_type.is_none()
+            && let Some(key_type) = addr
+                .and_then(|addr| self.link_key_entry(addr))
+                .and_then(|entry| entry.key_type)
+        {
+            state.key_type = Some(key_type);
+            state.mitm_protected = is_authenticated_key_type(key_type);
+        }
+        self.security = state;
+    }
+
+    /// Returns whether the recorded state proves the configured level and the
+    /// latest per-service requirements.
+    ///
+    /// This is the single readiness predicate: it enforces the Table 5.8
+    /// authentication, MITM, encryption, key-size, and link-key-type rules
+    /// instead of trusting a local "authenticated and encrypted" flag.
+    fn satisfied(&self) -> bool {
+        self.security.meets_level(self.level) && self.requirements.is_satisfied_by(self.security)
+    }
+
+    /// Returns whether the link needs authentication before readiness can be
+    /// decided for the configured level or the latest requirement.
+    fn authentication_required(&self) -> bool {
+        (self.level as u8) >= (SecurityLevel::Level2 as u8)
+            || self.requirements.requires_authentication()
+            // Level 1 requires authentication only once the link is encrypted.
+            || (matches!(self.level, SecurityLevel::Level1) && self.security.encrypted())
+    }
+
+    /// Moves the stage to the best state the recorded security justifies.
+    ///
+    /// Used when authentication completes: it may still need an encryption
+    /// procedure, so it can stop at [`SecurityStage::Encrypting`]. Readiness
+    /// and failure are only decided once encryption is not required or has
+    /// already run.
+    fn advance(&mut self) {
+        if self.security.encrypted() {
+            // Peer-triggered encryption may have completed before the final
+            // authentication event; settle only once authentication is known.
+            self.settle_if_ready_to_decide();
+            return;
+        }
+        if self.encryption_required() {
+            // Wait for the encryption procedure before deciding: a key size is
+            // only negotiated once encryption is enabled.
+            self.stage = SecurityStage::Encrypting;
+            return;
+        }
+        if self.satisfied() {
+            let was_ready = matches!(self.stage, SecurityStage::Ready);
+            self.stage = SecurityStage::Ready;
+            if !was_ready {
+                self.notify_unencrypted();
+            }
+        } else if self.security.authenticated || !self.authentication_required() {
+            // Nothing left to request can add the missing property.
+            self.stage = SecurityStage::Failed;
+        }
+    }
+
+    /// Finalizes the stage once encryption has been observed.
+    fn settle(&mut self) {
+        self.encryption_requested = false;
+        if self.satisfied() {
+            self.stage = SecurityStage::Ready;
+        } else if self.security.encrypted() && self.security.key_size == 0 {
+            // The key size is reported as zero until `Read Encryption Key
+            // Size` completes, and a follow-up `Encryption Change` carries it.
+            // Do not declare failure on that transient unknown value.
+        } else {
+            self.stage = SecurityStage::Failed;
+        }
+    }
+
+    /// Finalizes the stage once authentication has completed.
+    fn settle_if_ready_to_decide(&mut self) {
+        if self.security.authenticated || !self.authentication_required() {
+            self.settle();
+        }
+    }
+
+    /// Returns whether the configured level or the latest requirement needs an
+    /// encrypted link.
     const fn encryption_required(&self) -> bool {
-        !matches!(self.level, SecurityLevel::Level0)
+        !matches!(self.level, SecurityLevel::Level0) || self.requirements.requires_encryption()
     }
 
     fn apply_actions<
@@ -1083,12 +1191,11 @@ impl SecurityManager {
                 }
             }
             SecurityStage::Encrypting if !self.encryption_requested => {
-                if stack
-                    .security(handle)
-                    .is_some_and(|state| state.encrypted())
+                if let Some(state) = stack.security(handle)
+                    && state.encrypted()
                 {
-                    self.encrypted = true;
-                    self.stage = SecurityStage::Ready;
+                    self.record_security(self.addr, state);
+                    self.settle_if_ready_to_decide();
                 } else {
                     match stack.encrypt(now, handle, true) {
                         Ok(()) => self.encryption_requested = true,
@@ -1098,11 +1205,12 @@ impl SecurityManager {
                             // gone, for example). Do not report ready for a
                             // level that requires encryption; a profile that
                             // needs it reports security again.
-                            self.encrypted = false;
                             if self.encryption_required() {
                                 self.stage = SecurityStage::Authenticated;
-                            } else {
+                            } else if self.satisfied() {
                                 self.stage = SecurityStage::Ready;
+                            } else {
+                                self.stage = SecurityStage::Failed;
                             }
                             self.notify_unencrypted();
                         }
@@ -1118,6 +1226,14 @@ impl Default for SecurityManager {
     fn default() -> Self {
         Self::with_policy(SecurityPolicy::default())
     }
+}
+
+/// Returns whether a link key type is an authenticated (MITM-protected) key.
+const fn is_authenticated_key_type(key_type: LinkKeyType) -> bool {
+    matches!(
+        key_type,
+        LinkKeyType::AuthenticatedCombination | LinkKeyType::AuthenticatedCombinationP256
+    )
 }
 
 /// Returns whether a security request can be retried on a later service pass.
@@ -1139,6 +1255,27 @@ mod tests {
 
     fn manager() -> SecurityManager {
         SecurityManager::new(PinCode::new(b"1234").unwrap())
+    }
+
+    /// State of an authenticated link whose key proves Security Mode 4 Level 2.
+    fn level_two_state() -> SecurityState {
+        SecurityState {
+            authenticated: true,
+            encryption: EncryptionEnabled::Off,
+            mitm_protected: false,
+            key_size: 0,
+            bonded: true,
+            key_type: Some(LinkKeyType::UnauthenticatedCombination),
+        }
+    }
+
+    /// The same link with encryption enabled at `key_size` octets.
+    fn level_two_encrypted_state(key_size: u8) -> SecurityState {
+        SecurityState {
+            encryption: EncryptionEnabled::OnAesCcm,
+            key_size,
+            ..level_two_state()
+        }
     }
 
     #[test]
@@ -1659,7 +1796,7 @@ mod tests {
             handle: Some(handle),
             addr: PEER,
             status: Status::SUCCESS,
-            security: SecurityState::NONE,
+            security: level_two_state(),
         });
         assert_eq!(
             security.poll_notice(),
@@ -1675,7 +1812,7 @@ mod tests {
             handle,
             encryption: EncryptionEnabled::OnAesCcm,
             key_size: Some(16),
-            security: SecurityState::NONE,
+            security: level_two_encrypted_state(16),
         });
         assert!(security.is_ready());
 
@@ -1806,7 +1943,7 @@ mod tests {
             handle: Some(handle),
             addr: PEER,
             status: Status::SUCCESS,
-            security: SecurityState::NONE,
+            security: level_two_state(),
         });
         assert_eq!(security.stage(), SecurityStage::Encrypting);
         while security.poll_notice().is_some() {}
@@ -1815,7 +1952,7 @@ mod tests {
             handle,
             encryption: EncryptionEnabled::Off,
             key_size: None,
-            security: SecurityState::NONE,
+            security: level_two_state(),
         });
         assert_eq!(
             security.poll_notice(),
@@ -1846,7 +1983,10 @@ mod tests {
             handle: Some(handle),
             addr: PEER,
             status: Status::SUCCESS,
-            security: SecurityState::NONE,
+            security: SecurityState {
+                authenticated: true,
+                ..SecurityState::NONE
+            },
         });
 
         // Level 0 does not wait for an encryption procedure.
@@ -1879,13 +2019,13 @@ mod tests {
             handle: Some(handle),
             addr: PEER,
             status: Status::SUCCESS,
-            security: SecurityState::NONE,
+            security: level_two_state(),
         });
         security.handle_event(&Event::EncryptionChanged {
             handle,
             encryption: EncryptionEnabled::OnAesCcm,
             key_size: Some(16),
-            security: SecurityState::NONE,
+            security: level_two_encrypted_state(16),
         });
 
         assert_eq!(security.stage(), SecurityStage::Ready);
@@ -1919,13 +2059,13 @@ mod tests {
             handle: Some(handle),
             addr: PEER,
             status: Status::SUCCESS,
-            security: SecurityState::NONE,
+            security: level_two_state(),
         });
         security.handle_event(&Event::EncryptionChanged {
             handle,
             encryption: EncryptionEnabled::OnAesCcm,
             key_size: Some(16),
-            security: SecurityState::NONE,
+            security: level_two_encrypted_state(16),
         });
         assert!(security.is_ready());
         while security.poll_notice().is_some() {}
@@ -1936,7 +2076,7 @@ mod tests {
             handle,
             encryption: EncryptionEnabled::Off,
             key_size: None,
-            security: SecurityState::NONE,
+            security: level_two_state(),
         });
         assert_eq!(security.stage(), SecurityStage::Authenticated);
         assert!(!security.is_ready());
@@ -1970,6 +2110,154 @@ mod tests {
             requirements,
         });
         assert_eq!(security.stage(), SecurityStage::Encrypting);
+    }
+
+    #[test]
+    fn level_three_is_not_ready_after_a_just_works_pairing() {
+        let handle = handle();
+        let mut security = manager().with_level(SecurityLevel::Level3);
+        security.on_connected(handle);
+
+        // A Just Works key is authenticated at the HCI level but not
+        // MITM-protected, and its key type is only unauthenticated.
+        let just_works = SecurityState {
+            authenticated: true,
+            key_type: Some(LinkKeyType::UnauthenticatedCombination),
+            ..SecurityState::NONE
+        };
+        security.handle_event(&Event::AuthenticationComplete {
+            handle: Some(handle),
+            addr: PEER,
+            status: Status::SUCCESS,
+            security: just_works,
+        });
+        security.handle_event(&Event::EncryptionChanged {
+            handle,
+            encryption: EncryptionEnabled::OnAesCcm,
+            key_size: Some(16),
+            security: SecurityState {
+                encryption: EncryptionEnabled::OnAesCcm,
+                key_size: 16,
+                ..just_works
+            },
+        });
+
+        assert!(
+            !security.is_ready(),
+            "a Just Works key cannot prove Level 3"
+        );
+        assert!(security.failed());
+    }
+
+    #[test]
+    fn level_four_requires_an_authenticated_p256_key_and_128_bit_encryption() {
+        let handle = handle();
+        let mut security = manager().with_level(SecurityLevel::Level4);
+        security.on_connected(handle);
+
+        // An authenticated SSP (non-P256) key over a 56-bit link only proves
+        // Level 3, so it must not satisfy Level 4.
+        let weak = SecurityState {
+            authenticated: true,
+            encryption: EncryptionEnabled::OnAesCcm,
+            mitm_protected: true,
+            key_size: 7,
+            bonded: true,
+            key_type: Some(LinkKeyType::AuthenticatedCombination),
+        };
+        security.handle_event(&Event::AuthenticationComplete {
+            handle: Some(handle),
+            addr: PEER,
+            status: Status::SUCCESS,
+            security: weak,
+        });
+        assert!(!security.is_ready());
+        assert!(security.failed());
+
+        // An authenticated P-256 key over a 128-bit link proves Level 4.
+        let mut strong = manager().with_level(SecurityLevel::Level4);
+        strong.on_connected(handle);
+        let strong_state = SecurityState {
+            key_size: 16,
+            key_type: Some(LinkKeyType::AuthenticatedCombinationP256),
+            ..weak
+        };
+        strong.handle_event(&Event::AuthenticationComplete {
+            handle: Some(handle),
+            addr: PEER,
+            status: Status::SUCCESS,
+            security: strong_state,
+        });
+        assert!(strong.is_ready());
+    }
+
+    #[test]
+    fn readiness_uses_the_stored_key_type_when_a_bond_is_reused() {
+        let handle = handle();
+        let key = LinkKey::new([0xa1; 16]);
+        let mut security = manager().with_level(SecurityLevel::Level3);
+        security.store_link_key(StoredLinkKey::with_type(
+            PEER,
+            key,
+            LinkKeyType::AuthenticatedCombination,
+        ));
+        security.on_connected(handle);
+
+        // Reusing a bond reports neither the key type nor MITM protection; the
+        // manager fills them in from the type it stored for the peer.
+        let reused = SecurityState {
+            authenticated: true,
+            ..SecurityState::NONE
+        };
+        security.handle_event(&Event::AuthenticationComplete {
+            handle: Some(handle),
+            addr: PEER,
+            status: Status::SUCCESS,
+            security: reused,
+        });
+        security.handle_event(&Event::EncryptionChanged {
+            handle,
+            encryption: EncryptionEnabled::OnAesCcm,
+            key_size: Some(16),
+            security: SecurityState {
+                encryption: EncryptionEnabled::OnAesCcm,
+                key_size: 16,
+                ..reused
+            },
+        });
+
+        assert!(security.is_ready());
+    }
+
+    #[test]
+    fn a_per_service_requirement_gates_readiness() {
+        let handle = handle();
+        let mut security = manager().with_level(SecurityLevel::Level2);
+        security.on_connected(handle);
+
+        // A service asks for Level 3 while the link only proved Level 2.
+        security.handle_event(&Event::SecurityRequired {
+            handle,
+            psm: 0x0019,
+            requirements: SecurityRequirements::at_level(SecurityLevel::Level3),
+        });
+        let level_two = SecurityState {
+            authenticated: true,
+            encryption: EncryptionEnabled::OnAesCcm,
+            key_size: 16,
+            bonded: true,
+            key_type: Some(LinkKeyType::UnauthenticatedCombination),
+            ..SecurityState::NONE
+        };
+        security.handle_event(&Event::EncryptionChanged {
+            handle,
+            encryption: EncryptionEnabled::OnAesCcm,
+            key_size: Some(16),
+            security: level_two,
+        });
+
+        assert!(!security.is_ready());
+        assert!(security.failed());
     }
 
     #[test]

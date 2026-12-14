@@ -1584,6 +1584,17 @@ fn security_manager_drives_authentication_and_encryption() {
         op::AUTHENTICATION_REQUESTED,
         Status::SUCCESS,
     );
+    // The controller reports the generated SSP key and its type before
+    // authentication completes; the type is what proves the GAP level.
+    controller.link_key_notification(
+        &mut stack,
+        now,
+        PEER,
+        &LinkKey::new([0x33; 16]),
+        LinkKeyType::UnauthenticatedCombination,
+    );
+    let event = stack.poll_event().expect("link key notification");
+    security.handle_event(&event);
     controller.authentication_complete(&mut stack, now, Status::SUCCESS, handle);
     let event = stack.poll_event().expect("authentication event");
     security.handle_event(&event);
@@ -1836,6 +1847,18 @@ fn security_manager_waits_for_authentication_before_encrypting_after_pairing() {
     let event = stack.poll_event().expect("pairing event");
     security.handle_event(&event);
     assert_eq!(security.stage(), SecurityStage::Encrypting);
+
+    // The generated SSP key and its type follow the pairing phase; the type
+    // is what proves the GAP level at readiness.
+    controller.link_key_notification(
+        &mut stack,
+        now,
+        PEER,
+        &LinkKey::new([0x34; 16]),
+        LinkKeyType::UnauthenticatedCombination,
+    );
+    let event = stack.poll_event().expect("link key notification");
+    security.handle_event(&event);
 
     // Encryption must wait for the real `Authentication Complete`. Starting it
     // now makes some controllers (the ESP32 among them) drop the command, and
