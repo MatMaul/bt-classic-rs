@@ -135,7 +135,7 @@ pub use pdu::{
     PDU_SERVICE_SEARCH_REQUEST, PDU_SERVICE_SEARCH_RESPONSE, PduHeader, Request, Response,
     ServiceAttributeRequest, ServiceAttributeResponse, ServiceSearchAttributeRequest,
     ServiceSearchAttributeResponse, ServiceSearchRequest, ServiceSearchResponse, UuidIter,
-    UuidList,
+    UuidList, normalize_attribute_ranges,
 };
 pub use record::RecordView;
 pub use server::{
@@ -221,12 +221,13 @@ macro_rules! sdp_services_from_records {
 
 /// Builds the attribute ranges a client-side SDP discovery requests.
 ///
-/// The expansion starts with the ranges every profile needs —
+/// The expansion contains the ranges every profile needs —
 /// `ServiceClassIDList`, `ProtocolDescriptorList`,
 /// `BluetoothProfileDescriptorList`, `ServiceName`, and `SupportedFeatures` —
-/// followed by any profile-specific ranges supplied by the caller. It yields a
-/// `&'static [AttributeRange]`, so it can initialize a `static` or be passed
-/// directly to [`sdp::Discovery::new`](crate::sdp::Discovery::new):
+/// merged with any profile-specific ranges supplied by the caller and emitted
+/// in ascending attribute-ID order. It yields a `&'static [AttributeRange]`, so
+/// it can initialize a `static` or be passed directly to
+/// [`sdp::Discovery::new`](crate::sdp::Discovery::new):
 ///
 /// ```
 /// use bt_classic_core::sdp::{ADDITIONAL_PROTOCOL_DESCRIPTOR_LIST, AttributeRange, Discovery};
@@ -242,14 +243,14 @@ macro_rules! sdp_services_from_records {
 macro_rules! sdp_discovery_attributes {
     ($($extra:expr),* $(,)?) => {
         const {
-            &[
+            &$crate::sdp::normalize_attribute_ranges([
                 $crate::sdp::AttributeRange::single($crate::sdp::SERVICE_CLASS_ID_LIST),
                 $crate::sdp::AttributeRange::single($crate::sdp::PROTOCOL_DESCRIPTOR_LIST),
                 $crate::sdp::AttributeRange::single($crate::sdp::BLUETOOTH_PROFILE_DESCRIPTOR_LIST),
                 $crate::sdp::AttributeRange::single($crate::sdp::SERVICE_NAME),
                 $crate::sdp::AttributeRange::single($crate::sdp::SUPPORTED_FEATURES),
                 $($extra),*
-            ] as &'static [$crate::sdp::AttributeRange]
+            ]) as &'static [$crate::sdp::AttributeRange]
         }
     };
 }
@@ -694,6 +695,22 @@ mod tests {
             record
                 .attribute(ADDITIONAL_PROTOCOL_DESCRIPTOR_LIST)
                 .is_none()
+        );
+    }
+
+    #[test]
+    fn discovery_attributes_are_ascending_regardless_of_caller_order() {
+        static ATTRIBUTES: &[AttributeRange] = sdp_discovery_attributes![
+            AttributeRange::single(ADDITIONAL_PROTOCOL_DESCRIPTOR_LIST),
+            AttributeRange::range(0x0200, 0x020e).unwrap(),
+            AttributeRange::single(0x0317),
+        ];
+        let starts: std::vec::Vec<u16> = ATTRIBUTES.iter().map(|range| range.start).collect();
+        assert_eq!(
+            starts,
+            [
+                0x0001, 0x0004, 0x0009, 0x000d, 0x0100, 0x0200, 0x0311, 0x0317
+            ]
         );
     }
 

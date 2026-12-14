@@ -73,6 +73,39 @@ impl From<u16> for AttributeRange {
     }
 }
 
+/// Sorts an `AttributeIDList` into the order the spec requires.
+///
+/// SDP requires the attribute IDs in an `AttributeIDList` to be listed in
+/// ascending order without duplication. This sorts `ranges` by their start ID
+/// and rejects any overlap at compile time, so `const` lists built with
+/// [`crate::sdp_discovery_attributes!`] cannot violate that requirement.
+#[must_use]
+pub const fn normalize_attribute_ranges<const N: usize>(
+    mut ranges: [AttributeRange; N],
+) -> [AttributeRange; N] {
+    let mut i = 1;
+    while i < N {
+        let current = ranges[i];
+        let mut j = i;
+        while j > 0 && ranges[j - 1].start > current.start {
+            ranges[j] = ranges[j - 1];
+            j -= 1;
+        }
+        ranges[j] = current;
+        i += 1;
+    }
+
+    let mut i = 1;
+    while i < N {
+        assert!(
+            ranges[i - 1].end < ranges[i].start,
+            "SDP attribute ranges must be ascending, unique, and non-overlapping"
+        );
+        i += 1;
+    }
+    ranges
+}
+
 /// A parsed SDP PDU header.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
@@ -1295,6 +1328,13 @@ pub(crate) fn encode_attribute_ranges(
     out: &mut [u8],
     ranges: &[AttributeRange],
 ) -> Result<usize, Error> {
+    let mut previous_end = None;
+    for range in ranges {
+        if range.start > range.end || previous_end.is_some_and(|end| range.start <= end) {
+            return Err(Error::InvalidParameter);
+        }
+        previous_end = Some(range.end);
+    }
     let payload: usize = ranges
         .iter()
         .map(|range| if range.start == range.end { 3 } else { 5 })
@@ -1557,7 +1597,8 @@ mod tests {
     fn accepts_more_than_sixteen_ranges_in_a_search_attribute_request() {
         let mut ranges = [AttributeRange::single(0); 24];
         for (index, range) in ranges.iter_mut().enumerate() {
-            *range = AttributeRange::range(0x0100 + index as u16, 0x0101 + index as u16).unwrap();
+            let start = 0x0100 + 2 * index as u16;
+            *range = AttributeRange::range(start, start + 1).unwrap();
         }
         let pattern = [Uuid::Uuid16(0x1101)];
         let mut buffer = [0u8; 256];
