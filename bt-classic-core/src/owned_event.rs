@@ -311,6 +311,15 @@ pub enum OwnedEvent {
         /// Link key type.
         key_type: LinkKeyType,
     },
+    /// The controller reported an unusable link key that the host rejected.
+    LinkKeyRejected {
+        /// Connection handle when the link is known.
+        handle: Option<ConnHandle>,
+        /// Remote address.
+        addr: BdAddr,
+        /// Link key type reported with the rejected key.
+        key_type: LinkKeyType,
+    },
     /// A peer is attempting to pair and the application must decide.
     PairingRequest {
         /// Remote address.
@@ -589,6 +598,15 @@ impl Event<'_> {
             } => OwnedEvent::LinkKeyNotification {
                 addr,
                 key,
+                key_type,
+            },
+            Self::LinkKeyRejected {
+                handle,
+                addr,
+                key_type,
+            } => OwnedEvent::LinkKeyRejected {
+                handle,
+                addr,
                 key_type,
             },
             Self::PairingRequest { addr } => OwnedEvent::PairingRequest { addr },

@@ -415,6 +415,24 @@ impl LinkKey {
     pub const fn as_bytes(&self) -> &[u8; 16] {
         &self.0
     }
+
+    /// Returns whether this is the all-zero (NULL) key.
+    ///
+    /// The all-zero key is never a usable secret. A controller that reports
+    /// one is either malfunctioning or has been forced into the BR/EDR
+    /// PIN-pairing downgrade of CVE-2020-26555; callers must not treat it as a
+    /// bond.
+    #[must_use]
+    pub const fn is_zero(&self) -> bool {
+        let mut index = 0;
+        while index < self.0.len() {
+            if self.0[index] != 0 {
+                return false;
+            }
+            index += 1;
+        }
+        true
+    }
 }
 
 #[cfg(feature = "defmt")]
@@ -858,6 +876,18 @@ mod tests {
             MajorDeviceClass::Uncategorized
         );
         assert_eq!(MajorDeviceClass::from_bits(0x24).bits(), 0x04);
+    }
+
+    #[test]
+    fn only_the_all_zero_link_key_is_null() {
+        assert!(LinkKey::new([0; 16]).is_zero());
+        assert!(!LinkKey::new([0xaa; 16]).is_zero());
+        // A single non-zero octet, in any position, makes the key usable.
+        for index in 0..16 {
+            let mut bytes = [0u8; 16];
+            bytes[index] = 0x01;
+            assert!(!LinkKey::new(bytes).is_zero());
+        }
     }
 
     #[test]

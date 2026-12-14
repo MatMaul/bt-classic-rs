@@ -628,6 +628,11 @@ pub(super) enum EventMeta {
         key: LinkKey,
         key_type: LinkKeyType,
     },
+    LinkKeyRejected {
+        handle: Option<ConnHandle>,
+        addr: BdAddr,
+        key_type: LinkKeyType,
+    },
     IoCapabilityRequest {
         addr: BdAddr,
     },
@@ -744,6 +749,7 @@ impl EventMeta {
             // Security and pairing requests/results.
             | Self::LinkKeyRequest { .. }
             | Self::LinkKeyNotification { .. }
+            | Self::LinkKeyRejected { .. }
             | Self::IoCapabilityRequest { .. }
             | Self::PairingRequest { .. }
             | Self::UserConfirmationRequest { .. }
@@ -904,6 +910,15 @@ impl EventMeta {
             } => Some(Event::LinkKeyNotification {
                 addr,
                 key,
+                key_type,
+            }),
+            Self::LinkKeyRejected {
+                handle,
+                addr,
+                key_type,
+            } => Some(Event::LinkKeyRejected {
+                handle,
+                addr,
                 key_type,
             }),
             Self::IoCapabilityRequest { addr } => Some(Event::IoCapabilityRequest { addr }),

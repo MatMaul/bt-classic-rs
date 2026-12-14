@@ -275,6 +275,9 @@ impl<
     /// Notification` reporting [`LinkKeyType::ChangedCombination`] then keeps
     /// the strength of the key it replaces instead of forgetting it. A key
     /// whose type is unknown cannot prove a Level 2+ link-key requirement.
+    ///
+    /// Returns [`Error::InvalidParameter`] for the all-zero key: it is not a
+    /// usable secret and must never be sent to the controller.
     pub fn reply_link_key(
         &mut self,
         addr: BdAddr,
@@ -283,6 +286,12 @@ impl<
     ) -> Result<(), Error> {
         self.require_ready()?;
         self.ensure_security_request(addr, SecurityRequestKind::LinkKey)?;
+        // An all-zero key is never a usable secret, so never send one to the
+        // controller. The pending request is left in place so the application
+        // can still reject the pairing instead.
+        if key.is_zero() {
+            return Err(Error::InvalidParameter);
+        }
 
         self.enqueue_command(
             CommandContext::GapSecurity(SecurityReply::Request {
@@ -759,12 +768,72 @@ impl<
         );
     }
 
+    /// Rejects an all-zero link key reported by the controller.
+    ///
+    /// Vol 4 Part E §7.7.24 lets the Host discard a key it cannot use. The
+    /// all-zero key is never a usable secret: it is the BR/EDR PIN-pairing
+    /// downgrade of CVE-2020-26555. Recording it would ask the application to
+    /// persist a worthless key and could mark the link authenticated. Linux
+    /// disconnects the link with `Authentication Failure` on this event
+    /// (`hci_link_key_notify_evt`); mirror that so no profile can use a link
+    /// the controller claims to have secured with a predictable key.
+    fn reject_zero_link_key(&mut self, addr: BdAddr, key_type: LinkKeyType) {
+        let handle = self
+            .gap
+            .connection_by_addr(addr)
+            .map(|connection| connection.handle);
+
+        if let Some(connection) = self.gap.connection_mut_by_addr(addr) {
+            connection.security.bonded = false;
+            connection.security.authenticated = false;
+            connection.security.mitm_protected = false;
+            connection.security_procedure = None;
+        }
+
+        warn!(
+            "security",
+            "all-zero link key rejected",
+            text("addr"),
+            hex(&addr.octets()),
+            u8("key_type", key_type.to_hci())
+        );
+
+        self.push_event(EventMeta::LinkKeyRejected {
+            handle,
+            addr,
+            key_type,
+        });
+
+        if let Some(handle) = handle {
+            // Refuse inbound requests that were waiting for this link to become
+            // secure; they cannot be satisfied on a link that is going down.
+            let effects = self
+                .l2cap
+                .security_failed(handle, ConnectionResult::SecurityBlock);
+            self.push_l2cap_effects(effects);
+            let _ = self.enqueue_command(
+                CommandContext::GapDisconnectRaw(handle),
+                Command::Disconnect {
+                    handle,
+                    reason: Reason::AUTHENTICATION_FAILURE,
+                },
+            );
+        }
+    }
+
     pub(super) fn handle_link_key_notification(
         &mut self,
         addr: BdAddr,
         key: LinkKey,
         key_type: LinkKeyType,
     ) {
+        // CVE-2020-26555: a NULL link key is never a usable secret, even when
+        // the controller reports a supported key type.
+        if key.is_zero() {
+            self.reject_zero_link_key(addr, key_type);
+            return;
+        }
+
         let expected = self.expected_association_model(addr);
         let mitm_required = self.authentication_requirements_for(addr).require_mitm()
             || self.gap.connection_by_addr(addr).is_some_and(|connection| {
@@ -2294,6 +2363,82 @@ mod tests {
             Some(Event::LinkKeyNotification { .. })
         ));
         assert_eq!(host.poll_event(), None);
+    }
+
+    #[test]
+    fn all_zero_link_key_is_rejected_and_the_link_is_torn_down() {
+        // CVE-2020-26555: the controller can be forced to report an all-zero
+        // link key. It is not a usable secret, so the host must not record a
+        // bond, must not hand it to the application, and must disconnect.
+        let mut host = host_with(HostConfig::default(), None);
+
+        host.handle_link_key_notification(
+            link_addr(),
+            LinkKey::new([0; 16]),
+            LinkKeyType::UnauthenticatedCombination,
+        );
+
+        assert_eq!(
+            host.poll_event(),
+            Some(Event::LinkKeyRejected {
+                handle: Some(link_handle()),
+                addr: link_addr(),
+                key_type: LinkKeyType::UnauthenticatedCombination,
+            })
+        );
+        // The key is not reported for persistence.
+        assert_eq!(host.poll_event(), None);
+
+        let security = host.security(link_handle()).expect("security");
+        assert!(!security.bonded);
+        assert!(!security.authenticated);
+        assert!(!security.mitm_protected);
+        assert_eq!(security.key_type, None);
+
+        match host.poll_command().expect("disconnect") {
+            Command::Disconnect { handle, reason } => {
+                assert_eq!(handle, link_handle());
+                assert_eq!(reason, Reason::AUTHENTICATION_FAILURE);
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_single_non_zero_link_key_octet_is_kept() {
+        // The guard rejects only the all-zero key; a weak-but-real key follows
+        // the normal bond and mismatch path.
+        let mut host = host_with(HostConfig::default(), None);
+
+        let mut bytes = [0u8; 16];
+        bytes[15] = 0x01;
+        host.handle_link_key_notification(
+            link_addr(),
+            LinkKey::new(bytes),
+            LinkKeyType::UnauthenticatedCombination,
+        );
+
+        assert!(matches!(
+            host.poll_event(),
+            Some(Event::LinkKeyNotification { .. })
+        ));
+        assert!(host.security(link_handle()).expect("security").bonded);
+        assert_eq!(host.poll_command(), None);
+    }
+
+    #[test]
+    fn reply_link_key_refuses_the_all_zero_key() {
+        let mut host = ready_host_with(HostConfig::default());
+        link_key_request(&mut host);
+
+        assert_eq!(
+            host.reply_link_key(link_addr(), &LinkKey::new([0; 16]), None),
+            Err(Error::InvalidParameter)
+        );
+        // The prompt is still outstanding, so the application can reject it.
+        assert_eq!(host.poll_command(), None);
+        host.reject_pairing(link_addr(), Reason::AUTHENTICATION_FAILURE)
+            .unwrap();
     }
 
     #[test]

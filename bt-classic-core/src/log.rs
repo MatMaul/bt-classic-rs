@@ -295,6 +295,7 @@ pub fn event_name(event: &Event<'_>) -> &'static str {
         Event::L2capFlush { .. } => "L2capFlush",
         Event::LinkKeyRequest { .. } => "LinkKeyRequest",
         Event::LinkKeyNotification { .. } => "LinkKeyNotification",
+        Event::LinkKeyRejected { .. } => "LinkKeyRejected",
         Event::IoCapabilityRequest { .. } => "IoCapabilityRequest",
         Event::PairingRequest { .. } => "PairingRequest",
         Event::UserConfirmationRequest { .. } => "UserConfirmationRequest",

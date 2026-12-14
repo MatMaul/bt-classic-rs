@@ -174,6 +174,10 @@ Link key handling:
 - `Link Key Request` is address-based; emit `Event::LinkKeyRequest`.
 - The application calls `reply_link_key` or `reject_pairing`.
 - `Link Key Notification` is emitted so the application can persist the key.
+  An all-zero (NULL) link key is never reported: the host emits
+  `Event::LinkKeyRejected`, records no bond, and disconnects the link with
+  `Authentication Failure` (the BR/EDR PIN-pairing downgrade of
+  CVE-2020-26555, matching Linux's `hci_link_key_notify_evt`).
 - Authentication and Simple Pairing completion update state and emit results.
 - The host core does not persist link keys. `SecurityManager` keeps a bounded
   per-peer cache of the keys it has seen (see below); persistence remains

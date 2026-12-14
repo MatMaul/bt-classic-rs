@@ -317,6 +317,22 @@ pub enum Event<'a> {
         /// Link key type.
         key_type: LinkKeyType,
     },
+    /// The controller reported an unusable link key that the host rejected.
+    ///
+    /// An all-zero (NULL) link key is not a usable secret: reporting one means
+    /// the controller is malfunctioning or has been forced into the BR/EDR
+    /// PIN-pairing downgrade of CVE-2020-26555. The host does not record a bond,
+    /// does not hand the key to the application, and disconnects the link with
+    /// `Authentication Failure`, matching Linux. The following
+    /// [`Self::Disconnected`] carries the same reason.
+    LinkKeyRejected {
+        /// Connection handle when the link is known.
+        handle: Option<ConnHandle>,
+        /// Remote address.
+        addr: BdAddr,
+        /// Link key type reported with the rejected key.
+        key_type: LinkKeyType,
+    },
     /// A peer is attempting to pair and the application must decide.
     ///
     /// This is only emitted when [`crate::PairingAuthorization`] is
