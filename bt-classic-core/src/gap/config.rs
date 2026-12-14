@@ -35,8 +35,6 @@ pub enum PairingAuthorization {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct SecurityConfig {
-    /// Enable Secure Simple Pairing when the controller supports it.
-    pub simple_pairing: bool,
     /// Enable Secure Connections host support when the controller supports it.
     pub secure_connections: bool,
     /// Enable the legacy authentication policy.
@@ -111,7 +109,6 @@ impl SecurityConfig {
     #[must_use]
     pub const fn new() -> Self {
         Self {
-            simple_pairing: true,
             secure_connections: true,
             authentication: false,
             io_capability: IoCapabilities::NoInputNoOutput,

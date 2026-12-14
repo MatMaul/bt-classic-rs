@@ -219,9 +219,7 @@ impl<
             // bit 51. The version is only a proxy: a higher LMP version does
             // not imply the feature (Vol 2 Part C §3.3), so use the feature
             // bit the controller actually reports.
-            InitStage::WriteSimplePairingMode => {
-                self.config.security.simple_pairing && self.local_feature(51)
-            }
+            InitStage::WriteSimplePairingMode => self.local_feature(51),
             // Secure Connections (Controller Support) is LMP feature bit 136,
             // which lives in an extended feature page that this stack does not
             // read (`Read Local Extended Features` is not issued). Keep the LMP
