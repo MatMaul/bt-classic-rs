@@ -37,9 +37,9 @@ impl<
             if let Some(rssi) = result.rssi {
                 entry.rssi = Some(rssi);
             }
-            // A plain inquiry result carries no EIR, so an EIR cached from an
-            // earlier extended result is stale for this response.
-            entry.eir.clear();
+            // A plain inquiry result carries no EIR; keep any EIR cached from
+            // an earlier extended result instead of discarding information the
+            // peer already provided (Vol 3 Part C §8).
             entry.last_seen = self.now;
         }
 

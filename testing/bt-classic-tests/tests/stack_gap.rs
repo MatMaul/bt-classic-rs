@@ -89,7 +89,7 @@ fn inquiry_discovers_devices_and_parses_eir() {
 }
 
 #[test]
-fn empty_eir_is_absent_and_a_plain_result_clears_stale_eir() {
+fn empty_eir_is_absent_and_a_plain_result_preserves_cached_eir() {
     let now = Instant::from_micros(0);
     let controller = FakeController::default();
     let mut stack = initialized(&controller, now);
@@ -137,8 +137,8 @@ fn empty_eir_is_absent_and_a_plain_result_clears_stale_eir() {
         other => panic!("expected DeviceDiscovered, got {other:?}"),
     }
 
-    // A plain `Inquiry Result` for the same device carries no EIR, so a cached
-    // EIR from an earlier extended result must be cleared.
+    // A plain `Inquiry Result` for the same device carries no EIR, so it must
+    // keep the EIR cached from an earlier extended result.
     controller.extended_inquiry_result(&mut stack, now, PEER, 1, COD, 0x1234, -10, &eir);
     match stack.poll_event().unwrap() {
         Event::DeviceDiscovered(info) => assert!(info.eir.is_some()),
@@ -156,7 +156,7 @@ fn empty_eir_is_absent_and_a_plain_result_clears_stale_eir() {
     );
     match stack.poll_event().unwrap() {
         Event::DeviceDiscovered(info) => {
-            assert!(info.eir.is_none(), "a plain result must clear stale EIR");
+            assert_eq!(info.eir.unwrap().flags(), Some(0x06));
         }
         other => panic!("expected DeviceDiscovered, got {other:?}"),
     }
@@ -165,7 +165,7 @@ fn empty_eir_is_absent_and_a_plain_result_clears_stale_eir() {
         .devices()
         .find(|info| info.addr == PEER)
         .expect("device should be cached");
-    assert!(device.eir.is_none());
+    assert_eq!(device.eir.unwrap().flags(), Some(0x06));
 }
 
 #[test]

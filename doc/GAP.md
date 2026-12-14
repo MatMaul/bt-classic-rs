@@ -79,9 +79,10 @@ Activity` and `Write Inquiry/Page Scan Type`.
   whose significant part is empty, including the all-zero 240-octet sentinel a
   controller reports when it set the EIR bit but did not receive the response
   (Vol 4 Part E §7.7.38), is cached as absent and `DeviceInfo::eir` is `None`.
-- A plain `Inquiry Result` or `Inquiry Result with RSSI` carries no EIR, so it
-  clears any EIR cached for that device by an earlier extended result instead
-  of leaving stale data visible as current.
+- A plain `Inquiry Result` or `Inquiry Result with RSSI` carries no EIR; an EIR
+  cached for that device by an earlier extended result is preserved rather
+  than discarded. A later `Extended Inquiry Result` with no parseable records
+  still replaces it.
 
 ## Remote names and device cache
 
