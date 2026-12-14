@@ -714,11 +714,26 @@ impl SecurityManager {
         self.link_keys.iter().position(|entry| entry.addr == addr)
     }
 
-    /// Starts authenticating a freshly connected link.
+    /// Starts security for a freshly connected link.
+    ///
+    /// A Level 0 policy with no active requirement skips authentication entirely
+    /// so SDP-only traffic does not trigger pairing prompts (Vol 3 Part C
+    /// §5.2.2.8).
     pub fn on_connected(&mut self, handle: ConnHandle) {
         self.reset();
         self.handle = Some(handle);
-        self.stage = SecurityStage::Authenticating;
+        self.stage = if matches!(self.level, SecurityLevel::Level0)
+            && !self.requirements.requires_authentication()
+            && !self.requirements.requires_encryption()
+        {
+            if self.satisfied() {
+                SecurityStage::Ready
+            } else {
+                SecurityStage::Failed
+            }
+        } else {
+            SecurityStage::Authenticating
+        };
     }
 
     /// Clears the per-link state but keeps the stored link keys and policy.
@@ -2251,6 +2266,15 @@ mod tests {
     }
 
     #[test]
+    fn level_zero_connection_does_not_start_authentication() {
+        let mut security = manager().with_level(SecurityLevel::Level0);
+        security.on_connected(handle());
+
+        assert_eq!(security.stage(), SecurityStage::Ready);
+        assert!(security.is_ready());
+    }
+
+    #[test]
     fn level_zero_links_become_ready_without_encryption() {
         let handle = handle();
         let mut security = manager().with_level(SecurityLevel::Level0);
@@ -2277,13 +2301,9 @@ mod tests {
                 status: Status::SUCCESS,
             })
         );
-        assert_eq!(
-            security.poll_notice(),
-            Some(SecurityNotice::AuthenticatedUnencrypted {
-                handle,
-                ready: true,
-            })
-        );
+        // The link was already ready on connect, so the authentication event
+        // does not repeat the derived plaintext-ready notice.
+        assert_eq!(security.poll_notice(), None);
     }
 
     #[test]
