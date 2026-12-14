@@ -202,7 +202,10 @@ Link key handling:
   `Event::LinkKeyRejected`, records no bond, and disconnects the link with
   `Authentication Failure` (the BR/EDR PIN-pairing downgrade of
   CVE-2020-26555, matching Linux's `hci_link_key_notify_evt`).
-- Authentication and Simple Pairing completion update state and emit results.
+- Simple Pairing completion updates state and emits `Event::SimplePairingComplete`;
+  the HCI `Authentication Complete` event emits `Event::AuthenticationComplete`,
+  so one pairing yields at most one `AuthenticationComplete`. `SecurityManager`
+  maps them to distinct notices and advances the link from either event.
 - The host core does not persist link keys. `SecurityManager` keeps a bounded
   per-peer cache of the keys it has seen (see below); persistence remains
   application-owned.

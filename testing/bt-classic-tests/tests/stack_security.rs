@@ -289,7 +289,7 @@ fn ssp_numeric_comparison_flow_completes() {
     controller.simple_pairing_complete(&mut stack, now, Status::SUCCESS, PEER);
     assert!(matches!(
         stack.poll_event(),
-        Some(Event::AuthenticationComplete {
+        Some(Event::SimplePairingComplete {
             handle: Some(event_handle),
             addr: PEER,
             status: Status::SUCCESS,

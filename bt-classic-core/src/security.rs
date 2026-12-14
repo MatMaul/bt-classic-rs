@@ -272,7 +272,16 @@ pub enum SecurityNotice {
         /// Remote address.
         addr: BdAddr,
     },
-    /// Authentication or pairing completed.
+    /// Secure Simple Pairing completed.
+    SimplePairingComplete {
+        /// Connection handle when the link was known.
+        handle: Option<ConnHandle>,
+        /// Remote address.
+        addr: BdAddr,
+        /// Completion status.
+        status: Status,
+    },
+    /// Authentication completed.
     AuthenticationComplete {
         /// Connection handle when the link was known.
         handle: Option<ConnHandle>,
@@ -939,6 +948,19 @@ impl SecurityManager {
                 });
                 self.notify(SecurityNotice::PinCodeRequest { addr: *addr });
             }
+            Event::SimplePairingComplete {
+                handle,
+                addr,
+                status,
+                security,
+            } if self.tracks_link(*handle) => {
+                self.notify(SecurityNotice::SimplePairingComplete {
+                    handle: *handle,
+                    addr: *addr,
+                    status: *status,
+                });
+                self.apply_authentication_result(*addr, *status, *security);
+            }
             Event::AuthenticationComplete {
                 handle,
                 addr,
@@ -952,31 +974,7 @@ impl SecurityManager {
                     addr: *addr,
                     status: *status,
                 });
-                self.addr = Some(*addr);
-                // The pairing stage that produced any deferred prompt is over.
-                self.pending = None;
-                self.record_security(Some(*addr), *security);
-                if status.is_success() {
-                    self.clear_authentication_failure(*addr);
-                    self.authentication_requested = false;
-                    // The controller sends this event twice during Secure
-                    // Simple Pairing: once when the pairing phase ends and
-                    // once when authentication finishes. Readiness is decided
-                    // from the recorded state, so a pairing-phase event with
-                    // no authentication result only moves the manager on to
-                    // encryption, while the final event and its authenticated
-                    // state decide whether the level is met.
-                    self.advance();
-                } else {
-                    self.record_authentication_failure(*addr);
-                    self.stage = SecurityStage::Failed;
-                    if let Some(handle) = self.handle {
-                        self.queue(SecurityAction::Disconnect {
-                            handle,
-                            reason: Reason::AUTHENTICATION_FAILURE,
-                        });
-                    }
-                }
+                self.apply_authentication_result(*addr, *status, *security);
             }
             Event::EncryptionChanged {
                 handle,
@@ -1225,6 +1223,41 @@ impl SecurityManager {
             handle,
             ready: matches!(self.stage, SecurityStage::Ready),
         });
+    }
+
+    /// Applies an authentication or pairing completion for `addr`.
+    ///
+    /// Both `Simple Pairing Complete` and `Authentication Complete` end a
+    /// security phase and carry the resulting link state. Authentication
+    /// success and failure handling is shared so an initiator that receives
+    /// both events ends in the same state; a failure already recorded by the
+    /// pairing phase is not counted twice.
+    fn apply_authentication_result(
+        &mut self,
+        addr: BdAddr,
+        status: Status,
+        security: SecurityState,
+    ) {
+        self.addr = Some(addr);
+        // The pairing stage that produced any deferred prompt is over.
+        self.pending = None;
+        self.record_security(Some(addr), security);
+        if status.is_success() {
+            self.clear_authentication_failure(addr);
+            self.authentication_requested = false;
+            self.advance();
+        } else {
+            if !matches!(self.stage, SecurityStage::Failed) {
+                self.record_authentication_failure(addr);
+            }
+            self.stage = SecurityStage::Failed;
+            if let Some(handle) = self.handle {
+                self.queue(SecurityAction::Disconnect {
+                    handle,
+                    reason: Reason::AUTHENTICATION_FAILURE,
+                });
+            }
+        }
     }
 
     /// Records a failed authentication attempt for `addr`.
@@ -2291,6 +2324,7 @@ mod tests {
         assert!(!security.auth_retry_allowed(Instant::from_micros(999_999), PEER));
         assert!(security.auth_retry_allowed(Instant::from_micros(1_000_000), PEER));
 
+        security.on_connected(handle);
         security.handle_event(&Event::AuthenticationComplete {
             handle: Some(handle),
             addr: PEER,

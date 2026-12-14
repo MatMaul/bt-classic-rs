@@ -1156,7 +1156,7 @@ impl<
             .connection_by_addr(addr)
             .map(|connection| connection.security)
             .unwrap_or_default();
-        self.push_event(EventMeta::AuthenticationComplete {
+        self.push_event(EventMeta::SimplePairingComplete {
             handle,
             addr,
             status,
@@ -1814,6 +1814,31 @@ mod tests {
     }
 
     #[test]
+    fn simple_pairing_complete_is_reported_distinctly_from_authentication_complete() {
+        let mut host = ready_host_with(HostConfig::default());
+        host.handle_simple_pairing_complete(Status::SUCCESS, link_addr());
+        host.handle_authentication_complete(Status::SUCCESS, link_handle());
+
+        assert!(matches!(
+            host.poll_event(),
+            Some(Event::SimplePairingComplete {
+                handle: Some(handle),
+                status: Status::SUCCESS,
+                ..
+            }) if handle == link_handle()
+        ));
+        assert!(matches!(
+            host.poll_event(),
+            Some(Event::AuthenticationComplete {
+                handle: Some(handle),
+                status: Status::SUCCESS,
+                ..
+            }) if handle == link_handle()
+        ));
+        assert_eq!(host.poll_event(), None);
+    }
+
+    #[test]
     fn simple_pairing_complete_clears_pending_prompts() {
         let mut host = ready_host_with(HostConfig::default());
         link_key_request(&mut host);
@@ -2123,7 +2148,7 @@ mod tests {
         host.handle_simple_pairing_complete(Status::SUCCESS, link_addr());
         assert!(matches!(
             host.poll_event(),
-            Some(Event::AuthenticationComplete {
+            Some(Event::SimplePairingComplete {
                 handle: Some(handle),
                 status: Status::SUCCESS,
                 ..

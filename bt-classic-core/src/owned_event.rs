@@ -372,7 +372,18 @@ pub enum OwnedEvent {
         /// Remote address.
         addr: BdAddr,
     },
-    /// Authentication or Secure Simple Pairing completed.
+    /// Secure Simple Pairing completed (HCI `Simple Pairing Complete`).
+    SimplePairingComplete {
+        /// Connection handle when the link is known.
+        handle: Option<ConnHandle>,
+        /// Remote address.
+        addr: BdAddr,
+        /// Completion status.
+        status: Status,
+        /// The link's security state after the pairing phase.
+        security: SecurityState,
+    },
+    /// Authentication completed (HCI `Authentication Complete`).
     AuthenticationComplete {
         /// Connection handle when the link is known.
         handle: Option<ConnHandle>,
@@ -646,6 +657,17 @@ impl Event<'_> {
             }
             Self::RemoteOobDataRequest { addr } => OwnedEvent::RemoteOobDataRequest { addr },
             Self::PinCodeRequest { addr } => OwnedEvent::PinCodeRequest { addr },
+            Self::SimplePairingComplete {
+                handle,
+                addr,
+                status,
+                security,
+            } => OwnedEvent::SimplePairingComplete {
+                handle,
+                addr,
+                status,
+                security,
+            },
             Self::AuthenticationComplete {
                 handle,
                 addr,

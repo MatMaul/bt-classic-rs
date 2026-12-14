@@ -400,7 +400,23 @@ pub enum Event<'a> {
         /// Remote address.
         addr: BdAddr,
     },
-    /// Authentication or Secure Simple Pairing completed.
+    /// Secure Simple Pairing completed (HCI `Simple Pairing Complete`).
+    ///
+    /// This ends SSP phases 1-4 and is distinct from
+    /// [`Self::AuthenticationComplete`], which reports the HCI `Authentication
+    /// Complete` event. A `Link Key Notification` and, on the initiator,
+    /// `AuthenticationComplete` can follow a successful pairing.
+    SimplePairingComplete {
+        /// Connection handle when the link is known.
+        handle: Option<ConnHandle>,
+        /// Remote address.
+        addr: BdAddr,
+        /// Completion status.
+        status: Status,
+        /// The link's security state after the pairing phase.
+        security: SecurityState,
+    },
+    /// Authentication completed (HCI `Authentication Complete`).
     AuthenticationComplete {
         /// Connection handle when the link is known.
         handle: Option<ConnHandle>,
@@ -656,7 +672,12 @@ impl<'a> Event<'a> {
                 handle: *handle,
                 state: *security,
             },
-            Self::AuthenticationComplete {
+            Self::SimplePairingComplete {
+                handle: Some(handle),
+                security,
+                ..
+            }
+            | Self::AuthenticationComplete {
                 handle: Some(handle),
                 security,
                 ..
@@ -934,6 +955,16 @@ mod tests {
         };
         assert!(matches!(
             Event::AuthenticationComplete {
+                handle: Some(HANDLE),
+                addr: BdAddr::NULL,
+                status: Status::SUCCESS,
+                security,
+            }
+            .link(),
+            Some(LinkEvent::SecurityState { handle, state }) if handle == HANDLE && state == security
+        ));
+        assert!(matches!(
+            Event::SimplePairingComplete {
                 handle: Some(HANDLE),
                 addr: BdAddr::NULL,
                 status: Status::SUCCESS,

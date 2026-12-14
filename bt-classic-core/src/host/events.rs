@@ -661,6 +661,12 @@ pub(super) enum EventMeta {
     PinCodeRequest {
         addr: BdAddr,
     },
+    SimplePairingComplete {
+        handle: Option<ConnHandle>,
+        addr: BdAddr,
+        status: Status,
+        security: SecurityState,
+    },
     AuthenticationComplete {
         handle: Option<ConnHandle>,
         addr: BdAddr,
@@ -767,6 +773,7 @@ impl EventMeta {
             | Self::UserPasskeyNotification { .. }
             | Self::RemoteOobDataRequest { .. }
             | Self::PinCodeRequest { .. }
+            | Self::SimplePairingComplete { .. }
             | Self::AuthenticationComplete { .. }
             | Self::EncryptionChanged { .. }
             | Self::SecurityRequired { .. }
@@ -950,6 +957,17 @@ impl EventMeta {
             }
             Self::RemoteOobDataRequest { addr } => Some(Event::RemoteOobDataRequest { addr }),
             Self::PinCodeRequest { addr } => Some(Event::PinCodeRequest { addr }),
+            Self::SimplePairingComplete {
+                handle,
+                addr,
+                status,
+                security,
+            } => Some(Event::SimplePairingComplete {
+                handle,
+                addr,
+                status,
+                security,
+            }),
             Self::AuthenticationComplete {
                 handle,
                 addr,

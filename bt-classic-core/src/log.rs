@@ -51,6 +51,7 @@ pub fn event_name(event: &Event<'_>) -> &'static str {
         Event::UserPasskeyNotification { .. } => "UserPasskeyNotification",
         Event::RemoteOobDataRequest { .. } => "RemoteOobDataRequest",
         Event::PinCodeRequest { .. } => "PinCodeRequest",
+        Event::SimplePairingComplete { .. } => "SimplePairingComplete",
         Event::AuthenticationComplete { .. } => "AuthenticationComplete",
         Event::EncryptionChanged { .. } => "EncryptionChanged",
         Event::SecurityRequired { .. } => "SecurityRequired",

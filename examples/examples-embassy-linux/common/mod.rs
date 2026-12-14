@@ -263,6 +263,9 @@ pub fn print_security_notice(notice: &SecurityNotice) {
         SecurityNotice::PinCodeRequest { addr } => {
             println!("legacy PIN requested by {addr}; using the configured PIN");
         }
+        SecurityNotice::SimplePairingComplete { addr, status, .. } => {
+            println!("secure simple pairing complete for {addr}: {status:?}");
+        }
         SecurityNotice::AuthenticationComplete { addr, status, .. } => {
             println!("authentication complete for {addr}: {status:?}");
         }
