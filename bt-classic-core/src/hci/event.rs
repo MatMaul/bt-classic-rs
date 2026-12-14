@@ -172,6 +172,16 @@ pub enum HciEvent<'a> {
         /// Extended inquiry response bytes.
         eir: &'a [u8],
     },
+    /// The remote device changed its page scan repetition mode.
+    ///
+    /// Vol 4 Part E §7.7.31. The new value must be used for later page
+    /// operations directed at this device (§7.1.5, §7.1.19).
+    PageScanRepetitionModeChange {
+        /// Remote device address.
+        addr: BdAddr,
+        /// New page scan repetition mode.
+        page_scan_repetition_mode: u8,
+    },
     /// ACL connection completed (successfully or not).
     ConnectionComplete {
         /// Completion status.
@@ -676,6 +686,10 @@ pub fn parse(code: u8, params: &[u8]) -> Result<Option<HciEvent<'_>>, Error> {
                 eir,
             }
         }
+        ev::PAGE_SCAN_REPETITION_MODE_CHANGE => HciEvent::PageScanRepetitionModeChange {
+            addr: reader.addr()?,
+            page_scan_repetition_mode: reader.u8()?,
+        },
         ev::CONNECTION_COMPLETE => {
             let status = reader.status()?;
             if status.is_success() {
@@ -1711,6 +1725,34 @@ mod tests {
                 }
             );
         }
+    }
+
+    #[test]
+    fn page_scan_repetition_mode_change_parses() {
+        // BD_ADDR followed by the new page scan repetition mode.
+        let params = [0x99, 0x88, 0x77, 0x66, 0x55, 0x44, 0x02];
+        let event = parse(codes::event_code::PAGE_SCAN_REPETITION_MODE_CHANGE, &params)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            event,
+            HciEvent::PageScanRepetitionModeChange {
+                addr: BdAddr::new([0x99, 0x88, 0x77, 0x66, 0x55, 0x44]),
+                page_scan_repetition_mode: 0x02,
+            }
+        );
+    }
+
+    #[test]
+    fn page_scan_repetition_mode_change_rejects_short_params() {
+        // BD_ADDR without the mode octet is malformed.
+        assert_eq!(
+            parse(
+                codes::event_code::PAGE_SCAN_REPETITION_MODE_CHANGE,
+                &[0x99, 0x88, 0x77, 0x66, 0x55, 0x44],
+            ),
+            Err(Error::Malformed)
+        );
     }
 
     #[test]

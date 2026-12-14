@@ -46,6 +46,25 @@ impl<
         self.push_event(EventMeta::DeviceDiscovered { slot });
     }
 
+    /// Applies a controller-reported page scan repetition mode change.
+    ///
+    /// The event only refreshes information about a device the host already
+    /// knows; it is not a discovery response, so it never inserts a cache
+    /// entry. Later page operations then use the most recent value, as
+    /// required by Vol 4 Part E §7.1.5 and §7.1.19.
+    pub(super) fn handle_page_scan_repetition_mode_change(
+        &mut self,
+        addr: BdAddr,
+        page_scan_repetition_mode: u8,
+    ) {
+        let Some(index) = self.gap.find_device(addr) else {
+            return;
+        };
+        if let Some(entry) = self.gap.devices[index].as_mut() {
+            entry.page_scan_repetition_mode = page_scan_repetition_mode;
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(super) fn handle_extended_inquiry_result(
         &mut self,
@@ -781,6 +800,50 @@ mod tests {
             &params,
         )
         .unwrap();
+    }
+
+    #[test]
+    fn page_scan_repetition_mode_change_updates_device_cache() {
+        let mut host = test_host();
+        host.handle_inquiry_result(InquiryResult {
+            addr: peer(),
+            page_scan_repetition_mode: 0x01,
+            class_of_device: ClassOfDevice::UNSPECIFIED,
+            clock_offset: 0x0123,
+            rssi: Some(-40),
+        });
+        assert_eq!(host.gap.page_scan_info(peer()), (0x01, 0x0123));
+
+        let mut params = [0u8; 7];
+        params[..6].copy_from_slice(&peer().octets());
+        params[6] = 0x02;
+        host.handle_hci_event(
+            Instant::ZERO,
+            crate::hci::codes::event_code::PAGE_SCAN_REPETITION_MODE_CHANGE,
+            &params,
+        )
+        .unwrap();
+
+        // The clock offset is unchanged; only the repetition mode is refreshed.
+        assert_eq!(host.gap.page_scan_info(peer()), (0x02, 0x0123));
+    }
+
+    #[test]
+    fn page_scan_repetition_mode_change_ignores_unknown_device() {
+        let mut host = test_host();
+
+        let mut params = [0u8; 7];
+        params[..6].copy_from_slice(&peer().octets());
+        params[6] = 0x02;
+        host.handle_hci_event(
+            Instant::ZERO,
+            crate::hci::codes::event_code::PAGE_SCAN_REPETITION_MODE_CHANGE,
+            &params,
+        )
+        .unwrap();
+
+        // The event is not a discovery response, so no cache entry is created.
+        assert!(host.gap.find_device(peer()).is_none());
     }
 
     #[test]

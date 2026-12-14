@@ -151,6 +151,13 @@ impl<
                 );
                 Ok(())
             }
+            HciEvent::PageScanRepetitionModeChange {
+                addr,
+                page_scan_repetition_mode,
+            } => {
+                self.handle_page_scan_repetition_mode_change(addr, page_scan_repetition_mode);
+                Ok(())
+            }
             HciEvent::ConnectionComplete {
                 status,
                 handle,

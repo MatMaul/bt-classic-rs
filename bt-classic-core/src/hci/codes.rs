@@ -239,6 +239,8 @@ pub mod event_code {
     pub const LINK_KEY_NOTIFICATION: u8 = 0x18;
     /// The `Data Buffer Overflow` event code.
     pub const DATA_BUFFER_OVERFLOW: u8 = 0x1a;
+    /// The `Page Scan Repetition Mode Change` event code.
+    pub const PAGE_SCAN_REPETITION_MODE_CHANGE: u8 = 0x20;
     /// The `Inquiry Result with RSSI` event code.
     pub const INQUIRY_RESULT_WITH_RSSI: u8 = 0x22;
     /// The `Read Remote Extended Features Complete` event code.
