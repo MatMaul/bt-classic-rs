@@ -1250,6 +1250,14 @@ fn security_prompt_expires_with_the_security_timeout() {
 
     let expired = now.wrapping_add(Duration::from_millis(1_001));
     stack.handle_timeout(expired);
+    assert_eq!(
+        stack.poll_event(),
+        Some(Event::SecurityReplyFailed {
+            addr: PEER,
+            kind: SecurityRequestKind::LinkKey,
+            status: Status::HOST_TIMEOUT,
+        })
+    );
     assert_eq!(stack.next_deadline(), None);
 
     // The stale prompt is gone, so answering it reports a missing prompt.

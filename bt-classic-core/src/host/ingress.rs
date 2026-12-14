@@ -657,7 +657,19 @@ impl<
         }
 
         self.expire_security_procedures(now);
-        self.gap.expire_security_requests(now);
+        for request in self.gap.expire_security_requests(now) {
+            warn!(
+                "security",
+                "security prompt expired",
+                text("addr"),
+                hex(&request.addr.octets())
+            );
+            self.push_event(EventMeta::SecurityReplyFailed {
+                addr: request.addr,
+                kind: request.kind,
+                status: Status::HOST_TIMEOUT,
+            });
+        }
 
         let mut index = 0;
         while index < self.sco.pending_setups.len() {

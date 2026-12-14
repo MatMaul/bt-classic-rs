@@ -606,19 +606,26 @@ impl<const MAX_CONNECTIONS: usize, const MAX_DEVICES: usize>
         Some(self.pending_security.swap_remove(index))
     }
 
-    /// Drops pending security requests whose application deadline elapsed.
+    /// Drops pending security requests whose application deadline elapsed and
+    /// returns them so the caller can report the expiry.
     ///
     /// A prompt the application never answers must not keep blocking later
     /// prompts for the same peer or consume a table slot indefinitely.
-    pub fn expire_security_requests(&mut self, now: Instant) {
+    pub fn expire_security_requests(
+        &mut self,
+        now: Instant,
+    ) -> Vec<PendingSecurityRequest, MAX_PENDING_SECURITY> {
+        let mut expired = Vec::new();
         let mut index = 0;
         while index < self.pending_security.len() {
             if Instant::reached(now, self.pending_security[index].deadline) {
-                let _ = self.pending_security.swap_remove(index);
+                let request = self.pending_security.swap_remove(index);
+                let _ = expired.push(request);
             } else {
                 index += 1;
             }
         }
+        expired
     }
 
     /// Drops every pending request for `addr` (for example on disconnection).

@@ -1787,6 +1787,14 @@ mod tests {
                 .security_request(link_addr(), SecurityRequestKind::LinkKey)
                 .is_none()
         );
+        assert_eq!(
+            host.poll_event(),
+            Some(Event::SecurityReplyFailed {
+                addr: link_addr(),
+                kind: SecurityRequestKind::LinkKey,
+                status: Status::HOST_TIMEOUT,
+            })
+        );
         assert_eq!(host.next_deadline(), None);
 
         // A fresh prompt of any kind is accepted and answered once the stale

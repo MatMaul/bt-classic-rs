@@ -315,8 +315,11 @@ Security replies:
 - On a failed reply the host emits
   `Event::SecurityReplyFailed { addr, kind, status }` and leaves the request
   pending; the application can call the corresponding `reply_*` /
-  `reject_pairing` method again. `SecurityManager` maps the event to
-  `SecurityNotice::ReplyFailed`. A successful completion clears the request.
+  `reject_pairing` method again. When an unanswered prompt reaches its
+  `security_timeout`, the host drops it and emits the same event with
+  `HOST_TIMEOUT` so the expiry is observable to the application.
+  `SecurityManager` maps the event to `SecurityNotice::ReplyFailed`. A
+  successful completion clears the request.
 - A second reply for the same prompt is refused (`WouldBlock`) while the first
   command is queued or in flight. A disconnect clears the pending request and
   drops any queued reply, so a stale answer never reaches a dead link.
