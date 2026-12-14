@@ -7,7 +7,9 @@ use crate::{
     gap::ConnectionInfo, gap::DEVICE_NAME_MAX, gap::DeviceInfo, gap::RemoteFeatures,
     gap::RemoteVersion, gap::SecurityState,
 };
-use bt_core::addr::{AuthenticationRequirements, BdAddr, ClassOfDevice, ConnHandle, Role};
+use bt_core::addr::{
+    AuthenticationRequirements, BdAddr, ClassOfDevice, ConnHandle, IoCapabilities, Role,
+};
 use bt_core::time::Instant;
 use bt_core::{Eir, MAX_EIR_LEN};
 
@@ -216,6 +218,11 @@ pub(crate) struct Connection {
     /// Set by [`crate::Host::accept_pairing`]; cleared when the link is
     /// released, so the next connection asks for a decision again.
     pub pairing_authorized: bool,
+    /// Local IO capability advertised for the current pairing attempt, when
+    /// known. The association model must be derived from the capability that
+    /// was actually sent, which can differ from the configured default when
+    /// the application answers `IO Capability Request` itself.
+    pub local_io_capability: Option<IoCapabilities>,
     /// Peer IO capability from `IO Capability Response`, normalized to a
     /// defined BR/EDR value (`0x00`..=`0x03`); reserved values are recorded as
     /// `NoInputNoOutput`.
@@ -918,6 +925,7 @@ mod tests {
             security: SecurityState::NONE,
             security_procedure: None,
             pairing_authorized: false,
+            local_io_capability: None,
             remote_io_capability: None,
             remote_oob_data_present: 0,
             remote_authentication_requirements: AuthenticationRequirements::NONE,

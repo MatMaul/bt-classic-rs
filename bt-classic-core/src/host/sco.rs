@@ -974,6 +974,7 @@ mod tests {
                 security,
                 security_procedure: None,
                 pairing_authorized: false,
+                local_io_capability: None,
                 remote_io_capability: None,
                 remote_oob_data_present: 0,
                 remote_authentication_requirements: AuthenticationRequirements::NONE,

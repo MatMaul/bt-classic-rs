@@ -160,11 +160,15 @@ impl<
     /// requests dedicated or general bonding is declined with `Pairing Not
     /// Allowed` instead of receiving the local IO capability (Vol 3 Part C
     /// §4.3.1.1); the method still succeeds because the request was answered.
+    ///
+    /// `caps` is the capability actually advertised, and the host derives the
+    /// expected association model and MITM rejection decision from it rather
+    /// than from [`crate::SecurityConfig::io_capability`].
     pub fn reply_io_capability(&mut self, addr: BdAddr, caps: IoCapabilities) -> Result<(), Error> {
         self.require_ready()?;
         self.ensure_security_request(addr, SecurityRequestKind::IoCapability)?;
 
-        if let Some(reason) = self.io_capability_rejection(addr) {
+        if let Some(reason) = self.io_capability_rejection(addr, caps) {
             self.enqueue_command(
                 CommandContext::GapSecurity(SecurityReply::Request {
                     addr,
@@ -194,6 +198,10 @@ impl<
                 authentication_requirements,
             },
         )?;
+        // Derive the association model from the capability actually advertised.
+        if let Some(connection) = self.gap.connection_mut_by_addr(addr) {
+            connection.local_io_capability = Some(caps);
+        }
         Ok(())
     }
 
@@ -534,7 +542,7 @@ impl<
     }
 
     pub(super) fn handle_io_capability_request(&mut self, addr: BdAddr) {
-        if let Some(reason) = self.io_capability_rejection(addr)
+        if let Some(reason) = self.io_capability_rejection(addr, self.config.security.io_capability)
             && self.reject_io_capability(addr, reason)
         {
             return;
@@ -593,7 +601,11 @@ impl<
     /// When the peer's IO capability has not been reported yet the model is
     /// unknown and the request proceeds; the key-type check in
     /// `handle_link_key_notification` still verifies the outcome.
-    fn io_capability_rejection(&self, addr: BdAddr) -> Option<Reason> {
+    fn io_capability_rejection(
+        &self,
+        addr: BdAddr,
+        local_io_capability: IoCapabilities,
+    ) -> Option<Reason> {
         let connection = self.gap.connection_by_addr(addr)?;
         let remote_requirements = connection.remote_authentication_requirements;
         if !self.config.security.bondable && remote_requirements.request_bonding() {
@@ -605,7 +617,7 @@ impl<
         if !local_mitm && !remote_mitm {
             return None;
         }
-        match self.expected_association_model(addr) {
+        match self.expected_association_model(addr, local_io_capability) {
             Some(model) if !model.is_authenticated() => Some(Reason::INSUFFICIENT_SECURITY),
             _ => None,
         }
@@ -613,10 +625,14 @@ impl<
 
     /// Returns the association model implied by both sides' recorded SSP
     /// parameters, if it can be determined.
-    fn expected_association_model(&self, addr: BdAddr) -> Option<AssociationModel> {
+    fn expected_association_model(
+        &self,
+        addr: BdAddr,
+        local_io_capability: IoCapabilities,
+    ) -> Option<AssociationModel> {
         let connection = self.gap.connection_by_addr(addr)?;
         association_model(
-            self.config.security.io_capability,
+            local_io_capability,
             self.config.security.has_oob_data_for(addr),
             self.authentication_requirements_for(addr),
             connection
@@ -629,7 +645,8 @@ impl<
 
     fn emit_io_capability_request(&mut self, addr: BdAddr) {
         if self.config.security.auto_reply_io_capability {
-            if let Some(reason) = self.io_capability_rejection(addr)
+            let capability = self.config.security.io_capability;
+            if let Some(reason) = self.io_capability_rejection(addr, capability)
                 && self.reject_io_capability(addr, reason)
             {
                 return;
@@ -657,6 +674,9 @@ impl<
                 // Keep the reply retryable until the controller confirms it.
                 // The pairing override is consumed on success, not here.
                 self.record_security_request(addr, kind);
+                if let Some(connection) = self.gap.connection_mut_by_addr(addr) {
+                    connection.local_io_capability = Some(capability);
+                }
                 debug!(
                     "security",
                     "io capability auto reply",
@@ -900,7 +920,12 @@ impl<
             return;
         }
 
-        let expected = self.expected_association_model(addr);
+        let local_io_capability = self
+            .gap
+            .connection_by_addr(addr)
+            .and_then(|connection| connection.local_io_capability)
+            .unwrap_or(self.config.security.io_capability);
+        let expected = self.expected_association_model(addr, local_io_capability);
         let mitm_required = self.authentication_requirements_for(addr).require_mitm()
             || self.gap.connection_by_addr(addr).is_some_and(|connection| {
                 connection.remote_authentication_requirements.require_mitm()
@@ -1017,6 +1042,7 @@ impl<
         // them so a later legacy re-pairing on the same link cannot be judged
         // against stale IO capabilities.
         if let Some(connection) = self.gap.connection_mut_by_addr(addr) {
+            connection.local_io_capability = None;
             connection.remote_io_capability = None;
             connection.remote_oob_data_present = 0;
             connection.remote_authentication_requirements = AuthenticationRequirements::NONE;
@@ -1063,9 +1089,10 @@ impl<
             if !status.is_success() {
                 connection.security.mitm_protected = false;
             }
-            // The peer's SSP parameters describe this pairing attempt only.
-            // Clear them on both outcomes so a retry is never judged against
-            // the previous attempt's capabilities or requirements.
+            // The SSP parameters describe this pairing attempt only. Clear
+            // them on both outcomes so a retry is never judged against the
+            // previous attempt's capabilities or requirements.
+            connection.local_io_capability = None;
             connection.remote_io_capability = None;
             connection.remote_oob_data_present = 0;
             connection.remote_authentication_requirements = AuthenticationRequirements::NONE;
@@ -1589,6 +1616,7 @@ mod tests {
                     security: SecurityState::NONE,
                     security_procedure: procedure,
                     pairing_authorized: false,
+                    local_io_capability: None,
                     remote_io_capability: None,
                     remote_oob_data_present: 0,
                     remote_authentication_requirements: AuthenticationRequirements::NONE,
@@ -1859,6 +1887,7 @@ mod tests {
             host.handle_simple_pairing_complete(status, link_addr());
 
             let connection = host.gap.connection_by_addr(link_addr()).unwrap();
+            assert_eq!(connection.local_io_capability, None);
             assert_eq!(connection.remote_io_capability, None);
             assert_eq!(connection.remote_oob_data_present, 0);
             assert_eq!(
@@ -2308,6 +2337,80 @@ mod tests {
             host.authentication_requirements_for(link_addr()),
             AuthenticationRequirements::from_hci(0x01)
         );
+    }
+
+    #[test]
+    fn io_capability_reply_uses_the_advertised_capability_for_rejection() {
+        // The configured capability would yield an authenticated model, but
+        // the application actually advertises NoInputNoOutput, which cannot
+        // meet the peer's MITM requirement (Table 5.7).
+        let mut config = HostConfig::default();
+        config.security.io_capability = IoCapabilities::DisplayYesNo;
+        config.security.authentication_requirements = AuthenticationRequirements::from_hci(0x01);
+        let mut host = ready_host_with(config);
+        host.handle_io_capability_response(
+            link_addr(),
+            IoCapabilities::DisplayYesNo.to_hci(),
+            0,
+            AuthenticationRequirements::from_hci(0x01),
+        );
+        host.record_security_request(link_addr(), SecurityRequestKind::IoCapability);
+
+        host.reply_io_capability(link_addr(), IoCapabilities::NoInputNoOutput)
+            .unwrap();
+
+        match host.poll_command().expect("negative reply") {
+            Command::IoCapabilityRequestNegativeReply { addr, reason } => {
+                assert_eq!(addr, link_addr());
+                assert_eq!(reason, Reason::INSUFFICIENT_SECURITY);
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn link_key_mismatch_uses_the_advertised_capability() {
+        // Configured KeyboardOnly with a DisplayYesNo peer expects Passkey
+        // Entry, but the application advertises DisplayYesNo, which maps to
+        // Numeric Comparison (both authenticated, but a distinct model).
+        let mut config = HostConfig::default();
+        config.security.io_capability = IoCapabilities::KeyboardOnly;
+        config.security.authentication_requirements = AuthenticationRequirements::from_hci(0x01);
+        let mut host = ready_host_with(config);
+        host.handle_io_capability_response(
+            link_addr(),
+            IoCapabilities::DisplayYesNo.to_hci(),
+            0,
+            AuthenticationRequirements::from_hci(0x01),
+        );
+        host.record_security_request(link_addr(), SecurityRequestKind::IoCapability);
+        host.reply_io_capability(link_addr(), IoCapabilities::DisplayYesNo)
+            .unwrap();
+        assert!(matches!(
+            host.poll_command(),
+            Some(Command::IoCapabilityRequestReply {
+                io_capability: IoCapabilities::DisplayYesNo,
+                ..
+            })
+        ));
+
+        host.handle_link_key_notification(
+            link_addr(),
+            LinkKey::new([0x44; 16]),
+            LinkKeyType::UnauthenticatedCombination,
+        );
+
+        assert!(matches!(
+            host.poll_event(),
+            Some(Event::LinkKeyNotification { .. })
+        ));
+        assert!(matches!(
+            host.poll_event(),
+            Some(Event::SecurityMismatch {
+                expected: Some(AssociationModel::NumericComparison),
+                ..
+            })
+        ));
     }
 
     #[test]
