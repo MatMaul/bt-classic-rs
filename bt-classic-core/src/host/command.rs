@@ -670,6 +670,12 @@ impl<
             PendingConfig::ClassOfDevice(value) => self.config.class_of_device = value,
             PendingConfig::ExtendedInquiryResponse(value) => self.config.eir = Some(value),
             PendingConfig::ScanEnable(value) => self.config.scan_enable = value,
+            PendingConfig::InquiryScanActivity(value) => {
+                self.config.inquiry_scan_activity = Some(value);
+            }
+            PendingConfig::PageScanActivity(value) => self.config.page_scan_activity = Some(value),
+            PendingConfig::InquiryScanType(value) => self.config.inquiry_scan_type = Some(value),
+            PendingConfig::PageScanType(value) => self.config.page_scan_type = Some(value),
             PendingConfig::PageTimeout(value) => self.config.page_timeout = value,
             PendingConfig::ConnectionAcceptTimeout(value) => {
                 self.config.connection_accept_timeout = value;
@@ -778,6 +784,10 @@ pub(super) enum PendingConfig {
     ClassOfDevice(ClassOfDevice),
     ExtendedInquiryResponse(EirAdvertisement),
     ScanEnable(ScanEnable),
+    InquiryScanActivity(ScanActivity),
+    PageScanActivity(ScanActivity),
+    InquiryScanType(ScanType),
+    PageScanType(ScanType),
     PageTimeout(u16),
     ConnectionAcceptTimeout(u16),
     VoiceSetting(VoiceSetting),

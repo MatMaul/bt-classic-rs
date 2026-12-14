@@ -120,13 +120,15 @@ Parse rules:
 11. `Write Class of Device`
 12. Optional `Write Extended Inquiry Response` (when `HostConfig::eir` is set)
 13. Optional `Write Inquiry Mode` (when `HostConfig::inquiry_mode` is set)
-14. `Write Scan Enable`
-15. `Write Page Timeout`
-16. `Write Connection Accept Timeout`
-17. `Write Authentication Enable` (legacy policy)
-18. Optional flow-control setup
-19. Optional voice setting for synchronous audio
-20. Emit `Event::Ready { bd_addr, ... }`
+14. Optional `Write Inquiry/Page Scan Activity` and `Write Inquiry/Page Scan
+    Type` (each when the corresponding `HostConfig` field is set)
+15. `Write Scan Enable`
+16. `Write Page Timeout`
+17. `Write Connection Accept Timeout`
+18. `Write Authentication Enable` (legacy policy)
+19. Optional flow-control setup
+20. Optional voice setting for synchronous audio
+21. Emit `Event::Ready { bd_addr, ... }`
 
 Some controllers do not support every optional command; treat "unsupported" as a
 warning where the spec allows it and continue. Required failures abort

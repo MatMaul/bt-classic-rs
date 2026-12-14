@@ -355,6 +355,66 @@ impl<
         )
     }
 
+    /// Updates the inquiry scan interval and window and queues
+    /// `Write Inquiry Scan Activity`.
+    ///
+    /// Returns `Ok` once the command is queued. The setting is cached only after
+    /// the controller accepts it; the outcome is reported by
+    /// [`Event::ConfigChanged`].
+    pub fn set_inquiry_scan_activity(&mut self, activity: ScanActivity) -> Result<(), Error> {
+        self.require_ready()?;
+        self.enqueue_config(
+            ConfigKind::InquiryScanActivity,
+            PendingConfig::InquiryScanActivity(activity),
+            Command::WriteInquiryScanActivity(activity),
+        )
+    }
+
+    /// Updates the page scan interval and window and queues
+    /// `Write Page Scan Activity`.
+    ///
+    /// Returns `Ok` once the command is queued. The setting is cached only after
+    /// the controller accepts it; the outcome is reported by
+    /// [`Event::ConfigChanged`].
+    pub fn set_page_scan_activity(&mut self, activity: ScanActivity) -> Result<(), Error> {
+        self.require_ready()?;
+        self.enqueue_config(
+            ConfigKind::PageScanActivity,
+            PendingConfig::PageScanActivity(activity),
+            Command::WritePageScanActivity(activity),
+        )
+    }
+
+    /// Updates the inquiry scan type and queues `Write Inquiry Scan Type`.
+    ///
+    /// Returns `Ok` once the command is queued. The setting is cached only after
+    /// the controller accepts it; the outcome is reported by
+    /// [`Event::ConfigChanged`]. Interlaced scan is optional in the controller,
+    /// so a rejection leaves the previous type in place.
+    pub fn set_inquiry_scan_type(&mut self, scan_type: ScanType) -> Result<(), Error> {
+        self.require_ready()?;
+        self.enqueue_config(
+            ConfigKind::InquiryScanType,
+            PendingConfig::InquiryScanType(scan_type),
+            Command::WriteInquiryScanType(scan_type),
+        )
+    }
+
+    /// Updates the page scan type and queues `Write Page Scan Type`.
+    ///
+    /// Returns `Ok` once the command is queued. The setting is cached only after
+    /// the controller accepts it; the outcome is reported by
+    /// [`Event::ConfigChanged`]. Interlaced scan is optional in the controller,
+    /// so a rejection leaves the previous type in place.
+    pub fn set_page_scan_type(&mut self, scan_type: ScanType) -> Result<(), Error> {
+        self.require_ready()?;
+        self.enqueue_config(
+            ConfigKind::PageScanType,
+            PendingConfig::PageScanType(scan_type),
+            Command::WritePageScanType(scan_type),
+        )
+    }
+
     /// Returns the scan enable value the newest outstanding request targets.
     fn requested_scan_enable(&self) -> ScanEnable {
         let mut scan_enable = self.config.scan_enable;

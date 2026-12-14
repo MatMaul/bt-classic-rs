@@ -26,8 +26,8 @@ use crate::gap::{
     },
 };
 use crate::hci::{
-    Command, EncryptionEnabled, FlowControlEnable, InquiryMode, PbFlag, Reason, ScoPcmIntParams,
-    Status,
+    Command, EncryptionEnabled, FlowControlEnable, InquiryMode, PbFlag, Reason, ScanActivity,
+    ScanType, ScoPcmIntParams, Status,
     codes::{EVENT_MASK_DEFAULT, EVENT_MASK_PAGE_2_DEFAULT, manufacturer},
     event::{self, HciEvent, InquiryResult},
 };
@@ -103,6 +103,33 @@ pub struct HostConfig {
     pub inquiry_mode: Option<InquiryMode>,
     /// Inquiry/page scan enable setting.
     pub scan_enable: ScanEnable,
+    /// Inquiry scan interval and window written during initialization.
+    ///
+    /// When `None`, the controller keeps its own defaults. GAP lets the Host
+    /// choose the scan interval and window to trade discovery speed against
+    /// power consumption (Vol 3 Part C §4.1); set this together with
+    /// [`inquiry_scan_type`](Self::inquiry_scan_type) to meet the T_GAP(101),
+    /// T_GAP(102), and T_GAP(105) recommendations.
+    pub inquiry_scan_activity: Option<ScanActivity>,
+    /// Page scan interval and window written during initialization.
+    ///
+    /// When `None`, the controller keeps its own defaults. GAP lets the Host
+    /// choose the scan interval and window to trade connection speed against
+    /// power consumption and bandwidth (Vol 3 Part C §4.2).
+    pub page_scan_activity: Option<ScanActivity>,
+    /// Inquiry scan type written during initialization.
+    ///
+    /// When `None`, the controller keeps its default standard scan. GAP
+    /// recommends interlaced scan when discovery speed matters or when a SCO/
+    /// eSCO link is active (Vol 3 Part C §4.1).
+    pub inquiry_scan_type: Option<ScanType>,
+    /// Page scan type written during initialization.
+    ///
+    /// When `None`, the controller keeps its default standard scan. GAP
+    /// recommends interlaced scan for the fast and medium connectability
+    /// scenarios (Vol 3 Part C §4.2). Interlaced scan is optional in the
+    /// controller; a rejection leaves the previous value in place.
+    pub page_scan_type: Option<ScanType>,
     /// Page timeout in baseband slots (0.625 ms units).
     pub page_timeout: u16,
     /// Connection accept timeout in baseband slots (0.625 ms units).
@@ -274,6 +301,10 @@ impl Default for HostConfig {
             eir: None,
             inquiry_mode: Some(InquiryMode::RssiAndExtended),
             scan_enable: ScanEnable::None,
+            inquiry_scan_activity: None,
+            page_scan_activity: None,
+            inquiry_scan_type: None,
+            page_scan_type: None,
             page_timeout: 0x2000,
             connection_accept_timeout: 0x1fa0,
             link_supervision_timeout: None,
@@ -318,6 +349,14 @@ pub enum ConfigKind {
     ExtendedInquiryResponse,
     /// `Write Scan Enable`.
     ScanEnable,
+    /// `Write Inquiry Scan Activity`.
+    InquiryScanActivity,
+    /// `Write Page Scan Activity`.
+    PageScanActivity,
+    /// `Write Inquiry Scan Type`.
+    InquiryScanType,
+    /// `Write Page Scan Type`.
+    PageScanType,
     /// `Write Page Timeout`.
     PageTimeout,
     /// `Write Connection Accept Timeout`.
@@ -360,6 +399,14 @@ pub enum InitStage {
     WriteInquiryMode,
     /// `Write Scan Enable`
     WriteScanEnable,
+    /// `Write Inquiry Scan Activity`
+    WriteInquiryScanActivity,
+    /// `Write Page Scan Activity`
+    WritePageScanActivity,
+    /// `Write Inquiry Scan Type`
+    WriteInquiryScanType,
+    /// `Write Page Scan Type`
+    WritePageScanType,
     /// `Write Page Timeout`
     WritePageTimeout,
     /// `Write Connection Accept Timeout`
@@ -405,7 +452,11 @@ impl InitStage {
             Self::WriteLocalName => Self::WriteClassOfDevice,
             Self::WriteClassOfDevice => Self::WriteExtendedInquiryResponse,
             Self::WriteExtendedInquiryResponse => Self::WriteInquiryMode,
-            Self::WriteInquiryMode => Self::WriteScanEnable,
+            Self::WriteInquiryMode => Self::WriteInquiryScanActivity,
+            Self::WriteInquiryScanActivity => Self::WriteInquiryScanType,
+            Self::WriteInquiryScanType => Self::WritePageScanActivity,
+            Self::WritePageScanActivity => Self::WritePageScanType,
+            Self::WritePageScanType => Self::WriteScanEnable,
             Self::WriteScanEnable => Self::WritePageTimeout,
             Self::WritePageTimeout => Self::WriteConnectionAcceptTimeout,
             Self::WriteConnectionAcceptTimeout => Self::WriteAuthenticationEnable,
@@ -431,6 +482,10 @@ impl InitStage {
                 | Self::WriteScoRouting
                 | Self::WriteExtendedInquiryResponse
                 | Self::WriteInquiryMode
+                | Self::WriteInquiryScanActivity
+                | Self::WritePageScanActivity
+                | Self::WriteInquiryScanType
+                | Self::WritePageScanType
                 | Self::WriteVoiceSetting
         )
     }
@@ -451,6 +506,10 @@ impl InitStage {
             Self::WriteClassOfDevice => "write-class-of-device",
             Self::WriteExtendedInquiryResponse => "write-eir",
             Self::WriteInquiryMode => "write-inquiry-mode",
+            Self::WriteInquiryScanActivity => "write-inquiry-scan-activity",
+            Self::WritePageScanActivity => "write-page-scan-activity",
+            Self::WriteInquiryScanType => "write-inquiry-scan-type",
+            Self::WritePageScanType => "write-page-scan-type",
             Self::WriteScanEnable => "write-scan-enable",
             Self::WritePageTimeout => "write-page-timeout",
             Self::WriteConnectionAcceptTimeout => "write-accept-timeout",
@@ -1251,6 +1310,59 @@ mod tests {
             stack.poll_event(),
             Some(Event::ConfigChanged {
                 kind: ConfigKind::ScanEnable,
+                status: Status::COMMAND_DISALLOWED,
+            })
+        );
+    }
+
+    #[test]
+    fn scan_configuration_commands_apply_only_after_success() {
+        let mut stack = test_stack();
+        stack.init = InitState::Complete;
+        stack.hci.command_credits = 1;
+
+        let activity = ScanActivity::new(0x0800, 0x0012).unwrap();
+        assert_eq!(stack.config.page_scan_activity, None);
+        stack.set_page_scan_activity(activity).unwrap();
+        assert_eq!(stack.config.page_scan_activity, None);
+
+        let command = stack.poll_command().expect("page scan activity command");
+        assert_eq!(
+            command.opcode(),
+            crate::hci::codes::op::WRITE_PAGE_SCAN_ACTIVITY
+        );
+        stack
+            .handle_command_complete(1, command.opcode(), &[Status::SUCCESS.raw()])
+            .unwrap();
+
+        assert_eq!(stack.config.page_scan_activity, Some(activity));
+        assert_eq!(
+            stack.poll_event(),
+            Some(Event::ConfigChanged {
+                kind: ConfigKind::PageScanActivity,
+                status: Status::SUCCESS,
+            })
+        );
+    }
+
+    #[test]
+    fn rejected_scan_type_write_keeps_the_previous_value() {
+        let mut stack = test_stack();
+        stack.init = InitState::Complete;
+        stack.hci.command_credits = 1;
+        stack.config.inquiry_scan_type = Some(ScanType::Standard);
+
+        stack.set_inquiry_scan_type(ScanType::Interlaced).unwrap();
+        let command = stack.poll_command().expect("inquiry scan type command");
+        stack
+            .handle_command_complete(1, command.opcode(), &[Status::COMMAND_DISALLOWED.raw()])
+            .unwrap();
+
+        assert_eq!(stack.config.inquiry_scan_type, Some(ScanType::Standard));
+        assert_eq!(
+            stack.poll_event(),
+            Some(Event::ConfigChanged {
+                kind: ConfigKind::InquiryScanType,
                 status: Status::COMMAND_DISALLOWED,
             })
         );

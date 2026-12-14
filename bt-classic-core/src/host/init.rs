@@ -233,6 +233,10 @@ impl<
             InitStage::WriteAuthenticationEnable => self.config.security.authentication,
             InitStage::WriteExtendedInquiryResponse => self.config.eir.is_some(),
             InitStage::WriteInquiryMode => self.config.inquiry_mode.is_some(),
+            InitStage::WriteInquiryScanActivity => self.config.inquiry_scan_activity.is_some(),
+            InitStage::WritePageScanActivity => self.config.page_scan_activity.is_some(),
+            InitStage::WriteInquiryScanType => self.config.inquiry_scan_type.is_some(),
+            InitStage::WritePageScanType => self.config.page_scan_type.is_some(),
             InitStage::SetControllerToHostFlowControl => {
                 self.config.controller_to_host_flow_control
             }
@@ -299,6 +303,16 @@ impl<
                     .inquiry_mode
                     .unwrap_or(InquiryMode::RssiAndExtended),
             ),
+            InitStage::WriteInquiryScanActivity => {
+                Command::WriteInquiryScanActivity(self.config.inquiry_scan_activity?)
+            }
+            InitStage::WritePageScanActivity => {
+                Command::WritePageScanActivity(self.config.page_scan_activity?)
+            }
+            InitStage::WriteInquiryScanType => {
+                Command::WriteInquiryScanType(self.config.inquiry_scan_type?)
+            }
+            InitStage::WritePageScanType => Command::WritePageScanType(self.config.page_scan_type?),
             InitStage::WriteScanEnable => Command::WriteScanEnable(self.config.scan_enable),
             InitStage::WritePageTimeout => Command::WritePageTimeout(self.config.page_timeout),
             InitStage::WriteConnectionAcceptTimeout => {

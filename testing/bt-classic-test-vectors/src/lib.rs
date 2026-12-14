@@ -5020,6 +5020,8 @@ fn command_argument_keys(command: &str) -> Option<&'static [&'static str]> {
         "WriteExtendedInquiryResponse" => &["fec_required", "data"],
         "WriteInquiryMode" => &["inquiry_mode"],
         "WriteScanEnable" => &["scan_enable"],
+        "WriteInquiryScanActivity" | "WritePageScanActivity" => &["interval", "window"],
+        "WriteInquiryScanType" | "WritePageScanType" => &["scan_type"],
         "WritePageTimeout" | "WriteConnectionAcceptTimeout" => &["timeout"],
         "WriteLinkSupervisionTimeout" => &["handle", "timeout"],
         "WriteSimplePairingMode"

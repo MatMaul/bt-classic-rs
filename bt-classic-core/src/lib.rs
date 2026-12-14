@@ -127,8 +127,8 @@ pub use gap::{
 };
 pub use hci::{
     AclHeader, AclPacket, BroadcastFlag, Command, EncryptionEnabled, FlowControlEnable, HciEvent,
-    InquiryMode, PacketStatusFlag, PbFlag, Reason, ScanEnable, ScoHeader, ScoPacket,
-    ScoPcmIntParams, Status,
+    InquiryMode, PacketStatusFlag, PbFlag, Reason, ScanActivity, ScanEnable, ScanType, ScoHeader,
+    ScoPacket, ScoPcmIntParams, Status,
 };
 #[cfg(feature = "alloc")]
 pub use host::HeapHost;

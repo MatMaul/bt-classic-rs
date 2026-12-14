@@ -12,6 +12,11 @@ Service discovery is SDP.
 - Class of Device.
 - Inquiry result reporting mode (`inquiry_mode`).
 - Discoverable/connectable mode.
+- Inquiry/page scan activity (`inquiry_scan_activity`, `page_scan_activity`) and
+  scan type (`inquiry_scan_type`, `page_scan_type`), so the host can apply the
+  GAP discovery-speed/power trade-offs instead of relying on controller
+  defaults. Each is optional; an interlaced-scan or activity command the
+  controller rejects leaves its previous value in place.
 - Page timeout and connection accept timeout.
 - Security configuration (bondable mode, IO capability, OOB data,
   authentication requirements, SSP policy, optional auto-reply).
@@ -31,7 +36,9 @@ event. Callers that must observe the applied state should wait for that event
 rather than treating the setter result as confirmation.
 
 `Write Scan Enable` bits: bit 0 inquiry scan, bit 1 page scan. Discoverable
-implies inquiry scan; connectable implies page scan.
+implies inquiry scan; connectable implies page scan. The scan interval, window,
+and scan type are configured independently with `Write Inquiry/Page Scan
+Activity` and `Write Inquiry/Page Scan Type`.
 
 ## Discovery
 

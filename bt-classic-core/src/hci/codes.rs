@@ -51,6 +51,10 @@ pub mod op {
     pub const WRITE_PAGE_TIMEOUT: u16 = opcode(ogf::CONTROLLER_BASEBAND, 0x0018);
     /// The `Write Scan Enable` command opcode.
     pub const WRITE_SCAN_ENABLE: u16 = opcode(ogf::CONTROLLER_BASEBAND, 0x001a);
+    /// The `Write Page Scan Activity` command opcode.
+    pub const WRITE_PAGE_SCAN_ACTIVITY: u16 = opcode(ogf::CONTROLLER_BASEBAND, 0x001c);
+    /// The `Write Inquiry Scan Activity` command opcode.
+    pub const WRITE_INQUIRY_SCAN_ACTIVITY: u16 = opcode(ogf::CONTROLLER_BASEBAND, 0x001e);
     /// The `Write Authentication Enable` command opcode.
     pub const WRITE_AUTHENTICATION_ENABLE: u16 = opcode(ogf::CONTROLLER_BASEBAND, 0x0020);
     /// The `Write Class of Device` command opcode.
@@ -69,8 +73,12 @@ pub mod op {
     pub const HOST_NUMBER_OF_COMPLETED_PACKETS: u16 = opcode(ogf::CONTROLLER_BASEBAND, 0x0035);
     /// The `Write Link Supervision Timeout` command opcode.
     pub const WRITE_LINK_SUPERVISION_TIMEOUT: u16 = opcode(ogf::CONTROLLER_BASEBAND, 0x0037);
+    /// The `Write Inquiry Scan Type` command opcode.
+    pub const WRITE_INQUIRY_SCAN_TYPE: u16 = opcode(ogf::CONTROLLER_BASEBAND, 0x0043);
     /// The `Write Inquiry Mode` command opcode.
     pub const WRITE_INQUIRY_MODE: u16 = opcode(ogf::CONTROLLER_BASEBAND, 0x0045);
+    /// The `Write Page Scan Type` command opcode.
+    pub const WRITE_PAGE_SCAN_TYPE: u16 = opcode(ogf::CONTROLLER_BASEBAND, 0x0047);
     /// The `Write Extended Inquiry Response` command opcode.
     pub const WRITE_EXTENDED_INQUIRY_RESPONSE: u16 = opcode(ogf::CONTROLLER_BASEBAND, 0x0052);
     /// The `Write Simple Pairing Mode` command opcode.
@@ -569,7 +577,11 @@ mod tests {
         assert_eq!(op::INQUIRY, 0x0401);
         assert_eq!(op::CREATE_CONNECTION, 0x0405);
         assert_eq!(op::WRITE_SCAN_ENABLE, 0x0c1a);
+        assert_eq!(op::WRITE_PAGE_SCAN_ACTIVITY, 0x0c1c);
+        assert_eq!(op::WRITE_INQUIRY_SCAN_ACTIVITY, 0x0c1e);
+        assert_eq!(op::WRITE_INQUIRY_SCAN_TYPE, 0x0c43);
         assert_eq!(op::WRITE_INQUIRY_MODE, 0x0c45);
+        assert_eq!(op::WRITE_PAGE_SCAN_TYPE, 0x0c47);
         assert_eq!(op::WRITE_EXTENDED_INQUIRY_RESPONSE, 0x0c52);
         assert_eq!(op::WRITE_SYNCHRONOUS_FLOW_CONTROL_ENABLE, 0x0c2f);
         assert_eq!(op::WRITE_SCO_PCM_INT_PARAM, 0xfc1c);

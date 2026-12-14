@@ -8,7 +8,7 @@ use bt_classic_core::{
     AclHeader, AclPacket, AuthenticationRequirements, BdAddr, BroadcastFlag, ClassOfDevice,
     CodingFormat, Command, ConnHandle, Error, FlowControlEnable, InquiryMode, IoCapabilities,
     LinkKey, OobDataPresent, Passkey, PbFlag, PinCode, Reason, RetransmissionEffort, Role,
-    ScanEnable, ScoLinkType, ScoParams, ScoPcmIntParams, VoiceSetting,
+    ScanActivity, ScanEnable, ScanType, ScoLinkType, ScoParams, ScoPcmIntParams, VoiceSetting,
     hci::{self, HciEvent},
 };
 use bt_classic_test_vectors::{
@@ -33,6 +33,19 @@ fn inquiry_mode(value: u8) -> InquiryMode {
         2 => InquiryMode::RssiAndExtended,
         other => panic!("unknown Write Inquiry Mode value {other:#04x}"),
     }
+}
+
+fn scan_type(value: u8) -> ScanType {
+    match value {
+        0 => ScanType::Standard,
+        1 => ScanType::Interlaced,
+        other => panic!("unknown scan type value {other:#04x}"),
+    }
+}
+
+fn scan_activity(vector: &bt_classic_test_vectors::HciCommandVector) -> ScanActivity {
+    ScanActivity::new(vector.arg_u16("interval"), vector.arg_u16("window"))
+        .unwrap_or_else(|_| panic!("vector {}: invalid scan activity", vector.id))
 }
 
 fn role(value: u8) -> Role {
@@ -107,6 +120,12 @@ fn command_from(vector: &bt_classic_test_vectors::HciCommandVector) -> Command {
             Command::WriteInquiryMode(inquiry_mode(vector.arg_u8("inquiry_mode")))
         }
         "WriteScanEnable" => Command::WriteScanEnable(scan_enable(vector.arg_u8("scan_enable"))),
+        "WriteInquiryScanActivity" => Command::WriteInquiryScanActivity(scan_activity(vector)),
+        "WritePageScanActivity" => Command::WritePageScanActivity(scan_activity(vector)),
+        "WriteInquiryScanType" => {
+            Command::WriteInquiryScanType(scan_type(vector.arg_u8("scan_type")))
+        }
+        "WritePageScanType" => Command::WritePageScanType(scan_type(vector.arg_u8("scan_type"))),
         "WritePageTimeout" => Command::WritePageTimeout(vector.arg_u16("timeout")),
         "WriteConnectionAcceptTimeout" => {
             Command::WriteConnectionAcceptTimeout(vector.arg_u16("timeout"))

@@ -90,6 +90,83 @@ impl InquiryMode {
     }
 }
 
+/// Scan type for `Write Inquiry Scan Type` and `Write Page Scan Type`.
+///
+/// Interlaced scan is optional in the Core specification (Vol 4 Part E §6.4,
+/// §6.11). GAP uses it to halve discovery and connection times at the cost of
+/// up to twice the power consumption (Vol 3 Part C §4.1, §4.2).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+#[repr(u8)]
+pub enum ScanType {
+    /// Non-interlaced (normal) scan, mandatory and the controller default.
+    #[default]
+    Standard = 0x00,
+    /// Interlaced scan, optional in the controller.
+    Interlaced = 0x01,
+}
+
+impl ScanType {
+    /// Returns the HCI parameter value.
+    #[must_use]
+    pub const fn to_hci(self) -> u8 {
+        self as u8
+    }
+}
+
+/// Inquiry/page scan interval and window, in 0.625 ms baseband slots.
+///
+/// `interval` is the time between consecutive scans and `window` the duration
+/// of each scan. Vol 4 Part E §6.2/§6.3 and §6.8/§6.9 bound the interval to
+/// `0x0012..=0x1000` (even values only) and the window to
+/// `0x0011..=interval`, so this type only represents valid combinations.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub struct ScanActivity {
+    interval: u16,
+    window: u16,
+}
+
+impl ScanActivity {
+    /// Smallest valid scan interval (11.25 ms).
+    pub const MIN_INTERVAL: u16 = 0x0012;
+    /// Largest valid scan interval (2560 ms).
+    pub const MAX_INTERVAL: u16 = 0x1000;
+    /// Smallest valid scan window (10.625 ms).
+    pub const MIN_WINDOW: u16 = 0x0011;
+    /// Largest valid scan window (2560 ms).
+    pub const MAX_WINDOW: u16 = 0x1000;
+
+    /// Creates a scan activity from an interval and a window.
+    ///
+    /// Returns [`Error::InvalidParameter`] unless `interval` is even and in
+    /// `0x0012..=0x1000`, `window` is in `0x0011..=0x1000`, and the window does
+    /// not exceed the interval (Vol 4 Part E §6.2/§6.3).
+    pub const fn new(interval: u16, window: u16) -> Result<Self, Error> {
+        if interval < Self::MIN_INTERVAL
+            || interval > Self::MAX_INTERVAL
+            || !interval.is_multiple_of(2)
+            || window < Self::MIN_WINDOW
+            || window > interval
+        {
+            return Err(Error::InvalidParameter);
+        }
+        Ok(Self { interval, window })
+    }
+
+    /// Returns the scan interval in 0.625 ms units.
+    #[must_use]
+    pub const fn interval(self) -> u16 {
+        self.interval
+    }
+
+    /// Returns the scan window in 0.625 ms units.
+    #[must_use]
+    pub const fn window(self) -> u16 {
+        self.window
+    }
+}
+
 /// The `Flow_Control_Enable` value of `Set Controller to Host Flow Control`
 /// (Vol 4 Part E §7.3.38).
 ///
@@ -199,6 +276,14 @@ pub enum Command {
     WriteInquiryMode(InquiryMode),
     /// Set inquiry/page scan enable.
     WriteScanEnable(ScanEnable),
+    /// Set the inquiry scan interval and window.
+    WriteInquiryScanActivity(ScanActivity),
+    /// Set the page scan interval and window.
+    WritePageScanActivity(ScanActivity),
+    /// Set the inquiry scan type.
+    WriteInquiryScanType(ScanType),
+    /// Set the page scan type.
+    WritePageScanType(ScanType),
     /// Set the page timeout, in baseband slots.
     WritePageTimeout(u16),
     /// Set the connection accept timeout, in baseband slots.
@@ -498,6 +583,10 @@ impl Command {
             Self::WriteExtendedInquiryResponse { .. } => codes::op::WRITE_EXTENDED_INQUIRY_RESPONSE,
             Self::WriteInquiryMode(_) => codes::op::WRITE_INQUIRY_MODE,
             Self::WriteScanEnable(_) => codes::op::WRITE_SCAN_ENABLE,
+            Self::WriteInquiryScanActivity(_) => codes::op::WRITE_INQUIRY_SCAN_ACTIVITY,
+            Self::WritePageScanActivity(_) => codes::op::WRITE_PAGE_SCAN_ACTIVITY,
+            Self::WriteInquiryScanType(_) => codes::op::WRITE_INQUIRY_SCAN_TYPE,
+            Self::WritePageScanType(_) => codes::op::WRITE_PAGE_SCAN_TYPE,
             Self::WritePageTimeout(_) => codes::op::WRITE_PAGE_TIMEOUT,
             Self::WriteConnectionAcceptTimeout(_) => codes::op::WRITE_CONNECTION_ACCEPT_TIMEOUT,
             Self::WriteLinkSupervisionTimeout { .. } => codes::op::WRITE_LINK_SUPERVISION_TIMEOUT,
@@ -600,11 +689,14 @@ impl Command {
             Self::WriteExtendedInquiryResponse { .. } => 241,
             Self::WriteScanEnable(_)
             | Self::WriteInquiryMode(_)
+            | Self::WriteInquiryScanType(_)
+            | Self::WritePageScanType(_)
             | Self::WriteSimplePairingMode(_)
             | Self::WriteSecureConnectionsHostSupport(_)
             | Self::WriteAuthenticationEnable(_)
             | Self::WriteSynchronousFlowControlEnable(_)
             | Self::SetControllerToHostFlowControl(_) => 1,
+            Self::WriteInquiryScanActivity(_) | Self::WritePageScanActivity(_) => 4,
             Self::WritePageTimeout(_) | Self::WriteConnectionAcceptTimeout(_) => 2,
             Self::WriteLinkSupervisionTimeout { .. } => 4,
             Self::SetupSynchronousConnection { .. } => 17,
@@ -685,6 +777,13 @@ impl Command {
             }
             Self::WriteScanEnable(mode) => out.u8(mode.to_hci())?,
             Self::WriteInquiryMode(mode) => out.u8(mode.to_hci())?,
+            Self::WriteInquiryScanType(scan_type) | Self::WritePageScanType(scan_type) => {
+                out.u8(scan_type.to_hci())?;
+            }
+            Self::WriteInquiryScanActivity(activity) | Self::WritePageScanActivity(activity) => {
+                out.le_u16(activity.interval())?;
+                out.le_u16(activity.window())?;
+            }
             Self::WritePageTimeout(timeout) | Self::WriteConnectionAcceptTimeout(timeout) => {
                 out.le_u16(*timeout)?;
             }
@@ -966,6 +1065,66 @@ mod tests {
             encoded(&Command::WriteScanEnable(ScanEnable::Both), &mut buffer),
             &[0x1a, 0x0c, 0x01, 0x03]
         );
+    }
+
+    #[test]
+    fn write_scan_activity_encoding() {
+        let activity = ScanActivity::new(0x0800, 0x0012).unwrap();
+        let mut buffer = [0u8; 8];
+        assert_eq!(
+            encoded(&Command::WriteInquiryScanActivity(activity), &mut buffer),
+            &[0x1e, 0x0c, 0x04, 0x00, 0x08, 0x12, 0x00]
+        );
+        assert_eq!(
+            encoded(&Command::WritePageScanActivity(activity), &mut buffer),
+            &[0x1c, 0x0c, 0x04, 0x00, 0x08, 0x12, 0x00]
+        );
+    }
+
+    #[test]
+    fn write_scan_type_encoding() {
+        let mut buffer = [0u8; 8];
+        assert_eq!(
+            encoded(
+                &Command::WriteInquiryScanType(ScanType::Interlaced),
+                &mut buffer
+            ),
+            &[0x43, 0x0c, 0x01, 0x01]
+        );
+        assert_eq!(
+            encoded(&Command::WritePageScanType(ScanType::Standard), &mut buffer),
+            &[0x47, 0x0c, 0x01, 0x00]
+        );
+    }
+
+    #[test]
+    fn scan_activity_rejects_out_of_range_values() {
+        // Interval must be even and at least 0x0012.
+        assert_eq!(
+            ScanActivity::new(0x0011, 0x0011),
+            Err(Error::InvalidParameter)
+        );
+        assert_eq!(
+            ScanActivity::new(0x0013, 0x0012),
+            Err(Error::InvalidParameter)
+        );
+        assert_eq!(
+            ScanActivity::new(0x1002, 0x0012),
+            Err(Error::InvalidParameter)
+        );
+        // Window must be at least 0x0011 and no larger than the interval.
+        assert_eq!(
+            ScanActivity::new(0x0020, 0x0010),
+            Err(Error::InvalidParameter)
+        );
+        assert_eq!(
+            ScanActivity::new(0x0020, 0x0022),
+            Err(Error::InvalidParameter)
+        );
+
+        let activity = ScanActivity::new(0x0012, 0x0011).unwrap();
+        assert_eq!(activity.interval(), 0x0012);
+        assert_eq!(activity.window(), 0x0011);
     }
 
     #[test]
@@ -1394,6 +1553,10 @@ mod tests {
                 data: [0; 240],
             },
             Command::WriteScanEnable(ScanEnable::None),
+            Command::WriteInquiryScanActivity(ScanActivity::new(0x0800, 0x0012).unwrap()),
+            Command::WritePageScanActivity(ScanActivity::new(0x0800, 0x0012).unwrap()),
+            Command::WriteInquiryScanType(ScanType::Interlaced),
+            Command::WritePageScanType(ScanType::Standard),
             Command::WriteInquiryMode(InquiryMode::RssiAndExtended),
             Command::WritePageTimeout(0),
             Command::WriteConnectionAcceptTimeout(0),

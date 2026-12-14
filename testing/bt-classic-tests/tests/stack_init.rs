@@ -1,7 +1,8 @@
 mod support;
 
 use bt_classic_core::{
-    BdAddr, ConnHandle, DefaultHost, Error, Event, Host, HostConfig, Instant, PbFlag, Status,
+    BdAddr, ConnHandle, DefaultHost, Error, Event, Host, HostConfig, Instant, PbFlag, ScanActivity,
+    ScanType, Status,
     hci::codes::{event_code, op},
 };
 use support::fake_controller::FakeController;
@@ -62,6 +63,44 @@ fn initialization_reaches_ready() {
         }
     }
     assert_eq!(ready_events, 0, "the controller harness drained Ready");
+}
+
+#[test]
+fn initialization_writes_configured_scan_parameters() {
+    let now = Instant::from_micros(0);
+    let mut stack = DefaultHost::new(HostConfig {
+        inquiry_scan_activity: Some(ScanActivity::new(0x0800, 0x0012).unwrap()),
+        page_scan_activity: Some(ScanActivity::new(0x0400, 0x0012).unwrap()),
+        inquiry_scan_type: Some(ScanType::Interlaced),
+        page_scan_type: Some(ScanType::Interlaced),
+        ..HostConfig::default()
+    });
+    let controller = FakeController::default();
+
+    stack.init(now);
+    let outcome = controller
+        .run_until_ready(&mut stack, now)
+        .expect("initialization should succeed");
+
+    let opcodes: Vec<u16> = outcome
+        .commands
+        .iter()
+        .map(|command| command.opcode)
+        .collect();
+    let scan_start = opcodes
+        .iter()
+        .position(|opcode| *opcode == op::WRITE_INQUIRY_SCAN_ACTIVITY)
+        .expect("inquiry scan activity written");
+    assert_eq!(
+        &opcodes[scan_start..=scan_start + 4],
+        &[
+            op::WRITE_INQUIRY_SCAN_ACTIVITY,
+            op::WRITE_INQUIRY_SCAN_TYPE,
+            op::WRITE_PAGE_SCAN_ACTIVITY,
+            op::WRITE_PAGE_SCAN_TYPE,
+            op::WRITE_SCAN_ENABLE,
+        ]
+    );
 }
 
 #[test]
