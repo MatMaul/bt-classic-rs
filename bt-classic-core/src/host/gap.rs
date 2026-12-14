@@ -601,10 +601,7 @@ impl<
     /// [`Event::ConfigChanged`].
     pub fn set_voice_setting(&mut self, voice_setting: VoiceSetting) -> Result<(), Error> {
         self.require_ready()?;
-        let raw = voice_setting.raw();
-        if (raw & 0xfc00) != 0 || (raw & 0x0300) == 0x0300 {
-            return Err(Error::InvalidParameter);
-        }
+        voice_setting.validate()?;
         self.enqueue_config(
             ConfigKind::VoiceSetting,
             PendingConfig::VoiceSetting(voice_setting),

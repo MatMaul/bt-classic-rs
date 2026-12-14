@@ -167,6 +167,27 @@ impl VoiceSetting {
     pub const fn input_sample_size_16(self) -> bool {
         self.0 & 0x0020 != 0
     }
+
+    /// Returns whether this value avoids the reserved fields of Vol 4 Part E
+    /// §6.12.
+    ///
+    /// Bits 10–15 are reserved for future use and input coding format `3` is
+    /// reserved, so both must be clear.
+    #[must_use]
+    pub const fn is_valid(self) -> bool {
+        let raw = self.0;
+        (raw & 0xfc00) == 0 && (raw & 0x0300) != 0x0300
+    }
+
+    /// Rejects reserved fields in the Voice_Setting value (Vol 4 Part E
+    /// §6.12).
+    pub const fn validate(self) -> Result<(), Error> {
+        if self.is_valid() {
+            Ok(())
+        } else {
+            Err(Error::InvalidParameter)
+        }
+    }
 }
 
 impl Default for VoiceSetting {
@@ -223,6 +244,18 @@ impl CodingFormat {
             codec[0],
             codec[1],
         ]
+    }
+
+    /// Returns whether this is the transparent coding format (`0x03`).
+    #[must_use]
+    pub const fn is_transparent(self) -> bool {
+        self.coding_format == Self::TRANSPARENT.coding_format
+    }
+
+    const fn same(self, other: Self) -> bool {
+        self.coding_format == other.coding_format
+            && self.company_id == other.company_id
+            && self.vendor_specific_codec_id == other.vendor_specific_codec_id
     }
 }
 
@@ -420,16 +453,55 @@ impl EscoParams {
 
     /// Rejects enhanced-parameter combinations the controller must refuse.
     ///
-    /// Callers that build an [`EscoParams`] by hand use this before queuing an
-    /// enhanced setup, accept, or `Command` encoding; the HCI encoder and the
-    /// host setup/accept paths enforce the same rule.
+    /// Enforces the Vol 4 Part E §7.1.45/§7.1.46 constraints: transport unit
+    /// sizes, non-zero codec frame sizes, equal-or-one-zero bandwidth pairs,
+    /// matching coding formats, matching transparency of the transmit/input
+    /// and receive/output pairs (with equal bandwidths when transparent), and
+    /// a non-reserved `max_latency`. Callers that build an [`EscoParams`] by
+    /// hand use this before queuing an enhanced setup, accept, or `Command`
+    /// encoding; the HCI encoder and the host setup/accept paths enforce the
+    /// same rules.
     pub const fn validate(&self) -> Result<(), Error> {
-        if self.transport_unit_sizes_valid() {
-            Ok(())
-        } else {
-            Err(Error::InvalidParameter)
+        if !self.transport_unit_sizes_valid()
+            || self.transmit_codec_frame_size == 0
+            || self.receive_codec_frame_size == 0
+            || !bandwidth_pair_valid(self.transmit_bandwidth, self.receive_bandwidth)
+            || !bandwidth_pair_valid(self.input_bandwidth, self.output_bandwidth)
+            || !self.transmit_coding_format.same(self.receive_coding_format)
+            || !self.input_coding_format.same(self.output_coding_format)
+            || !transparent_pair_valid(
+                self.transmit_coding_format,
+                self.transmit_bandwidth,
+                self.input_coding_format,
+                self.input_bandwidth,
+            )
+            || !transparent_pair_valid(
+                self.receive_coding_format,
+                self.receive_bandwidth,
+                self.output_coding_format,
+                self.output_bandwidth,
+            )
+            || !ScoParams::max_latency_valid(self.max_latency)
+        {
+            return Err(Error::InvalidParameter);
         }
+        Ok(())
     }
+}
+
+const fn bandwidth_pair_valid(first: u32, second: u32) -> bool {
+    first == second || first == 0 || second == 0
+}
+
+const fn transparent_pair_valid(
+    air_coding_format: CodingFormat,
+    air_bandwidth: u32,
+    transport_coding_format: CodingFormat,
+    transport_bandwidth: u32,
+) -> bool {
+    let transparent = air_coding_format.is_transparent();
+    transparent == transport_coding_format.is_transparent()
+        && (!transparent || air_bandwidth == transport_bandwidth)
 }
 
 /// Parameters for setting up or accepting a synchronous link.
@@ -571,13 +643,43 @@ impl ScoParams {
     #[must_use]
     pub const fn transparent_basic(esco: EscoParams) -> Self {
         Self {
-            link_type: ScoLinkType::Sco,
+            link_type: ScoLinkType::Esco,
             packet_type: Self::ESCO_PACKET_MASK,
             voice_setting: VoiceSetting::TRANSPARENT,
             max_latency: esco.max_latency,
             retransmission_effort: esco.retransmission_effort,
             esco: None,
         }
+    }
+
+    /// Returns whether `max_latency` is outside the reserved `0x0000..=0x0003`
+    /// range (Vol 4 Part E §7.1.26/§7.1.45; `0xFFFF` means don't care).
+    #[must_use]
+    pub const fn max_latency_valid(max_latency: u16) -> bool {
+        max_latency >= 0x0004
+    }
+
+    /// Rejects parameter combinations the controller must refuse.
+    ///
+    /// Requires `packet_type` to select at least one packet type for
+    /// `link_type` (Vol 4 Part E §7.1.26/§7.1.27/§7.1.45/§7.1.46). Enhanced
+    /// parameters require [`ScoLinkType::Esco`] and are checked by
+    /// [`EscoParams::validate`]; basic parameters check the `Voice_Setting`
+    /// reserved fields and the `Max_Latency` reserved range.
+    pub const fn validate(&self) -> Result<(), Error> {
+        if self.packet_type & Self::packet_type_mask(self.link_type) == 0 {
+            return Err(Error::InvalidParameter);
+        }
+        if let Some(esco) = self.esco {
+            if !matches!(self.link_type, ScoLinkType::Esco) {
+                return Err(Error::InvalidParameter);
+            }
+            return esco.validate();
+        }
+        if !self.voice_setting.is_valid() || !Self::max_latency_valid(self.max_latency) {
+            return Err(Error::InvalidParameter);
+        }
+        Ok(())
     }
 }
 
@@ -1024,14 +1126,15 @@ mod tests {
     #[test]
     fn transparent_basic_uses_the_legacy_command_fields() {
         // The basic setup carries the eSCO packet types and the transparent
-        // voice setting; the controller still creates an eSCO link.
+        // voice setting; the controller still creates an eSCO link, so the
+        // intended transport is eSCO even though the command is the legacy one.
         let params = ScoParams::transparent_basic(EscoParams::transparent(
             8_000,
             60,
             8,
             RetransmissionEffort::OptimizeLinkQuality,
         ));
-        assert_eq!(params.link_type, ScoLinkType::Sco);
+        assert_eq!(params.link_type, ScoLinkType::Esco);
         assert_eq!(params.packet_type, ScoParams::ESCO_PACKET_MASK);
         assert_eq!(params.voice_setting, VoiceSetting::TRANSPARENT);
         assert_eq!(params.max_latency, 8);
@@ -1040,6 +1143,135 @@ mod tests {
             RetransmissionEffort::OptimizeLinkQuality
         );
         assert!(params.esco.is_none());
+        assert_eq!(params.validate(), Ok(()));
+    }
+
+    #[test]
+    fn esco_validation_rejects_spec_violations() {
+        let valid =
+            || EscoParams::transparent(8_000, 60, 8, RetransmissionEffort::OptimizeLinkQuality);
+        assert_eq!(valid().validate(), Ok(()));
+
+        let mut esco = valid();
+        esco.transmit_codec_frame_size = 0;
+        assert_eq!(esco.validate(), Err(Error::InvalidParameter));
+
+        let mut esco = valid();
+        esco.receive_codec_frame_size = 0;
+        assert_eq!(esco.validate(), Err(Error::InvalidParameter));
+
+        // Bandwidth pairs shall be equal or one zero and the other non-zero.
+        // Both sides are transparent here, so the air/transport pairs must
+        // still match even when a direction is disabled.
+        let mut esco = valid();
+        esco.receive_bandwidth = 16_000;
+        assert_eq!(esco.validate(), Err(Error::InvalidParameter));
+        esco.receive_bandwidth = 0;
+        esco.output_bandwidth = 0;
+        assert_eq!(esco.validate(), Ok(()));
+        esco.transmit_bandwidth = 0;
+        esco.input_bandwidth = 0;
+        assert_eq!(esco.validate(), Ok(()));
+
+        let mut esco = valid();
+        esco.output_bandwidth = 16_000;
+        assert_eq!(esco.validate(), Err(Error::InvalidParameter));
+
+        // Transmit/Receive and Input/Output coding formats shall match.
+        let mut esco = valid();
+        esco.receive_coding_format = CodingFormat::CVSD;
+        assert_eq!(esco.validate(), Err(Error::InvalidParameter));
+
+        let mut esco = valid();
+        esco.output_coding_format = CodingFormat::MSBC;
+        assert_eq!(esco.validate(), Err(Error::InvalidParameter));
+
+        // Transmit/Input and Receive/Output transparency shall match.
+        let mut esco = valid();
+        esco.input_coding_format = CodingFormat::LINEAR_PCM;
+        assert_eq!(esco.validate(), Err(Error::InvalidParameter));
+
+        let mut esco = valid();
+        esco.output_coding_format = CodingFormat::LINEAR_PCM;
+        assert_eq!(esco.validate(), Err(Error::InvalidParameter));
+
+        // Both transparent requires matching bandwidths across the pair.
+        let mut esco = valid();
+        esco.input_bandwidth = 16_000;
+        esco.output_bandwidth = 16_000;
+        assert_eq!(esco.validate(), Err(Error::InvalidParameter));
+
+        // Max_Latency 0x0000..=0x0003 is reserved; 0xFFFF means don't care.
+        for latency in 0..=3 {
+            let mut esco = valid();
+            esco.max_latency = latency;
+            assert_eq!(esco.validate(), Err(Error::InvalidParameter));
+        }
+        let mut esco = valid();
+        esco.max_latency = 4;
+        assert_eq!(esco.validate(), Ok(()));
+        esco.max_latency = 0xffff;
+        assert_eq!(esco.validate(), Ok(()));
+    }
+
+    #[test]
+    fn sco_parameter_validation_rejects_invalid_values() {
+        let esco =
+            || EscoParams::transparent(8_000, 60, 8, RetransmissionEffort::OptimizeLinkQuality);
+        assert_eq!(ScoParams::cvsd().validate(), Ok(()));
+        assert_eq!(ScoParams::transparent_esco(esco()).validate(), Ok(()));
+        assert_eq!(ScoParams::transparent_basic(esco()).validate(), Ok(()));
+
+        let mut params = ScoParams::cvsd();
+        params.packet_type = 0;
+        assert_eq!(params.validate(), Err(Error::InvalidParameter));
+
+        let mut params = ScoParams::cvsd();
+        params.packet_type = ScoParams::ESCO_PACKET_EV3;
+        assert_eq!(params.validate(), Err(Error::InvalidParameter));
+
+        let mut params = ScoParams::cvsd();
+        params.voice_setting = VoiceSetting::new(0x0400);
+        assert_eq!(params.validate(), Err(Error::InvalidParameter));
+
+        let mut params = ScoParams::cvsd();
+        params.voice_setting = VoiceSetting::new(0x0300);
+        assert_eq!(params.validate(), Err(Error::InvalidParameter));
+
+        let mut params = ScoParams::cvsd();
+        params.max_latency = 3;
+        assert_eq!(params.validate(), Err(Error::InvalidParameter));
+        params.max_latency = 4;
+        assert_eq!(params.validate(), Ok(()));
+
+        let mut invalid_esco = esco();
+        invalid_esco.transmit_codec_frame_size = 0;
+        assert_eq!(
+            ScoParams::transparent_esco(invalid_esco).validate(),
+            Err(Error::InvalidParameter)
+        );
+
+        let mut params = ScoParams::transparent_esco(esco());
+        params.link_type = ScoLinkType::Sco;
+        assert_eq!(params.validate(), Err(Error::InvalidParameter));
+    }
+
+    #[test]
+    fn voice_setting_validation_rejects_reserved_fields() {
+        assert!(VoiceSetting::CVSD.is_valid());
+        assert!(VoiceSetting::TRANSPARENT.is_valid());
+        assert_eq!(VoiceSetting::CVSD.validate(), Ok(()));
+        // Bits 10-15 are reserved.
+        assert_eq!(
+            VoiceSetting::new(0x0400).validate(),
+            Err(Error::InvalidParameter)
+        );
+        // Input coding format 3 is reserved.
+        assert_eq!(
+            VoiceSetting::new(0x0300).validate(),
+            Err(Error::InvalidParameter)
+        );
+        assert_eq!(VoiceSetting::new(0x0200).validate(), Ok(()));
     }
 
     #[test]

@@ -269,6 +269,9 @@ impl<
     /// [`Event::ScoConnectionFailed`]. Only one synchronous link per ACL
     /// connection is supported.
     ///
+    /// Parameters that violate the synchronous setup constraints are refused
+    /// with [`Error::InvalidParameter`] (see [`ScoParams::validate`]).
+    ///
     /// A request whose `Packet_Type` selects no eSCO packet type is refused
     /// with [`Error::InsufficientSecurity`] when the ACL link uses AES-CCM
     /// encryption (Vol 4 Part E §7.1.26, Vol 2 Part B §6.5.2). The basic
@@ -290,12 +293,7 @@ impl<
         else {
             return Err(Error::NotFound);
         };
-        if let Some(esco) = params.esco {
-            if params.link_type != ScoLinkType::Esco {
-                return Err(Error::InvalidParameter);
-            }
-            esco.validate()?;
-        }
+        params.validate()?;
         // Vol 4 Part E §7.1.26 requires the controller to reject the setup when
         // AES-CCM is active and the packet list cannot produce an eSCO
         // transport. Reject it here first so the caller sees a clear reason.
@@ -355,15 +353,7 @@ impl<
         if params.link_type != requested {
             return Err(Error::InvalidParameter);
         }
-        if let Some(esco) = params.esco {
-            if params.link_type != ScoLinkType::Esco {
-                return Err(Error::InvalidParameter);
-            }
-            esco.validate()?;
-        }
-        if params.packet_type & ScoParams::packet_type_mask(requested) == 0 {
-            return Err(Error::InvalidParameter);
-        }
+        params.validate()?;
         // Vol 4 Part E §7.1.27: the Host shall not accept a SCO request while
         // the ACL link uses AES-CCM. eSCO requests are unaffected.
         if requested == ScoLinkType::Sco && self.acl_blocks_sco(handle) {
@@ -1012,7 +1002,7 @@ mod tests {
         for params in [
             ScoParams::transparent_esco(esco),
             // The basic command reaches an eSCO link through the packet-type
-            // mask even though it reports `link_type == Sco`.
+            // mask, with the intended transport reported as eSCO.
             ScoParams::transparent_basic(esco),
         ] {
             let now = Instant::from_micros(0);
@@ -1203,6 +1193,57 @@ mod tests {
                 link_type: ScoLinkType::Esco,
             }) if a == addr
         ));
+    }
+
+    #[test]
+    fn setup_rejects_invalid_parameters_before_queuing() {
+        let now = Instant::from_micros(0);
+        let mut stack = ready_host();
+        let acl_handle = acl_link(&mut stack, EncryptionEnabled::Off);
+
+        let mut params = ScoParams::cvsd();
+        params.packet_type = 0;
+        assert_eq!(
+            stack.setup_sco(now, acl_handle, params),
+            Err(Error::InvalidParameter)
+        );
+
+        let mut params = ScoParams::cvsd();
+        params.voice_setting = VoiceSetting::new(0x0300);
+        assert_eq!(
+            stack.setup_sco(now, acl_handle, params),
+            Err(Error::InvalidParameter)
+        );
+
+        let mut params = ScoParams::cvsd();
+        params.max_latency = 0;
+        assert_eq!(
+            stack.setup_sco(now, acl_handle, params),
+            Err(Error::InvalidParameter)
+        );
+        assert!(stack.commands.is_empty(), "no command may be sent");
+    }
+
+    #[test]
+    fn accept_rejects_invalid_parameters_before_queuing() {
+        let now = Instant::from_micros(0);
+        let mut stack = ready_host();
+        let acl_handle = pending_request(&mut stack, ScoLinkType::Sco);
+
+        let mut params = ScoParams::cvsd();
+        params.voice_setting = VoiceSetting::new(0x0400);
+        assert_eq!(
+            stack.accept_sco(now, acl_handle, params),
+            Err(Error::InvalidParameter)
+        );
+
+        let mut params = ScoParams::cvsd();
+        params.max_latency = 2;
+        assert_eq!(
+            stack.accept_sco(now, acl_handle, params),
+            Err(Error::InvalidParameter)
+        );
+        assert!(stack.commands.is_empty(), "no command may be sent");
     }
 
     #[test]

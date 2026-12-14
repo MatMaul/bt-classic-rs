@@ -219,17 +219,20 @@ SCO/eSCO support belongs to the core. Profiles use it as follows:
   with `esco == None`, so the default `ScoParams::cvsd()` cannot accept an eSCO
   request and `ScoParams::transparent_esco` cannot accept an SCO request; a
   mismatch returns `Error::InvalidParameter` before any command is queued.
-- Vol 4 Part E §7.1.26/§7.1.27, Vol 2 Part C §4.6.1, and Vol 2 Part B
+- Vol 4 Part E §7.1.26/§7.1.27/§7.1.28, Vol 2 Part C §4.6.1, and Vol 2 Part B
   §6.5.2 forbid SCO while the ACL link uses AES-CCM encryption.
   `Host::setup_sco` returns `Error::InsufficientSecurity` when the requested
   `Packet_Type` selects no eSCO packet type, and `Host::accept_sco` returns it
-  for an incoming SCO request; eSCO requests remain allowed. The basic setup
-  command has no explicit link-type field, so an eSCO bit in the mask keeps the
-  request valid even when `ScoParams::transparent_basic` reports
-  `link_type == Sco`. A reserved `Encryption_Enabled` value is treated as
-  AES-CCM (fail closed) because the Host cannot prove the link is safe for SCO.
-  After `accept_sco` returns this error, the pending request is still available
-  for `reject_sco(.., Status::REJECTED_DUE_TO_SECURITY_REASONS)`.
+  for an incoming SCO request; eSCO requests remain allowed. An incoming SCO
+  request on an AES-CCM link is rejected automatically with `Rejected due to
+  Security Reasons` (§7.1.28) and is not surfaced to the profile. The basic
+  setup command has no explicit link-type field; an eSCO bit in the mask keeps
+  the request valid, and `ScoParams::transparent_basic` reports
+  `ScoLinkType::Esco` while selecting the basic command through `esco == None`.
+  A reserved `Encryption_Enabled` value is treated as AES-CCM (fail closed)
+  because the Host cannot prove the link is safe for SCO. If `accept_sco` still
+  encounters a manually queued doomed request, the pending request stays
+  available for `reject_sco(.., Status::REJECTED_DUE_TO_SECURITY_REASONS)`.
 - The controller performs CVSD encoding/decoding for CVSD links; the
   application/host performs mSBC encoding/decoding for mSBC links.
 - HFP/HSP facades read/write 8 kHz or 16 kHz mono PCM through bounded rings and
@@ -379,8 +382,12 @@ SCO/eSCO support belongs to the core. Profiles use it as follows:
   size `16`. Vol 4 Part E §7.1.45/§7.1.46 define the transport unit size as a
   bit count for non-HCI transports and require both sizes to be equal; for the
   HCI data path both **shall** be `0` ("not applicable"). `EscoParams::validate`
-  enforces that rule, and the host setup/accept paths plus the HCI encoder
-  reject an invalid hand-built block with `InvalidParameter`. The mSBC default
+  enforces that rule together with the non-zero codec frame sizes, equal or
+  one-zero bandwidth pairs, matching coding formats and transparency pairs, and
+  the non-reserved `Max_Latency` range; `ScoParams::validate` also checks the
+  `Voice_Setting` reserved fields and that `Packet_Type` selects a type for the
+  intended transport. The host setup/accept paths and the HCI encoder reject an
+  invalid hand-built block with `InvalidParameter`. The mSBC default
   uses the kernel's **T2** timing (13 ms,
   retransmission effort `0x02`). The T2 packet-type mask (3-EV3, 2-EV5, and
   3-EV5, `0x0380`) is carried by both setup forms. `Enhanced Setup Synchronous
@@ -401,8 +408,9 @@ SCO/eSCO support belongs to the core. Profiles use it as follows:
   command; Intel does not. A controller can still reject the enhanced
   parameters with `Invalid HCI Command Parameters` (`0x12`), so the HFP engine
   retries once with `ScoParams::transparent_basic` instead of failing the call.
-  Keep that fallback: `ScoLinkType::Sco` plus an eSCO mask is deliberate, the
-  controller still reports an eSCO link.
+  Keep that fallback: the basic command with `ScoLinkType::Esco` and an eSCO
+  mask (`esco == None`) is deliberate, the controller still reports an eSCO
+  link.
 - **Legacy transparent voice setting:** the basic setup command has no coding
   format parameters, so its `Voice_Setting` selects both the air coding
   (bits 0..1) and the input coding (bits 8..9). Transparent air coding is

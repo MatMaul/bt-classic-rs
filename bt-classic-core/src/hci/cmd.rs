@@ -889,6 +889,7 @@ impl Command {
                 retransmission_effort,
                 packet_type,
             } => {
+                validate_basic_synchronous_parameters(*max_latency, *voice_setting, *packet_type)?;
                 out.le_u16(handle.raw())?;
                 out.le_u32(*transmit_bandwidth)?;
                 out.le_u32(*receive_bandwidth)?;
@@ -906,6 +907,7 @@ impl Command {
                 retransmission_effort,
                 packet_type,
             } => {
+                validate_basic_synchronous_parameters(*max_latency, *voice_setting, *packet_type)?;
                 out.addr(*addr)?;
                 out.le_u32(*transmit_bandwidth)?;
                 out.le_u32(*receive_bandwidth)?;
@@ -926,7 +928,10 @@ impl Command {
                 out.addr(*addr)?;
                 encode_esco_parameters(out, *params)?;
             }
-            Self::WriteVoiceSetting(voice_setting) => out.le_u16(voice_setting.raw())?,
+            Self::WriteVoiceSetting(voice_setting) => {
+                voice_setting.validate()?;
+                out.le_u16(voice_setting.raw())?;
+            }
             Self::Disconnect { handle, reason } => {
                 out.le_u16(handle.raw())?;
                 out.u8(reason.raw())?;
@@ -1006,6 +1011,20 @@ impl Command {
     }
 }
 
+fn validate_basic_synchronous_parameters(
+    max_latency: u16,
+    voice_setting: VoiceSetting,
+    packet_type: u16,
+) -> Result<(), Error> {
+    voice_setting.validate()?;
+    if !ScoParams::max_latency_valid(max_latency)
+        || packet_type & (ScoParams::SCO_PACKET_VALID_MASK | ScoParams::ESCO_PACKET_VALID_MASK) == 0
+    {
+        return Err(Error::InvalidParameter);
+    }
+    Ok(())
+}
+
 fn encode_esco_parameters(out: &mut Writer<'_>, params: ScoParams) -> Result<(), Error> {
     // The enhanced commands have no basic-parameter fallback: a fabricated block
     // would carry a zero codec frame size, outside the 0x0001..=0xFFFF range
@@ -1013,9 +1032,9 @@ fn encode_esco_parameters(out: &mut Writer<'_>, params: ScoParams) -> Result<(),
     let Some(esco) = params.esco else {
         return Err(Error::InvalidParameter);
     };
-    // Vol 4 Part E 7.1.45/7.1.46: drop a hand-built block whose transport unit
-    // sizes disagree with the data paths instead of emitting invalid bytes.
-    esco.validate()?;
+    // Vol 4 Part E 7.1.45/7.1.46: drop a hand-built block that violates the
+    // parameter constraints instead of emitting invalid bytes.
+    params.validate()?;
 
     out.le_u32(esco.transmit_bandwidth)?;
     out.le_u32(esco.receive_bandwidth)?;
@@ -1522,6 +1541,60 @@ mod tests {
             Err(Error::InvalidParameter),
             "HCI data path requires zero transport unit sizes"
         );
+    }
+
+    #[test]
+    fn basic_synchronous_connection_rejects_invalid_parameters() {
+        let mut buffer = [0u8; 32];
+        let setup = |max_latency, voice_setting, packet_type| Command::SetupSynchronousConnection {
+            handle: ConnHandle::new(0x0123).unwrap(),
+            transmit_bandwidth: 8_000,
+            receive_bandwidth: 8_000,
+            max_latency,
+            voice_setting,
+            retransmission_effort: RetransmissionEffort::None,
+            packet_type,
+        };
+        assert_eq!(
+            setup(0xffff, VoiceSetting::new(0x0300), 0x0004).encode(&mut buffer),
+            Err(Error::InvalidParameter)
+        );
+        assert_eq!(
+            setup(0x0003, VoiceSetting::CVSD, 0x0004).encode(&mut buffer),
+            Err(Error::InvalidParameter)
+        );
+        assert_eq!(
+            setup(0xffff, VoiceSetting::CVSD, 0).encode(&mut buffer),
+            Err(Error::InvalidParameter)
+        );
+
+        let accept = Command::AcceptSynchronousConnectionRequest {
+            addr: BdAddr::NULL,
+            transmit_bandwidth: 8_000,
+            receive_bandwidth: 8_000,
+            max_latency: 0xffff,
+            voice_setting: VoiceSetting::new(0x0300),
+            retransmission_effort: RetransmissionEffort::None,
+            packet_type: 0x0004,
+        };
+        assert_eq!(accept.encode(&mut buffer), Err(Error::InvalidParameter));
+        assert_eq!(
+            Command::WriteVoiceSetting(VoiceSetting::new(0x0400)).encode(&mut buffer),
+            Err(Error::InvalidParameter)
+        );
+    }
+
+    #[test]
+    fn enhanced_synchronous_connection_rejects_invalid_esco_constraints() {
+        let mut buffer = [0u8; 72];
+        let mut esco =
+            EscoParams::transparent(8_000, 60, 0xffff, RetransmissionEffort::OptimizeLinkQuality);
+        esco.transmit_codec_frame_size = 0;
+        let command = Command::EnhancedSetupSynchronousConnection {
+            handle: ConnHandle::new(0x0123).unwrap(),
+            params: ScoParams::transparent_esco(esco),
+        };
+        assert_eq!(command.encode(&mut buffer), Err(Error::InvalidParameter));
     }
 
     #[test]
