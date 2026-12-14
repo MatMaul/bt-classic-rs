@@ -14,9 +14,9 @@ impl<
     /// Starts the HCI initialization sequence.
     ///
     /// Repeated calls are ignored. The controller is ready when
-    /// [`Event::Ready`] is returned from [`Self::poll_event`]. A failed attempt
-    /// or a runtime transport fault is recovered with [`Self::retry_init`], not
-    /// by calling this method again.
+    /// [`Event::Ready`] is returned from [`Self::poll_event`]. A failed attempt,
+    /// a runtime transport fault, or a controller hardware error is recovered
+    /// with [`Self::retry_init`], not by calling this method again.
     pub fn init(&mut self, now: Instant) {
         self.now = now;
         if matches!(self.init, InitState::Idle) {
@@ -25,8 +25,8 @@ impl<
         }
     }
 
-    /// Restarts the HCI initialization sequence after a failed attempt or a
-    /// transport fault.
+    /// Restarts the HCI initialization sequence after a failed attempt, a
+    /// transport fault, or a controller hardware error.
     ///
     /// [`Self::init`] ignores repeated calls, so a failed attempt otherwise
     /// leaves the controller uninitialized for the lifetime of the stack, with
@@ -47,8 +47,8 @@ impl<
     /// needs; the reset response then reports the controller's real credit again.
     ///
     /// Returns whether initialization was restarted. `false` means the stack is
-    /// neither failed nor faulted, so a caller that only wants to recover can use
-    /// the return value as a retry gate without tracking the state itself.
+    /// neither failed nor faulted, so a caller that only wants to recover can
+    /// use the return value as a retry gate without tracking the state itself.
     #[must_use]
     pub fn retry_init(&mut self, now: Instant) -> bool {
         if !matches!(self.init, InitState::Failed(_) | InitState::Faulted) {
@@ -642,13 +642,36 @@ impl<
             "transport fault; controller must be reset",
             u16("opcode", opcode)
         );
-        self.init = InitState::Faulted;
-        // Queued commands belong to the old controller session. The reset
-        // path replaces them rather than retrying completions that may have
-        // been lost with the credit. Security replies still keep their pending
-        // prompts and report the dropped command, and configuration commands
-        // report the same failure.
-        self.fail_queued_commands();
+        self.enter_controller_fault();
+    }
+
+    /// Stops the command channel until the controller is reset.
+    ///
+    /// Both a runtime command timeout and a controller `Hardware Error` leave
+    /// the controller in a state where the host must not emit anything until an
+    /// `HCI_Reset` rebuilds it: the former because the command credit is gone
+    /// (Vol 4 Part E §4.4), the latter because the controller is in an unknown
+    /// state and expects a reset (Vol 4 Part E §7.7.16, Vol 4 Part A §4).
+    /// [`Self::retry_init`] is the recovery path in both cases.
+    ///
+    /// An idle host has no controller session to protect, and [`Self::init`]
+    /// already starts with `HCI_Reset`; a failed attempt or an existing fault is
+    /// already recoverable, and keeping its recorded stage is more useful than
+    /// flattening it. Only a session that completed or is still running has to
+    /// be declared faulted.
+    pub(super) fn enter_controller_fault(&mut self) {
+        match self.init {
+            InitState::Complete | InitState::Running(_) => {
+                self.init = InitState::Faulted;
+                // Queued commands belong to the old controller session. The
+                // reset path replaces them rather than retrying completions
+                // that may have been lost. Security replies still keep their
+                // pending prompts and report the dropped command, and
+                // configuration commands report that they were not applied.
+                self.fail_queued_commands();
+            }
+            InitState::Idle | InitState::Failed(_) | InitState::Faulted => {}
+        }
     }
 }
 
@@ -658,9 +681,11 @@ pub(super) enum InitState {
     Running(InitStage),
     Complete,
     Failed(InitStage),
-    /// A command timed out after initialization. The controller may still be
-    /// running, but the host has no command credit to prove it, so no command
-    /// is emitted until [`super::Host::retry_init`] resets it.
+    /// The controller must be reset before any further command is emitted:
+    /// either a runtime command timed out (the host has no credit to prove the
+    /// controller is still listening) or the controller reported a hardware
+    /// error. No command is emitted until [`super::Host::retry_init`] resets
+    /// it.
     Faulted,
 }
 

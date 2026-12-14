@@ -1,6 +1,6 @@
 use super::*;
 use crate::hci::ScoHeader;
-use crate::{debug, trace, warn};
+use crate::{debug, error, trace, warn};
 
 impl<
     const MAX_CONNECTIONS: usize,
@@ -85,7 +85,19 @@ impl<
                 Ok(())
             }
             HciEvent::HardwareError { code } => {
+                // A controller hardware failure (including the UART
+                // synchronization error of Vol 4 Part A §4) leaves the
+                // controller in an unknown state and makes it expect an
+                // `HCI_Reset`. Surface the event, then stop the command channel
+                // so the application recovers through `retry_init` instead of
+                // issuing commands to a controller that is waiting for a reset.
+                error!(
+                    "hci",
+                    "controller hardware error; controller must be reset",
+                    u8("code", code)
+                );
                 self.push_event(EventMeta::HardwareError { code });
+                self.enter_controller_fault();
                 Ok(())
             }
             HciEvent::DataBufferOverflow { link_type } => {

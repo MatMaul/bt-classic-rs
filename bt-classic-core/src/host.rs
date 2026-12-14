@@ -736,12 +736,14 @@ impl<
         matches!(self.init, InitState::Complete)
     }
 
-    /// Returns whether a host command timed out after initialization.
+    /// Returns whether the controller must be reset before it can be used again.
     ///
-    /// The controller never returned the command credit for the timed-out
-    /// command, so the host stops the command channel instead of inventing a
-    /// credit the controller did not grant. Queued work is not emitted until
-    /// the application resets the controller through [`Self::retry_init`].
+    /// This is set after a runtime command timed out (the controller never
+    /// returned the command credit, so the host stops the command channel
+    /// instead of inventing one) and after the controller reports a `Hardware
+    /// Error`, which leaves it expecting an `HCI_Reset`. Queued work is not
+    /// emitted until the application resets the controller through
+    /// [`Self::retry_init`].
     #[must_use]
     pub const fn is_faulted(&self) -> bool {
         matches!(self.init, InitState::Faulted)
@@ -1131,6 +1133,58 @@ mod tests {
         assert!(stack.retry_init(now));
         assert!(!stack.is_faulted());
         assert_eq!(stack.command_credits(), 1);
+        let command = stack.poll_command().unwrap();
+        assert_eq!(command.opcode(), crate::hci::codes::op::RESET);
+    }
+
+    #[test]
+    fn hardware_error_enters_fault_and_retry_init_recovers() {
+        let now = Instant::from_micros(0);
+        let mut stack = test_stack();
+        // Pretend initialization finished normally.
+        stack.init = InitState::Complete;
+
+        stack
+            .handle_hci_event(now, crate::hci::codes::event_code::HARDWARE_ERROR, &[0x42])
+            .unwrap();
+
+        // The application is told about the failure, and the host stops
+        // emitting commands because the controller expects an `HCI_Reset`.
+        assert_eq!(
+            stack.poll_event(),
+            Some(Event::HardwareError { code: 0x42 })
+        );
+        assert!(stack.is_faulted());
+        assert!(!stack.is_initialized());
+        assert_eq!(stack.init_stage(), None);
+        assert!(stack.poll_command().is_none());
+
+        // `retry_init` is now the documented recovery path.
+        assert!(stack.retry_init(now));
+        assert!(!stack.is_faulted());
+        assert_eq!(stack.command_credits(), 1);
+        let command = stack.poll_command().unwrap();
+        assert_eq!(command.opcode(), crate::hci::codes::op::RESET);
+    }
+
+    #[test]
+    fn hardware_error_before_init_does_not_block_the_first_init() {
+        let now = Instant::from_micros(0);
+        let mut stack = test_stack();
+
+        stack
+            .handle_hci_event(now, crate::hci::codes::event_code::HARDWARE_ERROR, &[0x42])
+            .unwrap();
+
+        // No controller session exists yet, and `init` already starts with a
+        // reset, so the host is not faulted and `init` still runs.
+        assert!(!stack.is_faulted());
+        assert_eq!(
+            stack.poll_event(),
+            Some(Event::HardwareError { code: 0x42 })
+        );
+
+        stack.init(now);
         let command = stack.poll_command().unwrap();
         assert_eq!(command.opcode(), crate::hci::codes::op::RESET);
     }
