@@ -10,21 +10,44 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
         now: Instant,
         effects: &mut Effects,
     ) -> Result<(), Error> {
-        if command.data.len() != 4 {
+        let Some((decoded_psm, source_cid)) = signal::decode_connection_request_psm(command.data)
+        else {
             return self.send_command_reject(
                 conn_index,
                 command.identifier,
                 signal::reject_reason::NOT_UNDERSTOOD,
             );
-        }
-        let mut data = Reader::new(command.data);
-        let psm = data.le_u16()?;
-        let source_cid = data.le_u16()?;
+        };
         let (handle, security) = {
             let connection = self.connections[conn_index]
                 .as_ref()
                 .ok_or(Error::NotFound)?;
             (connection.handle, connection.security)
+        };
+        let psm = match decoded_psm {
+            signal::DecodedPsm::TwoOctet(psm) => psm.get(),
+            signal::DecodedPsm::Extended => {
+                // §4.2 permits a PSM longer than two octets. The registry only
+                // stores two-octet PSM values, so no local service can match a
+                // longer field: answer with `PSM Not Supported` instead of
+                // rejecting the command.
+                warn!(
+                    "l2cap",
+                    "connection request for a multi-octet psm",
+                    |line| {
+                        line.u16("handle", handle.raw());
+                    }
+                );
+                let response =
+                    response_data(0, source_cid, ConnectionResult::PsmNotSupported.as_raw(), 0);
+                self.send_response(
+                    conn_index,
+                    command.identifier,
+                    code::CONNECTION_RESPONSE,
+                    &response,
+                )?;
+                return Ok(());
+            }
         };
         let policy = self.psm_policy(psm);
 

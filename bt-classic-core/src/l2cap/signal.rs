@@ -12,7 +12,7 @@
 use crate::collections::Vec;
 use crate::wire::Reader;
 
-use super::{ErtmParams, MIN_MTU};
+use super::{ErtmParams, MIN_MTU, Psm};
 use crate::error::Error;
 
 /// The signaling PDU header length.
@@ -233,6 +233,47 @@ pub(crate) fn encode(code: u8, identifier: u8, data: &[u8]) -> Result<Vec<u8, MA
     pdu.extend_from_slice(data)
         .map_err(|_| Error::BufferTooSmall)?;
     Ok(pdu)
+}
+
+/// The PSM decoded from an L2CAP Connection Request (§4.2).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DecodedPsm {
+    /// A canonical two-octet PSM, the only width the 16-bit registry can name.
+    TwoOctet(Psm),
+    /// A well-formed multi-octet PSM. The registry only stores canonical
+    /// two-octet PSM values (the form used by assigned numbers and SDP), so a
+    /// field longer than two octets can never match a registered service.
+    Extended,
+}
+
+/// Splits an L2CAP Connection Request data field into its PSM and Source CID.
+///
+/// The PSM field is "at least two octets" (§4.2): every octet before the last
+/// one has its least significant bit set, so the field ends at the first octet
+/// with that bit clear. The two-octet Source CID follows immediately and must
+/// be the whole remainder.
+///
+/// Returns `None` when the field is too short, has no terminating octet, or does
+/// not leave exactly two octets for the Source CID; such a command is malformed
+/// and is answered with `Command not understood`.
+pub(crate) fn decode_connection_request_psm(data: &[u8]) -> Option<(DecodedPsm, u16)> {
+    // Two PSM octets (the minimum) plus the two-octet Source CID.
+    if data.len() < 4 {
+        return None;
+    }
+    let psm_len = data.iter().position(|octet| octet & 0x01 == 0)? + 1;
+    if psm_len + 2 != data.len() {
+        return None;
+    }
+    let source_cid = u16::from_le_bytes([data[psm_len], data[psm_len + 1]]);
+    let psm = if psm_len == 2 {
+        // A terminating second octet means the first one is odd, so the raw
+        // value is a valid two-octet PSM.
+        DecodedPsm::TwoOctet(Psm::new(u16::from_le_bytes([data[0], data[1]]))?)
+    } else {
+        DecodedPsm::Extended
+    };
+    Some((psm, source_cid))
 }
 
 /// Decoded configuration options.
@@ -659,6 +700,35 @@ mod tests {
 
         let mut iter = CommandIter::new(&[code::ECHO_REQUEST, 1]);
         assert_eq!(iter.next(), Some(Err(Error::Malformed)));
+    }
+
+    #[test]
+    fn connection_request_psm_is_variable_length() {
+        // A canonical two-octet PSM: the low octet is odd, the high octet even.
+        assert_eq!(
+            decode_connection_request_psm(&[0x01, 0x00, 0x42, 0x00]),
+            Some((DecodedPsm::TwoOctet(Psm::SDP), 0x0042))
+        );
+
+        // A three-octet PSM: every octet before the terminator is odd. It is
+        // well-formed but wider than the 16-bit registry.
+        assert_eq!(
+            decode_connection_request_psm(&[0x01, 0x03, 0x20, 0x42, 0x00]),
+            Some((DecodedPsm::Extended, 0x0042))
+        );
+
+        // Too short to hold a two-octet PSM and a Source CID.
+        assert_eq!(decode_connection_request_psm(&[0x01, 0x00, 0x42]), None);
+        // No terminating even octet before the Source CID.
+        assert_eq!(
+            decode_connection_request_psm(&[0x01, 0x03, 0x05, 0x01]),
+            None
+        );
+        // Trailing octets after the Source CID.
+        assert_eq!(
+            decode_connection_request_psm(&[0x01, 0x00, 0x42, 0x00, 0x00]),
+            None
+        );
     }
 
     #[test]

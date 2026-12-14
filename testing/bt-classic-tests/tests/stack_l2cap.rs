@@ -395,7 +395,7 @@ fn outbound_connect_rejects_an_invalid_psm() {
 }
 
 #[test]
-fn inbound_connection_request_with_an_invalid_psm_is_rejected() {
+fn inbound_connection_request_with_a_malformed_psm_is_rejected() {
     let now = Instant::from_micros(0);
     let controller = FakeController::default();
     let mut stack = initialized(&controller, now);
@@ -403,9 +403,46 @@ fn inbound_connection_request_with_an_invalid_psm_is_rejected() {
     establish_link(&mut stack, &controller, now, handle, PEER_A);
     drain(&mut stack);
 
-    // `0x0101` has an odd high octet; a peer that follows the encoding rule
-    // must treat it as invalid (Vol 3 Part A §4.2, Table 4.5 note 1).
+    // The PSM field ends at the first octet with the least significant bit
+    // clear (Vol 3 Part A §4.2). Here that is the Source CID's low octet, so the
+    // field leaves only one octet for the two-octet Source CID: the command is
+    // malformed.
     let request = signal_command(0x02, 7, &[0x01, 0x01, 0x42, 0x00]);
+    let packet = l2cap_pdu(SIGNALING_CID, &request);
+    stack
+        .handle_acl_data(now, handle, PbFlag::Complete, &packet)
+        .unwrap();
+
+    let response = poll_pdu(&mut stack, &controller, now);
+    // Command Reject with identifier 7 and reason `Command not understood`.
+    assert_eq!(
+        &response[..8],
+        &[0x06, 0x00, 0x01, 0x00, 0x01, 7, 0x02, 0x00]
+    );
+    assert_eq!(&response[8..], &0x0000u16.to_le_bytes());
+
+    assert_eq!(stack.l2cap_channels().count(), 0);
+    assert!(
+        !drain(&mut stack)
+            .iter()
+            .any(|event| matches!(event, TestEvent::Request { .. })),
+        "a malformed PSM must not reach the application"
+    );
+}
+
+#[test]
+fn inbound_connection_request_with_a_multi_octet_psm_is_psm_not_supported() {
+    let now = Instant::from_micros(0);
+    let controller = FakeController::default();
+    let mut stack = initialized(&controller, now);
+    let handle = ConnHandle::new(22).unwrap();
+    establish_link(&mut stack, &controller, now, handle, PEER_A);
+    drain(&mut stack);
+
+    // A well-formed three-octet PSM (Vol 3 Part A §4.2): 0x01 and 0x03 are odd,
+    // 0x20 terminates the field, and 0x0042 is the Source CID. Its value is
+    // wider than the 16-bit registry, so no service can be registered for it.
+    let request = signal_command(0x02, 8, &[0x01, 0x03, 0x20, 0x42, 0x00]);
     let packet = l2cap_pdu(SIGNALING_CID, &request);
     stack
         .handle_acl_data(now, handle, PbFlag::Complete, &packet)
@@ -414,7 +451,7 @@ fn inbound_connection_request_with_an_invalid_psm_is_rejected() {
     let response = poll_pdu(&mut stack, &controller, now);
     assert_eq!(
         &response[4..6],
-        &[0x03, 7],
+        &[0x03, 8],
         "expected a Connection Response"
     );
     // Destination CID 0, echoed Source CID, result `PSM Not Supported`.
@@ -426,7 +463,7 @@ fn inbound_connection_request_with_an_invalid_psm_is_rejected() {
         !drain(&mut stack)
             .iter()
             .any(|event| matches!(event, TestEvent::Request { .. })),
-        "an invalid PSM must not reach the application"
+        "a multi-octet PSM must not reach the application"
     );
 }
 

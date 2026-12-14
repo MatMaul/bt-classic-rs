@@ -39,11 +39,16 @@ use crate::gap::SecurityRequirements;
 
 /// A validated L2CAP Protocol/Service Multiplexer value.
 ///
+/// This is the 16-bit PSM value space shared by the PSM registry, the public
+/// API, and SDP; all SIG-assigned and dynamically assigned PSMs fit here. On
+/// the wire the Connection Request PSM field is variable length (Vol 3 Part A
+/// §4.2) and is decoded before being matched against this value space.
+///
 /// PSMs are encoded with the least significant bit of the most significant
 /// octet equal to `0` and the least significant bit of every other octet equal
-/// to `1` (Vol 3 Part A §4.2). This implementation accepts the two-octet PSM
-/// encoding only, so a raw value is valid when it is odd and its high octet is
-/// even:
+/// to `1` (Vol 3 Part A §4.2). This two-octet encoding is the canonical form
+/// for values that fit in 16 bits, so a raw value is valid when it is odd and
+/// its high octet is even:
 ///
 /// ```text
 /// raw & 0x0001 == 1  &&  (raw >> 8) & 0x0001 == 0
