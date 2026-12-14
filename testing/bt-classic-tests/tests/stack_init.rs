@@ -30,6 +30,7 @@ fn initialization_reaches_ready() {
             op::READ_BD_ADDR,
             op::READ_BUFFER_SIZE,
             op::READ_LOCAL_SUPPORTED_FEATURES,
+            op::READ_LOCAL_EXTENDED_FEATURES,
             op::SET_EVENT_MASK,
             op::SET_EVENT_MASK_PAGE_2,
             op::WRITE_SIMPLE_PAIRING_MODE,
@@ -500,6 +501,10 @@ fn init_custom<const ACL_MTU: usize, const SCO_MTU: usize>(
                 params.extend_from_slice(&4u16.to_le_bytes());
             }
             op::READ_LOCAL_SUPPORTED_FEATURES => params.extend_from_slice(&[0xff; 8]),
+            op::READ_LOCAL_EXTENDED_FEATURES => {
+                params.extend_from_slice(&[0x02, 0x02]);
+                params.extend_from_slice(&[0xff; 8]);
+            }
             _ => {}
         }
         let mut event = Vec::new();

@@ -90,6 +90,13 @@ const DEFAULT_SCO_BANDWIDTH: u32 = 8_000;
 /// The HCI link type value for an ACL link.
 const ACL_LINK_TYPE: u8 = 0x01;
 
+/// Number of local LMP feature pages cached during initialization.
+///
+/// Page 0 is read by `Read Local Supported Features`, and page 2 (which carries
+/// Secure Connections Controller Support at bit 136) by `Read Local Extended
+/// Features`.
+const LOCAL_FEATURE_PAGES: usize = 3;
+
 /// Host configuration.
 #[derive(Clone, Debug)]
 pub struct HostConfig {
@@ -415,6 +422,8 @@ pub enum InitStage {
     ReadBufferSize,
     /// `Read Local Supported Features`
     ReadLocalSupportedFeatures,
+    /// `Read Local Extended Features`
+    ReadLocalExtendedFeatures,
     /// `Set Event Mask`
     SetEventMask,
     /// `Set Event Mask Page 2`
@@ -478,7 +487,8 @@ impl InitStage {
             Self::ReadLocalVersionInformation => Self::ReadBdAddr,
             Self::ReadBdAddr => Self::ReadBufferSize,
             Self::ReadBufferSize => Self::ReadLocalSupportedFeatures,
-            Self::ReadLocalSupportedFeatures => Self::SetEventMask,
+            Self::ReadLocalSupportedFeatures => Self::ReadLocalExtendedFeatures,
+            Self::ReadLocalExtendedFeatures => Self::SetEventMask,
             Self::SetEventMask => Self::SetEventMaskPage2,
             Self::SetEventMaskPage2 => Self::WriteSimplePairingMode,
             Self::WriteSimplePairingMode => Self::WriteSecureConnectionsHostSupport,
@@ -509,7 +519,8 @@ impl InitStage {
     const fn is_optional(self) -> bool {
         matches!(
             self,
-            Self::SetEventMaskPage2
+            Self::ReadLocalExtendedFeatures
+                | Self::SetEventMaskPage2
                 | Self::WriteSimplePairingMode
                 | Self::WriteSecureConnectionsHostSupport
                 | Self::WriteAuthenticationEnable
@@ -535,6 +546,7 @@ impl InitStage {
             Self::ReadBdAddr => "read-bd-addr",
             Self::ReadBufferSize => "read-buffer-size",
             Self::ReadLocalSupportedFeatures => "read-local-features",
+            Self::ReadLocalExtendedFeatures => "read-local-extended-features",
             Self::SetEventMask => "set-event-mask",
             Self::SetEventMaskPage2 => "set-event-mask-page-2",
             Self::WriteSimplePairingMode => "write-simple-pairing-mode",
@@ -991,9 +1003,45 @@ impl<
     }
 
     /// Returns the local supported LMP features once they have been read.
+    ///
+    /// This is page 0 of the feature mask, read by `Read Local Supported
+    /// Features`.
     #[must_use]
     pub const fn local_features(&self) -> [u8; 8] {
-        self.hci.local_features
+        match self.hci.local_feature_pages[0] {
+            Some(features) => features,
+            None => [0; 8],
+        }
+    }
+
+    /// Returns local LMP feature page `page`, if it has been read.
+    ///
+    /// Page 0 is read by `Read Local Supported Features`; extended pages (such
+    /// as page 2, which carries Secure Connections Controller Support at bit
+    /// 136) are read with `Read Local Extended Features` when the controller
+    /// supports it.
+    #[must_use]
+    pub fn local_feature_page(&self, page: u8) -> Option<[u8; 8]> {
+        self.hci
+            .local_feature_pages
+            .get(usize::from(page))
+            .copied()
+            .flatten()
+    }
+
+    /// Returns whether the local LMP feature bit `bit` is set.
+    ///
+    /// Bits 0..64 come from page 0; higher bits come from an extended page that
+    /// was read during initialization and are reported clear when that page is
+    /// unavailable.
+    #[must_use]
+    pub fn local_feature(&self, bit: u16) -> bool {
+        let page = u8::try_from(bit / 64).unwrap_or(u8::MAX);
+        let Some(features) = self.local_feature_page(page) else {
+            return false;
+        };
+        let bit_in_page = usize::from(bit % 64);
+        features[bit_in_page / 8] & (1u8 << (bit_in_page % 8)) != 0
     }
 
     /// Returns the stage currently running, or the stage that failed.
@@ -1115,7 +1163,9 @@ struct HciState {
     sco_missing_completions_logged: bool,
     command_credits: u8,
     local_version: Option<LocalVersion>,
-    local_features: [u8; 8],
+    /// Local LMP feature pages, indexed by page number (0..=2). `None` means the
+    /// page has not been read from the controller.
+    local_feature_pages: [Option<[u8; 8]>; LOCAL_FEATURE_PAGES],
     /// Whether `Write Secure Connections Host Support(true)` succeeded.
     ///
     /// The optional command is skipped when the controller cannot support it,
@@ -1152,7 +1202,7 @@ impl HciState {
             // reports the real value.
             command_credits: 1,
             local_version: None,
-            local_features: [0; 8],
+            local_feature_pages: [None; LOCAL_FEATURE_PAGES],
             secure_connections_host_support: false,
             unknown_completed_packets: 0,
             unknown_acl_completions: [None; MAX_UNKNOWN_COMPLETION_HANDLES],

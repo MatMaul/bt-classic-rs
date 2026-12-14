@@ -633,7 +633,7 @@ mod tests {
     #[test]
     fn acl_packet_types_match_the_full_br_set_when_features_allow_it() {
         let mut stack = host();
-        stack.hci.local_features = [0xff; 8];
+        stack.hci.local_feature_pages[0] = Some([0xff; 8]);
         assert_eq!(stack.acl_packet_types(), BR_EDR_ACL_PACKET_TYPES);
     }
 
@@ -642,7 +642,7 @@ mod tests {
         let mut stack = host();
 
         // Neither 3-slot nor 5-slot support: only the mandatory 1-slot types.
-        stack.hci.local_features = [0; 8];
+        stack.hci.local_feature_pages[0] = Some([0; 8]);
         assert_eq!(
             stack.acl_packet_types(),
             ACL_PACKET_DM1 | ACL_PACKET_DH1,
@@ -650,14 +650,14 @@ mod tests {
         );
 
         // LMP feature bit 0: 3-slot packets (DM3/DH3).
-        stack.hci.local_features[0] = 0x01;
+        stack.hci.local_feature_pages[0].as_mut().unwrap()[0] = 0x01;
         assert_eq!(
             stack.acl_packet_types(),
             ACL_PACKET_DM1 | ACL_PACKET_DH1 | ACL_PACKET_DM3 | ACL_PACKET_DH3
         );
 
         // LMP feature bit 1: 5-slot packets (DM5/DH5).
-        stack.hci.local_features[0] = 0x02;
+        stack.hci.local_feature_pages[0].as_mut().unwrap()[0] = 0x02;
         assert_eq!(
             stack.acl_packet_types(),
             ACL_PACKET_DM1 | ACL_PACKET_DH1 | ACL_PACKET_DM5 | ACL_PACKET_DH5

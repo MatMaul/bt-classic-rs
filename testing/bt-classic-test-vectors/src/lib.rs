@@ -5018,6 +5018,7 @@ fn command_argument_keys(command: &str) -> Option<&'static [&'static str]> {
         | "ReadBufferSize"
         | "ReadLocalSupportedFeatures"
         | "InquiryCancel" => NO_FIELDS,
+        "ReadLocalExtendedFeatures" => &["page_number"],
         "SetEventMask" | "SetEventMaskPage2" => &["mask"],
         "WriteLocalName" => &["name"],
         "WriteClassOfDevice" => &["class_of_device"],

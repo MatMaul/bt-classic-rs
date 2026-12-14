@@ -195,18 +195,6 @@ impl<
         }
     }
 
-    /// Returns whether the controller's page 0 LMP feature bit `bit` is set.
-    ///
-    /// `Read Local Supported Features` runs before the pairing-mode stages, so
-    /// the page 0 mask is always available here. Bits above 63 live in the
-    /// extended feature pages, which this stack does not read.
-    pub(super) fn local_feature(&self, bit: u8) -> bool {
-        let Some(byte) = self.hci.local_features.get(usize::from(bit / 8)) else {
-            return false;
-        };
-        byte & (1u8 << (bit % 8)) != 0
-    }
-
     fn init_stage_applicable(&self, stage: InitStage) -> bool {
         let lmp_version = self
             .hci
@@ -215,6 +203,9 @@ impl<
             .unwrap_or(0);
 
         match stage {
+            // `Read Local Extended Features` is only meaningful for a
+            // controller with Extended Features (page 0 bit 63).
+            InitStage::ReadLocalExtendedFeatures => self.local_feature(63),
             // Secure Simple Pairing (Controller Support) is page 0 LMP feature
             // bit 51. The version is only a proxy: a higher LMP version does
             // not imply the feature (Vol 2 Part C §3.3), so use the feature
@@ -280,6 +271,11 @@ impl<
             InitStage::ReadBdAddr => Command::ReadBdAddr,
             InitStage::ReadBufferSize => Command::ReadBufferSize,
             InitStage::ReadLocalSupportedFeatures => Command::ReadLocalSupportedFeatures,
+            InitStage::ReadLocalExtendedFeatures => Command::ReadLocalExtendedFeatures {
+                // Page 2 carries Secure Connections (Controller Support) at bit
+                // 136 (Vol 2 Part C Table 3.4).
+                page_number: 2,
+            },
             InitStage::SetEventMask => Command::SetEventMask(EVENT_MASK_DEFAULT),
             InitStage::SetEventMaskPage2 => Command::SetEventMaskPage2(EVENT_MASK_PAGE_2_DEFAULT),
             InitStage::WriteLocalName => Command::WriteLocalName(self.config.local_name.clone()),
@@ -632,7 +628,24 @@ impl<
             }
             InitStage::ReadLocalSupportedFeatures => {
                 let bytes = payload.get(..8).ok_or(Error::Malformed)?;
-                self.hci.local_features.copy_from_slice(bytes);
+                let mut features = [0u8; 8];
+                features.copy_from_slice(bytes);
+                self.hci.local_feature_pages[0] = Some(features);
+            }
+
+            InitStage::ReadLocalExtendedFeatures => {
+                let complete = event::ReadLocalExtendedFeaturesComplete::parse(params)?;
+                let features = complete.features.ok_or(Error::Malformed)?;
+                if complete.page_number != 2 {
+                    return Err(Error::Malformed);
+                }
+                debug!(
+                    "hci",
+                    "local extended features",
+                    u8("page", complete.page_number),
+                    u8("max_page", complete.max_page_number)
+                );
+                self.hci.local_feature_pages[2] = Some(features);
             }
             InitStage::SetControllerToHostFlowControl => {
                 // This command enables flow control from the controller to the
@@ -1018,7 +1031,7 @@ mod tests {
             manufacturer: 0,
             lmp_subversion: 0,
         });
-        stack.hci.local_features = local_features;
+        stack.hci.local_feature_pages[0] = Some(local_features);
         stack
     }
 
@@ -1092,12 +1105,55 @@ mod tests {
 
     #[test]
     fn secure_connections_still_falls_back_to_the_lmp_version() {
-        // Feature bit 136 is in an extended page the stack does not read, so
-        // the version gate remains the fallback.
+        // Feature bit 136 lives in an extended page, so the version gate remains
+        // the fallback.
         let stack = init_stage_stack(0x07, [0; 8]);
         assert!(stack.init_stage_applicable(InitStage::WriteSecureConnectionsHostSupport));
 
         let stack = init_stage_stack(0x06, [0; 8]);
         assert!(!stack.init_stage_applicable(InitStage::WriteSecureConnectionsHostSupport));
+    }
+
+    #[test]
+    fn read_local_extended_features_caches_page_2() {
+        let mut stack: Host<4, 8, 1024, 672, 16, 64> = Host::new(HostConfig::default());
+        let mut params = [0u8; 12];
+        params[0] = Status::SUCCESS.raw();
+        params[1] = 2;
+        params[2] = 2;
+        params[4] = 0x01; // bit 136
+        stack
+            .complete_init_stage(
+                InitStage::ReadLocalExtendedFeatures,
+                Status::SUCCESS,
+                &params,
+            )
+            .unwrap();
+
+        assert_eq!(
+            stack.local_feature_page(2),
+            Some([0, 0x01, 0, 0, 0, 0, 0, 0])
+        );
+        assert!(stack.local_feature(136));
+        assert!(!stack.local_feature(135));
+    }
+
+    #[test]
+    fn read_local_extended_features_rejects_a_mismatched_page() {
+        let mut stack: Host<4, 8, 1024, 672, 16, 64> = Host::new(HostConfig::default());
+        let mut params = [0u8; 12];
+        params[1] = 1;
+        params[2] = 2;
+        stack
+            .complete_init_stage(
+                InitStage::ReadLocalExtendedFeatures,
+                Status::SUCCESS,
+                &params,
+            )
+            .unwrap();
+        assert!(matches!(
+            stack.init,
+            InitState::Failed(InitStage::ReadLocalExtendedFeatures)
+        ));
     }
 }

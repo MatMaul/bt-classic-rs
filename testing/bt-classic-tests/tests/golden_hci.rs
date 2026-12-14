@@ -117,6 +117,9 @@ fn command_from(vector: &bt_classic_test_vectors::HciCommandVector) -> Command {
         "ReadBdAddr" => Command::ReadBdAddr,
         "ReadBufferSize" => Command::ReadBufferSize,
         "ReadLocalSupportedFeatures" => Command::ReadLocalSupportedFeatures,
+        "ReadLocalExtendedFeatures" => Command::ReadLocalExtendedFeatures {
+            page_number: vector.arg_u8("page_number"),
+        },
         "SetEventMask" => Command::SetEventMask(vector.arg_u64("mask")),
         "SetEventMaskPage2" => Command::SetEventMaskPage2(vector.arg_u64("mask")),
         "WriteLocalName" => Command::WriteLocalName(

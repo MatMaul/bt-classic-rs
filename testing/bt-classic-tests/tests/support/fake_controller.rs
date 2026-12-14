@@ -62,8 +62,13 @@ pub struct FakeController {
     pub local_version: [u8; 8],
     /// BD_ADDR in HCI wire order.
     pub bd_addr: [u8; 6],
-    /// Local supported features.
+    /// Local supported features (page 0).
     pub local_features: [u8; 8],
+    /// Local extended features returned for `Read Local Extended Features`.
+    pub local_extended_features: [u8; 8],
+    /// Maximum local feature page number reported by `Read Local Extended`
+    /// `Features`.
+    pub max_feature_page: u8,
     status_overrides: Vec<(u16, u8)>,
 }
 
@@ -84,6 +89,8 @@ impl Default for FakeController {
             ],
             bd_addr: [0x66, 0x55, 0x44, 0x33, 0x22, 0x11],
             local_features: [0xff; 8],
+            local_extended_features: [0xff; 8],
+            max_feature_page: 2,
             status_overrides: Vec::new(),
         }
     }
@@ -148,6 +155,16 @@ impl FakeController {
                 }
                 op::READ_LOCAL_SUPPORTED_FEATURES => {
                     params.extend_from_slice(&self.local_features);
+                }
+                op::READ_LOCAL_EXTENDED_FEATURES => {
+                    let page = command.packet.get(3).copied().unwrap_or(0);
+                    params.push(page);
+                    params.push(self.max_feature_page);
+                    if page == 2 {
+                        params.extend_from_slice(&self.local_extended_features);
+                    } else {
+                        params.extend_from_slice(&[0; 8]);
+                    }
                 }
                 op::READ_ENCRYPTION_KEY_SIZE => {
                     // Echo the handle and report a full-strength key by default.

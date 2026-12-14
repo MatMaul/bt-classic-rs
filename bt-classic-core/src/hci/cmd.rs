@@ -257,6 +257,11 @@ pub enum Command {
     ReadBufferSize,
     /// Read the local supported LMP feature bits.
     ReadLocalSupportedFeatures,
+    /// Read a page of local extended LMP features.
+    ReadLocalExtendedFeatures {
+        /// Feature page number.
+        page_number: u8,
+    },
     /// Set the page-0 event mask.
     SetEventMask(u64),
     /// Set the page-2 event mask.
@@ -576,6 +581,7 @@ impl Command {
             Self::ReadBdAddr => codes::op::READ_BD_ADDR,
             Self::ReadBufferSize => codes::op::READ_BUFFER_SIZE,
             Self::ReadLocalSupportedFeatures => codes::op::READ_LOCAL_SUPPORTED_FEATURES,
+            Self::ReadLocalExtendedFeatures { .. } => codes::op::READ_LOCAL_EXTENDED_FEATURES,
             Self::SetEventMask(_) => codes::op::SET_EVENT_MASK,
             Self::SetEventMaskPage2(_) => codes::op::SET_EVENT_MASK_PAGE_2,
             Self::WriteLocalName(_) => codes::op::WRITE_LOCAL_NAME,
@@ -682,6 +688,7 @@ impl Command {
             | Self::ReadLocalSupportedFeatures
             | Self::InquiryCancel
             | Self::ReadVoiceSetting => 0,
+            Self::ReadLocalExtendedFeatures { .. } => 1,
 
             Self::SetEventMask(_) | Self::SetEventMaskPage2(_) => 8,
             Self::WriteLocalName(_) => 248,
@@ -765,6 +772,7 @@ impl Command {
             | Self::ReadLocalSupportedFeatures
             | Self::InquiryCancel
             | Self::ReadVoiceSetting => {}
+            Self::ReadLocalExtendedFeatures { page_number } => out.u8(*page_number)?,
             Self::SetEventMask(mask) | Self::SetEventMaskPage2(mask) => out.le_u64(*mask)?,
             Self::WriteLocalName(name) => {
                 out.bytes(name.as_bytes())?;
@@ -1544,6 +1552,7 @@ mod tests {
             Command::ReadBdAddr,
             Command::ReadBufferSize,
             Command::ReadLocalSupportedFeatures,
+            Command::ReadLocalExtendedFeatures { page_number: 2 },
             Command::SetEventMask(0),
             Command::SetEventMaskPage2(0),
             Command::WriteLocalName(String::new()),

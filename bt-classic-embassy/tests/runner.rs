@@ -324,6 +324,10 @@ fn responses_for_command(command: &[u8]) -> Vec<Vec<u8>> {
             params.extend_from_slice(&4u16.to_le_bytes());
         }
         op::READ_LOCAL_SUPPORTED_FEATURES => params.extend_from_slice(&[0xff; 8]),
+        op::READ_LOCAL_EXTENDED_FEATURES => {
+            params.extend_from_slice(&[0x02, 0x02]);
+            params.extend_from_slice(&[0xff; 8]);
+        }
         op::READ_VOICE_SETTING => params.extend_from_slice(&0x0060u16.to_le_bytes()),
         _ => {}
     }

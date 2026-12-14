@@ -108,6 +108,9 @@ pub mod op {
     pub const READ_LOCAL_VERSION_INFORMATION: u16 = opcode(ogf::INFO_PARAMETERS, 0x0001);
     /// The `Read Local Supported Features` command opcode.
     pub const READ_LOCAL_SUPPORTED_FEATURES: u16 = opcode(ogf::INFO_PARAMETERS, 0x0003);
+    /// The `Read Local Extended Features` command opcode (OCF `0x0004`, Vol 4
+    /// Part E §7.4.4).
+    pub const READ_LOCAL_EXTENDED_FEATURES: u16 = opcode(ogf::INFO_PARAMETERS, 0x0004);
     /// The `Read Buffer Size` command opcode.
     pub const READ_BUFFER_SIZE: u16 = opcode(ogf::INFO_PARAMETERS, 0x0005);
     /// The `Read Bd Addr` command opcode.

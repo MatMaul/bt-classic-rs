@@ -17,6 +17,6 @@ pub use cmd::{
 };
 pub use event::{
     CompletedPackets, EncryptionEnabled, HciEvent, InquiryResult, InquiryResults,
-    ReadEncryptionKeySizeComplete,
+    ReadEncryptionKeySizeComplete, ReadLocalExtendedFeaturesComplete,
 };
 pub use sco::{PacketStatusFlag, ScoHeader, ScoPacket};

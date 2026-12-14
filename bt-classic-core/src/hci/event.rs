@@ -132,6 +132,55 @@ impl ReadEncryptionKeySizeComplete {
     }
 }
 
+/// The `Read Local Extended Features` command complete return parameters.
+///
+/// Vol 4 Part E §7.4.4 defines the return parameters as `Status`,
+/// `Page_Number`, `Max_Page_Number`, and the 8-octet `Extended_LMP_Features`
+/// page. Error completions may carry only the status (§4.5.1), so the page
+/// fields are zero and `features` is `None` when the command fails.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub struct ReadLocalExtendedFeaturesComplete {
+    /// Completion status.
+    pub status: Status,
+    /// Returned feature page number.
+    pub page_number: u8,
+    /// Highest feature page containing non-zero bits.
+    pub max_page_number: u8,
+    /// Feature bits for `page_number`, or `None` on failure.
+    pub features: Option<[u8; 8]>,
+}
+
+impl ReadLocalExtendedFeaturesComplete {
+    /// Decodes the `Command Complete` return parameters, including the leading
+    /// status octet.
+    ///
+    /// A failed completion may carry only the status (Vol 4 Part E §4.5.1), so
+    /// the page fields default to zero and the feature page stays unknown.
+    pub fn parse(params: &[u8]) -> Result<Self, Error> {
+        let mut reader = Reader::new(params);
+        let status = reader.status()?;
+        if !status.is_success() {
+            return Ok(Self {
+                status,
+                page_number: 0,
+                max_page_number: 0,
+                features: None,
+            });
+        }
+
+        let page_number = reader.u8()?;
+        let max_page_number = reader.u8()?;
+        let features = reader.array()?;
+        Ok(Self {
+            status,
+            page_number,
+            max_page_number,
+            features: Some(features),
+        })
+    }
+}
+
 /// Size of the fixed `Extended_Inquiry_Response` tail of an Extended Inquiry
 /// Result (Vol 4 Part E §7.7.38).
 const EXTENDED_INQUIRY_RESPONSE_LEN: usize = 240;
@@ -1081,6 +1130,38 @@ mod tests {
         // A success still requires the handle and key size.
         assert_eq!(
             ReadEncryptionKeySizeComplete::parse(&[0x00, 0x23]),
+            Err(Error::Malformed)
+        );
+    }
+
+    #[test]
+    fn read_local_extended_features_complete_parses_page() {
+        let complete = ReadLocalExtendedFeaturesComplete::parse(&[
+            0x00, 0x02, 0x02, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08,
+        ])
+        .unwrap();
+        assert_eq!(
+            complete,
+            ReadLocalExtendedFeaturesComplete {
+                status: Status::SUCCESS,
+                page_number: 2,
+                max_page_number: 2,
+                features: Some([0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08]),
+            }
+        );
+    }
+
+    #[test]
+    fn read_local_extended_features_complete_accepts_error_short_form() {
+        let complete =
+            ReadLocalExtendedFeaturesComplete::parse(&[Status::UNSUPPORTED_FEATURE.raw()]).unwrap();
+        assert_eq!(complete.status, Status::UNSUPPORTED_FEATURE);
+        assert_eq!(complete.page_number, 0);
+        assert_eq!(complete.max_page_number, 0);
+        assert_eq!(complete.features, None);
+        // A success still requires the page fields and the 8-octet mask.
+        assert_eq!(
+            ReadLocalExtendedFeaturesComplete::parse(&[0x00, 0x02, 0x02]),
             Err(Error::Malformed)
         );
     }
