@@ -135,6 +135,29 @@ fn initialization_writes_configured_scan_parameters() {
 }
 
 #[test]
+fn secure_connections_is_gated_on_feature_bit_136() {
+    let now = Instant::from_micros(0);
+    let mut stack = DefaultHost::new(HostConfig::default());
+    let mut controller = FakeController::default();
+    // Page 2 reports no Secure Connections (Controller Support).
+    controller.local_extended_features = [0; 8];
+
+    stack.init(now);
+    let outcome = controller.run_until_ready(&mut stack, now).unwrap();
+
+    assert!(!stack.local_feature(136));
+    assert!(stack.local_feature_page(2).is_some());
+    assert!(
+        outcome
+            .commands
+            .iter()
+            .all(|command| command.opcode != op::WRITE_SECURE_CONNECTIONS_HOST_SUPPORT),
+        "Secure Connections host support must follow feature bit 136"
+    );
+    assert!(stack.is_initialized());
+}
+
+#[test]
 fn initialization_skips_simple_pairing_mode_without_the_controller_feature() {
     let now = Instant::from_micros(0);
     let mut stack = DefaultHost::new(HostConfig::default());
@@ -152,7 +175,8 @@ fn initialization_skips_simple_pairing_mode_without_the_controller_feature() {
             .all(|command| command.opcode != op::WRITE_SIMPLE_PAIRING_MODE),
         "SSP must be gated on the controller feature bit, not the LMP version"
     );
-    // Secure Connections still falls back to the LMP version check.
+    // Secure Connections is still enabled because the controller reports
+    // feature bit 136 on page 2.
     assert!(
         outcome
             .commands

@@ -211,13 +211,19 @@ impl<
             // not imply the feature (Vol 2 Part C §3.3), so use the feature
             // bit the controller actually reports.
             InitStage::WriteSimplePairingMode => self.local_feature(51),
-            // Secure Connections (Controller Support) is LMP feature bit 136,
-            // which lives in an extended feature page that this stack does not
-            // read (`Read Local Extended Features` is not issued). Keep the LMP
+            // Secure Connections (Controller Support) is page 2 LMP feature bit
+            // 136. When page 2 was read, it is authoritative. When the
+            // controller did not provide extended features, keep the LMP
             // version as a fallback: a controller without the feature rejects
             // the optional command, which is tolerated below.
             InitStage::WriteSecureConnectionsHostSupport => {
-                self.config.security.secure_connections && lmp_version >= 0x07
+                let controller_supports_secure_connections = if self.local_feature_page(2).is_some()
+                {
+                    self.local_feature(136)
+                } else {
+                    lmp_version >= 0x07
+                };
+                self.config.security.secure_connections && controller_supports_secure_connections
             }
             InitStage::WriteAuthenticationEnable => self.config.security.authentication,
             InitStage::WriteExtendedInquiryResponse => self.config.eir.is_some(),
@@ -1104,13 +1110,28 @@ mod tests {
     }
 
     #[test]
-    fn secure_connections_still_falls_back_to_the_lmp_version() {
-        // Feature bit 136 lives in an extended page, so the version gate remains
-        // the fallback.
+    fn secure_connections_falls_back_to_the_lmp_version_without_page_2() {
         let stack = init_stage_stack(0x07, [0; 8]);
         assert!(stack.init_stage_applicable(InitStage::WriteSecureConnectionsHostSupport));
 
         let stack = init_stage_stack(0x06, [0; 8]);
+        assert!(!stack.init_stage_applicable(InitStage::WriteSecureConnectionsHostSupport));
+    }
+
+    #[test]
+    fn secure_connections_uses_local_feature_bit_136_when_page_2_was_read() {
+        // Bit 136 is page 2 byte 1 bit 0. With page 2 cached, the feature bit
+        // overrides the LMP version proxy in both directions.
+        let mut stack = init_stage_stack(0x06, [0; 8]);
+        let mut page2 = [0u8; 8];
+        page2[1] = 0x01;
+        stack.hci.local_feature_pages[2] = Some(page2);
+        assert!(stack.local_feature(136));
+        assert!(stack.init_stage_applicable(InitStage::WriteSecureConnectionsHostSupport));
+
+        let mut stack = init_stage_stack(0x0b, [0; 8]);
+        stack.hci.local_feature_pages[2] = Some([0; 8]);
+        assert!(!stack.local_feature(136));
         assert!(!stack.init_stage_applicable(InitStage::WriteSecureConnectionsHostSupport));
     }
 
