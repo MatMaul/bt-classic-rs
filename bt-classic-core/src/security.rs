@@ -47,7 +47,7 @@ use crate::{
 };
 use bt_core::addr::{BdAddr, ConnHandle, LinkKey, LinkKeyType, Passkey, PinCode};
 use bt_core::error::Error;
-use bt_core::time::Instant;
+use bt_core::time::{Duration, Instant};
 use bt_core::{hci::Reason, hci::Status};
 
 /// Maximum number of security actions that can be queued at once.
@@ -68,6 +68,25 @@ const MAX_SECURITY_NOTICES: usize = 16;
 /// peer evicts the least-recently used entry; keys can be re-seeded from
 /// application persistence with [`SecurityManager::store_link_key`].
 pub const MAX_STORED_LINK_KEYS: usize = 8;
+
+/// Maximum number of peers whose authentication failures are being tracked.
+const MAX_AUTH_FAILURE_PEERS: usize = MAX_STORED_LINK_KEYS;
+
+/// Waiting interval after the first authentication failure.
+///
+/// Vol 2 Part H §5.1 requires a waiting interval after a failed authentication
+/// and an exponential increase for each subsequent failure, up to an
+/// implementation-chosen maximum.
+const AUTH_FAILURE_BACKOFF_BASE: Duration = Duration::from_secs(1);
+
+/// Largest waiting interval between authentication attempts for one peer.
+const AUTH_FAILURE_BACKOFF_MAX: Duration = Duration::from_secs(64);
+
+/// Period without a new failure after which the failure record is discarded.
+///
+/// Vol 2 Part H §5.1: the waiting time decreases to the minimum when no new
+/// failed attempts are made during a period.
+const AUTH_FAILURE_IDLE_RESET: Duration = Duration::from_secs(300);
 
 /// How far the link-security procedure has progressed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -500,6 +519,19 @@ enum PendingInteraction {
     Passkey { addr: BdAddr },
 }
 
+/// Per-peer authentication-failure state for Repeat Attempts backoff.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+struct AuthFailure {
+    addr: BdAddr,
+    /// Consecutive failed authentication attempts.
+    failures: u8,
+    /// Earliest instant at which the next attempt or reply is allowed.
+    retry_at: Option<Instant>,
+    /// Instant the most recent failure was observed by `service`.
+    last_failure: Option<Instant>,
+}
+
 /// A bounded link-security state machine.
 ///
 /// Applications forward every core event to [`Self::handle_event`], drain
@@ -530,6 +562,8 @@ pub struct SecurityManager {
     policy: SecurityPolicy,
     /// Per-peer link keys, ordered least- to most-recently used.
     link_keys: Vec<StoredLinkKey, MAX_STORED_LINK_KEYS>,
+    /// Per-peer authentication-failure backoff state.
+    auth_failures: Vec<AuthFailure, MAX_AUTH_FAILURE_PEERS>,
 }
 
 impl SecurityManager {
@@ -559,6 +593,7 @@ impl SecurityManager {
             notices: Deque::new(),
             policy,
             link_keys: Vec::new(),
+            auth_failures: Vec::new(),
         }
     }
 
@@ -745,7 +780,8 @@ impl SecurityManager {
         };
     }
 
-    /// Clears the per-link state but keeps the stored link keys and policy.
+    /// Clears the per-link state but keeps the stored link keys, per-peer
+    /// authentication-failure backoff, and policy.
     pub fn reset(&mut self) {
         self.reset_link_state();
         self.actions.clear();
@@ -784,6 +820,11 @@ impl SecurityManager {
     /// notice, so drain it on every service pass.
     pub fn handle_event(&mut self, event: &Event<'_>) {
         match event {
+            Event::Connected { handle, addr, .. } if self.handle == Some(*handle) => {
+                // Learn the peer address early so per-peer failure backoff can
+                // apply to a reconnection before the first controller prompt.
+                self.addr = Some(*addr);
+            }
             Event::LinkKeyRequest { addr } => {
                 let required = self.link_key_level();
                 let require_mitm = required.as_u8() >= SecurityLevel::Level3.as_u8();
@@ -831,6 +872,7 @@ impl SecurityManager {
                     key: *key,
                     key_type: stored_type,
                 });
+                self.clear_authentication_failure(*addr);
                 self.notify(SecurityNotice::LinkKeyGenerated {
                     addr: *addr,
                     key_type: *key_type,
@@ -913,6 +955,7 @@ impl SecurityManager {
                 self.pending = None;
                 self.record_security(Some(*addr), *security);
                 if status.is_success() {
+                    self.clear_authentication_failure(*addr);
                     self.authentication_requested = false;
                     // The controller sends this event twice during Secure
                     // Simple Pairing: once when the pairing phase ends and
@@ -923,6 +966,7 @@ impl SecurityManager {
                     // state decide whether the level is met.
                     self.advance();
                 } else {
+                    self.record_authentication_failure(*addr);
                     self.stage = SecurityStage::Failed;
                     if let Some(handle) = self.handle {
                         self.queue(SecurityAction::Disconnect {
@@ -1109,6 +1153,10 @@ impl SecurityManager {
     /// and stop for this pass; the next call retries it. The manager may queue
     /// replies or authentication/encryption requests, so callers must drain the
     /// stack's pending HCI commands after this pass.
+    ///
+    /// Per-peer authentication-failure backoff is evaluated against `now`
+    /// (Vol 2 Part H §5.1): replies and new authentication attempts for a peer
+    /// that recently failed are held until its waiting interval elapses.
     pub fn service<
         const MAX_CONNECTIONS: usize,
         const MAX_L2CAP_CHANNELS: usize,
@@ -1130,7 +1178,8 @@ impl SecurityManager {
             MAX_DEVICES,
         >,
     ) {
-        self.apply_actions(stack);
+        self.update_auth_backoff(now);
+        self.apply_actions(now, stack);
         self.drive(now, stack);
     }
 
@@ -1172,6 +1221,73 @@ impl SecurityManager {
             handle,
             ready: matches!(self.stage, SecurityStage::Ready),
         });
+    }
+
+    /// Records a failed authentication attempt for `addr`.
+    fn record_authentication_failure(&mut self, addr: BdAddr) {
+        if let Some(record) = self
+            .auth_failures
+            .iter_mut()
+            .find(|record| record.addr == addr)
+        {
+            record.failures = record.failures.saturating_add(1);
+            record.retry_at = None;
+            record.last_failure = None;
+            return;
+        }
+        if self.auth_failures.is_full() {
+            let _ = self.auth_failures.remove(0);
+        }
+        let _ = self.auth_failures.push(AuthFailure {
+            addr,
+            failures: 1,
+            retry_at: None,
+            last_failure: None,
+        });
+    }
+
+    /// Clears the failure counter for `addr` after a successful authentication.
+    fn clear_authentication_failure(&mut self, addr: BdAddr) {
+        if let Some(index) = self
+            .auth_failures
+            .iter()
+            .position(|record| record.addr == addr)
+        {
+            let _ = self.auth_failures.remove(index);
+        }
+    }
+
+    /// Starts backoff timers for newly recorded failures and drops records
+    /// whose peer has been failure-free for the idle period.
+    fn update_auth_backoff(&mut self, now: Instant) {
+        let mut index = 0;
+        while index < self.auth_failures.len() {
+            let record = &mut self.auth_failures[index];
+            if record.retry_at.is_none() {
+                record.last_failure = Some(now);
+                record.retry_at = Some(now.wrapping_add(auth_failure_backoff(record.failures)));
+                index += 1;
+                continue;
+            }
+            let idle = record.last_failure.is_some_and(|last| {
+                Instant::reached(now, last.wrapping_add(AUTH_FAILURE_IDLE_RESET))
+            });
+            if idle {
+                let _ = self.auth_failures.remove(index);
+            } else {
+                index += 1;
+            }
+        }
+    }
+
+    /// Returns whether a reply or new authentication for `addr` may proceed.
+    fn auth_retry_allowed(&self, now: Instant, addr: BdAddr) -> bool {
+        match self.auth_failures.iter().find(|record| record.addr == addr) {
+            Some(record) => record
+                .retry_at
+                .is_some_and(|deadline| Instant::reached(now, deadline)),
+            None => true,
+        }
     }
 
     /// Records the authoritative link security carried by an event.
@@ -1280,6 +1396,7 @@ impl SecurityManager {
         const MAX_DEVICES: usize,
     >(
         &mut self,
+        now: Instant,
         stack: &mut Host<
             MAX_CONNECTIONS,
             MAX_L2CAP_CHANNELS,
@@ -1291,6 +1408,12 @@ impl SecurityManager {
         >,
     ) {
         while let Some(action) = self.actions.pop_front() {
+            if let Some(addr) = action_addr(&action)
+                && !self.auth_retry_allowed(now, addr)
+            {
+                let _ = self.actions.push_front(action);
+                break;
+            }
             let result = match action {
                 SecurityAction::ReplyIoCapability { addr } => {
                     // The stack owns the IO capability, so the automatic and
@@ -1363,6 +1486,12 @@ impl SecurityManager {
 
         match self.stage {
             SecurityStage::Authenticating if !self.authentication_requested => {
+                if self
+                    .addr
+                    .is_some_and(|addr| !self.auth_retry_allowed(now, addr))
+                {
+                    return;
+                }
                 match stack.authenticate(now, handle) {
                     Ok(()) => self.authentication_requested = true,
                     Err(error) if retryable(error) => {}
@@ -1418,6 +1547,40 @@ const fn is_authenticated_key_type(key_type: LinkKeyType) -> bool {
 /// Returns whether a security request can be retried on a later service pass.
 fn retryable(error: Error) -> bool {
     matches!(error, Error::WouldBlock | Error::NoResources)
+}
+
+/// Returns the waiting interval for the given consecutive failure count.
+const fn auth_failure_backoff(failures: u8) -> Duration {
+    let shift = if failures == 0 {
+        0
+    } else {
+        let exponent = (failures - 1) as u32;
+        if exponent > 6 { 6 } else { exponent }
+    };
+    let seconds = AUTH_FAILURE_BACKOFF_BASE
+        .as_secs()
+        .saturating_mul(1u64 << shift);
+    let max_seconds = AUTH_FAILURE_BACKOFF_MAX.as_secs();
+    if seconds > max_seconds {
+        AUTH_FAILURE_BACKOFF_MAX
+    } else {
+        Duration::from_secs(seconds)
+    }
+}
+
+/// Returns the peer address a security reply applies to, if any.
+fn action_addr(action: &SecurityAction) -> Option<BdAddr> {
+    match action {
+        SecurityAction::ReplyIoCapability { addr }
+        | SecurityAction::ReplyUserConfirmation { addr, .. }
+        | SecurityAction::ReplyLinkKey { addr, .. }
+        | SecurityAction::RejectLinkKey { addr, .. }
+        | SecurityAction::ReplyPin { addr, .. }
+        | SecurityAction::ReplyPasskey { addr, .. }
+        | SecurityAction::AcceptPairing { addr }
+        | SecurityAction::Reject { addr, .. } => Some(*addr),
+        SecurityAction::Disconnect { .. } => None,
+    }
 }
 
 #[cfg(test)]
@@ -2098,6 +2261,80 @@ mod tests {
                 LinkKeyType::AuthenticatedCombination
             ))
         );
+    }
+
+    #[test]
+    fn authentication_failures_back_off_exponentially_per_peer() {
+        use bt_core::addr::Role;
+
+        let handle = handle();
+        let mut security = manager();
+        security.on_connected(handle);
+        security.handle_event(&Event::Connected {
+            handle,
+            addr: PEER,
+            role: Role::Central,
+        });
+        assert_eq!(security.addr, Some(PEER));
+
+        security.handle_event(&Event::AuthenticationComplete {
+            handle: Some(handle),
+            addr: PEER,
+            status: Status::AUTHENTICATION_FAILURE,
+            security: SecurityState::NONE,
+        });
+        security.update_auth_backoff(Instant::ZERO);
+        assert!(!security.auth_retry_allowed(Instant::from_micros(999_999), PEER));
+        assert!(security.auth_retry_allowed(Instant::from_micros(1_000_000), PEER));
+
+        security.handle_event(&Event::AuthenticationComplete {
+            handle: Some(handle),
+            addr: PEER,
+            status: Status::AUTHENTICATION_FAILURE,
+            security: SecurityState::NONE,
+        });
+        security.update_auth_backoff(Instant::from_micros(1_000_000));
+        assert!(!security.auth_retry_allowed(Instant::from_micros(2_999_999), PEER));
+        assert!(security.auth_retry_allowed(Instant::from_micros(3_000_000), PEER));
+
+        // Another peer is unaffected by this peer's backoff.
+        let other = BdAddr::new([0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff]);
+        assert!(security.auth_retry_allowed(Instant::ZERO, other));
+
+        // A successful authentication clears the failure history.
+        security.handle_event(&Event::AuthenticationComplete {
+            handle: Some(handle),
+            addr: PEER,
+            status: Status::SUCCESS,
+            security: level_two_state(),
+        });
+        assert!(security.auth_retry_allowed(Instant::ZERO, PEER));
+    }
+
+    #[test]
+    fn auth_failure_backoff_decays_after_an_idle_period() {
+        use bt_core::addr::Role;
+
+        let handle = handle();
+        let mut security = manager();
+        security.on_connected(handle);
+        security.handle_event(&Event::Connected {
+            handle,
+            addr: PEER,
+            role: Role::Central,
+        });
+        security.handle_event(&Event::AuthenticationComplete {
+            handle: Some(handle),
+            addr: PEER,
+            status: Status::AUTHENTICATION_FAILURE,
+            security: SecurityState::NONE,
+        });
+        security.update_auth_backoff(Instant::ZERO);
+        assert!(!security.auth_retry_allowed(Instant::ZERO, PEER));
+
+        let idle = Instant::ZERO.wrapping_add(AUTH_FAILURE_IDLE_RESET);
+        security.update_auth_backoff(idle);
+        assert!(security.auth_retry_allowed(idle, PEER));
     }
 
     #[test]

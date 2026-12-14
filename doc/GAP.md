@@ -413,6 +413,18 @@ pairing and, if the active requirement needs an authenticated key, calls
 `Host::request_mitm_protection` so the next IO capability reply reports a
 `MITM Protection Required` authentication requirement.
 
+On a failed `AuthenticationComplete`, `SecurityManager` moves the link to
+`SecurityStage::Failed` and queues `Disconnect(AUTHENTICATION_FAILURE)` (the
+application decides whether to notify the user or re-pair per GAP Table 5.2).
+Per-peer authentication failures are rate-limited as Vol 2 Part H §5.1 requires:
+the manager waits 1 s after the first failure and doubles the interval for each
+consecutive failure up to 64 s before replying to security prompts or initiating
+a new authentication for that peer, and clears the record on a successful
+authentication/link key or after 5 minutes without another failure. The manager
+learns the peer address from `Event::Connected` (for a tracked handle) and
+`AuthenticationComplete`/`LinkKeyNotification`, so forward those events to it
+for the backoff to apply across reconnections.
+
 `SecurityManager::store_link_key(StoredLinkKey::new(addr, key))` seeds a key
 with an unknown type, so it only satisfies Level 0/1 (the levels that do not
 constrain the key type). Use `StoredLinkKey::with_type(addr, key, key_type)`
