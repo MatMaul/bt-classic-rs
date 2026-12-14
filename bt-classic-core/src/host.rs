@@ -172,6 +172,11 @@ pub struct HostConfig {
     /// keeps security application-driven.
     pub security: SecurityConfig,
     /// Allow the peer to request a role switch during connection setup.
+    ///
+    /// Defaults to `true`, matching BTstack, so a peer that needs to own the
+    /// piconet can switch roles while the link is established. The resulting
+    /// change is reported through [`crate::Event::RoleChanged`]. Set to `false`
+    /// to reject such requests and keep the local role requested at setup.
     pub allow_role_switch: bool,
     /// Automatically accept incoming ACL connection requests.
     ///
@@ -329,7 +334,7 @@ impl Default for HostConfig {
             connection_accept_timeout: 0x1fa0,
             link_supervision_timeout: None,
             security: SecurityConfig::default(),
-            allow_role_switch: false,
+            allow_role_switch: true,
             auto_accept_connections: false,
             accept_role: Role::Peripheral,
             connect_timeout: Duration::from_secs(10),

@@ -18,6 +18,7 @@ pub fn event_name(event: &Event<'_>) -> &'static str {
         Event::RemoteName { .. } => "RemoteName",
         Event::ConnectionRequest { .. } => "ConnectionRequest",
         Event::Connected { .. } => "Connected",
+        Event::RoleChanged { .. } => "RoleChanged",
         Event::ConnectionFailed { .. } => "ConnectionFailed",
         Event::Disconnected { .. } => "Disconnected",
         Event::ScoConnectionRequest { .. } => "ScoConnectionRequest",

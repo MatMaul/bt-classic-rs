@@ -85,6 +85,15 @@ pub enum Event<'a> {
         /// Local role.
         role: Role,
     },
+    /// The local role of an ACL connection changed (Vol 4 Part E §7.7.18).
+    RoleChanged {
+        /// Connection handle.
+        handle: ConnHandle,
+        /// Remote address.
+        addr: BdAddr,
+        /// New local role.
+        role: Role,
+    },
     /// An outbound or accepted connection failed.
     ConnectionFailed {
         /// Remote address.

@@ -121,6 +121,15 @@ pub enum OwnedEvent {
         /// Local role.
         role: Role,
     },
+    /// The local role of an ACL connection changed (Vol 4 Part E §7.7.18).
+    RoleChanged {
+        /// Connection handle.
+        handle: ConnHandle,
+        /// Remote address.
+        addr: BdAddr,
+        /// New local role.
+        role: Role,
+    },
     /// An outbound or accepted connection failed.
     ConnectionFailed {
         /// Remote address.
@@ -490,6 +499,9 @@ impl Event<'_> {
             },
             Self::ConnectionRequest { addr, cod } => OwnedEvent::ConnectionRequest { addr, cod },
             Self::Connected { handle, addr, role } => OwnedEvent::Connected { handle, addr, role },
+            Self::RoleChanged { handle, addr, role } => {
+                OwnedEvent::RoleChanged { handle, addr, role }
+            }
             Self::ConnectionFailed { addr, status } => {
                 OwnedEvent::ConnectionFailed { addr, status }
             }

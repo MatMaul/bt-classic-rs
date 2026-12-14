@@ -726,9 +726,19 @@ impl<
         if !status.is_success() {
             return;
         }
-        if let Some(connection) = self.gap.connection_mut_by_addr(addr) {
-            connection.role = new_role;
+        let Some(connection) = self.gap.connection_mut_by_addr(addr) else {
+            return;
+        };
+        if connection.role == new_role {
+            return;
         }
+        connection.role = new_role;
+        let handle = connection.handle;
+        self.push_event(EventMeta::RoleChanged {
+            handle,
+            addr,
+            role: new_role,
+        });
     }
 }
 
@@ -1229,5 +1239,66 @@ mod tests {
             })
         );
         assert_eq!(host.gap.connection_count(), 1);
+    }
+
+    #[test]
+    fn role_change_updates_connection_and_emits_event() {
+        let mut host = test_host();
+        let handle = handle();
+
+        host.connect(Instant::ZERO, peer()).unwrap();
+        host.handle_connection_complete(
+            Status::SUCCESS,
+            handle,
+            peer(),
+            ACL_LINK_TYPE,
+            EncryptionEnabled::Off,
+        )
+        .unwrap();
+        assert!(matches!(
+            host.poll_event(),
+            Some(Event::Connected {
+                role: Role::Central,
+                ..
+            })
+        ));
+
+        host.handle_role_change(Status::SUCCESS, peer(), Role::Peripheral);
+
+        assert_eq!(host.gap.connection(handle).unwrap().role, Role::Peripheral);
+        assert_eq!(
+            host.poll_event(),
+            Some(Event::RoleChanged {
+                handle,
+                addr: peer(),
+                role: Role::Peripheral,
+            })
+        );
+
+        // A repeated report of the current role is not a new role change.
+        host.handle_role_change(Status::SUCCESS, peer(), Role::Peripheral);
+        assert_eq!(host.poll_event(), None);
+    }
+
+    #[test]
+    fn failed_role_change_leaves_role_and_emits_no_event() {
+        let mut host = test_host();
+        let handle = handle();
+
+        host.connect(Instant::ZERO, peer()).unwrap();
+        host.handle_connection_complete(
+            Status::SUCCESS,
+            handle,
+            peer(),
+            ACL_LINK_TYPE,
+            EncryptionEnabled::Off,
+        )
+        .unwrap();
+        assert!(matches!(host.poll_event(), Some(Event::Connected { .. })));
+
+        host.handle_role_change(Status::ROLE_SWITCH_FAILED, peer(), Role::Peripheral);
+
+        assert_eq!(host.gap.connection(handle).unwrap().role, Role::Central);
+        assert_eq!(host.poll_event(), None);
     }
 }

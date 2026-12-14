@@ -515,6 +515,11 @@ pub(super) enum EventMeta {
         addr: BdAddr,
         role: Role,
     },
+    RoleChanged {
+        handle: ConnHandle,
+        addr: BdAddr,
+        role: Role,
+    },
     ConnectionFailed {
         addr: BdAddr,
         status: Status,
@@ -728,6 +733,7 @@ impl EventMeta {
             | Self::RemoteName { .. }
             | Self::ConnectionRequest { .. }
             | Self::Connected { .. }
+            | Self::RoleChanged { .. }
             | Self::ConnectionFailed { .. }
             | Self::Disconnected { .. }
             | Self::ScoConnectionRequest { .. }
@@ -796,6 +802,9 @@ impl EventMeta {
                 cod: class_of_device,
             }),
             Self::Connected { handle, addr, role } => Some(Event::Connected { handle, addr, role }),
+            Self::RoleChanged { handle, addr, role } => {
+                Some(Event::RoleChanged { handle, addr, role })
+            }
             Self::ConnectionFailed { addr, status } => {
                 Some(Event::ConnectionFailed { addr, status })
             }

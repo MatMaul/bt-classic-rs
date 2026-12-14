@@ -39,6 +39,8 @@ They are optional in Vol 3 Part C, and no profile in this workspace needs them.
 - Voice setting / synchronous-audio defaults.
 - Link supervision timeout and the local role requested when auto-accepting an
   inbound ACL link (`accept_role`).
+- Whether outbound connections allow a peer-requested role switch during setup
+  (`allow_role_switch`, default `true`).
 
 Local configuration setters queue the corresponding HCI command and return
 `Ok` once it is queued; `WouldBlock` or comparable reports a full command queue.
@@ -146,8 +148,13 @@ Disconnection:
 Roles:
 
 - Track the requested role and update it on `Role Change`.
+- Emit `Event::RoleChanged { handle, addr, role }` when a successful
+  `Role Change` reports a different role for a known link, so applications that
+  act on `Event::Connected` observe later switches.
 - Use `Role Discovery` if needed.
-- Do not drive role-switch policy.
+- Do not drive role-switch policy; `HostConfig::allow_role_switch` only controls
+  whether the peer may switch roles during connection setup (Vol 4 Part E
+  §7.1.5).
 
 ## Link information
 
