@@ -1063,6 +1063,12 @@ impl<
             if !status.is_success() {
                 connection.security.mitm_protected = false;
             }
+            // The peer's SSP parameters describe this pairing attempt only.
+            // Clear them on both outcomes so a retry is never judged against
+            // the previous attempt's capabilities or requirements.
+            connection.remote_io_capability = None;
+            connection.remote_oob_data_present = 0;
+            connection.remote_authentication_requirements = AuthenticationRequirements::NONE;
             // The pairing phase is over, but an `Authentication Requested`
             // procedure is still outstanding: the controller follows this event
             // with `Authentication Complete`. Clearing it here would let a host
@@ -1830,6 +1836,36 @@ mod tests {
         // Vol 3 Part C §5.2.2.7: a failed Secure Simple Pairing attempt discards
         // the OOB data so a retry uses the in-band association model.
         assert!(host.security_config().oob_data_for(link_addr()).is_none());
+    }
+
+    #[test]
+    fn simple_pairing_complete_clears_peer_ssp_parameters() {
+        for status in [Status::SUCCESS, Status::AUTHENTICATION_FAILURE] {
+            let mut host = ready_host_with(HostConfig::default());
+            host.handle_io_capability_response(
+                link_addr(),
+                IoCapabilities::DisplayOnly.to_hci(),
+                0,
+                AuthenticationRequirements::NONE,
+            );
+            assert!(
+                host.gap
+                    .connection_by_addr(link_addr())
+                    .unwrap()
+                    .remote_io_capability
+                    .is_some()
+            );
+
+            host.handle_simple_pairing_complete(status, link_addr());
+
+            let connection = host.gap.connection_by_addr(link_addr()).unwrap();
+            assert_eq!(connection.remote_io_capability, None);
+            assert_eq!(connection.remote_oob_data_present, 0);
+            assert_eq!(
+                connection.remote_authentication_requirements,
+                AuthenticationRequirements::NONE
+            );
+        }
     }
 
     #[test]
