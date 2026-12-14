@@ -1376,10 +1376,20 @@ fn decide(
             // its transmit MPS at `CONFIG_BT_L2CAP_MPS` (48 by default) even
             // when the peer advertises a full-MTU MPS, so requiring an exact
             // match would discard every segmented SDU it sends.
-            let shape_valid = pdu.info_len <= usize::from(local_mps)
+            //
+            // §3.3.4: MPS bounds the Information Payload, i.e. the SDU data.
+            // A Start frame's information field also carries the two-octet
+            // L2CAP SDU Length prefix, which is not part of the payload, so
+            // that field may be up to `MPS + 2` octets (§3.3.1, §3.3.7 a).
+            let data_len = if matches!(sar, Sar::Start) {
+                pdu.info_len.saturating_sub(ertm::SDU_LENGTH_LEN)
+            } else {
+                pdu.info_len
+            };
+            let shape_valid = data_len <= usize::from(local_mps)
                 && match sar {
                     Sar::Complete => true,
-                    Sar::Start => pdu.info_len >= 2,
+                    Sar::Start => pdu.info_len >= ertm::SDU_LENGTH_LEN,
                     Sar::Continue | Sar::End => pdu.info_len > 0,
                 };
 
@@ -1488,6 +1498,10 @@ fn push_info<const N: usize>(
 }
 
 /// Returns the number of I-frames required to carry `sdu_len` octets.
+///
+/// MPS bounds the SDU data in each frame (§3.3.4). A Start frame additionally
+/// carries the two-octet SDU Length prefix, so it still fills a full `MPS`
+/// octets of data.
 pub(crate) fn segment_count(sdu_len: usize, mps: u16) -> Option<u16> {
     let mps = usize::from(mps);
     if sdu_len > usize::from(u16::MAX) || mps == 0 {
@@ -1496,11 +1510,7 @@ pub(crate) fn segment_count(sdu_len: usize, mps: u16) -> Option<u16> {
     if sdu_len <= mps {
         return Some(1);
     }
-    if mps < 2 {
-        return None;
-    }
-    let first = mps - 2;
-    let remaining = sdu_len - first;
+    let remaining = sdu_len - mps;
     let continuations = remaining.div_ceil(mps);
     let total = 1 + continuations;
     u16::try_from(total).ok()
@@ -1509,8 +1519,8 @@ pub(crate) fn segment_count(sdu_len: usize, mps: u16) -> Option<u16> {
 /// Returns the SAR value and payload range for one segment.
 ///
 /// The returned tuple is `(SAR, data offset in the SDU, data length, SDU length
-/// prefix)`. A Start frame carries the two-octet SDU length followed by
-/// `MPS - 2` data octets; Continue frames carry `MPS`; the End frame carries the
+/// prefix)`. A Start frame carries the two-octet SDU length followed by `MPS`
+/// data octets; Continue frames carry `MPS`; the End frame carries the
 /// remainder.
 fn segment_layout(
     sdu_len: usize,
@@ -1524,16 +1534,12 @@ fn segment_layout(
     if sdu_len <= mps {
         return (index == 0).then_some((Sar::Complete, 0, sdu_len, None));
     }
-    if mps < 2 {
-        return None;
-    }
 
     if index == 0 {
-        return Some((Sar::Start, 0, mps - 2, Some(sdu_len as u16)));
+        return Some((Sar::Start, 0, mps, Some(sdu_len as u16)));
     }
 
-    let start = mps - 2;
-    let offset = start + (usize::from(index) - 1) * mps;
+    let offset = mps + (usize::from(index) - 1) * mps;
     if offset >= sdu_len {
         return None;
     }
@@ -1981,6 +1987,44 @@ mod tests {
         assert_eq!(channel.counters().sequence_errors, 0);
     }
 
+    #[test]
+    fn receive_accepts_a_full_mps_start_frame() {
+        // §3.3.4/§3.3.7 3a: MPS bounds the SDU data, not the two-octet SDU
+        // Length prefix. A conformant peer (e.g. Linux/BlueZ) fills a Start
+        // frame with a full MPS of data, so its information field is MPS + 2
+        // octets and must not be treated as an invalid frame.
+        let mut local = ErtmParams::new();
+        local.mps = 8;
+        let mut remote = ErtmParams::new();
+        remote.mps = 8;
+        let mut channel = ErtmChannel::new(&local, &remote);
+        let mut sdu = Vec::<u8, 1024>::new();
+
+        let payload = [0x5au8; 12];
+        let mut start = Vec::<u8, 16>::new();
+        start
+            .extend_from_slice(&(payload.len() as u16).to_le_bytes())
+            .unwrap();
+        start.extend_from_slice(&payload[..8]).unwrap();
+        assert_eq!(start.len(), 10, "Start information field is MPS + 2");
+
+        let result = receive(&mut channel, &mut sdu, i_frame(Sar::Start, 0), &start, true);
+        assert!(!result.fatal, "a full-MPS Start frame closed the channel");
+        assert!(!result.data);
+        assert_eq!(channel.counters().sequence_errors, 0);
+
+        let result = receive(
+            &mut channel,
+            &mut sdu,
+            i_frame(Sar::End, 1),
+            &payload[8..],
+            true,
+        );
+        assert!(result.data);
+        assert_eq!(&sdu[..], &payload[..]);
+        assert_eq!(channel.counters().sequence_errors, 0);
+    }
+
     /// Builds an I-frame control field with an explicit ReqSeq.
     fn i_frame_with_req(sar: Sar, req_seq: u8, tx_seq: u8) -> Control {
         Control::I {
@@ -2383,7 +2427,8 @@ mod tests {
     }
 
     /// Builds a channel with five outstanding I-frames (a 38-octet SDU
-    /// segmented at an MPS of 8: 6 octets in Start, 4 x 8 in Continue/End).
+    /// segmented at an MPS of 8: 8 octets in Start, then 8, 8, 8 in Continue
+    /// and 6 in End).
     fn channel_with_five_unacked() -> ErtmChannel {
         let mut local = ErtmParams::new();
         local.mps = 8;

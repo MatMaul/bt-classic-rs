@@ -17,8 +17,9 @@
 //!
 //! [`SduSegments`] splits an SDU into I-frame payloads at the negotiated
 //! Maximum PDU Size (MPS), and [`Reassembler`] validates the SAR sequence and
-//! rebuilds the SDU. A Start frame's information field begins with a two-octet
-//! SDU length, followed by at most `MPS - 2` data octets. A frame produced here
+//! rebuilds the SDU. MPS bounds the SDU data carried by a frame; a Start frame's
+//! information field additionally begins with a two-octet SDU length, so it
+//! carries up to `MPS` data octets plus that prefix. A frame produced here
 //! may still be larger than the HCI ACL MTU; the stack's ACL fragmentation
 //! layer is responsible for splitting the PDU into ACL fragments and
 //! reassembling it on ingress.
@@ -344,11 +345,13 @@ impl<'a> Frame<'a> {
 
     /// Validates that the payload respects the negotiated MPS and SAR rules.
     ///
-    /// Start and Continue fragments must be exactly MPS octets, an End fragment
-    /// must be non-empty and at most MPS octets, and a Complete frame must be at
-    /// most MPS octets. A Start frame's information field begins with the
-    /// two-octet SDU length, so it requires an MPS of at least two. Supervisory
-    /// frames carry no information.
+    /// MPS bounds the Information Payload, i.e. the SDU data (§3.3.4). A Start
+    /// frame additionally carries the two-octet L2CAP SDU Length prefix, which
+    /// is not part of the payload, so its information field may reach
+    /// `MPS + 2` octets. A sender may use a smaller MPS than the one we
+    /// advertised, so only the upper bound is enforced. A Start frame must
+    /// include the two-octet SDU length; Continue and End frames must carry at
+    /// least one data octet. Supervisory frames carry no information.
     pub(crate) fn validate_mps(&self, mps: u16) -> Result<(), ErtmError> {
         if !self.control.is_information() {
             return if self.information.is_empty() {
@@ -362,7 +365,13 @@ impl<'a> Frame<'a> {
         }
 
         let mps = usize::from(mps);
-        if self.information.len() > mps {
+        let data_len = match self.control {
+            Control::I {
+                sar: Sar::Start, ..
+            } => self.information.len().saturating_sub(SDU_LENGTH_LEN),
+            _ => self.information.len(),
+        };
+        if data_len > mps {
             return Err(ErtmError::Oversized);
         }
 
@@ -372,11 +381,11 @@ impl<'a> Frame<'a> {
             } => Ok(()),
             Control::I {
                 sar: Sar::Start, ..
-            } if mps >= SDU_LENGTH_LEN && self.information.len() == mps => Ok(()),
+            } if self.information.len() >= SDU_LENGTH_LEN => Ok(()),
             Control::I {
-                sar: Sar::Continue, ..
-            } if self.information.len() == mps => Ok(()),
-            Control::I { sar: Sar::End, .. } if !self.information.is_empty() => Ok(()),
+                sar: Sar::Continue | Sar::End,
+                ..
+            } if !self.information.is_empty() => Ok(()),
             Control::I {
                 sar: Sar::Start | Sar::Continue | Sar::End,
                 ..
@@ -440,7 +449,7 @@ impl Segment<'_> {
 ///
 /// An SDU that fits in one frame produces a single Complete segment. Larger
 /// SDUs produce a Start segment whose information field is the two-octet SDU
-/// length followed by `MPS - 2` data octets, zero or more Continue segments of
+/// length followed by `MPS` data octets, zero or more Continue segments of
 /// `MPS` data octets, and an End segment with the remaining data. An empty SDU
 /// produces a Complete segment with an empty payload.
 #[derive(Clone, Copy, Debug)]
@@ -455,17 +464,14 @@ pub(crate) struct SduSegments<'a> {
 impl<'a> SduSegments<'a> {
     /// Creates a segmenter for `sdu`.
     ///
-    /// Segmentation requires an MPS of at least two and an SDU that fits in
-    /// the two-octet SDU length field.
+    /// Segmentation requires a non-zero MPS and an SDU that fits in the
+    /// two-octet SDU length field.
     pub(crate) fn new(sdu: &'a [u8], mps: u16) -> Result<Self, ErtmError> {
         if mps == 0 {
             return Err(ErtmError::InvalidParameter);
         }
         if sdu.len() > usize::from(u16::MAX) {
             return Err(ErtmError::Oversized);
-        }
-        if sdu.len() > usize::from(mps) && usize::from(mps) < SDU_LENGTH_LEN {
-            return Err(ErtmError::InvalidParameter);
         }
         Ok(Self {
             sdu,
@@ -496,15 +502,14 @@ impl<'a> Iterator for SduSegments<'a> {
         }
 
         if !self.started {
-            // The Start information field is MPS octets: a two-octet SDU
-            // length followed by MPS - 2 data octets.
+            // A Start frame carries the two-octet SDU length followed by MPS
+            // data octets: MPS bounds the data, not the length prefix.
             self.started = true;
-            let end = self.mps - SDU_LENGTH_LEN;
-            self.offset = end;
+            self.offset = self.mps;
             return Some(Segment {
                 sar: Sar::Start,
                 sdu_length: Some(len as u16),
-                data: &self.sdu[..end],
+                data: &self.sdu[..self.mps],
             });
         }
 
@@ -569,10 +574,11 @@ impl<'a> Reassembler<'a> {
     /// Adds one I-frame payload.
     ///
     /// `sdu_length` is the value of the two-octet prefix for Start frames and
-    /// `data` excludes that prefix. Returns `Some(len)` when the SDU is
-    /// complete, `None` when more fragments are expected, or an error when the
-    /// SAR sequence, announced SDU length, MPS boundaries, or buffer capacity
-    /// are violated.
+    /// `data` excludes that prefix. MPS bounds `data` (§3.3.4); a sender may use
+    /// a smaller MPS than the one advertised, so only the upper bound is
+    /// enforced. Returns `Some(len)` when the SDU is complete, `None` when more
+    /// fragments are expected, or an error when the SAR sequence, announced SDU
+    /// length, MPS boundaries, or buffer capacity are violated.
     pub(crate) fn push(
         &mut self,
         sar: Sar,
@@ -599,7 +605,7 @@ impl<'a> Reassembler<'a> {
                     return Err(ErtmError::InvalidSar);
                 };
                 if self.expected.is_some()
-                    || data.len() + SDU_LENGTH_LEN != mps
+                    || data.len() > mps
                     || usize::from(expected) <= data.len()
                 {
                     return Err(ErtmError::InvalidSar);
@@ -616,7 +622,11 @@ impl<'a> Reassembler<'a> {
                 let Some(expected) = self.expected else {
                     return Err(ErtmError::InvalidSar);
                 };
-                if sdu_length.is_some() || data.len() != mps || self.len + data.len() > expected {
+                if sdu_length.is_some()
+                    || data.is_empty()
+                    || data.len() > mps
+                    || self.len + data.len() > expected
+                {
                     return Err(ErtmError::InvalidSar);
                 }
                 self.copy(data)?;
@@ -973,10 +983,17 @@ mod tests {
                 .validate_mps(mps)
                 .is_err()
         );
+        // MPS bounds the data; a Start frame adds the two-octet SDU length, so
+        // its information field may be MPS + 2 octets.
         assert!(
-            corpus_frame(Sar::Start, 0, 0, false, &[1, 2, 3, 4])
+            corpus_frame(Sar::Start, 0, 0, false, &[1, 2, 3, 4, 5, 6])
                 .validate_mps(mps)
                 .is_ok()
+        );
+        assert!(
+            corpus_frame(Sar::Start, 0, 0, false, &[1, 2, 3, 4, 5, 6, 7])
+                .validate_mps(mps)
+                .is_err()
         );
         // A Start frame needs room for the two-octet SDU length.
         assert!(
@@ -987,12 +1004,17 @@ mod tests {
         assert!(
             corpus_frame(Sar::Start, 0, 0, false, &[1, 2, 3])
                 .validate_mps(mps)
-                .is_err()
+                .is_ok()
         );
         assert!(
             corpus_frame(Sar::Continue, 0, 0, false, &[1, 2, 3, 4])
                 .validate_mps(mps)
                 .is_ok()
+        );
+        assert!(
+            corpus_frame(Sar::Continue, 0, 0, false, &[1, 2, 3, 4, 5])
+                .validate_mps(mps)
+                .is_err()
         );
         assert!(
             corpus_frame(Sar::End, 0, 0, false, &[1])
@@ -1018,14 +1040,14 @@ mod tests {
         assert_eq!(segments.len(), 3);
         assert_eq!(segments[0].sar, Sar::Start);
         assert_eq!(segments[0].sdu_length, Some(10));
-        assert_eq!(segments[0].data, &sdu[0..2]);
-        assert_eq!(segments[0].information_len(), 4);
+        assert_eq!(segments[0].data, &sdu[0..4]);
+        assert_eq!(segments[0].information_len(), 6);
         assert_eq!(segments[1].sar, Sar::Continue);
         assert_eq!(segments[1].sdu_length, None);
-        assert_eq!(segments[1].data, &sdu[2..6]);
+        assert_eq!(segments[1].data, &sdu[4..8]);
         assert_eq!(segments[2].sar, Sar::End);
         assert_eq!(segments[2].sdu_length, None);
-        assert_eq!(segments[2].data, &sdu[6..10]);
+        assert_eq!(segments[2].data, &sdu[8..10]);
 
         let complete: std::vec::Vec<_> = SduSegments::new(&sdu[..4], 4).unwrap().collect();
         assert_eq!(
@@ -1037,15 +1059,15 @@ mod tests {
             }]
         );
 
+        // A Start frame carries a full MPS of data plus the SDU length prefix;
+        // the remaining MPS of data fits in a single End frame.
         let exact: std::vec::Vec<_> = SduSegments::new(&sdu[..8], 4).unwrap().collect();
-        assert_eq!(exact.len(), 3);
+        assert_eq!(exact.len(), 2);
         assert_eq!(exact[0].sar, Sar::Start);
         assert_eq!(exact[0].sdu_length, Some(8));
-        assert_eq!(exact[0].data, &sdu[..2]);
-        assert_eq!(exact[1].sar, Sar::Continue);
-        assert_eq!(exact[1].data, &sdu[2..6]);
-        assert_eq!(exact[2].sar, Sar::End);
-        assert_eq!(exact[2].data, &sdu[6..8]);
+        assert_eq!(exact[0].data, &sdu[..4]);
+        assert_eq!(exact[1].sar, Sar::End);
+        assert_eq!(exact[1].data, &sdu[4..8]);
 
         let empty: std::vec::Vec<_> = SduSegments::new(&[], 4).unwrap().collect();
         assert_eq!(
@@ -1061,26 +1083,28 @@ mod tests {
             SduSegments::new(&sdu, 0).map(|segments| segments.count()),
             Err(ErtmError::InvalidParameter)
         );
-        assert_eq!(
-            SduSegments::new(&sdu, 1).map(|segments| segments.count()),
-            Err(ErtmError::InvalidParameter)
-        );
+        // An MPS of one still allows a full data octet in the Start frame.
+        let mps_one: std::vec::Vec<_> = SduSegments::new(&sdu[..3], 1).unwrap().collect();
+        assert_eq!(mps_one.len(), 3);
+        assert_eq!(mps_one[0].sar, Sar::Start);
+        assert_eq!(mps_one[0].data, &sdu[..1]);
+        assert_eq!(mps_one[1].sar, Sar::Continue);
+        assert_eq!(mps_one[1].data, &sdu[1..2]);
+        assert_eq!(mps_one[2].sar, Sar::End);
+        assert_eq!(mps_one[2].data, &sdu[2..3]);
         assert_eq!(
             SduSegments::new(&sdu[..1], 1).unwrap().next().unwrap().sar,
             Sar::Complete
         );
 
-        // An MPS of two leaves no room for data in the Start frame, but the
-        // segmenter must still terminate and produce the remaining fragments.
+        // A Start frame fills a full MPS of data even at the smallest MPS.
         let mps_two: std::vec::Vec<_> = SduSegments::new(&sdu[..3], 2).unwrap().collect();
-        assert_eq!(mps_two.len(), 3);
+        assert_eq!(mps_two.len(), 2);
         assert_eq!(mps_two[0].sar, Sar::Start);
         assert_eq!(mps_two[0].sdu_length, Some(3));
-        assert!(mps_two[0].data.is_empty());
-        assert_eq!(mps_two[1].sar, Sar::Continue);
-        assert_eq!(mps_two[1].data, &sdu[..2]);
-        assert_eq!(mps_two[2].sar, Sar::End);
-        assert_eq!(mps_two[2].data, &sdu[2..3]);
+        assert_eq!(mps_two[0].data, &sdu[..2]);
+        assert_eq!(mps_two[1].sar, Sar::End);
+        assert_eq!(mps_two[1].data, &sdu[2..3]);
     }
 
     #[test]
@@ -1136,29 +1160,40 @@ mod tests {
     }
 
     #[test]
-    fn reassembler_rejects_out_of_order_and_undersized_segments() {
+    fn reassembler_rejects_out_of_order_and_oversized_segments() {
         let mut buffer = [0u8; 16];
         let mut reassembler = Reassembler::new(&mut buffer);
 
+        // A Continue without a preceding Start is out of sequence.
         assert_eq!(
             reassembler.push(Sar::Continue, None, &[1, 2, 3, 4], 4),
             Err(ErtmError::InvalidSar)
         );
+        // A Start may not carry more than MPS data octets.
         assert_eq!(
-            reassembler.push(Sar::Start, Some(7), &[1, 2, 3], 4),
+            reassembler.push(Sar::Start, Some(9), &[1, 2, 3, 4, 5], 4),
             Err(ErtmError::InvalidSar)
         );
+        // A Start must carry the two-octet SDU length.
         assert_eq!(
             reassembler.push(Sar::Start, None, &[1, 2], 4),
             Err(ErtmError::InvalidSar)
         );
+        // The announced SDU length must exceed the data carried by the Start.
+        assert_eq!(
+            reassembler.push(Sar::Start, Some(2), &[1, 2], 4),
+            Err(ErtmError::InvalidSar)
+        );
+        // A valid Start; a second Start while a reassembly is active is out of
+        // sequence.
         assert_eq!(reassembler.push(Sar::Start, Some(7), &[1, 2], 4), Ok(None));
         assert_eq!(
             reassembler.push(Sar::Start, Some(7), &[5, 6], 4),
             Err(ErtmError::InvalidSar)
         );
+        // A Continue may not exceed MPS.
         assert_eq!(
-            reassembler.push(Sar::Continue, None, &[3, 4], 4),
+            reassembler.push(Sar::Continue, None, &[3, 4, 5, 6, 7], 4),
             Err(ErtmError::InvalidSar)
         );
         assert_eq!(

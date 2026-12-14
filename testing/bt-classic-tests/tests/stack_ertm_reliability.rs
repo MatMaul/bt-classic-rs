@@ -1531,11 +1531,12 @@ fn asymmetric_mps_and_window_are_applied_per_direction() {
 
     let sdu: Vec<u8> = (0..250u8).collect();
 
-    // A segments at B's MPS and is bounded by B's window.
+    // A segments at B's MPS and is bounded by B's window. A Start frame
+    // carries a full MPS of SDU data plus the two-octet SDU Length prefix.
     pair.a.l2cap_send(cid_a, &sdu).unwrap();
     let frames = poll_all(&mut pair, true);
     assert_eq!(frames.len(), 2, "the peer's TX window was not applied");
-    assert_eq!(ertm::information_len(&frames[0].2, true), 100);
+    assert_eq!(ertm::information_len(&frames[0].2, true), 102);
     assert_eq!(ertm::information_len(&frames[1].2, true), 100);
     for frame in frames {
         pair.deliver(true, frame);
@@ -1557,7 +1558,7 @@ fn asymmetric_mps_and_window_are_applied_per_direction() {
         }
         pair.deliver(false, packet);
     };
-    assert_eq!(ertm::information_len(&first.2, true), 32);
+    assert_eq!(ertm::information_len(&first.2, true), 34);
     pair.deliver(false, first);
     pair.pump();
     assert_eq!(

@@ -171,7 +171,13 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                     if state == ChannelState::Config {
                         if mode.is_ertm() {
                             let fcs_len = if fcs { 2 } else { 0 };
-                            if length < 2 + fcs_len || length - 2 - fcs_len > usize::from(local_mps)
+                            // §3.3.4: MPS bounds the Information Payload. A Start
+                            // frame also carries the two-octet L2CAP SDU Length, so
+                            // the information field may reach `MPS + 2`; the exact
+                            // SAR-dependent bound is enforced once the control
+                            // field has been read (`decide`).
+                            if length < 2 + fcs_len
+                                || length - 2 - fcs_len > usize::from(local_mps) + 2
                             {
                                 self.protocol_errors = self.protocol_errors.saturating_add(1);
                                 emit(
@@ -224,7 +230,12 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                     }
                 } else if mode.is_ertm() {
                     let fcs_len = if fcs { 2 } else { 0 };
-                    if length < 2 + fcs_len || length - 2 - fcs_len > usize::from(local_mps) {
+                    // §3.3.4: MPS bounds the Information Payload. A Start frame
+                    // also carries the two-octet L2CAP SDU Length, so the
+                    // information field may reach `MPS + 2`; the exact
+                    // SAR-dependent bound is enforced once the control field has
+                    // been read (`decide`).
+                    if length < 2 + fcs_len || length - 2 - fcs_len > usize::from(local_mps) + 2 {
                         self.protocol_errors = self.protocol_errors.saturating_add(1);
                         emit(
                             &mut effects,
