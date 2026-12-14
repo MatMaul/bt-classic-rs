@@ -681,17 +681,25 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
             return Ok(());
         }
 
+        // §4.4/§4.5: every Configure Response fragment carries complete
+        // options. Validate each fragment in isolation, like the request path,
+        // so a malformed list fails the transaction instead of being silently
+        // discarded while the channel advances with unapplied parameters.
+        let fragment = &command.data[6..];
+        let Ok(fragment_options) = signal::parse_config_options(fragment) else {
+            self.reject_malformed_configure_response(conn_index, index, source_cid, now, effects);
+            return Ok(());
+        };
+
         // §4.5 Table 4.8 / §7.1.3: a Pending result is not final. The Lockstep
         // process answers Pending while the peer's Controller arbitrates QoS and
         // sends the final response later, so the request stays outstanding and
         // its deadline switches from RTX to ERTX (§6.2.2). No channel state
         // advances until the final response for the same identifier arrives.
         if result == config_result::PENDING {
-            if let Ok(options) = signal::parse_config_options(&command.data[6..]) {
-                // A Pending response carries the same wildcard return values and
-                // adjustments as a positive one (§4.5).
-                self.apply_configure_response_options(index, &options);
-            }
+            // A Pending response carries the same wildcard return values and
+            // adjustments as a positive one (§4.5).
+            self.apply_configure_response_options(index, &fragment_options);
             if let Some(channel) = self.channels[index].as_mut() {
                 channel.set_configuration_deadline(now, self.ertx);
             }
@@ -708,7 +716,6 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
         // Join this fragment and keep the transaction alive with a null-option
         // Configure Request (C=0) until the peer sends its final C=0 response.
         if continuation {
-            let fragment = &command.data[6..];
             let fits = self.channels[index].as_mut().is_some_and(|channel| {
                 channel
                     .local_cfg_rsp_options
@@ -735,7 +742,6 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
         // Join the final fragment onto earlier C=1 response options. The join
         // uses the same dedicated per-channel budget as the request direction;
         // an oversized response closes the channel instead of opening it.
-        let fragment = &command.data[6..];
         let fits = self.channels[index].as_mut().is_some_and(|channel| {
             channel
                 .local_cfg_rsp_options
@@ -756,22 +762,26 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
             } else {
                 result
             };
-            let options = signal::parse_config_options(&channel.local_cfg_rsp_options).ok();
-            (result, options)
+            (
+                result,
+                signal::parse_config_options(&channel.local_cfg_rsp_options).ok(),
+            )
         };
         if let Some(channel) = self.channels[index].as_mut() {
             channel.local_cfg_rsp_options.clear();
             channel.local_cfg_rsp_result = config_result::SUCCESS;
         }
+        let Some(options) = options else {
+            self.reject_malformed_configure_response(conn_index, index, source_cid, now, effects);
+            return Ok(());
+        };
 
         // A positive Configure Response may adjust the parameters we proposed.
         // The MTU option is the actual receive MTU for traffic into this
         // device; the RFC/FCS options describe the peer's receive-side
         // agreement and bound what this side may send.
-        if result == config_result::SUCCESS
-            && let Some(options) = options.as_ref()
-        {
-            self.apply_configure_response_options(index, options);
+        if result == config_result::SUCCESS {
+            self.apply_configure_response_options(index, &options);
         }
 
         if result == config_result::SUCCESS {
@@ -788,9 +798,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
             // gives the explicitly rejected negotiable options the acceptable
             // values the peer proposed. Apply those values first so the next
             // request is not a byte-for-byte repeat of the rejected one.
-            let proposed_change = options.as_ref().is_some_and(|options| {
-                self.apply_negative_configure_response_options(index, options)
-            });
+            let proposed_change = self.apply_negative_configure_response_options(index, &options);
             if proposed_change && self.restart_configuration(index, now) {
                 debug!(
                     "l2cap",
@@ -853,6 +861,34 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
 
         merge_effects(effects, self.start_next_configuration(conn_index, now));
         Ok(())
+    }
+
+    /// Fails a configuration transaction whose Configure Response carried
+    /// malformed options.
+    ///
+    /// Vol 3 Part A §4.4/§4.5 require every fragment to contain complete
+    /// options; a malformed list is a peer protocol violation, so the channel
+    /// closes rather than opening with parameters that were never applied.
+    fn reject_malformed_configure_response(
+        &mut self,
+        conn_index: usize,
+        index: usize,
+        source_cid: u16,
+        now: Instant,
+        effects: &mut Effects,
+    ) {
+        self.protocol_errors = self.protocol_errors.saturating_add(1);
+        warn!(
+            "l2cap",
+            "configuration failed",
+            u16("cid", source_cid),
+            text("malformed response options; closing channel")
+        );
+        if let Some(conn) = self.connections[conn_index].as_mut() {
+            conn.pending = None;
+        }
+        self.remove_channel(index, Status::HOST_PROTOCOL_ERROR, effects);
+        merge_effects(effects, self.start_next_configuration(conn_index, now));
     }
 
     fn apply_configure_response_options(&mut self, index: usize, options: &signal::ConfigOptions) {

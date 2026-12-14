@@ -2560,6 +2560,106 @@ fn malformed_configure_fragment_is_rejected_without_opening() {
     assert!(state.channels.iter().flatten().next().is_none());
 }
 
+/// §4.4/§4.5: a malformed final Configure Response option list fails the
+/// configuration instead of opening the channel with unapplied parameters.
+#[test]
+fn malformed_configure_response_closes_without_opening() {
+    let now = Instant::from_micros(0);
+    let (mut state, handle, local_cid, configure_id) =
+        configure_state(ChannelDirection::Outbound, L2capModeMask::ALL);
+
+    // MTU declares two value octets but only one follows.
+    let effects = state
+        .receive(
+            handle,
+            PbFlag::Complete,
+            &configure_response_with_flags(
+                local_cid,
+                configure_id,
+                0,
+                config_result::SUCCESS,
+                &[option::MTU, 2, 0xa0],
+            ),
+            now,
+        )
+        .unwrap();
+
+    assert!(
+        effects
+            .iter()
+            .all(|effect| !matches!(effect, L2capEvent::ChannelOpened { .. })),
+        "a malformed response must not open the channel"
+    );
+    assert!(matches!(
+        effects.as_slice(),
+        [L2capEvent::ChannelClosed { cid, .. }] if *cid == ChannelId::from_raw(local_cid)
+    ));
+    assert_eq!(state.protocol_errors, 1);
+    assert!(state.channels.iter().flatten().next().is_none());
+}
+
+/// A malformed non-final Configure Response fragment is rejected straight away
+/// instead of being joined with later fragments.
+#[test]
+fn malformed_configure_response_fragment_is_rejected_without_opening() {
+    let now = Instant::from_micros(0);
+    let (mut state, handle, local_cid, configure_id) =
+        configure_state(ChannelDirection::Outbound, L2capModeMask::ALL);
+
+    let effects = state
+        .receive(
+            handle,
+            PbFlag::Complete,
+            &configure_response_with_flags(
+                local_cid,
+                configure_id,
+                signal::configure_flags::CONTINUATION,
+                config_result::SUCCESS,
+                &[option::MTU, 2, 0xa0],
+            ),
+            now,
+        )
+        .unwrap();
+
+    assert!(matches!(
+        effects.as_slice(),
+        [L2capEvent::ChannelClosed { cid, .. }] if *cid == ChannelId::from_raw(local_cid)
+    ));
+    assert_eq!(state.protocol_errors, 1);
+    assert!(state.channels.iter().flatten().next().is_none());
+}
+
+/// A malformed option list in a Pending Configure Response is also a protocol
+/// violation and fails the channel.
+#[test]
+fn malformed_pending_configure_response_closes() {
+    let now = Instant::from_micros(0);
+    let (mut state, handle, local_cid, configure_id) =
+        configure_state(ChannelDirection::Outbound, L2capModeMask::ALL);
+
+    let effects = state
+        .receive(
+            handle,
+            PbFlag::Complete,
+            &configure_response_with_flags(
+                local_cid,
+                configure_id,
+                0,
+                config_result::PENDING,
+                &[option::MTU, 2, 0xa0],
+            ),
+            now,
+        )
+        .unwrap();
+
+    assert!(matches!(
+        effects.as_slice(),
+        [L2capEvent::ChannelClosed { cid, .. }] if *cid == ChannelId::from_raw(local_cid)
+    ));
+    assert_eq!(state.protocol_errors, 1);
+    assert!(state.channels.iter().flatten().next().is_none());
+}
+
 /// §4.5/§7.1.3: a Pending Configure Response keeps the request outstanding
 /// under ERTX; the final Success for the same identifier completes the local
 /// configuration and opens the channel exactly once.
