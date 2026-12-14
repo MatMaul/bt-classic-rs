@@ -997,9 +997,18 @@ fn link_supervision_timeout_can_change_for_an_established_link() {
         })
     );
 
+    // Values below the controller's mandatory range are rejected locally.
     assert_eq!(
-        stack.set_link_supervision_timeout(handle, 0),
+        stack.set_link_supervision_timeout(handle, 0x018f),
         Err(Error::InvalidParameter)
+    );
+    // Zero means "no timeout" and is a legal command value.
+    stack.set_link_supervision_timeout(handle, 0).unwrap();
+    let commands = controller.poll_commands(&mut stack);
+    assert_eq!(commands.len(), 1);
+    assert_eq!(
+        commands[0].packet,
+        vec![0x37, 0x0c, 0x04, 0x03, 0x00, 0x00, 0x00]
     );
     let unknown = ConnHandle::new(4).unwrap();
     assert_eq!(

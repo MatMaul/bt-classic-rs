@@ -165,8 +165,13 @@ pub struct HostConfig {
     /// timeout lets the controller detect and tear down a link whose peer has
     /// disappeared without reporting `Disconnection Complete`; without one,
     /// some controllers keep the dead link and reject a new `Create
-    /// Connection` for the same address. The value must be non-zero within
-    /// `0x0001..=0xFFFF`.
+    /// Connection` for the same address.
+    ///
+    /// `0` means no timeout (the link is never torn down by supervision).
+    /// Non-zero values are clamped to the controller's mandatory range
+    /// `0x0190..=0xFFFF` (Vol 4 Part E §7.3.42). Vol 4 Part E §7.3.42 only
+    /// lets the Central write the link supervision timeout, so the host skips
+    /// this write on links where it is the Peripheral.
     pub link_supervision_timeout: Option<u16>,
     /// Security policy used during initialization and by the optional
     /// automatic link-security policy.
@@ -589,6 +594,9 @@ pub(super) const PAGE_TIMEOUT_MIN: u16 = 0x0001;
 pub(super) const CONNECTION_ACCEPT_TIMEOUT_MIN: u16 = 0x0001;
 /// Maximum legal `Connection_Accept_Timeout` value (Vol 4 Part E §7.3.14).
 pub(super) const CONNECTION_ACCEPT_TIMEOUT_MAX: u16 = 0xb540;
+/// Minimum non-zero `Link_Supervision_Timeout` a controller is required to
+/// accept (Vol 4 Part E §7.3.42); `0` means no timeout.
+pub(super) const LINK_SUPERVISION_TIMEOUT_MIN: u16 = 0x0190;
 
 /// The sans-IO Bluetooth Classic host core.
 ///
@@ -810,6 +818,13 @@ impl<
         config.connection_accept_timeout = config
             .connection_accept_timeout
             .clamp(CONNECTION_ACCEPT_TIMEOUT_MIN, CONNECTION_ACCEPT_TIMEOUT_MAX);
+        config.link_supervision_timeout = config.link_supervision_timeout.map(|timeout| {
+            if timeout == 0 {
+                0
+            } else {
+                timeout.max(LINK_SUPERVISION_TIMEOUT_MIN)
+            }
+        });
         let mut l2cap = L2capState::new(config.l2cap_rtx, config.l2cap_ertx);
         let sdp = SdpState::new(config.sdp);
         let sdp_config_error = sdp.config_error();
@@ -1617,6 +1632,21 @@ mod tests {
                 status: Status::COMMAND_DISALLOWED,
             })
         );
+    }
+
+    #[test]
+    fn link_supervision_timeout_config_is_clamped_and_zero_is_kept() {
+        let stack: Host<4, 8, 16, 672, 16> = Host::new(HostConfig {
+            link_supervision_timeout: Some(0x0010),
+            ..HostConfig::default()
+        });
+        assert_eq!(stack.config.link_supervision_timeout, Some(0x0190));
+
+        let stack: Host<4, 8, 16, 672, 16> = Host::new(HostConfig {
+            link_supervision_timeout: Some(0),
+            ..HostConfig::default()
+        });
+        assert_eq!(stack.config.link_supervision_timeout, Some(0));
     }
 
     #[test]

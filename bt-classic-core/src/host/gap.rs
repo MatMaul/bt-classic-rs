@@ -560,10 +560,10 @@ impl<
     /// Sets the link supervision timeout of an established ACL link and queues
     /// `Write Link Supervision Timeout`.
     ///
-    /// `timeout` is in 0.625 ms units and must be non-zero. The controller
-    /// terminates the link when it has not heard from the peer for that long,
-    /// which is the only way to make a dead link go away when the peer vanished
-    /// without a `Disconnection Complete`.
+    /// `timeout` is in 0.625 ms units: `0` means no timeout, and any other
+    /// value must be in the controller's mandatory range `0x0190..=0xFFFF`
+    /// (Vol 4 Part E §7.3.42). Only the Central may write this value for an ACL
+    /// link; a Peripheral link returns [`Error::Unsupported`].
     ///
     /// This applies to the given link only. Set
     /// [`HostConfig::link_supervision_timeout`] to apply a timeout to every new
@@ -577,11 +577,14 @@ impl<
         timeout: u16,
     ) -> Result<(), Error> {
         self.require_ready()?;
-        if timeout == 0 {
+        if timeout != 0 && timeout < LINK_SUPERVISION_TIMEOUT_MIN {
             return Err(Error::InvalidParameter);
         }
-        if self.gap.connection(handle).is_none() {
+        let Some(connection) = self.gap.connection(handle) else {
             return Err(Error::NotFound);
+        };
+        if connection.role != Role::Central {
+            return Err(Error::Unsupported);
         }
         self.enqueue_link_supervision(handle, timeout)
     }

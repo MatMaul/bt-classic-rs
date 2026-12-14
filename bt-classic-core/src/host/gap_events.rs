@@ -416,10 +416,11 @@ impl<
             hex(&addr.octets())
         );
         self.push_event(EventMeta::Connected { handle, addr, role });
-        if let Some(timeout) = self
-            .config
-            .link_supervision_timeout
-            .filter(|timeout| *timeout != 0)
+        // Only the Central may write the link supervision timeout for an ACL
+        // link; a Peripheral write is guaranteed `Command Disallowed`
+        // (Vol 4 Part E §7.3.42).
+        if role == Role::Central
+            && let Some(timeout) = self.config.link_supervision_timeout
         {
             let _ = self.enqueue_link_supervision(handle, timeout);
         }
@@ -1024,6 +1025,35 @@ mod tests {
             })
         );
         assert_eq!(host.gap.connection(handle).unwrap().role, Role::Peripheral);
+    }
+
+    #[test]
+    fn link_supervision_timeout_is_not_written_for_peripheral_links() {
+        let mut host = test_host();
+        host.config.scan_enable = ScanEnable::Both;
+        host.config.link_supervision_timeout = Some(0x2000);
+        let handle = handle();
+
+        host.handle_connection_request(peer(), ClassOfDevice::UNSPECIFIED, ACL_LINK_TYPE)
+            .unwrap();
+        let _ = host.poll_event();
+        host.accept_connection(peer(), Role::Peripheral).unwrap();
+        host.commands.clear();
+
+        host.handle_connection_complete(
+            Status::SUCCESS,
+            handle,
+            peer(),
+            ACL_LINK_TYPE,
+            EncryptionEnabled::Off,
+        )
+        .unwrap();
+
+        assert_eq!(
+            host.poll_command().map(|command| command.opcode()),
+            Some(bt_core::hci::codes::op::READ_REMOTE_SUPPORTED_FEATURES),
+            "a Peripheral link must not queue Write Link Supervision Timeout"
+        );
     }
 
     #[test]
