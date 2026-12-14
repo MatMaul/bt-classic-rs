@@ -529,6 +529,11 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
         self.protocol_errors
     }
 
+    /// Counts an HCI/L2CAP framing error reported before PDU dispatch.
+    pub(crate) fn note_protocol_error(&mut self) {
+        self.protocol_errors = self.protocol_errors.saturating_add(1);
+    }
+
     /// Returns the reliability counters for `cid`, if it is a segmented (ERTM
     /// or Streaming) channel.
     pub(crate) fn reliability_counters(&self, cid: ChannelId) -> Option<ReliabilityCounters> {

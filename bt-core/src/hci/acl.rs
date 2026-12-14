@@ -7,16 +7,22 @@ use crate::wire::Writer;
 /// The ACL packet-boundary flag.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
-#[repr(u8)]
 pub enum PbFlag {
     /// First fragment of a higher-layer PDU; not automatically flushable.
-    FirstNonFlushable = 0b00,
+    FirstNonFlushable,
     /// Continuing fragment.
-    Continuing = 0b01,
+    Continuing,
     /// First fragment of a higher-layer PDU; automatically flushable.
-    FirstFlushable = 0b10,
-    /// Complete higher-layer PDU in a single packet.
-    Complete = 0b11,
+    FirstFlushable,
+    /// Complete higher-layer PDU in a single packet (host-side convenience).
+    ///
+    /// This is not a wire value: a transmitted header encodes it as
+    /// [`Self::FirstNonFlushable`]. Inbound headers decode the wire value
+    /// `0b11` as [`Self::Reserved`] instead.
+    Complete,
+    /// The reserved wire value `0b11` ("Previously used" in Vol 4 Part E
+    /// §5.4.2). It is never valid on ACL-U and must be dropped on receive.
+    Reserved,
 }
 
 impl PbFlag {
@@ -27,26 +33,40 @@ impl PbFlag {
             0b00 => Self::FirstNonFlushable,
             0b01 => Self::Continuing,
             0b10 => Self::FirstFlushable,
-            _ => Self::Complete,
+            _ => Self::Reserved,
         }
     }
 
     /// Returns the two flag bits.
     #[must_use]
     pub const fn to_bits(self) -> u8 {
-        self as u8
+        match self {
+            Self::FirstNonFlushable => 0b00,
+            Self::Continuing => 0b01,
+            Self::FirstFlushable => 0b10,
+            Self::Complete | Self::Reserved => 0b11,
+        }
     }
 
     /// Returns whether this is the first fragment of a higher-layer PDU.
     #[must_use]
     pub const fn is_first(self) -> bool {
-        !matches!(self, Self::Continuing)
+        matches!(
+            self,
+            Self::FirstNonFlushable | Self::FirstFlushable | Self::Complete
+        )
     }
 
     /// Returns whether this is a complete higher-layer PDU.
     #[must_use]
     pub const fn is_complete(self) -> bool {
         matches!(self, Self::Complete)
+    }
+
+    /// Returns whether this is the reserved wire value `0b11`.
+    #[must_use]
+    pub const fn is_reserved(self) -> bool {
+        matches!(self, Self::Reserved)
     }
 }
 
@@ -146,7 +166,7 @@ impl AclHeader {
     #[must_use]
     pub const fn to_raw(self) -> u16 {
         let pb = match self.pb {
-            PbFlag::Complete => PbFlag::FirstNonFlushable,
+            PbFlag::Complete | PbFlag::Reserved => PbFlag::FirstNonFlushable,
             pb => pb,
         };
         self.handle.raw() | ((pb.to_bits() as u16) << 12) | ((self.bc.to_bits() as u16) << 14)
@@ -255,6 +275,17 @@ mod tests {
             AclHeader::from_raw(header.to_raw()).pb,
             PbFlag::FirstNonFlushable
         );
+    }
+
+    #[test]
+    fn reserved_boundary_flag_is_decoded_distinctly() {
+        // Vol 4 Part E §5.4.2: `0b11` is reserved on ACL-U.
+        let header = AclHeader::from_raw(0x3123);
+        assert_eq!(header.pb, PbFlag::Reserved);
+        assert!(header.pb.is_reserved());
+        assert!(!header.pb.is_first());
+        assert!(!header.pb.is_complete());
+        assert_eq!(header.to_raw(), 0x0123, "never re-emit the reserved value");
     }
 
     #[test]

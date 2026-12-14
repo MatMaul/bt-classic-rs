@@ -37,7 +37,7 @@ fn boundary(flag: AclPacketBoundary) -> PbFlag {
         AclPacketBoundary::FirstNonFlushable => PbFlag::FirstNonFlushable,
         AclPacketBoundary::Continuing => PbFlag::Continuing,
         AclPacketBoundary::FirstFlushable => PbFlag::FirstFlushable,
-        AclPacketBoundary::Complete => PbFlag::Complete,
+        AclPacketBoundary::Complete => PbFlag::Reserved,
     }
 }
 

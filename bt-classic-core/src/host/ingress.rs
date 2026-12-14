@@ -373,6 +373,18 @@ impl<
             );
             return Err(Error::BufferTooSmall);
         }
+        if pb.is_reserved() {
+            // Vol 4 Part E §5.4.2: `0b11` is reserved on ACL-U. Never merge it
+            // into an L2CAP reassembly stream.
+            warn!(
+                "hci",
+                "acl packet with reserved boundary flag",
+                u16("handle", handle.raw()),
+                u16("len", data.len().min(u16::MAX as usize) as u16)
+            );
+            self.l2cap.note_protocol_error();
+            return Ok(());
+        }
         trace!(
             "hci",
             "rx acl",

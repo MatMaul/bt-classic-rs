@@ -67,6 +67,16 @@ fn pb_flag(value: PbName) -> PbFlag {
     }
 }
 
+/// Maps a corpus boundary name to the flag produced by decoding its wire bits.
+fn decoded_pb_flag(value: PbName) -> PbFlag {
+    match value {
+        // The corpus calls wire `0b11` `Complete`; the decoder preserves it as
+        // the reserved value instead of treating it as a valid fragment.
+        PbName::Complete => PbFlag::Reserved,
+        other => pb_flag(other),
+    }
+}
+
 fn bc_flag(value: BcName) -> BroadcastFlag {
     match value {
         BcName::PointToPoint => BroadcastFlag::PointToPoint,
@@ -1329,7 +1339,12 @@ fn acl_packet_vectors_match_reference_decoding() {
                 let parsed = AclPacket::parse(&vector.packet)
                     .unwrap_or_else(|error| panic!("{}: parse failed: {error:?}", vector.id));
                 assert_eq!(parsed.header.handle.raw(), expected.handle, "{}", vector.id);
-                assert_eq!(parsed.header.pb, pb_flag(expected.pb), "{}", vector.id);
+                assert_eq!(
+                    parsed.header.pb,
+                    decoded_pb_flag(expected.pb),
+                    "{}",
+                    vector.id
+                );
                 assert_eq!(parsed.header.bc, bc_flag(expected.bc), "{}", vector.id);
                 assert_eq!(parsed.data, expected.data.as_slice(), "{}", vector.id);
             }

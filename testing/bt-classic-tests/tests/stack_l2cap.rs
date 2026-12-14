@@ -786,6 +786,34 @@ fn malformed_pdu_is_rejected_and_stack_remains_usable() {
 }
 
 #[test]
+fn reserved_acl_boundary_flag_is_dropped_before_l2cap() {
+    let now = Instant::from_micros(0);
+    let controller = FakeController::default();
+    let mut stack = initialized(&controller, now);
+    let handle = ConnHandle::new(1).unwrap();
+    establish_link(&mut stack, &controller, now, handle, PEER_A);
+    drain(&mut stack);
+
+    let echo = signal_command(0x08, 7, &[0xaa]);
+    let packet = l2cap_pdu(SIGNALING_CID, &echo);
+    stack
+        .handle_acl_data(now, handle, PbFlag::Reserved, &packet)
+        .unwrap();
+    assert_eq!(stack.l2cap_protocol_errors(), 1);
+    assert!(
+        stack.poll_acl(&mut [0u8; 1024]).is_none(),
+        "a reserved boundary flag must not produce a response"
+    );
+
+    // The dropped packet did not start an L2CAP reassembly.
+    stack
+        .handle_acl_data(now, handle, PbFlag::Complete, &packet)
+        .unwrap();
+    let response = poll_pdu(&mut stack, &controller, now);
+    assert_eq!(&response[4..6], &[0x09, 7]);
+}
+
+#[test]
 fn configure_response_applies_mtu_and_ertm_adjustments() {
     let now = Instant::from_micros(0);
     let controller = FakeController::default();
