@@ -264,7 +264,12 @@ SCO/eSCO support belongs to the core. Profiles use it as follows:
   larger buffer with `Error::InvalidParameter`, and `handle_sco_data` drops an
   inbound payload larger than the negotiated `RX_Packet_Length` (counting it in
   `sco_protocol_errors`). A negotiated length of zero disables that direction's
-  check.
+  check. For SCO links the controller should report `0` for both lengths
+  (Vol 4 Part E §7.7.35) and does not report which HV1/HV2/HV3 packet was
+  selected, so the profile owns SCO packet sizing: it must match the negotiated
+  packet type and `Voice_Setting` (the HCI payload is in the host input format,
+  not necessarily the over-air frame size). In that case the core only enforces
+  `SCO_MTU`.
 - **SCO flow control:** `Write Synchronous Flow Control Enable` is sent
   whenever `HostConfig::sco_over_hci` is set, because it controls whether the
   controller reports completions for the synchronous packets the host sends

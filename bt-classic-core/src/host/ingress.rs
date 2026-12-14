@@ -440,6 +440,12 @@ impl<
     /// counted in [`Self::sco_protocol_errors`] and return `Ok(())`. If the link's previous RX
     /// packet has not been consumed yet, the new packet is dropped and reported
     /// with [`Event::ScoRxOverrun`].
+    ///
+    /// For SCO links the controller reports `rx_packet_length == 0`
+    /// (Vol 4 Part E §7.7.35) and does not report the selected HV1/HV2/HV3
+    /// packet type, so only `SCO_MTU` bounds the inbound payload; the profile
+    /// owns validating the payload against the negotiated SCO packet/voice
+    /// format.
     pub fn handle_sco_data(
         &mut self,
         now: Instant,

@@ -725,8 +725,14 @@ pub struct ScoInfo {
     /// Retransmission window in slots (eSCO only).
     pub retransmission_window: u8,
     /// Receive packet length in octets.
+    ///
+    /// Zero for SCO links (Vol 4 Part E §7.7.35); the profile owns SCO packet
+    /// sizing because the selected HV1/HV2/HV3 packet type is not reported.
     pub rx_packet_length: u16,
     /// Transmit packet length in octets.
+    ///
+    /// Zero for SCO links (Vol 4 Part E §7.7.35); the profile owns SCO packet
+    /// sizing because the selected HV1/HV2/HV3 packet type is not reported.
     pub tx_packet_length: u16,
     /// Air mode reported by the controller.
     pub air_mode: u8,

@@ -50,6 +50,15 @@ impl<
     /// An empty payload is accepted: `Data_Total_Length` is a plain one-octet
     /// length with no minimum (Core spec, Vol 4, Part E, section 5.4.3), so a
     /// zero-length synchronous packet is representable and is sent as such.
+    ///
+    /// For an SCO link the controller reports `tx_packet_length == 0`
+    /// (Vol 4 Part E §7.7.35 requires zero for SCO links) and does not report
+    /// which HV1/HV2/HV3 packet the Link Manager selected. The profile owns SCO
+    /// packet sizing: it must pass the length matching the negotiated packet
+    /// type and `Voice_Setting` (the HCI payload is in the host input format,
+    /// not the over-air frame size). The core then enforces only the
+    /// `SCO_MTU`/runtime MTU bounds for SCO links; eSCO links additionally
+    /// enforce the negotiated `tx_packet_length`.
     pub fn sco_send(&mut self, handle: ConnHandle, data: &[u8]) -> Result<(), Error> {
         self.require_ready()?;
         if let Some(link) = self.sco.link(handle)
@@ -191,6 +200,13 @@ impl<
     }
 
     /// Returns the current maximum synchronous packet size.
+    ///
+    /// This is the `SCO_MTU` const generic clamped to the controller's
+    /// advertised synchronous MTU. For SCO links the selected HV1/HV2/HV3
+    /// packet type and the per-packet length are not reported by the
+    /// controller, so the profile must size SCO payloads itself (see
+    /// [`Self::sco_send`]); eSCO links additionally enforce their negotiated
+    /// `tx_packet_length`.
     #[must_use]
     pub fn max_sco_packet(&self) -> usize {
         let runtime = if self.hci.sco_mtu == 0 {
