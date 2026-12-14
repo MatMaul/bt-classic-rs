@@ -280,15 +280,9 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                     target = RxTarget::Channel(index);
                 }
             } else {
-                self.protocol_errors = self.protocol_errors.saturating_add(1);
-                emit(
-                    &mut effects,
-                    L2capEvent::RxOverrun {
-                        handle,
-                        cid: ChannelId::new(cid),
-                        owner: OwnerId::UNOWNED,
-                    },
-                );
+                // §3 Data packet format: a PDU on an unassigned or reserved
+                // CID shall be ignored, without error accounting or an event.
+                target = RxTarget::Discard;
             }
 
             {
@@ -1105,7 +1099,7 @@ mod tests {
 
     #[test]
     fn unknown_cid_is_ignored() {
-        // §3.3.7 step 1: an unknown CID is ignored, never fatal.
+        // §3: a PDU on an unassigned or reserved CID is silently ignored.
         let now = Instant::from_micros(0);
         let (mut state, handle, cid) = state_with_ertm_channel(ChannelState::Open, 16);
 
@@ -1114,10 +1108,8 @@ mod tests {
             .receive(handle, PbFlag::Complete, &packet, now)
             .unwrap();
 
-        assert!(effects.as_slice().iter().any(|event| matches!(
-            event,
-            L2capEvent::RxOverrun { cid: Some(event_cid), owner, .. } if event_cid.raw() == 0x0099 && *owner == OwnerId::UNOWNED
-        )));
+        assert!(effects.is_empty(), "unknown CID is silently discarded");
+        assert_eq!(state.protocol_errors(), 0);
         assert_eq!(
             state.channels().next().map(|channel| channel.state),
             Some(ChannelState::Open),
