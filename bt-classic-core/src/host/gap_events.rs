@@ -589,28 +589,44 @@ impl<
         features: [u8; 8],
     ) {
         let success = status.is_success();
-        {
+        let expected_page = {
             let Some(connection) = self.gap.connection_mut(handle) else {
                 return;
             };
-            if connection.link_info != Some(LinkInfoStage::ExtendedFeatures { page: page_number }) {
+            let Some(LinkInfoStage::ExtendedFeatures { page }) = connection.link_info else {
                 return;
-            }
-            if success {
-                connection.max_feature_page = max_page_number;
-                if let Some(slot) = connection
-                    .extended_features
-                    .get_mut(usize::from(page_number))
-                {
-                    *slot = Some(features);
+            };
+            if page_number != page {
+                // A reply for the wrong page cannot be stored in this stage's
+                // slot, but it still completes the sequence so version/feature
+                // discovery is not stalled for the link.
+                warn!(
+                    "gap",
+                    "unexpected extended features page",
+                    u8("expected", page),
+                    u8("received", page_number)
+                );
+                page
+            } else {
+                if success {
+                    connection.max_feature_page = max_page_number;
+                    if let Some(slot) = connection
+                        .extended_features
+                        .get_mut(usize::from(page_number))
+                    {
+                        *slot = Some(features);
+                    }
                 }
+                page
             }
-        }
+        };
 
         self.advance_link_info(
             handle,
-            LinkInfoStage::ExtendedFeatures { page: page_number },
-            success,
+            LinkInfoStage::ExtendedFeatures {
+                page: expected_page,
+            },
+            success && page_number == expected_page,
         );
     }
 
@@ -1119,6 +1135,23 @@ mod tests {
             .unwrap();
         assert_eq!(features.page1, Some([0x01; 8]));
         assert_eq!(features.page2, Some([0x02; 8]));
+    }
+
+    #[test]
+    fn mismatched_extended_features_page_still_reaches_version() {
+        let mut features = [0u8; 8];
+        features[7] = 0x80;
+        let (mut host, handle) = start_link_info(features);
+
+        expect_extended_page(&mut host, handle, 0);
+        // The controller answers page 1 while page 0 is in flight.
+        complete_extended_features(&mut host, handle, 1, 2, [0x01; 8]);
+
+        let command = host.poll_command().expect("queued version command");
+        assert!(matches!(
+            command,
+            Command::ReadRemoteVersionInformation(h) if h == handle
+        ));
     }
 
     #[test]
