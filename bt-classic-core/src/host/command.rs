@@ -14,19 +14,21 @@ impl<
     /// Returns the next HCI command to send, if a command slot and controller
     /// credit are available.
     pub fn poll_command(&mut self) -> Option<Command> {
-        // A timed-out command consumed a credit the controller never returned.
-        // Until an explicit reset recovers the credit, the host must not emit
-        // anything, including the out-of-band inbound-buffer returns.
-        if self.is_faulted() {
-            return None;
-        }
-
         // `Host Number Of Completed Packets` generates no completion event, so
         // it bypasses the single in-flight command slot and the command-credit
-        // accounting. Return inbound buffers before the controller stalls.
+        // accounting (Vol 4 Part E §4.2). Return inbound buffers before the
+        // controller stalls, even after a runtime command timeout: the command
+        // needs no credit and may be the only way to unblock the controller.
         if let Some(command) = self.take_host_completion() {
             self.trace_command(&command);
             return Some(command);
+        }
+
+        // A timed-out command consumed a credit the controller never returned.
+        // Until an explicit reset recovers the credit, the host must not emit
+        // another regular command.
+        if self.is_faulted() {
+            return None;
         }
 
         if self.in_flight.is_some() || self.hci.command_credits == 0 {

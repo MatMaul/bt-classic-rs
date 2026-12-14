@@ -1712,6 +1712,28 @@ mod tests {
     }
 
     #[test]
+    fn host_completions_continue_while_faulted() {
+        let now = Instant::from_micros(0);
+        let mut stack = test_stack();
+        stack.init = InitState::Faulted;
+        stack.hci.host_flow_control = true;
+        let unknown = ConnHandle::new(0x0abc).unwrap();
+
+        // The payload is routed to L2CAP, which reports the unknown handle, but
+        // the consumed controller buffer must still be returned.
+        let _ = stack.handle_acl_data(now, unknown, PbFlag::Complete, &[0, 0, 0, 0]);
+
+        let command = stack
+            .poll_command()
+            .expect("HNOCP bypasses command credits even while faulted");
+        assert_eq!(
+            command.opcode(),
+            bt_core::hci::codes::op::HOST_NUMBER_OF_COMPLETED_PACKETS
+        );
+        assert!(stack.poll_command().is_none());
+    }
+
+    #[test]
     fn event_queue_overflow_is_observable() {
         let mut stack = test_stack();
         for code in 0..=16u8 {
