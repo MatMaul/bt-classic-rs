@@ -216,27 +216,31 @@ impl SecurityConfig {
     /// Returns the `OOB_Data_Present` value to report for `addr`.
     ///
     /// When a matching entry exists, the flags describe the P-192 and P-256
-    /// values it actually carries. P-256 is only advertised when Secure
-    /// Connections is enabled, because the host cannot use it otherwise. With
-    /// no matching entry the configured [`Self::oob_data_present`] value is
-    /// reported, so an application that manages OOB data dynamically can still
-    /// advertise it; the resulting request is then surfaced as
-    /// [`crate::Event::RemoteOobDataRequest`] instead of being refused.
+    /// values it actually carries; with no matching entry the configured
+    /// [`Self::oob_data_present`] value is used, so an application that manages
+    /// OOB data dynamically can still advertise it and receive
+    /// [`crate::Event::RemoteOobDataRequest`].
+    ///
+    /// Vol 2 Part C §4.2.7.1 Table 4.24: when Secure Connections is enabled,
+    /// only P-256 OOB data is usable, so P-192 is never advertised (a P-192-only
+    /// entry reports [`OobDataPresent::NONE`]). When Secure Connections is
+    /// disabled, P-256 is not advertised.
     #[must_use]
     pub fn reported_oob_data_present_for(
         &self,
         addr: BdAddr,
         secure_connections: bool,
     ) -> OobDataPresent {
-        match self.oob_data_for(addr) {
-            Some(entry) => {
-                let mut flags = OobDataPresent::NONE.with_p192(entry.p192().is_some());
-                if secure_connections && entry.p256().is_some() {
-                    flags = flags.with_p256(true);
-                }
-                flags
-            }
+        let flags = match self.oob_data_for(addr) {
+            Some(entry) => OobDataPresent::NONE
+                .with_p192(entry.p192().is_some())
+                .with_p256(entry.p256().is_some()),
             None => self.oob_data_present,
+        };
+        if secure_connections {
+            OobDataPresent::NONE.with_p256(flags.p256())
+        } else {
+            OobDataPresent::NONE.with_p192(flags.p192())
         }
     }
 
@@ -376,13 +380,15 @@ mod tests {
 
         assert_eq!(config.oob_data_for(peer).unwrap().p192(), Some(p192));
         assert_eq!(config.oob_data_for(peer).unwrap().p256(), Some(p256));
+        // Table 4.24: under Secure Connections only P-256 is advertised.
         assert_eq!(
             config.reported_oob_data_present_for(peer, true),
-            OobDataPresent::BOTH
+            OobDataPresent::P256
         );
+        // Table 4.24: P-192-only data is unusable under Secure Connections.
         assert_eq!(
             config.reported_oob_data_present_for(other, true),
-            OobDataPresent::P192
+            OobDataPresent::NONE
         );
         assert_eq!(
             config.reported_oob_data_present_for(other, false),
@@ -403,6 +409,21 @@ mod tests {
         assert_eq!(
             p256_only.reported_oob_data_present_for(peer, false),
             OobDataPresent::NONE
+        );
+
+        // A dynamic (unlisted) P-192-only configuration is also suppressed
+        // under Secure Connections.
+        let dynamic = SecurityConfig {
+            oob_data_present: OobDataPresent::P192,
+            ..SecurityConfig::new()
+        };
+        assert_eq!(
+            dynamic.reported_oob_data_present_for(peer, true),
+            OobDataPresent::NONE
+        );
+        assert_eq!(
+            dynamic.reported_oob_data_present_for(peer, false),
+            OobDataPresent::P192
         );
     }
 

@@ -2855,7 +2855,7 @@ mod tests {
     fn remote_oob_request_is_surfaced_when_advertised_without_static_data() {
         let config = HostConfig {
             security: SecurityConfig {
-                oob_data_present: bt_core::addr::OobDataPresent::P192,
+                oob_data_present: bt_core::addr::OobDataPresent::P256,
                 ..SecurityConfig::new()
             },
             ..HostConfig::default()
@@ -2873,7 +2873,7 @@ mod tests {
             Some(Event::RemoteOobDataRequest { addr: link_addr() })
         );
 
-        host.reply_oob_data(link_addr(), Some(p192()), None)
+        host.reply_oob_data(link_addr(), None, Some(p256()))
             .unwrap();
         match host.poll_command() {
             Some(Command::RemoteOobExtendedDataRequestReply {
@@ -2883,10 +2883,10 @@ mod tests {
                 r_256,
                 ..
             }) => {
-                assert_eq!(c_192, *p192().c());
-                assert_eq!(r_192, *p192().r());
-                assert_eq!(c_256, [0; 16]);
-                assert_eq!(r_256, [0; 16]);
+                assert_eq!(c_192, [0; 16]);
+                assert_eq!(r_192, [0; 16]);
+                assert_eq!(c_256, *p256().c());
+                assert_eq!(r_256, *p256().r());
             }
             other => panic!("expected extended OOB reply, got {other:?}"),
         }
@@ -2924,7 +2924,7 @@ mod tests {
     fn reply_oob_data_rejects_values_the_controller_cannot_carry() {
         let config = HostConfig {
             security: SecurityConfig {
-                oob_data_present: bt_core::addr::OobDataPresent::P256,
+                oob_data_present: bt_core::addr::OobDataPresent::P192,
                 ..SecurityConfig::new()
             },
             ..HostConfig::default()
