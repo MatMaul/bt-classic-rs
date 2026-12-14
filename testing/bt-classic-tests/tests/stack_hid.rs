@@ -663,6 +663,7 @@ fn security_requirements_block_discovery() {
         now,
         &Event::EncryptionChanged {
             handle: pair.handle,
+            status: Status::SUCCESS,
             encryption: EncryptionEnabled::Off,
             key_size: None,
             security: SecurityState::NONE,
@@ -675,6 +676,7 @@ fn security_requirements_block_discovery() {
         now,
         &Event::EncryptionChanged {
             handle: pair.handle,
+            status: Status::SUCCESS,
             encryption: EncryptionEnabled::OnAesCcm,
             key_size: Some(16),
             security: SecurityState {

@@ -415,7 +415,13 @@ pub enum Event<'a> {
     EncryptionChanged {
         /// Connection handle.
         handle: ConnHandle,
-        /// Reported `Encryption_Enabled` value.
+        /// Completion status of the encryption change or request.
+        ///
+        /// A failed `Encryption Change` event, a rejected `Set Connection
+        /// Encryption` command, or a security timeout reports the failure here
+        /// while `encryption` keeps the link's previous state.
+        status: Status,
+        /// Current `Encryption_Enabled` value.
         encryption: EncryptionEnabled,
         /// Negotiated key size in octets, or `None` when unknown.
         ///
@@ -939,6 +945,7 @@ mod tests {
         assert!(matches!(
             Event::EncryptionChanged {
                 handle: HANDLE,
+                status: Status::SUCCESS,
                 encryption: EncryptionEnabled::OnAesCcm,
                 key_size: Some(16),
                 security,

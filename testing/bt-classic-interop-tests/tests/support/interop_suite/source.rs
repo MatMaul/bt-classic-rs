@@ -6,6 +6,7 @@ use bt_classic_a2dp::avdtp::SessionConfig;
 use bt_classic_a2dp::{A2dpEvent, A2dpSource, SourceConfig, SourceState};
 use bt_classic_core::{Event as CoreEvent, SecurityRequirements};
 use bt_classic_sbc::{AllocationMethod, Blocks, ChannelMode, SamplingFrequency, Subbands};
+use bt_core::Status;
 
 use super::super::a2dp::{
     PACKETS, SessionOptions, SourceHarness, event_count, fill_pcm, pump_source,
@@ -216,6 +217,7 @@ pub fn source_retries_after_security_required<B: Backend>() {
             session.clock.now(),
             &CoreEvent::EncryptionChanged {
                 handle,
+                status: Status::SUCCESS,
                 encryption: security.encryption,
                 key_size: (security.key_size != 0).then_some(security.key_size),
                 security,

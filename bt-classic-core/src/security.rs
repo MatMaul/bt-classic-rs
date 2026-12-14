@@ -285,7 +285,9 @@ pub enum SecurityNotice {
     EncryptionChanged {
         /// Connection handle.
         handle: ConnHandle,
-        /// Reported `Encryption_Enabled` value.
+        /// Completion status of the encryption change or request.
+        status: Status,
+        /// Current `Encryption_Enabled` value.
         encryption: EncryptionEnabled,
         /// Negotiated key size in octets, or `None` when unknown.
         key_size: Option<u8>,
@@ -978,6 +980,7 @@ impl SecurityManager {
             }
             Event::EncryptionChanged {
                 handle,
+                status,
                 encryption,
                 key_size,
                 security,
@@ -985,6 +988,7 @@ impl SecurityManager {
                 // Queue the event notice before the derived plaintext notice.
                 self.notify(SecurityNotice::EncryptionChanged {
                     handle: *handle,
+                    status: *status,
                     encryption: *encryption,
                     key_size: *key_size,
                 });
@@ -2362,6 +2366,7 @@ mod tests {
 
         security.handle_event(&Event::EncryptionChanged {
             handle,
+            status: Status::SUCCESS,
             encryption: EncryptionEnabled::OnAesCcm,
             key_size: Some(16),
             security: level_two_encrypted_state(16),
@@ -2475,6 +2480,7 @@ mod tests {
 
         security.handle_event(&Event::EncryptionChanged {
             handle: ConnHandle::new(2).unwrap(),
+            status: Status::SUCCESS,
             encryption: EncryptionEnabled::OnAesCcm,
             key_size: Some(16),
             security: SecurityState::NONE,
@@ -2502,6 +2508,7 @@ mod tests {
 
         security.handle_event(&Event::EncryptionChanged {
             handle,
+            status: Status::SUCCESS,
             encryption: EncryptionEnabled::Off,
             key_size: None,
             security: level_two_state(),
@@ -2510,6 +2517,7 @@ mod tests {
             security.poll_notice(),
             Some(SecurityNotice::EncryptionChanged {
                 handle,
+                status: Status::SUCCESS,
                 encryption: EncryptionEnabled::Off,
                 key_size: None,
             })
@@ -2580,6 +2588,7 @@ mod tests {
         });
         security.handle_event(&Event::EncryptionChanged {
             handle,
+            status: Status::SUCCESS,
             encryption: EncryptionEnabled::OnAesCcm,
             key_size: Some(16),
             security: level_two_encrypted_state(16),
@@ -2600,6 +2609,7 @@ mod tests {
             security.poll_notice(),
             Some(SecurityNotice::EncryptionChanged {
                 handle,
+                status: Status::SUCCESS,
                 encryption: EncryptionEnabled::OnAesCcm,
                 key_size: Some(16),
             })
@@ -2620,6 +2630,7 @@ mod tests {
         });
         security.handle_event(&Event::EncryptionChanged {
             handle,
+            status: Status::SUCCESS,
             encryption: EncryptionEnabled::OnAesCcm,
             key_size: Some(16),
             security: level_two_encrypted_state(16),
@@ -2631,6 +2642,7 @@ mod tests {
         // plaintext link is ready for profile traffic.
         security.handle_event(&Event::EncryptionChanged {
             handle,
+            status: Status::SUCCESS,
             encryption: EncryptionEnabled::Off,
             key_size: None,
             security: level_two_state(),
@@ -2641,6 +2653,7 @@ mod tests {
             security.poll_notice(),
             Some(SecurityNotice::EncryptionChanged {
                 handle,
+                status: Status::SUCCESS,
                 encryption: EncryptionEnabled::Off,
                 key_size: None,
             })
@@ -2726,6 +2739,7 @@ mod tests {
         });
         security.handle_event(&Event::EncryptionChanged {
             handle,
+            status: Status::SUCCESS,
             encryption: EncryptionEnabled::OnAesCcm,
             key_size: Some(16),
             security: SecurityState {
@@ -2810,6 +2824,7 @@ mod tests {
         });
         security.handle_event(&Event::EncryptionChanged {
             handle,
+            status: Status::SUCCESS,
             encryption: EncryptionEnabled::OnAesCcm,
             key_size: Some(16),
             security: SecurityState {
@@ -2844,6 +2859,7 @@ mod tests {
         };
         security.handle_event(&Event::EncryptionChanged {
             handle,
+            status: Status::SUCCESS,
             encryption: EncryptionEnabled::OnAesCcm,
             key_size: Some(16),
             security: level_two,

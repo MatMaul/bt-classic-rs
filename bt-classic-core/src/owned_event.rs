@@ -387,7 +387,9 @@ pub enum OwnedEvent {
     EncryptionChanged {
         /// Connection handle.
         handle: ConnHandle,
-        /// Reported `Encryption_Enabled` value.
+        /// Completion status of the encryption change or request.
+        status: Status,
+        /// Current `Encryption_Enabled` value.
         encryption: EncryptionEnabled,
         /// Negotiated key size in octets, or `None` when unknown.
         key_size: Option<u8>,
@@ -657,11 +659,13 @@ impl Event<'_> {
             },
             Self::EncryptionChanged {
                 handle,
+                status,
                 encryption,
                 key_size,
                 security,
             } => OwnedEvent::EncryptionChanged {
                 handle,
+                status,
                 encryption,
                 key_size,
                 security,

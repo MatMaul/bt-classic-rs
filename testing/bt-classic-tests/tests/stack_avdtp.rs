@@ -587,6 +587,7 @@ fn security_requirement_blocks_setup_until_satisfied() {
         pair.now,
         &CoreEvent::EncryptionChanged {
             handle: pair.handle,
+            status: Status::SUCCESS,
             encryption: EncryptionEnabled::OnAesCcm,
             key_size: Some(16),
             security: SecurityState {

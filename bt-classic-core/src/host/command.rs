@@ -364,7 +364,7 @@ impl<
             }
             CommandContext::GapEncrypt { handle, .. } => {
                 self.clear_security_procedure(handle);
-                self.emit_encryption_state(handle);
+                self.emit_encryption_state(handle, Status::HOST_TIMEOUT);
             }
             CommandContext::GapSecurity(reply) => {
                 self.fail_security_reply(reply, Status::HOST_TIMEOUT)
@@ -548,7 +548,7 @@ impl<
             }
             CommandContext::GapEncrypt { handle, .. } => {
                 self.clear_security_procedure(handle);
-                self.emit_encryption_state(handle);
+                self.emit_encryption_state(handle, status);
             }
             CommandContext::GapSecurity(reply) => self.fail_security_reply(reply, status),
             CommandContext::GapReadEncryptionKeySize(_) => {}

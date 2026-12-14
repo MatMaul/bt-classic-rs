@@ -831,6 +831,7 @@ fn authenticate_and_encrypt_commands_update_state() {
         stack.poll_event(),
         Some(Event::EncryptionChanged {
             handle: event_handle,
+            status: Status::SUCCESS,
             encryption: EncryptionEnabled::OnAesCcm,
             key_size: Some(16),
             ..
@@ -851,6 +852,7 @@ fn authenticate_and_encrypt_commands_update_state() {
         stack.poll_event(),
         Some(Event::EncryptionChanged {
             handle: event_handle,
+            status: Status::SUCCESS,
             encryption: EncryptionEnabled::Off,
             key_size: None,
             ..
@@ -879,6 +881,7 @@ fn authenticate_and_encrypt_commands_update_state() {
         stack.poll_event(),
         Some(Event::EncryptionChanged {
             handle: event_handle,
+            status: Status::SUCCESS,
             encryption: EncryptionEnabled::OnAesCcm,
             key_size: Some(16),
             ..
@@ -910,6 +913,7 @@ fn v1_encryption_change_queries_and_applies_key_size() {
         stack.poll_event(),
         Some(Event::EncryptionChanged {
             handle: event_handle,
+            status: Status::SUCCESS,
             encryption: EncryptionEnabled::OnE0,
             key_size: None,
             ..
@@ -934,6 +938,7 @@ fn v1_encryption_change_queries_and_applies_key_size() {
         stack.poll_event(),
         Some(Event::EncryptionChanged {
             handle: event_handle,
+            status: Status::SUCCESS,
             encryption: EncryptionEnabled::OnE0,
             key_size: Some(7),
             ..
@@ -1125,6 +1130,7 @@ fn encryption_requirement_blocks_until_link_is_encrypted() {
         stack.poll_event(),
         Some(Event::EncryptionChanged {
             handle: event_handle,
+            status: Status::SUCCESS,
             encryption: EncryptionEnabled::OnAesCcm,
             key_size: Some(16),
             ..
@@ -1167,6 +1173,7 @@ fn encryption_failure_is_reported_and_can_be_retried() {
         stack.poll_event(),
         Some(Event::EncryptionChanged {
             handle: event_handle,
+            status: Status::AUTHENTICATION_FAILURE,
             encryption: EncryptionEnabled::Off,
             key_size: None,
             ..
@@ -1206,6 +1213,7 @@ fn encryption_timeout_clears_the_procedure() {
         stack.poll_event(),
         Some(Event::EncryptionChanged {
             handle: event_handle,
+            status: Status::HOST_TIMEOUT,
             encryption: EncryptionEnabled::Off,
             key_size: None,
             ..
@@ -1336,6 +1344,7 @@ fn peer_encryption_change_keeps_the_authentication_procedure() {
         stack.poll_event(),
         Some(Event::EncryptionChanged {
             handle: event_handle,
+            status: Status::SUCCESS,
             encryption: EncryptionEnabled::OnAesCcm,
             key_size: Some(16),
             ..
@@ -1680,6 +1689,7 @@ fn security_manager_does_not_report_ready_for_an_unencrypted_peer() {
         security.poll_notice(),
         Some(SecurityNotice::EncryptionChanged {
             handle,
+            status: Status::SUCCESS,
             encryption: EncryptionEnabled::Off,
             key_size: None,
         })
@@ -1734,6 +1744,7 @@ fn security_manager_does_not_report_ready_when_encryption_is_rejected() {
         security.poll_notice(),
         Some(SecurityNotice::EncryptionChanged {
             handle,
+            status: Status::COMMAND_DISALLOWED,
             encryption: EncryptionEnabled::Off,
             key_size: None,
         })

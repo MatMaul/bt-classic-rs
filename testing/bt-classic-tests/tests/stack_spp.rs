@@ -447,6 +447,7 @@ fn security_gates_discovery_and_connection() {
             now,
             &Event::EncryptionChanged {
                 handle,
+                status: Status::SUCCESS,
                 encryption: EncryptionEnabled::OnAesCcm,
                 key_size: Some(16),
                 security: SecurityState {

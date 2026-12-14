@@ -267,12 +267,13 @@ pub fn print_security_notice(notice: &SecurityNotice) {
             println!("authentication complete for {addr}: {status:?}");
         }
         SecurityNotice::EncryptionChanged {
+            status,
             encryption,
             key_size,
             ..
         } => {
             let key_size = key_size.map_or_else(|| "unknown".to_string(), |size| size.to_string());
-            println!("encryption {encryption:?} (key size {key_size})");
+            println!("encryption {encryption:?} (key size {key_size}, status {status:?})");
         }
         SecurityNotice::SecurityRequired {
             handle,
@@ -292,6 +293,9 @@ pub fn print_security_notice(notice: &SecurityNotice) {
                 "link {handle:?} is authenticated without encryption (ready: {ready}); \
                  enable encryption before starting a profile that needs it"
             );
+        }
+        SecurityNotice::LinkAbandoned { handle } => {
+            println!("security manager abandoned the procedure on link {handle:?}");
         }
     }
 }

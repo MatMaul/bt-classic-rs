@@ -571,6 +571,7 @@ fn security_requirements_block_connection_until_satisfied() {
             now,
             &CoreEvent::EncryptionChanged {
                 handle: pair.handle,
+                status: Status::SUCCESS,
                 encryption: EncryptionEnabled::OnAesCcm,
                 key_size: Some(16),
                 security,

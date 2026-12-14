@@ -1298,6 +1298,7 @@ impl<
         }
         self.push_event(EventMeta::EncryptionChanged {
             handle,
+            status,
             encryption: security.encryption,
             key_size: key_size_or_unknown(security.key_size),
             security,
@@ -1361,6 +1362,7 @@ impl<
         );
         self.push_event(EventMeta::EncryptionChanged {
             handle: expected,
+            status: Status::SUCCESS,
             encryption: security.encryption,
             key_size: Some(key_size),
             security,
@@ -1389,7 +1391,9 @@ impl<
                 | SecurityProcedure::AwaitPeerAuthentication { .. } => {
                     self.emit_authentication_result(handle, Status::HOST_TIMEOUT);
                 }
-                SecurityProcedure::Encrypt { .. } => self.emit_encryption_state(handle),
+                SecurityProcedure::Encrypt { .. } => {
+                    self.emit_encryption_state(handle, Status::HOST_TIMEOUT)
+                }
             }
         }
     }
@@ -1499,11 +1503,12 @@ impl<
         });
     }
 
-    pub(super) fn emit_encryption_state(&mut self, handle: ConnHandle) {
+    pub(super) fn emit_encryption_state(&mut self, handle: ConnHandle, status: Status) {
         if let Some(connection) = self.gap.connection(handle) {
             let security = connection.security;
             self.push_event(EventMeta::EncryptionChanged {
                 handle,
+                status,
                 encryption: security.encryption,
                 key_size: key_size_or_unknown(security.key_size),
                 security,
@@ -1658,6 +1663,7 @@ mod tests {
             host.poll_event(),
             Some(Event::EncryptionChanged {
                 handle,
+                status: Status::SUCCESS,
                 encryption: EncryptionEnabled::OnAesCcm,
                 key_size: Some(16),
                 ..

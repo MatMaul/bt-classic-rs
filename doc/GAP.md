@@ -282,7 +282,11 @@ Encryption:
 - `encrypt(handle, enable)` sends `Set Connection Encryption`.
 - `Encryption Change` (v1/v2) updates state and emits
   `Event::EncryptionChanged`, preserving the raw `Encryption_Enabled` value
-  (E0 versus AES-CCM) and an optional key size.
+  (E0 versus AES-CCM), an optional key size, and a `status`. A failed event, a
+  rejected `Set Connection Encryption`, or a security timeout sets `status` to
+  the failure while `encryption` keeps the link's previous state, so an
+  application can distinguish a failed enable from an already-off link.
+  `SecurityNotice::EncryptionChanged` carries the same status.
 - `Encryption Change` only completes an outstanding `Encrypt` request. The
   controller generates the event on both devices, so a peer-triggered change
   does not clear an outstanding `Authentication Requested` procedure; that

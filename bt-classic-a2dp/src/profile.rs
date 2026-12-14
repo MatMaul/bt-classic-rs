@@ -395,6 +395,7 @@ mod tests {
         };
         let changed = Event::EncryptionChanged {
             handle: HANDLE,
+            status: Status::SUCCESS,
             encryption: EncryptionEnabled::OnAesCcm,
             key_size: Some(16),
             security: encrypted,
