@@ -987,20 +987,12 @@ mod tests {
         for (offset, value) in [
             (3, 0u8),  // TX window below minimum
             (3, 64),   // TX window above maximum
-            (5, 0xc7), // Retransmission timeout (199 ms)
-            (7, 0xe7), // Monitor timeout (999 ms)
             (9, 0x00), // MPS 0
         ] {
             let mut data = ERTM_OPTION;
             data[offset] = value;
             if offset == 9 {
                 data[10] = 0;
-            }
-            if offset == 5 {
-                data[6] = 0;
-            }
-            if offset == 7 {
-                data[8] = 0x03;
             }
             let options = parse_config_options(&data).unwrap();
             assert_eq!(
@@ -1009,6 +1001,30 @@ mod tests {
                 "offset {offset}"
             );
             assert_eq!(options.echo.as_slice(), &data[..], "offset {offset}");
+        }
+    }
+
+    #[test]
+    fn config_options_accept_any_ertm_timeout_value() {
+        // The timeout fields are plain 16-bit millisecond fields; effective
+        // timers are floored locally, so any value is accepted.
+        for (offset, bytes, expected) in [
+            (5, [0xc7u8, 0x00], 199u16),
+            (5, [0xe1, 0x2e], 12_001),
+            (7, [0xe7, 0x03], 999),
+            (7, [0xe1, 0x2e], 12_001),
+        ] {
+            let mut data = ERTM_OPTION;
+            data[offset] = bytes[0];
+            data[offset + 1] = bytes[1];
+            let options = parse_config_options(&data).unwrap();
+            assert_eq!(options.result, config_result::SUCCESS, "offset {offset}");
+            let params = options.ertm.expect("ERTM parameters");
+            if offset == 5 {
+                assert_eq!(params.retransmission_timeout, expected);
+            } else {
+                assert_eq!(params.monitor_timeout, expected);
+            }
         }
     }
 

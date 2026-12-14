@@ -406,6 +406,14 @@ fn outbound_connection_discovers_link_information_and_disconnects() {
     assert_eq!(stack.connections().count(), 1);
 
     controller.role_change(&mut stack, now, Status::SUCCESS, PEER, Role::Peripheral);
+    assert_eq!(
+        stack.poll_event(),
+        Some(Event::RoleChanged {
+            handle,
+            addr: PEER,
+            role: Role::Peripheral,
+        })
+    );
     assert_eq!(stack.connection(handle).unwrap().role, Role::Peripheral);
 
     stack

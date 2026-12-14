@@ -135,8 +135,7 @@ pub use l2cap::{
     ERTM_DEFAULT_MAX_TRANSMIT, ERTM_DEFAULT_MONITOR_TIMEOUT, ERTM_DEFAULT_RETRANSMISSION_TIMEOUT,
     ERTM_DEFAULT_TX_WINDOW, ERTM_INFINITE_MAX_TRANSMIT, ERTM_MAX_TX_WINDOW, ERTM_MIN_TX_WINDOW,
     ErtmParams, L2capChannelParams, L2capMode, L2capModeMask, MIN_DYNAMIC_CID, MIN_MTU, OwnerId,
-    Psm, PsmPolicy, RX_OVERRUN_LIMIT,
-    ReliabilityCounters, SIGNALING_CID, SegmentedParams,
+    Psm, PsmPolicy, RX_OVERRUN_LIMIT, ReliabilityCounters, SIGNALING_CID, SegmentedParams,
 };
 pub use ops::{
     ActionProfile, CoreEventHandler, DynCoreEventHandler, HostOps, Listening, ListeningProfile,

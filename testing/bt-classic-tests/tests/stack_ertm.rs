@@ -591,7 +591,7 @@ fn policy_registration_validates_mode_and_parameters() {
 fn outbound_connect_validates_ertm_parameters() {
     let mut pair = Pair::new(1024);
     let mut invalid = ertm_params(8);
-    invalid.monitor_timeout = 999;
+    invalid.tx_window = 0;
     assert_eq!(
         pair.a.l2cap_connect_with_params(
             pair.now,

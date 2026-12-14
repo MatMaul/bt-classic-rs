@@ -881,7 +881,9 @@ mod tests {
         let _ = host.poll_event();
 
         host.connect(Instant::ZERO, peer()).unwrap();
-        let command = host.poll_command().expect("queued create-connection command");
+        let command = host
+            .poll_command()
+            .expect("queued create-connection command");
         assert!(matches!(
             command,
             Command::CreateConnection { clock_offset, .. } if clock_offset == 0x8123
