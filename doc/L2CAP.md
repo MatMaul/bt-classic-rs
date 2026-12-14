@@ -604,6 +604,15 @@ frame format, sequence space, SAR, MPS, and FCS, but is not acknowledged.
   example) leave the retransmission and monitor timeout fields zero. Zero is the
   required ACL-U value, so `parse_config_options` accepts it unchanged instead
   of rejecting the request; rejecting it stalls the configuration procedure.
+- **ERTM `Flush_Occurred`:** ERTM ACL packets are marked non-automatic-flushable
+  (`PbFlag::FirstNonFlushable`, §7.5), so a controller `Flush_Occurred` mid-stream
+  can only come from an explicit host `HCI_Flush` (typically during teardown),
+  not from an automatic flush timeout. The stack does not keep flushed frames for
+  retransmission: on `Flush_Occurred` it aborts the active transmit SDU, releases
+  its buffer (`TxReady`), and advances the sequence space past the flushed
+  frames, reporting `ErtmFlush` with the affected sequence range (§8.6.2.1
+  permits immediate error recovery). This is a deliberate assumption; changing
+  it would require retaining sent frames until acknowledged.
 - **ERTM MaxTransmit direction:** the sender of the Retransmission and Flow
   Control option in a Configure Request specifies the value its peer must use,
   and MaxTransmit values in a Configure Response are ignored (Vol 3 Part A
