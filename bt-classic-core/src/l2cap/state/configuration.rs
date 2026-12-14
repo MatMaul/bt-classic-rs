@@ -195,6 +195,15 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
             .and_then(|conn| conn.peer_features)
     }
 
+    /// Returns whether the peer indicated FCS option support.
+    ///
+    /// §5.5: the FCS option shall only be sent to a peer that advertised the
+    /// FCS bit in its Extended Feature Mask.
+    fn peer_supports_fcs(&self, conn_index: usize) -> bool {
+        self.connection_peer_features(conn_index)
+            .is_some_and(|mask| mask & extended_features::FCS != 0)
+    }
+
     /// Sends an Extended Feature Mask Information Request for the peer.
     ///
     /// The request is tracked as the connection's outstanding transaction, so a
@@ -265,7 +274,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                 .is_some_and(|mask| mask & extended_features::ENHANCED_RETRANSMISSION != 0);
             if !supports_ertm {
                 params.mode = L2capMode::Basic;
-            } else if !peer_features.is_some_and(|mask| mask & extended_features::FCS != 0) {
+            } else if !self.peer_supports_fcs(conn_index) {
                 // The FCS option cannot be negotiated with this peer; the
                 // default is FCS enabled (§5.5).
                 params.ertm.fcs = true;
@@ -293,10 +302,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
             // timers are derived from the link's flush timeout, or the
             // no-flush floor.
             let _ = request.extend_from_slice(&signal::encode_rfc_request_option(&params.ertm));
-            if self
-                .connection_peer_features(conn_index)
-                .is_some_and(|mask| mask & extended_features::FCS != 0)
-            {
+            if self.peer_supports_fcs(conn_index) {
                 let _ = request.extend_from_slice(&signal::encode_fcs_option(params.ertm.fcs));
             }
         }
@@ -391,7 +397,12 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
             // §5.4: a positive response carries the timeout values the sender
             // will use, never the zero placeholders from the peer's request.
             let _ = options.extend_from_slice(&signal::encode_rfc_response_option(&ertm));
-            let _ = options.extend_from_slice(&signal::encode_fcs_option(ertm.fcs));
+            // §5.5: the FCS option shall only be sent to a peer that advertised
+            // the FCS bit in its Extended Feature Mask. Omitting it leaves the
+            // 16-bit FCS default in force on both sides.
+            if self.peer_supports_fcs(conn_index) {
+                let _ = options.extend_from_slice(&signal::encode_fcs_option(ertm.fcs));
+            }
         }
 
         let response = configure_response_data(remote_cid, config_result::SUCCESS, flags, &options);

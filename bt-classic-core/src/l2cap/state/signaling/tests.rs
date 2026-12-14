@@ -119,6 +119,55 @@ fn fcs_option_is_omitted_when_the_peer_lacks_the_bit() {
     assert!(channel.params.ertm.fcs, "the default FCS stays enabled");
 }
 
+/// Returns the positive Configure Response emitted for an inbound ERTM
+/// Configure Request, after draining the local Configure Request.
+fn inbound_ertm_configure_accept(peer_features: u32, request: &[u8]) -> std::vec::Vec<u8> {
+    let now = Instant::from_micros(0);
+    let (mut state, handle, _conn_index) = inbound_ertm_state(Some(peer_features));
+    let local_request = poll_signaling(&mut state, now);
+    assert_eq!(local_request[4], code::CONFIGURE_REQUEST);
+    state
+        .receive(handle, PbFlag::Complete, request, now)
+        .unwrap();
+    let response = poll_signaling(&mut state, now);
+    assert_eq!(response[4], code::CONFIGURE_RESPONSE);
+    response
+}
+
+#[test]
+fn configure_accept_omits_fcs_when_the_peer_lacks_the_bit() {
+    let local_cid = MIN_DYNAMIC_CID;
+    let response = inbound_ertm_configure_accept(
+        extended_features::ENHANCED_RETRANSMISSION,
+        &ertm_configure_request_without_fcs(local_cid, 9),
+    );
+    assert_eq!(response[5], 9);
+    assert_eq!(response_result(&response), config_result::SUCCESS);
+    assert!(
+        has_option(&response, option::RETRANSMISSION_AND_FLOW_CONTROL),
+        "ERTM must still be confirmed"
+    );
+    assert!(
+        !has_option(&response, option::FCS),
+        "the FCS option requires the peer's Extended Feature Mask bit"
+    );
+}
+
+#[test]
+fn configure_accept_includes_fcs_when_the_peer_advertised_it() {
+    let local_cid = MIN_DYNAMIC_CID;
+    let response = inbound_ertm_configure_accept(
+        extended_features::ENHANCED_RETRANSMISSION | extended_features::FCS,
+        &ertm_configure_request_without_fcs(local_cid, 9),
+    );
+    assert_eq!(response[5], 9);
+    assert_eq!(response_result(&response), config_result::SUCCESS);
+    assert!(
+        has_option(&response, option::FCS),
+        "an advertised FCS peer must receive the FCS option"
+    );
+}
+
 #[test]
 fn ertm_configuration_queries_the_peer_mask_first() {
     let now = Instant::from_micros(0);
@@ -372,6 +421,16 @@ fn ertm_configure_request_with(
     options.extend_from_slice(&MIN_MTU.to_le_bytes());
     options.extend_from_slice(&signal::encode_rfc_option(params));
     options.extend_from_slice(&signal::encode_fcs_option(params.fcs));
+    configure_request_with_flags(destination_cid, identifier, 0, &options)
+}
+
+/// An ERTM Configure Request without an FCS option, leaving the 16-bit FCS
+/// default in force (§5.5).
+fn ertm_configure_request_without_fcs(destination_cid: u16, identifier: u8) -> std::vec::Vec<u8> {
+    let mut options = std::vec::Vec::new();
+    options.extend_from_slice(&[option::MTU, 2]);
+    options.extend_from_slice(&MIN_MTU.to_le_bytes());
+    options.extend_from_slice(&signal::encode_rfc_option(&ErtmParams::new()));
     configure_request_with_flags(destination_cid, identifier, 0, &options)
 }
 
