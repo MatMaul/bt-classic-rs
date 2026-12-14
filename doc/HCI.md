@@ -344,7 +344,7 @@ SCO/eSCO support belongs to the core. Profiles use it as follows:
   (`0x0008`, `0x0010`, `0x0020`). `ScoParams::cvsd()` asks for HV3 and must use
   `0x0004`. Sending `0x0020` (EV5) in the legacy `Setup Synchronous Connection`
   makes the controller attempt an eSCO link, which peers commonly reject with
-  `Connection Failed to be Established` (`0x20`).
+  `Connection Failed to be Established` (`0x3E`).
 - **Transparent eSCO parameters:** `EscoParams::transparent` must describe a
   host-side codec, not linear PCM. The Linux kernel's controller-validated
   block uses transparent input/output coding formats (`0x03`), PCM data format
@@ -398,7 +398,7 @@ SCO/eSCO support belongs to the core. Profiles use it as follows:
   received packet-status octet; host-to-controller packets do not.
 - **Bose QC35 II refuses legacy SCO:** `Setup Synchronous Connection` with the
   HV3 packet type is rejected with `Connection Failed to be Established`
-  (`0x20`), so `audio_source --cvsd` never opens a link with that headset and
+  (`0x3E`), so `audio_source --cvsd` never opens a link with that headset and
   cannot be used to bisect the wideband path against it. The same headset
   accepts a transparent eSCO link through the legacy command (packet-type mask
   `0x0380`; older builds sent the reserved voice setting `0x0303`, the current
