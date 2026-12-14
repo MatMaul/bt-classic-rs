@@ -891,6 +891,28 @@ impl<
         }
     }
 
+    /// Discards the per-peer OOB authentication data after a failed pairing
+    /// attempt.
+    ///
+    /// Vol 3 Part C §5.2.2.7 requires both devices to discard the OOB
+    /// authentication data when Secure Simple Pairing fails with OOB data
+    /// present, and to fall back to the in-band association model. Keeping the
+    /// stale C and R values would make the next attempt advertise OOB again,
+    /// select the OOB association model, and fail the same way -- the deadlock
+    /// the section exists to prevent. The application observes the removal
+    /// through [`Self::security_config`] and can provision fresh values with
+    /// [`Self::set_oob_data`].
+    fn discard_oob_data_after_pairing_failure(&mut self, addr: BdAddr) {
+        if self.config.security.remove_oob_data(addr) {
+            warn!(
+                "security",
+                "oob data discarded after failed pairing",
+                text("addr"),
+                hex(&addr.octets())
+            );
+        }
+    }
+
     pub(super) fn handle_simple_pairing_complete(&mut self, status: Status, addr: BdAddr) {
         let handle = self
             .gap
@@ -934,6 +956,10 @@ impl<
         // any kind is accepted.
         self.gap.remove_security_requests(addr);
         if !status.is_success() {
+            // Vol 3 Part C §5.2.2.7: a failed Secure Simple Pairing attempt
+            // discards the OOB data that was in use, so a retry uses the
+            // in-band association model instead of stale C/R values.
+            self.discard_oob_data_after_pairing_failure(addr);
             // Vol 3 Part C §5.2.2.2: a failed pairing is conclusive, so any
             // inbound request held with a Pending response is refused now.
             if let Some(handle) = handle {
@@ -978,6 +1004,12 @@ impl<
             .connection(handle)
             .map(|connection| connection.addr)
             .unwrap_or(BdAddr::NULL);
+        // An IO capability exchange was recorded for this link only when Secure
+        // Simple Pairing was attempted, so a failure here may end an OOB
+        // pairing attempt. Legacy authentication leaves these at their defaults.
+        let ssp_attempted = self.gap.connection(handle).is_some_and(|connection| {
+            connection.remote_io_capability.is_some() || connection.remote_oob_data_present != 0
+        });
         if let Some(connection) = self.gap.connection_mut(handle) {
             connection.security.authenticated = status.is_success();
             if !status.is_success() {
@@ -1006,6 +1038,11 @@ impl<
         }
         self.continue_auto_security(handle, status);
         if !status.is_success() {
+            if ssp_attempted {
+                // Vol 3 Part C §5.2.2.7: Secure Simple Pairing failed with OOB
+                // data in use, so discard it and fall back to in-band.
+                self.discard_oob_data_after_pairing_failure(addr);
+            }
             // A failed authentication is conclusive for the security procedure
             // the retained channel was waiting on.
             let effects = self
@@ -1637,6 +1674,79 @@ mod tests {
             host.reply_link_key(link_addr(), &key, None),
             Err(Error::NotFound)
         );
+    }
+
+    fn config_with_oob() -> HostConfig {
+        HostConfig {
+            security: SecurityConfig::new()
+                .with_oob_data(link_addr(), p192())
+                .unwrap(),
+            ..HostConfig::default()
+        }
+    }
+
+    #[test]
+    fn failed_simple_pairing_discards_peer_oob_data() {
+        let mut host = ready_host_with(config_with_oob());
+        assert!(host.security_config().oob_data_for(link_addr()).is_some());
+
+        host.handle_simple_pairing_complete(Status::AUTHENTICATION_FAILURE, link_addr());
+
+        // Vol 3 Part C §5.2.2.7: a failed Secure Simple Pairing attempt discards
+        // the OOB data so a retry uses the in-band association model.
+        assert!(host.security_config().oob_data_for(link_addr()).is_none());
+    }
+
+    #[test]
+    fn successful_simple_pairing_keeps_peer_oob_data() {
+        let mut host = ready_host_with(config_with_oob());
+
+        host.handle_simple_pairing_complete(Status::SUCCESS, link_addr());
+
+        assert!(host.security_config().oob_data_for(link_addr()).is_some());
+    }
+
+    #[test]
+    fn failed_authentication_discards_peer_oob_data_when_ssp_was_attempted() {
+        let mut host = ready_host_with(config_with_oob());
+        host.handle_io_capability_response(
+            link_addr(),
+            IoCapabilities::DisplayOnly.to_hci(),
+            0,
+            AuthenticationRequirements::NONE,
+        );
+
+        host.handle_authentication_complete(Status::AUTHENTICATION_FAILURE, link_handle());
+
+        assert!(host.security_config().oob_data_for(link_addr()).is_none());
+    }
+
+    #[test]
+    fn failed_legacy_authentication_keeps_peer_oob_data() {
+        let mut host = ready_host_with(config_with_oob());
+
+        // No IO capability exchange was recorded, so this was legacy
+        // authentication and no OOB data was in use.
+        host.handle_authentication_complete(Status::AUTHENTICATION_FAILURE, link_handle());
+
+        assert!(host.security_config().oob_data_for(link_addr()).is_some());
+    }
+
+    #[test]
+    fn runtime_oob_data_can_be_provisioned_and_removed() {
+        let mut host = ready_host_with(HostConfig::default());
+        assert!(host.security_config().oob_data_for(link_addr()).is_none());
+
+        host.set_oob_data(crate::gap::PeerOobData::new(link_addr(), p192()))
+            .unwrap();
+        assert_eq!(
+            host.security_config().oob_data_for(link_addr()),
+            Some(crate::gap::PeerOobData::new(link_addr(), p192()))
+        );
+
+        assert!(host.remove_oob_data(link_addr()));
+        assert!(!host.remove_oob_data(link_addr()));
+        assert!(host.security_config().oob_data_for(link_addr()).is_none());
     }
 
     #[test]

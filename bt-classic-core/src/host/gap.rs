@@ -1,6 +1,7 @@
 use super::*;
 use crate::gap::{
     ACL_PACKET_DH1, ACL_PACKET_DH3, ACL_PACKET_DH5, ACL_PACKET_DM1, ACL_PACKET_DM3, ACL_PACKET_DM5,
+    PeerOobData,
 };
 
 impl<
@@ -368,6 +369,26 @@ impl<
     #[must_use]
     pub const fn security_config(&self) -> &SecurityConfig {
         &self.config.security
+    }
+
+    /// Stores the out-of-band authentication data for `entry`'s peer.
+    ///
+    /// This provisions OOB data at runtime, for example after the stack
+    /// discarded a stale entry following a failed pairing attempt (Vol 3 Part C
+    /// §5.2.2.7) and the application obtained fresh values over the OOB channel.
+    /// An existing entry for the same peer is replaced.
+    ///
+    /// Returns [`Error::WouldBlock`] when the bounded table is full and the peer
+    /// has no existing entry to replace.
+    pub fn set_oob_data(&mut self, entry: PeerOobData) -> Result<(), Error> {
+        self.config.security.set_oob_data(entry)
+    }
+
+    /// Removes the out-of-band authentication data configured for `addr`.
+    ///
+    /// Returns whether an entry was present.
+    pub fn remove_oob_data(&mut self, addr: BdAddr) -> bool {
+        self.config.security.remove_oob_data(addr)
     }
 
     /// Updates the local Extended Inquiry Response and queues

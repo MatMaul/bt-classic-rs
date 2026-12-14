@@ -186,14 +186,22 @@ SSP and legacy pairing:
   Complete, and keypress notifications.
 - Handle legacy PIN requests.
 - Do not log keys, PINs, or passkeys.
-- OOB data is configured per peer (`SecurityConfig::set_oob_data` or the
-  `with_oob_*` builders) and carries independent P-192 and P-256 C/R pairs. A
-  `Remote OOB Data Request` is answered automatically for the matching address.
-  When Secure Connections host support was accepted, the answer is always
-  `Remote OOB Extended Data Request Reply`; a missing P-192 or P-256 pair is
-  encoded as zeros, as Vol 4 Part E §7.1.53 requires. Without Secure
-  Connections, the host uses the legacy P-192 reply when P-192 data exists and
-  rejects a P-256-only entry, which the legacy command cannot carry.
+- OOB data is configured per peer (`Host::set_oob_data` at runtime, or
+  `SecurityConfig::set_oob_data` and the `with_oob_*` builders at construction)
+  and carries independent P-192 and P-256 C/R pairs. A `Remote OOB Data
+  Request` is answered automatically for the matching address. When Secure
+  Connections host support was accepted, the answer is always `Remote OOB
+  Extended Data Request Reply`; a missing P-192 or P-256 pair is encoded as
+  zeros, as Vol 4 Part E §7.1.53 requires. Without Secure Connections, the host
+  uses the legacy P-192 reply when P-192 data exists and rejects a P-256-only
+  entry, which the legacy command cannot carry.
+- If Secure Simple Pairing fails, the host discards the peer's OOB data (Vol 3
+  Part C §5.2.2.7) so a retry falls back to the in-band association model
+  instead of reusing stale C/R values. This is triggered by a negative `Simple
+  Pairing Complete` and by a failed `Authentication Complete` that follows an
+  SSP attempt. The application can observe the removal through
+  `Host::security_config` and provision fresh values with `Host::set_oob_data`.
+  Re-initiating authentication after the discard is left to the application.
 - The host does not issue `Read Local OOB Data` or `Read Local OOB Extended
   Data`; generating local C/R values for an out-of-band exchange remains an
   application/controller-side gap.
