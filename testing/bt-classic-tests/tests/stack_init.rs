@@ -30,6 +30,7 @@ fn initialization_reaches_ready() {
             op::READ_BD_ADDR,
             op::READ_BUFFER_SIZE,
             op::READ_LOCAL_SUPPORTED_FEATURES,
+            op::READ_LOCAL_SUPPORTED_COMMANDS,
             op::READ_LOCAL_EXTENDED_FEATURES,
             op::SET_EVENT_MASK,
             op::SET_EVENT_MASK_PAGE_2,
@@ -131,6 +132,29 @@ fn initialization_writes_configured_scan_parameters() {
         opcodes.last().copied(),
         Some(op::WRITE_SCAN_ENABLE),
         "scan enable must be the last initialization stage"
+    );
+}
+
+#[test]
+fn initialization_skips_stages_absent_from_supported_commands() {
+    let now = Instant::from_micros(0);
+    let mut stack = DefaultHost::new(HostConfig::default());
+    let mut controller = FakeController::default();
+    // Host Buffer Size is octet 10, bit 6 (bit 86 in Supported_Commands).
+    controller.supported_commands[10] &= !(1 << 6);
+
+    stack.init(now);
+    let outcome = controller
+        .run_until_ready(&mut stack, now)
+        .expect("initialization should succeed");
+
+    assert!(stack.is_initialized());
+    assert!(
+        outcome
+            .commands
+            .iter()
+            .all(|command| command.opcode != op::HOST_BUFFER_SIZE),
+        "an optional stage absent from Supported_Commands must be skipped"
     );
 }
 
@@ -525,6 +549,7 @@ fn init_custom<const ACL_MTU: usize, const SCO_MTU: usize>(
                 params.extend_from_slice(&4u16.to_le_bytes());
             }
             op::READ_LOCAL_SUPPORTED_FEATURES => params.extend_from_slice(&[0xff; 8]),
+            op::READ_LOCAL_SUPPORTED_COMMANDS => params.extend_from_slice(&[0xff; 64]),
             op::READ_LOCAL_EXTENDED_FEATURES => {
                 params.extend_from_slice(&[0x02, 0x02]);
                 params.extend_from_slice(&[0xff; 8]);

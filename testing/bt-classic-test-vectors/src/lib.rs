@@ -5017,6 +5017,7 @@ fn command_argument_keys(command: &str) -> Option<&'static [&'static str]> {
         | "ReadBdAddr"
         | "ReadBufferSize"
         | "ReadLocalSupportedFeatures"
+        | "ReadLocalSupportedCommands"
         | "InquiryCancel" => NO_FIELDS,
         "ReadLocalExtendedFeatures" => &["page_number"],
         "SetEventMask" | "SetEventMaskPage2" => &["mask"],

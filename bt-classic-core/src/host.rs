@@ -422,6 +422,8 @@ pub enum InitStage {
     ReadBufferSize,
     /// `Read Local Supported Features`
     ReadLocalSupportedFeatures,
+    /// `Read Local Supported Commands`
+    ReadLocalSupportedCommands,
     /// `Read Local Extended Features`
     ReadLocalExtendedFeatures,
     /// `Set Event Mask`
@@ -487,7 +489,8 @@ impl InitStage {
             Self::ReadLocalVersionInformation => Self::ReadBdAddr,
             Self::ReadBdAddr => Self::ReadBufferSize,
             Self::ReadBufferSize => Self::ReadLocalSupportedFeatures,
-            Self::ReadLocalSupportedFeatures => Self::ReadLocalExtendedFeatures,
+            Self::ReadLocalSupportedFeatures => Self::ReadLocalSupportedCommands,
+            Self::ReadLocalSupportedCommands => Self::ReadLocalExtendedFeatures,
             Self::ReadLocalExtendedFeatures => Self::SetEventMask,
             Self::SetEventMask => Self::SetEventMaskPage2,
             Self::SetEventMaskPage2 => Self::WriteSimplePairingMode,
@@ -519,7 +522,8 @@ impl InitStage {
     const fn is_optional(self) -> bool {
         matches!(
             self,
-            Self::ReadLocalExtendedFeatures
+            Self::ReadLocalSupportedCommands
+                | Self::ReadLocalExtendedFeatures
                 | Self::SetEventMaskPage2
                 | Self::WriteSimplePairingMode
                 | Self::WriteSecureConnectionsHostSupport
@@ -546,6 +550,7 @@ impl InitStage {
             Self::ReadBdAddr => "read-bd-addr",
             Self::ReadBufferSize => "read-buffer-size",
             Self::ReadLocalSupportedFeatures => "read-local-features",
+            Self::ReadLocalSupportedCommands => "read-local-supported-commands",
             Self::ReadLocalExtendedFeatures => "read-local-extended-features",
             Self::SetEventMask => "set-event-mask",
             Self::SetEventMaskPage2 => "set-event-mask-page-2",
@@ -1044,6 +1049,13 @@ impl<
         features[bit_in_page / 8] & (1u8 << (bit_in_page % 8)) != 0
     }
 
+    /// Returns the controller's `Supported_Commands` bit mask once it has been
+    /// read by `Read Local Supported Commands`.
+    #[must_use]
+    pub const fn local_supported_commands(&self) -> Option<[u8; 64]> {
+        self.hci.local_supported_commands
+    }
+
     /// Returns the stage currently running, or the stage that failed.
     ///
     /// Returns `None` after a runtime transport fault; use
@@ -1166,6 +1178,9 @@ struct HciState {
     /// Local LMP feature pages, indexed by page number (0..=2). `None` means the
     /// page has not been read from the controller.
     local_feature_pages: [Option<[u8; 8]>; LOCAL_FEATURE_PAGES],
+    /// The 64-octet `Supported_Commands` bit mask from `Read Local Supported
+    /// Commands`, or `None` when the controller did not provide it.
+    local_supported_commands: Option<[u8; 64]>,
     /// Whether `Write Secure Connections Host Support(true)` succeeded.
     ///
     /// The optional command is skipped when the controller cannot support it,
@@ -1203,6 +1218,7 @@ impl HciState {
             command_credits: 1,
             local_version: None,
             local_feature_pages: [None; LOCAL_FEATURE_PAGES],
+            local_supported_commands: None,
             secure_connections_host_support: false,
             unknown_completed_packets: 0,
             unknown_acl_completions: [None; MAX_UNKNOWN_COMPLETION_HANDLES],

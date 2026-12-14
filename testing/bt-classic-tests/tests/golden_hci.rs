@@ -117,6 +117,7 @@ fn command_from(vector: &bt_classic_test_vectors::HciCommandVector) -> Command {
         "ReadBdAddr" => Command::ReadBdAddr,
         "ReadBufferSize" => Command::ReadBufferSize,
         "ReadLocalSupportedFeatures" => Command::ReadLocalSupportedFeatures,
+        "ReadLocalSupportedCommands" => Command::ReadLocalSupportedCommands,
         "ReadLocalExtendedFeatures" => Command::ReadLocalExtendedFeatures {
             page_number: vector.arg_u8("page_number"),
         },

@@ -69,6 +69,8 @@ pub struct FakeController {
     /// Maximum local feature page number reported by `Read Local Extended`
     /// `Features`.
     pub max_feature_page: u8,
+    /// Supported commands bitmap returned by `Read Local Supported Commands`.
+    pub supported_commands: [u8; 64],
     status_overrides: Vec<(u16, u8)>,
 }
 
@@ -91,6 +93,7 @@ impl Default for FakeController {
             local_features: [0xff; 8],
             local_extended_features: [0xff; 8],
             max_feature_page: 2,
+            supported_commands: [0xff; 64],
             status_overrides: Vec::new(),
         }
     }
@@ -155,6 +158,9 @@ impl FakeController {
                 }
                 op::READ_LOCAL_SUPPORTED_FEATURES => {
                     params.extend_from_slice(&self.local_features);
+                }
+                op::READ_LOCAL_SUPPORTED_COMMANDS => {
+                    params.extend_from_slice(&self.supported_commands);
                 }
                 op::READ_LOCAL_EXTENDED_FEATURES => {
                     let page = command.packet.get(3).copied().unwrap_or(0);

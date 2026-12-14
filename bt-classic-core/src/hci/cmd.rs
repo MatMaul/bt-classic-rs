@@ -255,6 +255,8 @@ pub enum Command {
     ReadBdAddr,
     /// Read the controller ACL/SCO buffer sizes and packet counts.
     ReadBufferSize,
+    /// Read the list of HCI commands supported by the local controller.
+    ReadLocalSupportedCommands,
     /// Read the local supported LMP feature bits.
     ReadLocalSupportedFeatures,
     /// Read a page of local extended LMP features.
@@ -580,6 +582,7 @@ impl Command {
             Self::ReadLocalVersionInformation => codes::op::READ_LOCAL_VERSION_INFORMATION,
             Self::ReadBdAddr => codes::op::READ_BD_ADDR,
             Self::ReadBufferSize => codes::op::READ_BUFFER_SIZE,
+            Self::ReadLocalSupportedCommands => codes::op::READ_LOCAL_SUPPORTED_COMMANDS,
             Self::ReadLocalSupportedFeatures => codes::op::READ_LOCAL_SUPPORTED_FEATURES,
             Self::ReadLocalExtendedFeatures { .. } => codes::op::READ_LOCAL_EXTENDED_FEATURES,
             Self::SetEventMask(_) => codes::op::SET_EVENT_MASK,
@@ -685,6 +688,7 @@ impl Command {
             | Self::ReadLocalVersionInformation
             | Self::ReadBdAddr
             | Self::ReadBufferSize
+            | Self::ReadLocalSupportedCommands
             | Self::ReadLocalSupportedFeatures
             | Self::InquiryCancel
             | Self::ReadVoiceSetting => 0,
@@ -769,6 +773,7 @@ impl Command {
             | Self::ReadLocalVersionInformation
             | Self::ReadBdAddr
             | Self::ReadBufferSize
+            | Self::ReadLocalSupportedCommands
             | Self::ReadLocalSupportedFeatures
             | Self::InquiryCancel
             | Self::ReadVoiceSetting => {}
@@ -1551,6 +1556,7 @@ mod tests {
             Command::ReadLocalVersionInformation,
             Command::ReadBdAddr,
             Command::ReadBufferSize,
+            Command::ReadLocalSupportedCommands,
             Command::ReadLocalSupportedFeatures,
             Command::ReadLocalExtendedFeatures { page_number: 2 },
             Command::SetEventMask(0),

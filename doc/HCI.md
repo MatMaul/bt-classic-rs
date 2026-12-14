@@ -113,29 +113,42 @@ Parse rules:
 2. `Read Local Version Information`
 3. `Read BD_ADDR`
 4. `Read Buffer Size`
-5. `Read Local Supported Features`
-6. `Set Event Mask`
-7. `Set Event Mask Page 2`
-8. `Write Simple Pairing Mode` (when the controller reports the feature)
-9. `Write Secure Connections Host Support` (when enabled and supported)
-10. `Write Local Name`
-11. `Write Class of Device`
-12. Optional `Write Extended Inquiry Response` (when `HostConfig::eir` is set)
-13. Optional `Write Inquiry Mode` (when `HostConfig::inquiry_mode` is set)
-14. Optional `Write Inquiry/Page Scan Activity` and `Write Inquiry/Page Scan
+5. `Read Local Supported Features` (page 0 feature mask)
+6. `Read Local Supported Commands` (64-octet `Supported_Commands` mask)
+7. `Read Local Extended Features` (page 2 when the controller reports
+   Extended Features or advertises the command)
+8. `Set Event Mask`
+9. `Set Event Mask Page 2`
+10. `Write Simple Pairing Mode` (when page 0 feature bit 51 is set)
+11. `Write Secure Connections Host Support` (when enabled and page 2 feature
+    bit 136 is set; the LMP version is only a fallback when page 2 could not be
+    read)
+12. `Write Local Name`
+13. `Write Class of Device`
+14. Optional `Write Extended Inquiry Response` (when `HostConfig::eir` is set)
+15. Optional `Write Inquiry Mode` (when `HostConfig::inquiry_mode` is set)
+16. Optional `Write Inquiry/Page Scan Activity` and `Write Inquiry/Page Scan
     Type` (each when the corresponding `HostConfig` field is set)
-15. `Write Page Timeout`
-16. `Write Connection Accept Timeout`
-17. `Write Authentication Enable` (legacy policy)
-18. Optional flow-control setup
-19. Optional voice setting for synchronous audio
-20. `Write Scan Enable` (last, so the device is not discoverable or
+17. `Write Page Timeout`
+18. `Write Connection Accept Timeout`
+19. `Write Authentication Enable` (legacy policy)
+20. Optional flow-control setup
+21. Optional voice setting for synchronous audio
+22. `Write Scan Enable` (last, so the device is not discoverable or
     connectable before the rest of the configuration completes)
-21. Emit `Event::Ready { bd_addr, ... }`
+23. Emit `Event::Ready { bd_addr, ... }`
 
-Some controllers do not support every optional command; treat "unsupported" as a
-warning where the spec allows it and continue. Required failures abort
+Optional stages whose command is absent from the controller's
+`Supported_Commands` mask are skipped. When the mask is unavailable, the host
+keeps the tolerance fallback: an optional command rejected with `Unknown HCI
+Command`, `Command Disallowed`, `Unsupported Feature`, or `Invalid HCI Command
+Parameters` is logged and initialization continues. Required failures abort
 initialization with `Event::InitFailed`.
+
+The cached local feature pages are exposed through `Host::local_features`
+(page 0), `Host::local_feature_page`, and `Host::local_feature` (including
+Secure Connections Controller Support at bit 136). `Host::local_supported_commands`
+exposes the supported-command mask when it was read.
 
 ## Command scheduling and flow control
 

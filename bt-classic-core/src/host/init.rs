@@ -180,6 +180,15 @@ impl<
             if self.init_stage_applicable(stage) {
                 let command = self.command_for_stage(stage);
                 if let Some(command) = command {
+                    if !self.stage_command_supported(stage) {
+                        debug!(
+                            "hci",
+                            "optional init stage unsupported by controller",
+                            text(stage.name())
+                        );
+                        stage = stage.next();
+                        continue;
+                    }
                     debug!("hci", "init stage", text(stage.name()));
                     if self
                         .enqueue_command(CommandContext::HciInit(stage), command)
@@ -195,6 +204,33 @@ impl<
         }
     }
 
+    /// Returns whether the `Supported_Commands` bit `bit` is set.
+    ///
+    /// When the controller did not provide the supported-command mask, every
+    /// command is assumed supported so initialization keeps its tolerance
+    /// fallback.
+    fn supported_command_bit_set(&self, bit: u16) -> bool {
+        let Some(commands) = self.hci.local_supported_commands else {
+            return true;
+        };
+        let Some(byte) = commands.get(usize::from(bit / 8)) else {
+            return false;
+        };
+        byte & (1u8 << (bit % 8)) != 0
+    }
+
+    /// Returns whether an optional initialization stage's command is advertised
+    /// in the controller's `Supported_Commands` mask.
+    fn stage_command_supported(&self, stage: InitStage) -> bool {
+        if !stage.is_optional() {
+            return true;
+        }
+        let Some(bit) = stage_supported_command_bit(stage) else {
+            return true;
+        };
+        self.supported_command_bit_set(bit)
+    }
+
     fn init_stage_applicable(&self, stage: InitStage) -> bool {
         let lmp_version = self
             .hci
@@ -204,8 +240,12 @@ impl<
 
         match stage {
             // `Read Local Extended Features` is only meaningful for a
-            // controller with Extended Features (page 0 bit 63).
-            InitStage::ReadLocalExtendedFeatures => self.local_feature(63),
+            // controller with Extended Features (page 0 bit 63). When the
+            // supported-command mask is available it is the direct signal.
+            InitStage::ReadLocalExtendedFeatures => match self.hci.local_supported_commands {
+                Some(_) => self.supported_command_bit_set(118),
+                None => self.local_feature(63),
+            },
             // Secure Simple Pairing (Controller Support) is page 0 LMP feature
             // bit 51. The version is only a proxy: a higher LMP version does
             // not imply the feature (Vol 2 Part C §3.3), so use the feature
@@ -277,6 +317,7 @@ impl<
             InitStage::ReadBdAddr => Command::ReadBdAddr,
             InitStage::ReadBufferSize => Command::ReadBufferSize,
             InitStage::ReadLocalSupportedFeatures => Command::ReadLocalSupportedFeatures,
+            InitStage::ReadLocalSupportedCommands => Command::ReadLocalSupportedCommands,
             InitStage::ReadLocalExtendedFeatures => Command::ReadLocalExtendedFeatures {
                 // Page 2 carries Secure Connections (Controller Support) at bit
                 // 136 (Vol 2 Part C Table 3.4).
@@ -638,7 +679,12 @@ impl<
                 features.copy_from_slice(bytes);
                 self.hci.local_feature_pages[0] = Some(features);
             }
-
+            InitStage::ReadLocalSupportedCommands => {
+                let bytes = payload.get(..64).ok_or(Error::Malformed)?;
+                let mut commands = [0u8; 64];
+                commands.copy_from_slice(bytes);
+                self.hci.local_supported_commands = Some(commands);
+            }
             InitStage::ReadLocalExtendedFeatures => {
                 let complete = event::ReadLocalExtendedFeaturesComplete::parse(params)?;
                 let features = complete.features.ok_or(Error::Malformed)?;
@@ -748,6 +794,32 @@ impl<
             }
             InitState::Idle | InitState::Failed(_) | InitState::Faulted => {}
         }
+    }
+}
+
+/// Returns the `Supported_Commands` bit (Vol 4 Part E §6.27) for the command an
+/// optional initialization stage issues, if the Core assignment defines one.
+///
+/// Vendor commands and the `Read Local Supported Commands` stage have no spec
+/// bit here and are left to their existing applicability checks and tolerance.
+const fn stage_supported_command_bit(stage: InitStage) -> Option<u16> {
+    match stage {
+        InitStage::WritePageScanActivity => Some(65),
+        InitStage::WriteInquiryScanActivity => Some(67),
+        InitStage::WriteAuthenticationEnable => Some(69),
+        InitStage::WriteVoiceSetting => Some(75),
+        InitStage::WriteSynchronousFlowControlEnable => Some(84),
+        InitStage::SetControllerToHostFlowControl => Some(85),
+        InitStage::HostBufferSize => Some(86),
+        InitStage::WriteInquiryScanType => Some(101),
+        InitStage::WriteInquiryMode => Some(103),
+        InitStage::WritePageScanType => Some(105),
+        InitStage::ReadLocalExtendedFeatures => Some(118),
+        InitStage::WriteExtendedInquiryResponse => Some(137),
+        InitStage::WriteSimplePairingMode => Some(142),
+        InitStage::SetEventMaskPage2 => Some(178),
+        InitStage::WriteSecureConnectionsHostSupport => Some(259),
+        _ => None,
     }
 }
 
@@ -1176,5 +1248,46 @@ mod tests {
             stack.init,
             InitState::Failed(InitStage::ReadLocalExtendedFeatures)
         ));
+    }
+
+    #[test]
+    fn read_local_supported_commands_caches_the_mask() {
+        let mut stack: Host<4, 8, 1024, 672, 16, 64> = Host::new(HostConfig::default());
+        let mut params = [0u8; 65];
+        params[0] = Status::SUCCESS.raw();
+        params[1 + 22] = 1 << 2; // Set Event Mask Page 2 (bit 178)
+        stack
+            .complete_init_stage(
+                InitStage::ReadLocalSupportedCommands,
+                Status::SUCCESS,
+                &params,
+            )
+            .unwrap();
+
+        assert_eq!(stack.local_supported_commands().unwrap()[22], 1 << 2);
+        assert!(stack.stage_command_supported(InitStage::SetEventMaskPage2));
+        assert!(!stack.stage_command_supported(InitStage::HostBufferSize));
+        assert!(stack.stage_command_supported(InitStage::WriteLocalName));
+    }
+
+    #[test]
+    fn unsupported_optional_stages_are_skipped() {
+        let mut stack: Host<4, 8, 1024, 672, 16, 64> = Host::new(HostConfig::default());
+        let mut commands = [0u8; 64];
+        // Advertise only Set Event Mask (bit 46); no optional stage is set.
+        commands[5] = 1 << 6;
+        stack.hci.local_supported_commands = Some(commands);
+        assert!(stack.stage_command_supported(InitStage::SetEventMask));
+        assert!(!stack.stage_command_supported(InitStage::SetEventMaskPage2));
+        assert!(!stack.stage_command_supported(InitStage::HostBufferSize));
+        assert!(stack.stage_command_supported(InitStage::WriteScoRouting));
+    }
+
+    #[test]
+    fn supported_commands_fallback_keeps_optional_stages_enabled() {
+        let stack: Host<4, 8, 1024, 672, 16, 64> = Host::new(HostConfig::default());
+        assert!(stack.hci.local_supported_commands.is_none());
+        assert!(stack.stage_command_supported(InitStage::SetEventMaskPage2));
+        assert!(stack.stage_command_supported(InitStage::HostBufferSize));
     }
 }
