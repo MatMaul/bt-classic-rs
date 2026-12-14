@@ -183,7 +183,7 @@ impl<
                 "multiplexer rejected by peer",
                 text("dm on control dlci")
             );
-            self.abort_mux(Status::CONNECTION_REJECTED_LIMITED_RESOURCES);
+            self.abort_mux(Status::REJECTED_DUE_TO_LIMITED_RESOURCES);
             return Ok(());
         }
         let Some(index) = self.dlc_index(frame.dlci) else {
@@ -197,7 +197,7 @@ impl<
         };
         let reason = match self.dlcs[index].state {
             DlcState::WaitPnResponse | DlcState::WaitSabm | DlcState::WaitUa => {
-                Status::CONNECTION_REJECTED_LIMITED_RESOURCES
+                Status::REJECTED_DUE_TO_LIMITED_RESOURCES
             }
             _ => Status::REMOTE_USER_TERMINATED_CONNECTION,
         };

@@ -339,7 +339,7 @@ impl<
     /// [`Error::InsufficientSecurity`] when the ACL link uses AES-CCM
     /// encryption (Vol 4 Part E §7.1.27, Vol 2 Part C §4.6.1); eSCO requests
     /// remain allowed. The pending request is left in place so the caller can
-    /// reject it with `Status::CONNECTION_REJECTED_SECURITY_REASONS`.
+    /// reject it with `Status::REJECTED_DUE_TO_SECURITY_REASONS`.
     pub fn accept_sco(
         &mut self,
         now: Instant,
@@ -480,7 +480,7 @@ impl<
                 CommandContext::ScoReject { addr },
                 Command::RejectSynchronousConnectionRequest {
                     addr,
-                    reason: Reason::CONNECTION_REJECTED_LIMITED_RESOURCES,
+                    reason: Reason::REJECTED_DUE_TO_LIMITED_RESOURCES,
                 },
             );
             return Ok(());
@@ -494,7 +494,7 @@ impl<
             || self.sco.pending_incoming.is_full();
         if occupied {
             let reason = if self.sco.accept_incoming {
-                Reason::CONNECTION_REJECTED_LIMITED_RESOURCES
+                Reason::REJECTED_DUE_TO_LIMITED_RESOURCES
             } else {
                 Reason::UNSUPPORTED_FEATURE
             };
@@ -568,7 +568,7 @@ impl<
                 CommandContext::ScoDisconnectRaw(handle),
                 Command::Disconnect {
                     handle,
-                    reason: Reason::CONNECTION_REJECTED_LIMITED_RESOURCES,
+                    reason: Reason::REJECTED_DUE_TO_LIMITED_RESOURCES,
                 },
             );
             return;
@@ -594,12 +594,12 @@ impl<
                 CommandContext::ScoDisconnectRaw(handle),
                 Command::Disconnect {
                     handle,
-                    reason: Reason::CONNECTION_REJECTED_LIMITED_RESOURCES,
+                    reason: Reason::REJECTED_DUE_TO_LIMITED_RESOURCES,
                 },
             );
             self.push_event(EventMeta::ScoConnectionFailed {
                 addr,
-                status: Status::CONNECTION_REJECTED_LIMITED_RESOURCES,
+                status: Status::REJECTED_DUE_TO_LIMITED_RESOURCES,
             });
             return;
         }

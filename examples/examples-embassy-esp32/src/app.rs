@@ -470,7 +470,7 @@ impl App {
         let result = if accept {
             stack.accept_connection(addr, Role::Central)
         } else {
-            stack.reject_connection(addr, Reason::CONNECTION_REJECTED_SECURITY_REASONS)
+            stack.reject_connection(addr, Reason::REJECTED_DUE_TO_SECURITY_REASONS)
         };
         match result {
             Ok(()) => {

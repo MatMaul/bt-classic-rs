@@ -127,7 +127,7 @@ impl<
             self.emit(EventMeta::Closed {
                 handle,
                 dlci,
-                reason: Status::CONNECTION_REJECTED_LIMITED_RESOURCES,
+                reason: Status::REJECTED_DUE_TO_LIMITED_RESOURCES,
             });
         }
         Ok(())

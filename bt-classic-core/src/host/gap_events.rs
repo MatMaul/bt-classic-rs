@@ -140,7 +140,7 @@ impl<
                 CommandContext::GapReject(addr),
                 Command::RejectConnectionRequest {
                     addr,
-                    reason: Reason::CONNECTION_REJECTED_LIMITED_RESOURCES,
+                    reason: Reason::REJECTED_DUE_TO_LIMITED_RESOURCES,
                 },
             );
             return Ok(());
@@ -168,7 +168,7 @@ impl<
                 CommandContext::GapReject(addr),
                 Command::RejectConnectionRequest {
                     addr,
-                    reason: Reason::CONNECTION_REJECTED_LIMITED_RESOURCES,
+                    reason: Reason::REJECTED_DUE_TO_LIMITED_RESOURCES,
                 },
             );
             return Ok(());
@@ -208,7 +208,7 @@ impl<
                     CommandContext::GapReject(addr),
                     Command::RejectConnectionRequest {
                         addr,
-                        reason: Reason::CONNECTION_REJECTED_LIMITED_RESOURCES,
+                        reason: Reason::REJECTED_DUE_TO_LIMITED_RESOURCES,
                     },
                 );
             }
@@ -308,7 +308,7 @@ impl<
                 CommandContext::GapDisconnectRaw(handle),
                 Command::Disconnect {
                     handle,
-                    reason: Reason::CONNECTION_REJECTED_LIMITED_RESOURCES,
+                    reason: Reason::REJECTED_DUE_TO_LIMITED_RESOURCES,
                 },
             );
             return Ok(());
@@ -339,7 +339,7 @@ impl<
                 CommandContext::GapDisconnectRaw(handle),
                 Command::Disconnect {
                     handle,
-                    reason: Reason::CONNECTION_REJECTED_LIMITED_RESOURCES,
+                    reason: Reason::REJECTED_DUE_TO_LIMITED_RESOURCES,
                 },
             );
             return Ok(());
@@ -743,7 +743,7 @@ mod tests {
         match command {
             Command::Disconnect { handle, reason } => {
                 assert_eq!(handle, wanted);
-                assert_eq!(reason, Reason::CONNECTION_REJECTED_LIMITED_RESOURCES);
+                assert_eq!(reason, Reason::REJECTED_DUE_TO_LIMITED_RESOURCES);
             }
             other => panic!("unexpected command: {other:?}"),
         }
@@ -877,7 +877,7 @@ mod tests {
             host.poll_event(),
             Some(Event::ConnectionRequest { .. })
         ));
-        host.reject_connection(peer(), Reason::CONNECTION_REJECTED_LIMITED_RESOURCES)
+        host.reject_connection(peer(), Reason::REJECTED_DUE_TO_LIMITED_RESOURCES)
             .unwrap();
 
         // The controller can still complete the link after the rejection.

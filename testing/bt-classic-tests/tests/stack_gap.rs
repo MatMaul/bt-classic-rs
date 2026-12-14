@@ -624,7 +624,7 @@ fn connection_complete_failure_is_reported() {
     controller.connection_complete(
         &mut stack,
         now,
-        Status::CONNECTION_REJECTED_LIMITED_RESOURCES,
+        Status::REJECTED_DUE_TO_LIMITED_RESOURCES,
         handle,
         PEER,
         0x01,
@@ -635,7 +635,7 @@ fn connection_complete_failure_is_reported() {
         stack.poll_event(),
         Some(Event::ConnectionFailed {
             addr: PEER,
-            status: Status::CONNECTION_REJECTED_LIMITED_RESOURCES,
+            status: Status::REJECTED_DUE_TO_LIMITED_RESOURCES,
         })
     );
     assert_eq!(stack.connections().count(), 0);
@@ -656,7 +656,7 @@ fn short_failed_connection_complete_is_reported() {
     controller.command_status(&mut stack, now, op::CREATE_CONNECTION, Status::SUCCESS);
 
     let mut params = Vec::with_capacity(7);
-    params.push(Status::CONNECTION_REJECTED_LIMITED_RESOURCES.raw());
+    params.push(Status::REJECTED_DUE_TO_LIMITED_RESOURCES.raw());
     params.extend_from_slice(&PEER.octets());
     controller.event(
         &mut stack,
@@ -669,7 +669,7 @@ fn short_failed_connection_complete_is_reported() {
         stack.poll_event(),
         Some(Event::ConnectionFailed {
             addr: PEER,
-            status: Status::CONNECTION_REJECTED_LIMITED_RESOURCES,
+            status: Status::REJECTED_DUE_TO_LIMITED_RESOURCES,
         })
     );
     assert_eq!(stack.connections().count(), 0);
@@ -781,7 +781,7 @@ fn inbound_connection_can_be_rejected() {
     ));
 
     stack
-        .reject_connection(PEER, Reason::CONNECTION_REJECTED_LIMITED_RESOURCES)
+        .reject_connection(PEER, Reason::REJECTED_DUE_TO_LIMITED_RESOURCES)
         .unwrap();
     let commands = controller.poll_commands(&mut stack);
     assert_eq!(commands[0].opcode, op::REJECT_CONNECTION_REQUEST);
@@ -795,7 +795,7 @@ fn inbound_connection_can_be_rejected() {
     controller.connection_complete(
         &mut stack,
         now,
-        Status::CONNECTION_REJECTED_LIMITED_RESOURCES,
+        Status::REJECTED_DUE_TO_LIMITED_RESOURCES,
         handle,
         PEER,
         0x01,

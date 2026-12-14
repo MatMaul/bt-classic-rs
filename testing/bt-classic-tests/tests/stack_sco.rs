@@ -396,7 +396,7 @@ fn incoming_sco_request_cannot_be_accepted_on_an_aes_ccm_link() {
     // The request is still pending, so the application can reject it with the
     // reason the core reported instead of waiting for the accept timeout.
     stack
-        .reject_sco(acl_handle(), Reason::CONNECTION_REJECTED_SECURITY_REASONS)
+        .reject_sco(acl_handle(), Reason::REJECTED_DUE_TO_SECURITY_REASONS)
         .unwrap();
     let commands = controller.poll_commands(&mut stack);
     assert_eq!(commands.len(), 1);
@@ -1151,7 +1151,7 @@ fn incoming_sco_request_can_be_rejected() {
     while stack.poll_event().is_some() {}
 
     stack
-        .reject_sco(acl_handle(), Reason::CONNECTION_REJECTED_LIMITED_RESOURCES)
+        .reject_sco(acl_handle(), Reason::REJECTED_DUE_TO_LIMITED_RESOURCES)
         .unwrap();
     let commands = controller.poll_commands(&mut stack);
     assert_eq!(commands.len(), 1);
@@ -1200,7 +1200,7 @@ fn setup_failure_is_reported() {
     controller.synchronous_connection_complete(
         &mut stack,
         now,
-        Status::CONNECTION_REJECTED_LIMITED_RESOURCES,
+        Status::REJECTED_DUE_TO_LIMITED_RESOURCES,
         ConnHandle::new(0).unwrap(),
         PEER_A,
         0x00,
@@ -1215,7 +1215,7 @@ fn setup_failure_is_reported() {
     while let Some(event) = stack.poll_event() {
         if let Event::ScoConnectionFailed { addr, status } = event {
             assert_eq!(addr, PEER_A);
-            assert_eq!(status, Status::CONNECTION_REJECTED_LIMITED_RESOURCES);
+            assert_eq!(status, Status::REJECTED_DUE_TO_LIMITED_RESOURCES);
             failed = true;
         }
     }

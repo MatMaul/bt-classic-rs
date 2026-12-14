@@ -190,7 +190,7 @@ impl<'a, const SCO_PACKET: usize, const EVENTS: usize> Engine<'a, SCO_PACKET, EV
             );
             return self.push_control(ControlAction::Reject {
                 handle,
-                reason: Reason::CONNECTION_REJECTED_LIMITED_RESOURCES,
+                reason: Reason::REJECTED_DUE_TO_LIMITED_RESOURCES,
             });
         }
         // An incoming eSCO link carries the codec selected during the `+BCS`

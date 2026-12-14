@@ -916,11 +916,7 @@ mod tests {
         pending.setup(&mut fake, now, handle, params).unwrap();
         pending.accept(&mut fake, now, handle, params).unwrap();
         pending
-            .reject(
-                &mut fake,
-                handle,
-                Reason::CONNECTION_REJECTED_LIMITED_RESOURCES,
-            )
+            .reject(&mut fake, handle, Reason::REJECTED_DUE_TO_LIMITED_RESOURCES)
             .unwrap();
         pending.disconnect(&mut fake, handle).unwrap();
         assert!(pending.is_empty());

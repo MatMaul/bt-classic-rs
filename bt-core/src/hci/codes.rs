@@ -336,20 +336,20 @@ wire_statuses! {
     MEMORY_CAPACITY_EXCEEDED = 0x07;
     /// Connection timeout.
     CONNECTION_TIMEOUT = 0x08;
-    /// Maximum number of connections reached.
-    MAX_NUMBER_OF_CONNECTIONS = 0x09;
+    /// Connection limit exceeded.
+    CONNECTION_LIMIT_EXCEEDED = 0x09;
     /// Synchronous connection limit to a device exceeded.
     SYNCHRONOUS_CONNECTION_LIMIT_TO_DEVICE_EXCEEDED = 0x0a;
     /// Connection already exists.
     CONNECTION_ALREADY_EXISTS = 0x0b;
     /// Command disallowed.
     COMMAND_DISALLOWED = 0x0c;
-    /// Connection rejected due to limited resources.
-    CONNECTION_REJECTED_LIMITED_RESOURCES = 0x0d;
-    /// Connection rejected for security reasons.
-    CONNECTION_REJECTED_SECURITY_REASONS = 0x0e;
-    /// Connection rejected due to an unacceptable BD_ADDR.
-    CONNECTION_REJECTED_UNACCEPTABLE_BD_ADDR = 0x0f;
+    /// Rejected due to limited resources.
+    REJECTED_DUE_TO_LIMITED_RESOURCES = 0x0d;
+    /// Rejected due to security reasons.
+    REJECTED_DUE_TO_SECURITY_REASONS = 0x0e;
+    /// Rejected due to an unacceptable BD_ADDR.
+    REJECTED_DUE_TO_UNACCEPTABLE_BD_ADDR = 0x0f;
     /// Connection accept timeout exceeded.
     CONNECTION_ACCEPT_TIMEOUT_EXCEEDED = 0x10;
     /// Unsupported feature or parameter value.
@@ -358,24 +358,104 @@ wire_statuses! {
     INVALID_HCI_COMMAND_PARAMETERS = 0x12;
     /// Remote user terminated the connection.
     REMOTE_USER_TERMINATED_CONNECTION = 0x13;
+    /// Remote device terminated the connection due to low resources.
+    REMOTE_DEVICE_TERMINATED_CONNECTION_LOW_RESOURCES = 0x14;
+    /// Remote device terminated the connection due to power off.
+    REMOTE_DEVICE_TERMINATED_CONNECTION_POWER_OFF = 0x15;
     /// Connection terminated by the local host.
     CONNECTION_TERMINATED_BY_LOCAL_HOST = 0x16;
+    /// Repeated attempts.
+    REPEATED_ATTEMPTS = 0x17;
     /// Pairing not allowed.
     PAIRING_NOT_ALLOWED = 0x18;
+    /// Unknown LMP PDU.
+    UNKNOWN_LMP_PDU = 0x19;
+    /// Unsupported remote feature.
+    UNSUPPORTED_REMOTE_FEATURE = 0x1a;
+    /// SCO offset rejected.
+    SCO_OFFSET_REJECTED = 0x1b;
+    /// SCO interval rejected.
+    SCO_INTERVAL_REJECTED = 0x1c;
+    /// SCO air mode rejected.
+    SCO_AIR_MODE_REJECTED = 0x1d;
+    /// Invalid LMP parameters / invalid LL parameters.
+    INVALID_LMP_PARAMETERS = 0x1e;
     /// Unspecified error.
     UNSPECIFIED_ERROR = 0x1f;
+    /// Unsupported LMP parameter value / unsupported LL parameter value.
+    UNSUPPORTED_LMP_PARAMETER_VALUE = 0x20;
     /// Role change not allowed.
     ROLE_CHANGE_NOT_ALLOWED = 0x21;
-    /// LMP or LL response timeout.
+    /// LMP response timeout / LL response timeout.
     LMP_OR_LL_RESPONSE_TIMEOUT = 0x22;
+    /// LMP error transaction collision / LL procedure collision.
+    LMP_ERROR_TRANSACTION_COLLISION = 0x23;
+    /// LMP PDU not allowed.
+    LMP_PDU_NOT_ALLOWED = 0x24;
+    /// Encryption mode not acceptable.
+    ENCRYPTION_MODE_NOT_ACCEPTABLE = 0x25;
     /// Link key cannot be changed.
     LINK_KEY_CANNOT_BE_CHANGED = 0x26;
+    /// Requested QoS not supported.
+    REQUESTED_QOS_NOT_SUPPORTED = 0x27;
+    /// Instant passed.
+    INSTANT_PASSED = 0x28;
+    /// Pairing with unit key not supported.
+    PAIRING_WITH_UNIT_KEY_NOT_SUPPORTED = 0x29;
+    /// Different transaction collision.
+    DIFFERENT_TRANSACTION_COLLISION = 0x2a;
+    /// QoS unacceptable parameter.
+    QOS_UNACCEPTABLE_PARAMETER = 0x2c;
+    /// QoS rejected.
+    QOS_REJECTED = 0x2d;
+    /// Channel assessment not supported.
+    CHANNEL_ASSESSMENT_NOT_SUPPORTED = 0x2e;
     /// Insufficient security.
     INSUFFICIENT_SECURITY = 0x2f;
+    /// Parameter out of mandatory range.
+    PARAMETER_OUT_OF_MANDATORY_RANGE = 0x30;
+    /// Role switch pending.
+    ROLE_SWITCH_PENDING = 0x32;
+    /// Reserved slot violation.
+    RESERVED_SLOT_VIOLATION = 0x34;
+    /// Role switch failed.
+    ROLE_SWITCH_FAILED = 0x35;
+    /// Extended inquiry response too large.
+    EXTENDED_INQUIRY_RESPONSE_TOO_LARGE = 0x36;
+    /// Secure simple pairing not supported by host.
+    SECURE_SIMPLE_PAIRING_NOT_SUPPORTED_BY_HOST = 0x37;
+    /// Host busy - pairing.
+    HOST_BUSY_PAIRING = 0x38;
+    /// Rejected due to no suitable channel found.
+    REJECTED_DUE_TO_NO_SUITABLE_CHANNEL_FOUND = 0x39;
     /// Controller busy.
     CONTROLLER_BUSY = 0x3a;
-    /// Connection failed to be established (synchronization timeout).
+    /// Unacceptable connection parameters.
+    UNACCEPTABLE_CONNECTION_PARAMETERS = 0x3b;
+    /// Advertising timeout.
+    ADVERTISING_TIMEOUT = 0x3c;
+    /// Connection terminated due to MIC failure.
+    CONNECTION_TERMINATED_DUE_TO_MIC_FAILURE = 0x3d;
+    /// Connection failed to be established / synchronization timeout.
     CONNECTION_FAILED_TO_BE_ESTABLISHED = 0x3e;
+    /// Coarse clock adjustment rejected but will try to adjust using clock dragging.
+    COARSE_CLOCK_ADJUSTMENT_REJECTED = 0x40;
+    /// Type0 submap not defined.
+    TYPE0_SUBMAP_NOT_DEFINED = 0x41;
+    /// Unknown advertising identifier.
+    UNKNOWN_ADVERTISING_IDENTIFIER = 0x42;
+    /// Limit reached.
+    LIMIT_REACHED = 0x43;
+    /// Operation cancelled by host.
+    OPERATION_CANCELLED_BY_HOST = 0x44;
+    /// Packet too long.
+    PACKET_TOO_LONG = 0x45;
+    /// Too late.
+    TOO_LATE = 0x46;
+    /// Too early.
+    TOO_EARLY = 0x47;
+    /// Insufficient channels.
+    INSUFFICIENT_CHANNELS = 0x48;
 }
 
 impl Status {
@@ -439,34 +519,90 @@ impl Status {
             Self::PIN_OR_KEY_MISSING => "PIN or key missing",
             Self::MEMORY_CAPACITY_EXCEEDED => "memory capacity exceeded",
             Self::CONNECTION_TIMEOUT => "connection timeout",
-            Self::MAX_NUMBER_OF_CONNECTIONS => "maximum number of connections",
+            Self::CONNECTION_LIMIT_EXCEEDED => "connection limit exceeded",
             Self::SYNCHRONOUS_CONNECTION_LIMIT_TO_DEVICE_EXCEEDED => {
                 "synchronous connection limit to a device exceeded"
             }
             Self::CONNECTION_ALREADY_EXISTS => "connection already exists",
             Self::COMMAND_DISALLOWED => "command disallowed",
-            Self::CONNECTION_REJECTED_LIMITED_RESOURCES => "connection rejected: limited resources",
-            Self::CONNECTION_REJECTED_SECURITY_REASONS => "connection rejected: security reasons",
-            Self::CONNECTION_REJECTED_UNACCEPTABLE_BD_ADDR => {
-                "connection rejected: unacceptable BD_ADDR"
-            }
+            Self::REJECTED_DUE_TO_LIMITED_RESOURCES => "rejected due to limited resources",
+            Self::REJECTED_DUE_TO_SECURITY_REASONS => "rejected due to security reasons",
+            Self::REJECTED_DUE_TO_UNACCEPTABLE_BD_ADDR => "rejected due to unacceptable BD_ADDR",
             Self::CONNECTION_ACCEPT_TIMEOUT_EXCEEDED => "connection accept timeout exceeded",
             Self::UNSUPPORTED_FEATURE => "unsupported feature or parameter value",
             Self::INVALID_HCI_COMMAND_PARAMETERS => "invalid HCI command parameters",
             Self::REMOTE_USER_TERMINATED_CONNECTION => "remote user terminated connection",
+            Self::REMOTE_DEVICE_TERMINATED_CONNECTION_LOW_RESOURCES => {
+                "remote device terminated connection due to low resources"
+            }
+            Self::REMOTE_DEVICE_TERMINATED_CONNECTION_POWER_OFF => {
+                "remote device terminated connection due to power off"
+            }
             Self::CONNECTION_TERMINATED_BY_LOCAL_HOST => "connection terminated by local host",
+            Self::REPEATED_ATTEMPTS => "repeated attempts",
             Self::PAIRING_NOT_ALLOWED => "pairing not allowed",
+            Self::UNKNOWN_LMP_PDU => "unknown LMP PDU",
+            Self::UNSUPPORTED_REMOTE_FEATURE => "unsupported remote feature",
+            Self::SCO_OFFSET_REJECTED => "SCO offset rejected",
+            Self::SCO_INTERVAL_REJECTED => "SCO interval rejected",
+            Self::SCO_AIR_MODE_REJECTED => "SCO air mode rejected",
+            Self::INVALID_LMP_PARAMETERS => "invalid LMP parameters / invalid LL parameters",
             Self::UNSPECIFIED_ERROR => "unspecified error",
+            Self::UNSUPPORTED_LMP_PARAMETER_VALUE => {
+                "unsupported LMP parameter value / unsupported LL parameter value"
+            }
             Self::ROLE_CHANGE_NOT_ALLOWED => "role change not allowed",
-            Self::LMP_OR_LL_RESPONSE_TIMEOUT => "LMP or LL response timeout",
+            Self::LMP_OR_LL_RESPONSE_TIMEOUT => "LMP response timeout / LL response timeout",
+            Self::LMP_ERROR_TRANSACTION_COLLISION => {
+                "LMP error transaction collision / LL procedure collision"
+            }
+            Self::LMP_PDU_NOT_ALLOWED => "LMP PDU not allowed",
+            Self::ENCRYPTION_MODE_NOT_ACCEPTABLE => "encryption mode not acceptable",
             Self::LINK_KEY_CANNOT_BE_CHANGED => "link key cannot be changed",
+            Self::REQUESTED_QOS_NOT_SUPPORTED => "requested QoS not supported",
+            Self::INSTANT_PASSED => "instant passed",
+            Self::PAIRING_WITH_UNIT_KEY_NOT_SUPPORTED => "pairing with unit key not supported",
+            Self::DIFFERENT_TRANSACTION_COLLISION => "different transaction collision",
+            Self::QOS_UNACCEPTABLE_PARAMETER => "QoS unacceptable parameter",
+            Self::QOS_REJECTED => "QoS rejected",
+            Self::CHANNEL_ASSESSMENT_NOT_SUPPORTED => "channel assessment not supported",
             Self::INSUFFICIENT_SECURITY => "insufficient security",
+            Self::PARAMETER_OUT_OF_MANDATORY_RANGE => "parameter out of mandatory range",
+            Self::ROLE_SWITCH_PENDING => "role switch pending",
+            Self::RESERVED_SLOT_VIOLATION => "reserved slot violation",
+            Self::ROLE_SWITCH_FAILED => "role switch failed",
+            Self::EXTENDED_INQUIRY_RESPONSE_TOO_LARGE => "extended inquiry response too large",
+            Self::SECURE_SIMPLE_PAIRING_NOT_SUPPORTED_BY_HOST => {
+                "secure simple pairing not supported by host"
+            }
+            Self::HOST_BUSY_PAIRING => "host busy - pairing",
+            Self::REJECTED_DUE_TO_NO_SUITABLE_CHANNEL_FOUND => {
+                "rejected due to no suitable channel found"
+            }
             Self::CONTROLLER_BUSY => "controller busy",
-            Self::CONNECTION_FAILED_TO_BE_ESTABLISHED => "connection failed to be established",
+            Self::UNACCEPTABLE_CONNECTION_PARAMETERS => "unacceptable connection parameters",
+            Self::ADVERTISING_TIMEOUT => "advertising timeout",
+            Self::CONNECTION_TERMINATED_DUE_TO_MIC_FAILURE => {
+                "connection terminated due to MIC failure"
+            }
+            Self::CONNECTION_FAILED_TO_BE_ESTABLISHED => {
+                "connection failed to be established / synchronization timeout"
+            }
+            Self::COARSE_CLOCK_ADJUSTMENT_REJECTED => {
+                "coarse clock adjustment rejected but will try to adjust using clock dragging"
+            }
+            Self::TYPE0_SUBMAP_NOT_DEFINED => "type0 submap not defined",
+            Self::UNKNOWN_ADVERTISING_IDENTIFIER => "unknown advertising identifier",
+            Self::LIMIT_REACHED => "limit reached",
+            Self::OPERATION_CANCELLED_BY_HOST => "operation cancelled by host",
+            Self::PACKET_TOO_LONG => "packet too long",
+            Self::TOO_LATE => "too late",
+            Self::TOO_EARLY => "too early",
+            Self::INSUFFICIENT_CHANNELS => "insufficient channels",
             Self::HOST_PROTOCOL_ERROR => "host protocol error",
             Self::HOST_RX_OVERRUN => "host L2CAP receive overrun",
             Self::HOST_TIMEOUT => "host command timeout",
-            _ => "unknown status",
+            _ => "unspecified error",
         }
     }
 }
@@ -610,8 +746,32 @@ mod tests {
         assert_eq!(Status::CONNECTION_FAILED_TO_BE_ESTABLISHED.raw(), 0x3e);
         assert_eq!(
             Status::CONNECTION_FAILED_TO_BE_ESTABLISHED.name(),
-            "connection failed to be established"
+            "connection failed to be established / synchronization timeout"
         );
+    }
+
+    #[test]
+    fn assigned_status_codes_have_spec_names() {
+        assert_eq!(
+            Status::CONNECTION_LIMIT_EXCEEDED.name(),
+            "connection limit exceeded"
+        );
+        assert_eq!(
+            Status::REJECTED_DUE_TO_LIMITED_RESOURCES.name(),
+            "rejected due to limited resources"
+        );
+        assert_eq!(
+            Status::REJECTED_DUE_TO_SECURITY_REASONS.name(),
+            "rejected due to security reasons"
+        );
+        assert_eq!(
+            Status::new(0x3d).name(),
+            "connection terminated due to MIC failure"
+        );
+        assert_eq!(Status::new(0x38).name(), "host busy - pairing");
+        // Unassigned octets are treated as Unspecified Error (0x1F).
+        assert_eq!(Status::new(0x2b).name(), Status::UNSPECIFIED_ERROR.name());
+        assert_eq!(Status::new(0xff).name(), Status::UNSPECIFIED_ERROR.name());
     }
 
     #[test]
@@ -652,7 +812,7 @@ mod tests {
         );
         assert_eq!(
             Status::new(0x3e).name(),
-            "connection failed to be established"
+            "connection failed to be established / synchronization timeout"
         );
         assert_ne!(
             Status::new(0x20),

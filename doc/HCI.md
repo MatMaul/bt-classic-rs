@@ -202,7 +202,7 @@ SCO/eSCO support belongs to the core. Profiles use it as follows:
   `link_type == Sco`. A reserved `Encryption_Enabled` value is treated as
   AES-CCM (fail closed) because the Host cannot prove the link is safe for SCO.
   After `accept_sco` returns this error, the pending request is still available
-  for `reject_sco(.., Status::CONNECTION_REJECTED_SECURITY_REASONS)`.
+  for `reject_sco(.., Status::REJECTED_DUE_TO_SECURITY_REASONS)`.
 - The controller performs CVSD encoding/decoding for CVSD links; the
   application/host performs mSBC encoding/decoding for mSBC links.
 - HFP/HSP facades read/write 8 kHz or 16 kHz mono PCM through bounded rings and
