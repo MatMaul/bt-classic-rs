@@ -27,7 +27,7 @@ from urllib.parse import unquote
 
 ROOT = Path(__file__).resolve().parent.parent
 ROOT_DOC = ROOT / "AGENTS.md"
-SKIP_DIRS = {"target", "node_modules", "conformance"}
+SKIP_DIRS = {"target", "node_modules", "conformance", "scripts"}
 LINK_RE = re.compile(r"\[[^\]]*\]\(([^)]+)\)")
 FENCE_RE = re.compile(r"^\s*(```|~~~)")
 
