@@ -12,7 +12,7 @@ use bt_classic_core::collections::{Deque, Vec};
 use bt_classic_core::{
     ChannelId, ConnHandle, ConnectionResult, Duration, ErtmParams, Event as CoreEvent, Instant,
     L2capAction, L2capChannelParams, L2capEvent, L2capMode, LinkEvent, PsmPolicy,
-    SecurityRequirements, SecurityState, Status,
+    SecurityRequirements, SecurityState, SegmentedParams, Status,
 };
 
 use crate::avdtp::sep::{
@@ -62,12 +62,15 @@ pub struct SessionConfig {
     ///
     /// Basic mode interoperates with stacks that do not support Enhanced
     /// Retransmission and is the default, matching BlueZ and BTstack. Set this
-    /// to [`L2capMode::EnhancedRetransmission`] to ask for ERTM with
-    /// [`Self::media_ertm`]. The configuration procedure still follows a peer
-    /// that requests another mode, and retreats to Basic when the peer rejects
-    /// ERTM.
+    /// to [`L2capMode::EnhancedRetransmission`] or [`L2capMode::Streaming`] to
+    /// ask for a segmented mode with [`Self::media_segmented`]. The
+    /// configuration procedure still follows a peer that requests another mode,
+    /// and retreats to Basic when the peer rejects the preferred mode.
     pub media_mode: L2capMode,
-    /// ERTM parameters, used when [`Self::media_mode`] is
+    /// Segmentation parameters (MPS and FCS), used when [`Self::media_mode`] is
+    /// a segmented mode.
+    pub media_segmented: SegmentedParams,
+    /// ERTM flow-control parameters, used when [`Self::media_mode`] is
     /// [`L2capMode::EnhancedRetransmission`].
     pub media_ertm: ErtmParams,
     /// Time to wait for a signaling response.
@@ -84,6 +87,7 @@ impl Default for SessionConfig {
             media_mtu: 672,
             media_flush_timeout: None,
             media_mode: L2capMode::Basic,
+            media_segmented: SegmentedParams::new(),
             media_ertm: ErtmParams::new(),
             response_timeout: Duration::from_secs(30),
             max_signal_packet: 672,
@@ -108,6 +112,7 @@ impl SessionConfig {
         };
         let mut policy = PsmPolicy::manual(mtu).with_security(self.security);
         policy.mode = self.media_mode;
+        policy.segmented = self.media_segmented;
         policy.ertm = self.media_ertm;
         policy.flush_timeout = self.media_flush_timeout;
         policy
@@ -522,6 +527,7 @@ mod tests {
         assert_eq!(policy.mode, L2capMode::EnhancedRetransmission);
         assert_eq!(policy.accept_modes, L2capModeMask::ALL);
         assert_eq!(policy.flush_timeout, Some(100));
+        assert_eq!(policy.segmented, SegmentedParams::new());
         assert_eq!(policy.ertm, ErtmParams::new());
     }
 

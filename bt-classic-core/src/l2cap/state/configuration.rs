@@ -152,11 +152,15 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
             return effects;
         };
 
-        // §5.4: Enhanced Retransmission mode may only be offered to a peer that
-        // advertised it in its Extended Feature Mask. Query the mask once and
-        // wait for the answer; the channel's RTX deadline bounds the wait and
-        // `handle_timeout` falls back to Basic if the peer never answers.
-        if self.channel_prefers_ertm(index) {
+        // §5.4: Enhanced Retransmission and Streaming mode may only be offered
+        // to a peer that advertised them in its Extended Feature Mask. Query the
+        // mask once and wait for the answer; the channel's RTX deadline bounds
+        // the wait and `handle_timeout` falls back to Basic if the peer never
+        // answers.
+        if self.channel_prefers_enhanced(index) {
+            let preferred = self.channels[index]
+                .as_ref()
+                .map_or(L2capMode::Basic, |channel| channel.params.mode);
             match self.connection_peer_features(conn_index) {
                 None => {
                     if self.send_information_request(conn_index, index).is_ok() {
@@ -166,7 +170,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                     // configure immediately rather than strand the channel.
                     self.fall_back_to_basic(index);
                 }
-                Some(mask) if mask & extended_features::ENHANCED_RETRANSMISSION == 0 => {
+                Some(mask) if !Self::mask_advertises(mask, preferred) => {
                     self.fall_back_to_basic(index);
                 }
                 Some(_) => {}
@@ -177,14 +181,26 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
         effects
     }
 
-    /// Whether the next Configure Request for `index` would offer ERTM.
-    fn channel_prefers_ertm(&self, index: usize) -> bool {
+    /// Whether the next Configure Request for `index` would offer a segmented
+    /// mode (ERTM or Streaming).
+    fn channel_prefers_enhanced(&self, index: usize) -> bool {
         self.channels
             .get(index)
             .and_then(|slot| slot.as_ref())
             .is_some_and(|channel| {
-                channel.state == ChannelState::Config && channel.params.mode.is_ertm()
+                channel.state == ChannelState::Config && channel.params.mode.is_segmented()
             })
+    }
+
+    /// Returns whether `mask` advertises the feature `mode` needs.
+    fn mask_advertises(mask: u32, mode: L2capMode) -> bool {
+        match mode {
+            L2capMode::Basic => true,
+            L2capMode::EnhancedRetransmission => {
+                mask & extended_features::ENHANCED_RETRANSMISSION != 0
+            }
+            L2capMode::Streaming => mask & extended_features::STREAMING != 0,
+        }
     }
 
     /// Returns the peer's Extended Feature Mask when it is known.
@@ -225,7 +241,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
     /// not advertise ERTM (§5.4).
     fn fall_back_to_basic(&mut self, index: usize) {
         if let Some(channel) = self.channels[index].as_mut()
-            && channel.params.mode.is_ertm()
+            && channel.params.mode.is_segmented()
         {
             let mut params = channel.params;
             params.mode = L2capMode::Basic;
@@ -263,21 +279,22 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
             channel.local_cfg_rsp_result = config_result::SUCCESS;
         }
 
-        // §5.4/§5.5: ERTM and the FCS option may only be offered when the peer
-        // advertised them in its Extended Feature Mask. The caller queries the
-        // mask before reaching this point for a locally preferred ERTM channel;
-        // a peer that did not advertise ERTM is downgraded to Basic mode.
+        // §5.4/§5.5: ERTM, Streaming, and the FCS option may only be offered
+        // when the peer advertised them in its Extended Feature Mask. The caller
+        // queries the mask before reaching this point for a locally preferred
+        // segmented channel; a peer that did not advertise the mode is
+        // downgraded to Basic mode.
         let mut params = params;
-        if params.mode.is_ertm() {
-            let peer_features = self.connection_peer_features(conn_index);
-            let supports_ertm = peer_features
-                .is_some_and(|mask| mask & extended_features::ENHANCED_RETRANSMISSION != 0);
-            if !supports_ertm {
+        if params.mode.is_segmented() {
+            let supports_mode = self
+                .connection_peer_features(conn_index)
+                .is_some_and(|mask| Self::mask_advertises(mask, params.mode));
+            if !supports_mode {
                 params.mode = L2capMode::Basic;
             } else if !self.peer_supports_fcs(conn_index) {
                 // The FCS option cannot be negotiated with this peer; the
                 // default is FCS enabled (§5.5).
-                params.ertm.fcs = true;
+                params.segmented.fcs = true;
             }
             if let Some(channel) = self.channels[index].as_mut() {
                 channel.set_params(params);
@@ -296,14 +313,18 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
             let _ = request.extend_from_slice(&[option::FLUSH_TIMEOUT, 2]);
             let _ = request.extend_from_slice(&flush_timeout.to_le_bytes());
         }
-        if params.mode.is_ertm() {
-            // Over ACL-U the Retransmission and Monitor timeout fields in a
-            // Configure Request shall be zero (§8.6.2.1); the effective local
-            // timers are derived from the link's flush timeout, or the
-            // no-flush floor.
-            let _ = request.extend_from_slice(&signal::encode_rfc_request_option(&params.ertm));
+        if params.mode.is_segmented() {
+            // Over ACL-U the Retransmission and Monitor timeout fields in an
+            // ERTM Configure Request shall be zero (§8.6.2.1); the effective
+            // local timers are derived from the link's flush timeout, or the
+            // no-flush floor. Streaming mode reserves those fields entirely.
+            let _ = request.extend_from_slice(&signal::encode_rfc_request_option(
+                params.mode,
+                &params.segmented,
+                &params.ertm,
+            ));
             if self.peer_supports_fcs(conn_index) {
-                let _ = request.extend_from_slice(&signal::encode_fcs_option(params.ertm.fcs));
+                let _ = request.extend_from_slice(&signal::encode_fcs_option(params.segmented.fcs));
             }
         }
 
@@ -367,7 +388,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
         identifier: u8,
         flags: u16,
     ) -> Result<(), Error> {
-        let (remote_cid, local_mtu, params, remote_ertm) = {
+        let (remote_cid, local_mtu, params, remote_segmented, remote_ertm) = {
             let Some(channel) = self.channels[index].as_ref() else {
                 return Ok(());
             };
@@ -378,30 +399,41 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                 remote_cid,
                 channel.local_mtu,
                 channel.params,
+                channel.remote_segmented,
                 channel.remote_ertm,
             )
         };
 
         let mut options = Vec::<u8, 32>::new();
-        if params.mode.is_ertm() {
+        if params.mode.is_segmented() {
             let _ = options.extend_from_slice(&[option::MTU, 2]);
             let _ = options.extend_from_slice(&local_mtu.to_le_bytes());
+            let mut segmented = params.segmented;
             let mut ertm = params.ertm;
-            if let Some(remote) = remote_ertm {
+            if let Some(remote) = remote_segmented {
                 // A positive response may not exceed the parameters the peer
                 // offered in its request.
+                segmented.mps = segmented.mps.min(remote.mps);
+                segmented.fcs |= remote.fcs;
+            }
+            if let Some(remote) = remote_ertm
+                && params.mode.is_ertm()
+            {
                 ertm.tx_window = ertm.tx_window.min(remote.tx_window);
-                ertm.mps = ertm.mps.min(remote.mps);
-                ertm.fcs |= remote.fcs;
             }
             // §5.4: a positive response carries the timeout values the sender
             // will use, never the zero placeholders from the peer's request.
-            let _ = options.extend_from_slice(&signal::encode_rfc_response_option(&ertm));
+            // Streaming mode reserves them, so the encoder zeros them.
+            let _ = options.extend_from_slice(&signal::encode_rfc_response_option(
+                params.mode,
+                &segmented,
+                &ertm,
+            ));
             // §5.5: the FCS option shall only be sent to a peer that advertised
             // the FCS bit in its Extended Feature Mask. Omitting it leaves the
             // 16-bit FCS default in force on both sides.
             if self.peer_supports_fcs(conn_index) {
-                let _ = options.extend_from_slice(&signal::encode_fcs_option(ertm.fcs));
+                let _ = options.extend_from_slice(&signal::encode_fcs_option(segmented.fcs));
             }
         }
 
@@ -444,10 +476,10 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
         channel.local_cfg_rsp_options.clear();
         channel.local_cfg_rsp_result = config_result::SUCCESS;
         channel.reconfiguring = true;
-        // §5.1: an ERTM channel's MTU may not be reconfigured to a smaller size.
-        // Remember the value in force so a smaller one is refused for the rest
-        // of the reconfiguration. A channel that was Basic has no floor.
-        channel.reconfig_local_mtu_floor = channel.mode.is_ertm().then_some(channel.local_mtu);
+        // §5.1: a segmented channel's MTU may not be reconfigured to a smaller
+        // size. Remember the value in force so a smaller one is refused for the
+        // rest of the reconfiguration. A channel that was Basic has no floor.
+        channel.reconfig_local_mtu_floor = channel.mode.is_segmented().then_some(channel.local_mtu);
         channel.start_configuration(now, rtx);
         emit(
             effects,
@@ -482,6 +514,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
         let mtu = channel.remote_mtu.unwrap_or(DEFAULT_MTU);
         let mode = channel.mode;
         let params = channel.params;
+        let remote_segmented = channel.remote_segmented;
         let remote_ertm = channel.remote_ertm;
         let reconfiguring = channel.reconfiguring;
         if reconfiguring {
@@ -510,11 +543,26 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
             channel.reconfiguring = false;
             channel.reconfig_local_mtu_floor = None;
             pending_rx = channel.rx_ready;
-            if mode.is_ertm()
-                && let Some(remote) = remote_ertm
-                && channel.ertm.is_none()
+            if mode.is_segmented()
+                && let Some(remote_segmented) = remote_segmented
+                && channel.segmented.is_none()
             {
-                channel.ertm = Some(ErtmChannel::new(&params.ertm, &remote));
+                let engine = if mode.is_streaming() {
+                    Some(SegmentedChannel::new_streaming(
+                        &params.segmented,
+                        &remote_segmented,
+                    ))
+                } else {
+                    remote_ertm.map(|remote_ertm| {
+                        SegmentedChannel::new_ertm(
+                            &params.segmented,
+                            &remote_segmented,
+                            &params.ertm,
+                            &remote_ertm,
+                        )
+                    })
+                };
+                channel.segmented = engine;
             }
         }
 
@@ -576,7 +624,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
             }
             if conn.tx_active.is_some_and(|active| match active.source {
                 TxSource::Channel(active_index) => active_index == index,
-                TxSource::Ertm {
+                TxSource::Segmented {
                     index: active_index,
                     ..
                 } => active_index == index,
@@ -624,8 +672,8 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
             u8("reason", reason.raw())
         );
 
-        if let Some(ertm) = channel.ertm.as_ref() {
-            self.removed_ertm.accumulate(ertm.counters());
+        if let Some(ertm) = channel.segmented.as_ref() {
+            self.removed_counters.accumulate(ertm.counters());
         }
 
         emit(

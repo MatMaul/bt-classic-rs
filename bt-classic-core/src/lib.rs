@@ -45,8 +45,8 @@
 //!   queues. The crate root also exports the [`host!`] macro.
 //! - [`gap`] — GAP local configuration, discovery, EIR parsing and
 //!   construction, connection management, and link information.
-//! - [`l2cap`] — L2CAP basic mode, ERTM negotiation/reliability, and multiple
-//!   independent channels per PSM.
+//! - [`l2cap`] — L2CAP basic mode, ERTM and Streaming negotiation/reliability,
+//!   and multiple independent channels per PSM.
 //! - [`sco`] — SCO/eSCO synchronous audio parameters, bounded link state, and
 //!   packet buffers.
 //! - [`security`] — the application-facing link-security manager that answers
@@ -134,14 +134,14 @@ pub use hci::{
 pub use host::HeapHost;
 pub use host::{AclTx, ConfigKind, DefaultHost, Host, HostConfig, InitStage, LocalVersion};
 pub use l2cap::{
-    ChannelDirection, ChannelId, ChannelInfo, ChannelState, ConnectionResult, DEFAULT_MTU,
-    ERTM_ACL_U_MIN_MONITOR_TIMEOUT, ERTM_ACL_U_MIN_RETRANSMISSION_TIMEOUT,
-    ERTM_DEFAULT_MAX_TRANSMIT, ERTM_DEFAULT_MONITOR_TIMEOUT, ERTM_DEFAULT_MPS,
-    ERTM_DEFAULT_RETRANSMISSION_TIMEOUT, ERTM_DEFAULT_TX_WINDOW, ERTM_INFINITE_MAX_TRANSMIT,
-    ERTM_MAX_MONITOR_TIMEOUT, ERTM_MAX_RETRANSMISSION_TIMEOUT, ERTM_MAX_TX_WINDOW,
-    ERTM_MIN_MONITOR_TIMEOUT, ERTM_MIN_RETRANSMISSION_TIMEOUT, ERTM_MIN_TX_WINDOW, ErtmCounters,
-    ErtmParams, L2capChannelParams, L2capMode, L2capModeMask, MIN_DYNAMIC_CID, MIN_MTU, OwnerId,
-    Psm, PsmPolicy, RX_OVERRUN_LIMIT, SIGNALING_CID,
+    ChannelDirection, ChannelId, ChannelInfo, ChannelState, ConnectionResult, DEFAULT_MPS,
+    DEFAULT_MTU, ERTM_ACL_U_MIN_MONITOR_TIMEOUT, ERTM_ACL_U_MIN_RETRANSMISSION_TIMEOUT,
+    ERTM_DEFAULT_MAX_TRANSMIT, ERTM_DEFAULT_MONITOR_TIMEOUT, ERTM_DEFAULT_RETRANSMISSION_TIMEOUT,
+    ERTM_DEFAULT_TX_WINDOW, ERTM_INFINITE_MAX_TRANSMIT, ERTM_MAX_MONITOR_TIMEOUT,
+    ERTM_MAX_RETRANSMISSION_TIMEOUT, ERTM_MAX_TX_WINDOW, ERTM_MIN_MONITOR_TIMEOUT,
+    ERTM_MIN_RETRANSMISSION_TIMEOUT, ERTM_MIN_TX_WINDOW, ErtmParams, L2capChannelParams, L2capMode,
+    L2capModeMask, MIN_DYNAMIC_CID, MIN_MTU, OwnerId, Psm, PsmPolicy, RX_OVERRUN_LIMIT,
+    ReliabilityCounters, SIGNALING_CID, SegmentedParams,
 };
 pub use ops::{
     ActionProfile, CoreEventHandler, DynCoreEventHandler, HostOps, Listening, ListeningProfile,

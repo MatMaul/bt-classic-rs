@@ -9,7 +9,7 @@ mod support;
 
 use bt_classic_core::{
     ChannelId, ChannelState, DefaultHost, Duration, ErtmParams, Event, L2capChannelParams,
-    L2capMode, L2capModeMask, PbFlag, PsmPolicy, Status,
+    L2capMode, L2capModeMask, PbFlag, PsmPolicy, SegmentedParams, Status,
 };
 use support::stack::Pair;
 
@@ -50,8 +50,6 @@ fn ertm_params(tx_window: u8, retransmission_timeout: u16) -> ErtmParams {
         max_transmit: 3,
         retransmission_timeout,
         monitor_timeout: 12_000,
-        mps: 64,
-        fcs: true,
     }
 }
 
@@ -162,7 +160,7 @@ fn basic(mtu: u16) -> L2capChannelParams {
 }
 
 fn ertm(mtu: u16, params: ErtmParams) -> L2capChannelParams {
-    L2capChannelParams::enhanced_retransmission(mtu, params)
+    L2capChannelParams::enhanced_retransmission(mtu, SegmentedParams { mps: 64, fcs: true }, params)
 }
 
 #[test]
@@ -264,16 +262,18 @@ fn ertm_channels_have_independent_transmit_windows() {
     assert!(first.2.len() <= 1024 && second.2.len() <= 1024);
 
     let info1 = pair.a.l2cap_channel(cid_a1).unwrap();
-    assert!(info1.ertm_stalled, "the one-frame window was not stalled");
+    assert!(info1.stalled, "the one-frame window was not stalled");
     assert_eq!(
-        info1.ertm_counters.map(|counters| counters.window_stalls),
+        info1
+            .reliability_counters
+            .map(|counters| counters.window_stalls),
         Some(1)
     );
     assert_eq!(
         pair.a
             .l2cap_channel(cid_a2)
             .unwrap()
-            .ertm_counters
+            .reliability_counters
             .map(|counters| counters.window_stalls),
         Some(0)
     );
@@ -331,13 +331,13 @@ fn ertm_channels_have_independent_timers() {
 
     assert_eq!(
         pair.a
-            .l2cap_ertm_counters(cid_a1)
+            .l2cap_reliability_counters(cid_a1)
             .map(|counters| counters.retransmissions),
         Some(1)
     );
     assert_eq!(
         pair.a
-            .l2cap_ertm_counters(cid_a2)
+            .l2cap_reliability_counters(cid_a2)
             .map(|counters| counters.retransmissions),
         Some(0)
     );
@@ -359,14 +359,14 @@ fn ertm_channels_have_independent_timers() {
 
     assert_eq!(
         pair.a
-            .l2cap_ertm_counters(cid_a1)
+            .l2cap_reliability_counters(cid_a1)
             .map(|counters| counters.retransmissions),
         Some(1),
         "the first channel retransmitted again without a new timeout"
     );
     assert_eq!(
         pair.a
-            .l2cap_ertm_counters(cid_a2)
+            .l2cap_reliability_counters(cid_a2)
             .map(|counters| counters.retransmissions),
         Some(1)
     );

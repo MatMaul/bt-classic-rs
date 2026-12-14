@@ -21,7 +21,7 @@ use std::time::{Duration as StdDuration, Instant as StdInstant};
 use bt_classic_core::{
     DEFAULT_MTU, DefaultHost, Duration as CoreDuration, ErtmParams, Event as CoreEvent, HostConfig,
     Instant, L2capChannelParams, Psm, PsmPolicy, ScanEnable, SdpConfig, SecurityRequirements,
-    Service, ServiceRecord, Status, sdp_services,
+    SegmentedParams, Service, ServiceRecord, Status, sdp_services,
 };
 use bt_classic_obex::{
     DualBearer, ObexAction, ObexBearer, ObexConfig, ObexOperation, ObexRfcommTransport,
@@ -112,7 +112,11 @@ fn pbap_server_config(bearer: TestBearer) -> PbapConfig {
     PbapConfig {
         obex: ObexConfig::default(),
         security: Some(SecurityRequirements::NONE),
-        l2cap_params: L2capChannelParams::enhanced_retransmission(DEFAULT_MTU, ErtmParams::new()),
+        l2cap_params: L2capChannelParams::enhanced_retransmission(
+            DEFAULT_MTU,
+            SegmentedParams::new(),
+            ErtmParams::new(),
+        ),
         rfcomm_server_channel: rfcomm_channel(RFCOMM_PBAP_CHANNEL),
         preference: if bearer.is_rfcomm() {
             BearerPreference::RfcommOnly
@@ -693,7 +697,11 @@ fn client_config(bearer: TestBearer) -> PbapConfig {
             ..ObexConfig::default()
         },
         security: Some(SecurityRequirements::NONE),
-        l2cap_params: L2capChannelParams::enhanced_retransmission(DEFAULT_MTU, ErtmParams::new()),
+        l2cap_params: L2capChannelParams::enhanced_retransmission(
+            DEFAULT_MTU,
+            SegmentedParams::new(),
+            ErtmParams::new(),
+        ),
         preference: if bearer.is_rfcomm() {
             BearerPreference::RfcommOnly
         } else {

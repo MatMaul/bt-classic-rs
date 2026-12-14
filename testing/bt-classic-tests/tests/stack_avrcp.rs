@@ -15,8 +15,8 @@ use bt_classic_avrcp::{
 };
 use bt_classic_core::{
     ChannelId, ChannelState, DEFAULT_MTU, ErtmParams, Event, HostConfig, Instant, L2capAction,
-    L2capChannelParams, L2capMode, L2capModeMask, PsmPolicy, Role, SdpConfig, ServiceRecord,
-    ServiceSet, sdp_services_from_records,
+    L2capChannelParams, L2capMode, L2capModeMask, PsmPolicy, Role, SdpConfig, SegmentedParams,
+    ServiceRecord, ServiceSet, sdp_services_from_records,
 };
 use bt_classic_obex::{ImageProperties, ResponseCode, bip_imaging_responder_record};
 use bt_classic_tests::support::avrcp::{Seen, seen, seen_cover_art};
@@ -78,7 +78,11 @@ impl Harness {
     fn with_control_fallback() -> Self {
         Self::with_params(
             true,
-            L2capChannelParams::enhanced_retransmission(DEFAULT_MTU, ErtmParams::new()),
+            L2capChannelParams::enhanced_retransmission(
+                DEFAULT_MTU,
+                SegmentedParams::new(),
+                ErtmParams::new(),
+            ),
             L2capChannelParams::basic(DEFAULT_MTU).with_accept_modes(L2capModeMask::BASIC),
         )
     }
@@ -92,8 +96,12 @@ impl Harness {
         Self::with_params(
             true,
             L2capChannelParams::basic(DEFAULT_MTU),
-            L2capChannelParams::enhanced_retransmission(DEFAULT_MTU, ErtmParams::new())
-                .with_accept_modes(L2capModeMask::ENHANCED_RETRANSMISSION),
+            L2capChannelParams::enhanced_retransmission(
+                DEFAULT_MTU,
+                SegmentedParams::new(),
+                ErtmParams::new(),
+            )
+            .with_accept_modes(L2capModeMask::ENHANCED_RETRANSMISSION),
         )
     }
 
@@ -414,6 +422,7 @@ fn controller_discovers_and_opens_both_channels() {
 fn control_channel_can_run_over_ertm() {
     let mut harness = Harness::with_control_params(L2capChannelParams::enhanced_retransmission(
         DEFAULT_MTU,
+        SegmentedParams::new(),
         ErtmParams::new(),
     ));
 

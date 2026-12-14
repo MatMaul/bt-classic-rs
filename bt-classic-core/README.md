@@ -2,7 +2,7 @@
 
 Sans-IO Bluetooth Classic (BR/EDR) host protocol core.
 
-The crate owns the HCI, GAP, L2CAP (basic + ERTM), SCO/eSCO, and SDP state, plus
+The crate owns the HCI, GAP, L2CAP (basic + ERTM + streaming), SCO/eSCO, and SDP state, plus
 the shared bounded PCM ring storage used by the audio profiles. It never
 performs I/O, never blocks, and never reads a clock; the application supplies
 the HCI transport, `Instant`, link keys, and application policy.

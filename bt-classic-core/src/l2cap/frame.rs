@@ -44,7 +44,7 @@ pub(crate) const MAX_SEQ: u8 = SEQ_MODULUS - 1;
 
 /// An ERTM codec error.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, derive_more::Display)]
-pub(crate) enum ErtmError {
+pub(crate) enum FrameError {
     /// The packet is shorter than the header, control field, or FCS requires.
     #[display("truncated ERTM frame")]
     Truncated,
@@ -181,7 +181,7 @@ pub(crate) enum Control {
 
 impl Control {
     /// Encodes the control field as a little-endian 16-bit value.
-    pub(crate) fn encode(self) -> Result<u16, ErtmError> {
+    pub(crate) fn encode(self) -> Result<u16, FrameError> {
         match self {
             Self::I {
                 sar,
@@ -190,7 +190,7 @@ impl Control {
                 final_bit,
             } => {
                 if req_seq > MAX_SEQ || tx_seq > MAX_SEQ {
-                    return Err(ErtmError::InvalidParameter);
+                    return Err(FrameError::InvalidParameter);
                 }
                 Ok((u16::from(sar.as_raw()) << 14)
                     | (u16::from(req_seq) << 8)
@@ -204,7 +204,7 @@ impl Control {
                 final_bit,
             } => {
                 if req_seq > MAX_SEQ {
-                    return Err(ErtmError::InvalidParameter);
+                    return Err(FrameError::InvalidParameter);
                 }
                 Ok(0x0001
                     | (u16::from(function.as_raw()) << 2)
@@ -265,19 +265,19 @@ impl<'a> Frame<'a> {
     /// `packet` must contain the complete PDU, including the basic header; the
     /// `fcs` argument selects whether the last two octets are an FCS. The
     /// packet may have been reassembled from several ACL fragments.
-    pub(crate) fn decode(packet: &'a [u8], fcs: bool) -> Result<Self, ErtmError> {
+    pub(crate) fn decode(packet: &'a [u8], fcs: bool) -> Result<Self, FrameError> {
         if packet.len() < HEADER_LEN + CONTROL_LEN {
-            return Err(ErtmError::Truncated);
+            return Err(FrameError::Truncated);
         }
 
         let length = usize::from(u16::from_le_bytes([packet[0], packet[1]]));
         if packet.len() != HEADER_LEN + length {
-            return Err(ErtmError::LengthMismatch);
+            return Err(FrameError::LengthMismatch);
         }
 
         let fcs_len = if fcs { FCS_LEN } else { 0 };
         let Some(payload_len) = length.checked_sub(CONTROL_LEN + fcs_len) else {
-            return Err(ErtmError::Truncated);
+            return Err(FrameError::Truncated);
         };
 
         let cid = u16::from_le_bytes([packet[2], packet[3]]);
@@ -287,14 +287,14 @@ impl<'a> Frame<'a> {
             let expected = compute_fcs(&packet[..packet.len() - FCS_LEN]);
             let actual = u16::from_le_bytes([packet[packet.len() - 2], packet[packet.len() - 1]]);
             if expected != actual {
-                return Err(ErtmError::BadFcs);
+                return Err(FrameError::BadFcs);
             }
         }
 
         let information = &packet[HEADER_LEN + CONTROL_LEN..HEADER_LEN + CONTROL_LEN + payload_len];
         let control = Control::decode(control_raw);
         if !control.is_information() && !information.is_empty() {
-            return Err(ErtmError::InvalidControl);
+            return Err(FrameError::InvalidControl);
         }
 
         Ok(Self {
@@ -306,25 +306,25 @@ impl<'a> Frame<'a> {
     }
 
     /// Returns the total encoded PDU length.
-    pub(crate) fn encoded_len(&self) -> Result<usize, ErtmError> {
+    pub(crate) fn encoded_len(&self) -> Result<usize, FrameError> {
         let fcs_len = if self.fcs { FCS_LEN } else { 0 };
         CONTROL_LEN
             .checked_add(self.information.len())
             .and_then(|value| value.checked_add(fcs_len))
             .filter(|length| *length <= usize::from(u16::MAX))
             .and_then(|length| length.checked_add(HEADER_LEN))
-            .ok_or(ErtmError::Oversized)
+            .ok_or(FrameError::Oversized)
     }
 
     /// Encodes the frame into `out` and returns the used length.
-    pub(crate) fn encode(&self, out: &mut [u8]) -> Result<usize, ErtmError> {
+    pub(crate) fn encode(&self, out: &mut [u8]) -> Result<usize, FrameError> {
         if !self.control.is_information() && !self.information.is_empty() {
-            return Err(ErtmError::InvalidControl);
+            return Err(FrameError::InvalidControl);
         }
 
         let total = self.encoded_len()?;
         if out.len() < total {
-            return Err(ErtmError::BufferTooSmall);
+            return Err(FrameError::BufferTooSmall);
         }
 
         let control = self.control.encode()?.to_le_bytes();
@@ -352,16 +352,16 @@ impl<'a> Frame<'a> {
     /// advertised, so only the upper bound is enforced. A Start frame must
     /// include the two-octet SDU length; Continue and End frames must carry at
     /// least one data octet. Supervisory frames carry no information.
-    pub(crate) fn validate_mps(&self, mps: u16) -> Result<(), ErtmError> {
+    pub(crate) fn validate_mps(&self, mps: u16) -> Result<(), FrameError> {
         if !self.control.is_information() {
             return if self.information.is_empty() {
                 Ok(())
             } else {
-                Err(ErtmError::InvalidControl)
+                Err(FrameError::InvalidControl)
             };
         }
         if mps == 0 {
-            return Err(ErtmError::InvalidParameter);
+            return Err(FrameError::InvalidParameter);
         }
 
         let mps = usize::from(mps);
@@ -372,7 +372,7 @@ impl<'a> Frame<'a> {
             _ => self.information.len(),
         };
         if data_len > mps {
-            return Err(ErtmError::Oversized);
+            return Err(FrameError::Oversized);
         }
 
         match self.control {
@@ -389,7 +389,7 @@ impl<'a> Frame<'a> {
             Control::I {
                 sar: Sar::Start | Sar::Continue | Sar::End,
                 ..
-            } => Err(ErtmError::InvalidSar),
+            } => Err(FrameError::InvalidSar),
             Control::S { .. } => Ok(()),
         }
     }
@@ -466,12 +466,12 @@ impl<'a> SduSegments<'a> {
     ///
     /// Segmentation requires a non-zero MPS and an SDU that fits in the
     /// two-octet SDU length field.
-    pub(crate) fn new(sdu: &'a [u8], mps: u16) -> Result<Self, ErtmError> {
+    pub(crate) fn new(sdu: &'a [u8], mps: u16) -> Result<Self, FrameError> {
         if mps == 0 {
-            return Err(ErtmError::InvalidParameter);
+            return Err(FrameError::InvalidParameter);
         }
         if sdu.len() > usize::from(u16::MAX) {
-            return Err(ErtmError::Oversized);
+            return Err(FrameError::Oversized);
         }
         Ok(Self {
             sdu,
@@ -585,16 +585,16 @@ impl<'a> Reassembler<'a> {
         sdu_length: Option<u16>,
         data: &[u8],
         mps: u16,
-    ) -> Result<Option<usize>, ErtmError> {
+    ) -> Result<Option<usize>, FrameError> {
         if mps == 0 {
-            return Err(ErtmError::InvalidParameter);
+            return Err(FrameError::InvalidParameter);
         }
         let mps = usize::from(mps);
 
         match sar {
             Sar::Complete => {
                 if self.expected.is_some() || sdu_length.is_some() || data.len() > mps {
-                    return Err(ErtmError::InvalidSar);
+                    return Err(FrameError::InvalidSar);
                 }
                 self.len = 0;
                 self.copy(data)?;
@@ -602,16 +602,16 @@ impl<'a> Reassembler<'a> {
             }
             Sar::Start => {
                 let Some(expected) = sdu_length else {
-                    return Err(ErtmError::InvalidSar);
+                    return Err(FrameError::InvalidSar);
                 };
                 if self.expected.is_some()
                     || data.len() > mps
                     || usize::from(expected) <= data.len()
                 {
-                    return Err(ErtmError::InvalidSar);
+                    return Err(FrameError::InvalidSar);
                 }
                 if usize::from(expected) > self.buffer.len() {
-                    return Err(ErtmError::Oversized);
+                    return Err(FrameError::Oversized);
                 }
                 self.len = 0;
                 self.copy(data)?;
@@ -620,28 +620,28 @@ impl<'a> Reassembler<'a> {
             }
             Sar::Continue => {
                 let Some(expected) = self.expected else {
-                    return Err(ErtmError::InvalidSar);
+                    return Err(FrameError::InvalidSar);
                 };
                 if sdu_length.is_some()
                     || data.is_empty()
                     || data.len() > mps
                     || self.len + data.len() > expected
                 {
-                    return Err(ErtmError::InvalidSar);
+                    return Err(FrameError::InvalidSar);
                 }
                 self.copy(data)?;
                 Ok(None)
             }
             Sar::End => {
                 let Some(expected) = self.expected else {
-                    return Err(ErtmError::InvalidSar);
+                    return Err(FrameError::InvalidSar);
                 };
                 if sdu_length.is_some()
                     || data.is_empty()
                     || data.len() > mps
                     || self.len + data.len() != expected
                 {
-                    return Err(ErtmError::InvalidSar);
+                    return Err(FrameError::InvalidSar);
                 }
                 self.copy(data)?;
                 self.expected = None;
@@ -658,13 +658,13 @@ impl<'a> Reassembler<'a> {
         &mut self,
         frame: &Frame<'_>,
         mps: u16,
-    ) -> Result<Option<usize>, ErtmError> {
+    ) -> Result<Option<usize>, FrameError> {
         let Control::I { sar, .. } = frame.control else {
-            return Err(ErtmError::InvalidControl);
+            return Err(FrameError::InvalidControl);
         };
         if sar == Sar::Start {
             let Some(prefix) = frame.information.get(..SDU_LENGTH_LEN) else {
-                return Err(ErtmError::InvalidSar);
+                return Err(FrameError::InvalidSar);
             };
             let sdu_length = u16::from_le_bytes([prefix[0], prefix[1]]);
             self.push(
@@ -678,13 +678,13 @@ impl<'a> Reassembler<'a> {
         }
     }
 
-    fn copy(&mut self, data: &[u8]) -> Result<(), ErtmError> {
+    fn copy(&mut self, data: &[u8]) -> Result<(), FrameError> {
         let end = self
             .len
             .checked_add(data.len())
-            .ok_or(ErtmError::Oversized)?;
+            .ok_or(FrameError::Oversized)?;
         if end > self.buffer.len() {
-            return Err(ErtmError::Oversized);
+            return Err(FrameError::Oversized);
         }
         self.buffer[self.len..end].copy_from_slice(data);
         self.len = end;
@@ -826,7 +826,7 @@ mod tests {
                 final_bit: false,
             }
             .encode(),
-            Err(ErtmError::InvalidParameter)
+            Err(FrameError::InvalidParameter)
         );
         assert_eq!(
             Control::S {
@@ -836,7 +836,7 @@ mod tests {
                 final_bit: false,
             }
             .encode(),
-            Err(ErtmError::InvalidParameter)
+            Err(FrameError::InvalidParameter)
         );
     }
 
@@ -877,15 +877,15 @@ mod tests {
 
         assert_eq!(
             Frame::decode(&encoded[..5], true),
-            Err(ErtmError::Truncated)
+            Err(FrameError::Truncated)
         );
         assert_eq!(
             Frame::decode(&encoded[..encoded.len() - 1], true),
-            Err(ErtmError::LengthMismatch)
+            Err(FrameError::LengthMismatch)
         );
         assert_eq!(
             Frame::decode(&[0x00, 0x00, 0x40, 0x00], false),
-            Err(ErtmError::Truncated)
+            Err(FrameError::Truncated)
         );
     }
 
@@ -895,7 +895,7 @@ mod tests {
         let mut encoded = encode_frame(&frame);
         let last = encoded.len() - 1;
         encoded[last] ^= 0xff;
-        assert_eq!(Frame::decode(&encoded, true), Err(ErtmError::BadFcs));
+        assert_eq!(Frame::decode(&encoded, true), Err(FrameError::BadFcs));
 
         // Without FCS negotiation the last two octets are payload, not a CRC.
         assert!(Frame::decode(&encoded, false).is_err() || encoded.len() > 6);
@@ -915,11 +915,11 @@ mod tests {
             information: &information,
             fcs: true,
         };
-        assert_eq!(frame.encoded_len(), Err(ErtmError::Oversized));
+        assert_eq!(frame.encoded_len(), Err(FrameError::Oversized));
 
         let frame = corpus_frame(Sar::Complete, 0, 0, false, &[1, 2, 3]);
         let mut out = [0u8; 8];
-        assert_eq!(frame.encode(&mut out), Err(ErtmError::BufferTooSmall));
+        assert_eq!(frame.encode(&mut out), Err(FrameError::BufferTooSmall));
     }
 
     #[test]
@@ -967,7 +967,10 @@ mod tests {
         let mut packet = std::vec![5, 0, 0x40, 0x00, raw[0], raw[1], 0xaa];
         let crc = compute_fcs(&packet);
         packet.extend_from_slice(&crc.to_le_bytes());
-        assert_eq!(Frame::decode(&packet, true), Err(ErtmError::InvalidControl));
+        assert_eq!(
+            Frame::decode(&packet, true),
+            Err(FrameError::InvalidControl)
+        );
     }
 
     #[test]
@@ -1081,7 +1084,7 @@ mod tests {
 
         assert_eq!(
             SduSegments::new(&sdu, 0).map(|segments| segments.count()),
-            Err(ErtmError::InvalidParameter)
+            Err(FrameError::InvalidParameter)
         );
         // An MPS of one still allows a full data octet in the Start frame.
         let mps_one: std::vec::Vec<_> = SduSegments::new(&sdu[..3], 1).unwrap().collect();
@@ -1167,34 +1170,34 @@ mod tests {
         // A Continue without a preceding Start is out of sequence.
         assert_eq!(
             reassembler.push(Sar::Continue, None, &[1, 2, 3, 4], 4),
-            Err(ErtmError::InvalidSar)
+            Err(FrameError::InvalidSar)
         );
         // A Start may not carry more than MPS data octets.
         assert_eq!(
             reassembler.push(Sar::Start, Some(9), &[1, 2, 3, 4, 5], 4),
-            Err(ErtmError::InvalidSar)
+            Err(FrameError::InvalidSar)
         );
         // A Start must carry the two-octet SDU length.
         assert_eq!(
             reassembler.push(Sar::Start, None, &[1, 2], 4),
-            Err(ErtmError::InvalidSar)
+            Err(FrameError::InvalidSar)
         );
         // The announced SDU length must exceed the data carried by the Start.
         assert_eq!(
             reassembler.push(Sar::Start, Some(2), &[1, 2], 4),
-            Err(ErtmError::InvalidSar)
+            Err(FrameError::InvalidSar)
         );
         // A valid Start; a second Start while a reassembly is active is out of
         // sequence.
         assert_eq!(reassembler.push(Sar::Start, Some(7), &[1, 2], 4), Ok(None));
         assert_eq!(
             reassembler.push(Sar::Start, Some(7), &[5, 6], 4),
-            Err(ErtmError::InvalidSar)
+            Err(FrameError::InvalidSar)
         );
         // A Continue may not exceed MPS.
         assert_eq!(
             reassembler.push(Sar::Continue, None, &[3, 4, 5, 6, 7], 4),
-            Err(ErtmError::InvalidSar)
+            Err(FrameError::InvalidSar)
         );
         assert_eq!(
             reassembler.push(Sar::Continue, None, &[3, 4, 5, 6], 4),
@@ -1210,7 +1213,7 @@ mod tests {
         let mut reassembler = Reassembler::new(&mut buffer);
         assert_eq!(
             reassembler.push(Sar::Start, Some(7), &[1, 2], 4),
-            Err(ErtmError::Oversized)
+            Err(FrameError::Oversized)
         );
     }
 
@@ -1247,7 +1250,7 @@ mod tests {
                 L2capFrameOutcome::Malformed => {
                     let result = Frame::decode(&vector.packet, vector.fcs);
                     assert!(
-                        result.is_err() && result != Err(ErtmError::BadFcs),
+                        result.is_err() && result != Err(FrameError::BadFcs),
                         "{}: expected a malformed frame, got {result:?}",
                         vector.id
                     );
@@ -1255,7 +1258,7 @@ mod tests {
                 L2capFrameOutcome::BadFcs => {
                     assert_eq!(
                         Frame::decode(&vector.packet, vector.fcs),
-                        Err(ErtmError::BadFcs),
+                        Err(FrameError::BadFcs),
                         "{}",
                         vector.id
                     );

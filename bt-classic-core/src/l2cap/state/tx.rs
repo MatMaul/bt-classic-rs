@@ -48,7 +48,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                     if has_signal {
                         TxSource::Signal
                     } else {
-                        let ertm =
+                        let segmented =
                             self.channels
                                 .iter_mut()
                                 .enumerate()
@@ -59,21 +59,23 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                                     {
                                         return None;
                                     }
-                                    let Channel { ertm, tx_buf, .. } = channel;
-                                    let ertm = ertm.as_mut()?;
-                                    if !ertm.has_tx() {
+                                    let Channel {
+                                        segmented, tx_buf, ..
+                                    } = channel;
+                                    let engine = segmented.as_mut()?;
+                                    if !engine.has_tx() {
                                         return None;
                                     }
-                                    let frame = ertm.next_frame(now, tx_buf)?;
-                                    Some(TxSource::Ertm { index, frame })
+                                    let frame = engine.next_frame(now, tx_buf)?;
+                                    Some(TxSource::Segmented { index, frame })
                                 });
-                        match ertm {
+                        match segmented {
                             Some(source) => source,
                             None => match self.channels.iter().position(|slot| {
                                 slot.as_ref().is_some_and(|ch| {
                                     ch.handle == handle
                                         && ch.tx_pending
-                                        && ch.ertm.is_none()
+                                        && ch.segmented.is_none()
                                         && application_tx_allowed(ch.state)
                                 })
                             }) {
@@ -100,9 +102,12 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                 TxSource::Channel(index) => {
                     4 + self.channels[index].as_ref().map(|ch| ch.tx_buf.len())?
                 }
-                TxSource::Ertm { index, frame } => {
+                TxSource::Segmented { index, frame } => {
                     let channel = self.channels[index].as_ref()?;
-                    let fcs = channel.ertm.as_ref().is_some_and(ErtmChannel::tx_fcs);
+                    let fcs = channel
+                        .segmented
+                        .as_ref()
+                        .is_some_and(SegmentedChannel::tx_fcs);
                     frame.encoded_len(fcs)
                 }
             };
@@ -120,7 +125,12 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
             // always reliable; a Basic-mode channel is reliable only while its
             // negotiated Flush Timeout is infinite (§5.2).
             let reliable = match source {
-                TxSource::Signal | TxSource::Ertm { .. } => true,
+                TxSource::Signal => true,
+                // Streaming PDUs are deliberately flushable: a finite flush
+                // timeout is what keeps isochronous traffic timely (§8.7).
+                TxSource::Segmented { index, .. } => self.channels[index]
+                    .as_ref()
+                    .is_some_and(|channel| channel.mode.is_ertm()),
                 TxSource::Channel(index) => self.channels[index]
                     .as_ref()
                     .is_some_and(Channel::is_reliable),
@@ -152,9 +162,12 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                     let header = [length[0], length[1], cid[0], cid[1]];
                     write_pdu(&mut out[..len], &header, &channel.tx_buf, offset);
                 }
-                TxSource::Ertm { index, frame } => {
+                TxSource::Segmented { index, frame } => {
                     let channel = self.channels[index].as_ref()?;
-                    let fcs = channel.ertm.as_ref().is_some_and(ErtmChannel::tx_fcs);
+                    let fcs = channel
+                        .segmented
+                        .as_ref()
+                        .is_some_and(SegmentedChannel::tx_fcs);
                     let cid = channel.remote_cid.unwrap_or(channel.local_cid);
                     reliability::write_frame(
                         &frame,
@@ -180,7 +193,17 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                         channel.tx_buf.clear();
                         Some(ChannelId::from_raw(channel.local_cid))
                     }
-                    TxSource::Ertm { .. } => None,
+                    TxSource::Segmented { index, .. } => {
+                        let channel = self.channels[index].as_mut()?;
+                        // Streaming keeps the SDU buffer alive until the last
+                        // I-frame is written; report the SDU as completed only
+                        // once the final frame has been fully emitted.
+                        let completed = channel
+                            .segmented
+                            .as_mut()
+                            .is_some_and(SegmentedChannel::frame_complete);
+                        completed.then(|| ChannelId::from_raw(channel.local_cid))
+                    }
                 }
             } else {
                 None
@@ -285,11 +308,8 @@ mod tests {
         let local_cid = MIN_DYNAMIC_CID;
         let params = L2capChannelParams::enhanced_retransmission(
             64,
-            ErtmParams {
-                mps: 16,
-                fcs: true,
-                ..ErtmParams::new()
-            },
+            SegmentedParams { mps: 16, fcs: true },
+            ErtmParams::new(),
         );
         let index = state.free_channel_slot().expect("free channel slot");
         let mut channel = Channel::new(
@@ -304,7 +324,12 @@ mod tests {
             params.accept_modes,
             None,
         );
-        channel.ertm = Some(ErtmChannel::new(&params.ertm, &params.ertm));
+        channel.segmented = Some(SegmentedChannel::new_ertm(
+            &params.segmented,
+            &params.segmented,
+            &params.ertm,
+            &params.ertm,
+        ));
         state.channels[index] = Some(channel);
         (state, handle, local_cid)
     }
@@ -537,7 +562,7 @@ mod tests {
 
         let channel = channel(&state, local_cid);
         assert_eq!(channel.state, ChannelState::WaitDisconnect);
-        assert!(!channel.ertm.as_ref().expect("ERTM state").tx_active());
+        assert!(!channel.segmented.as_ref().expect("ERTM state").tx_active());
         assert!(channel.tx_buf.is_empty());
 
         assert_disconnect_then_silence(&mut state, local_cid, now);

@@ -13,7 +13,7 @@ use std::collections::VecDeque;
 
 use bt_classic_core::{
     ChannelId, ChannelState, ConnHandle, DefaultHost, ErtmParams, Event, Instant,
-    L2capChannelParams, L2capMode, PbFlag, PsmPolicy,
+    L2capChannelParams, L2capMode, PbFlag, PsmPolicy, SegmentedParams,
 };
 use support::{
     fake_controller::FakeController,
@@ -99,14 +99,16 @@ impl Wire {
     }
 }
 
-fn ertm_params(tx_window: u8, mps: u16, fcs: bool) -> ErtmParams {
+fn segmented_params(mps: u16, fcs: bool) -> SegmentedParams {
+    SegmentedParams { mps, fcs }
+}
+
+fn ertm_params(tx_window: u8) -> ErtmParams {
     ErtmParams {
         tx_window,
         max_transmit: 3,
         retransmission_timeout: 200,
         monitor_timeout: 12_000,
-        mps,
-        fcs,
     }
 }
 
@@ -235,23 +237,35 @@ fn randomized_initial_negotiation_converges() {
         (L2capChannelParams::basic(672), PsmPolicy::accepting(672)),
         (
             L2capChannelParams::basic(672),
-            PsmPolicy::accepting_ertm(672, ertm_params(4, 672, true)),
+            PsmPolicy::accepting_ertm(672, segmented_params(672, true), ertm_params(4)),
         ),
         (
-            L2capChannelParams::enhanced_retransmission(672, ertm_params(4, 672, true)),
+            L2capChannelParams::enhanced_retransmission(
+                672,
+                segmented_params(672, true),
+                ertm_params(4),
+            ),
             PsmPolicy::accepting(672),
         ),
         (
-            L2capChannelParams::enhanced_retransmission(672, ertm_params(4, 672, true)),
-            PsmPolicy::accepting_ertm(672, ertm_params(2, 64, false)),
+            L2capChannelParams::enhanced_retransmission(
+                672,
+                segmented_params(672, true),
+                ertm_params(4),
+            ),
+            PsmPolicy::accepting_ertm(672, segmented_params(64, false), ertm_params(2)),
         ),
         (
             L2capChannelParams::basic(672).with_flush_timeout(0xffff),
-            PsmPolicy::accepting_ertm(672, ertm_params(6, 128, true)),
+            PsmPolicy::accepting_ertm(672, segmented_params(128, true), ertm_params(6)),
         ),
         (
-            L2capChannelParams::enhanced_retransmission(672, ertm_params(8, 900, false)),
-            PsmPolicy::accepting_ertm(672, ertm_params(3, 48, true)),
+            L2capChannelParams::enhanced_retransmission(
+                672,
+                segmented_params(900, false),
+                ertm_params(8),
+            ),
+            PsmPolicy::accepting_ertm(672, segmented_params(48, true), ertm_params(3)),
         ),
     ];
 
@@ -306,22 +320,34 @@ fn simultaneous_connect_requests_keep_their_channels_separate() {
             PsmPolicy::accepting(672),
         ),
         (
-            L2capChannelParams::enhanced_retransmission(672, ertm_params(4, 96, true)),
+            L2capChannelParams::enhanced_retransmission(
+                672,
+                segmented_params(96, true),
+                ertm_params(4),
+            ),
             PsmPolicy::accepting(672),
             L2capChannelParams::basic(672),
             PsmPolicy::accepting(672),
         ),
         (
             L2capChannelParams::basic(672),
-            PsmPolicy::accepting_ertm(672, ertm_params(4, 96, false)),
+            PsmPolicy::accepting_ertm(672, segmented_params(96, false), ertm_params(4)),
             L2capChannelParams::basic(672),
-            PsmPolicy::accepting_ertm(672, ertm_params(3, 64, true)),
+            PsmPolicy::accepting_ertm(672, segmented_params(64, true), ertm_params(3)),
         ),
         (
-            L2capChannelParams::enhanced_retransmission(672, ertm_params(2, 64, true)),
-            PsmPolicy::accepting_ertm(672, ertm_params(5, 128, true)),
-            L2capChannelParams::enhanced_retransmission(672, ertm_params(6, 200, false)),
-            PsmPolicy::accepting_ertm(672, ertm_params(3, 48, true)),
+            L2capChannelParams::enhanced_retransmission(
+                672,
+                segmented_params(64, true),
+                ertm_params(2),
+            ),
+            PsmPolicy::accepting_ertm(672, segmented_params(128, true), ertm_params(5)),
+            L2capChannelParams::enhanced_retransmission(
+                672,
+                segmented_params(200, false),
+                ertm_params(6),
+            ),
+            PsmPolicy::accepting_ertm(672, segmented_params(48, true), ertm_params(3)),
         ),
     ];
 

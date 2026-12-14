@@ -192,15 +192,16 @@ impl<
         self.l2cap.protocol_errors()
     }
 
-    /// Returns the ERTM reliability counters for `cid`.
-    pub fn l2cap_ertm_counters(&self, cid: ChannelId) -> Option<ErtmCounters> {
-        self.l2cap.ertm_counters(cid)
+    /// Returns the reliability counters for `cid`, for ERTM or Streaming
+    /// channels.
+    pub fn l2cap_reliability_counters(&self, cid: ChannelId) -> Option<ReliabilityCounters> {
+        self.l2cap.reliability_counters(cid)
     }
 
     /// Returns ERTM reliability counters accumulated across all channels,
     /// including channels that have been torn down.
     #[must_use]
-    pub fn l2cap_ertm_totals(&self) -> ErtmCounters {
-        self.l2cap.ertm_totals()
+    pub fn l2cap_reliability_totals(&self) -> ReliabilityCounters {
+        self.l2cap.reliability_totals()
     }
 }

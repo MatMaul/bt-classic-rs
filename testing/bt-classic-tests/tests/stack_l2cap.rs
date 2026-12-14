@@ -794,14 +794,14 @@ fn configure_response_applies_mtu_and_ertm_adjustments() {
     establish_link(&mut stack, &controller, now, handle, PEER_A);
     drain(&mut stack);
 
-    let ertm = bt_classic_core::ErtmParams {
+    let segmented = bt_classic_core::SegmentedParams {
         fcs: false,
         ..Default::default()
     };
     stack
         .register_psm(
             bt_classic_core::Psm::new(PSM).unwrap(),
-            PsmPolicy::accepting_ertm(672, ertm),
+            PsmPolicy::accepting_ertm(672, segmented, bt_classic_core::ErtmParams::new()),
         )
         .unwrap();
     let cid = stack
@@ -850,7 +850,7 @@ fn configure_response_applies_mtu_and_ertm_adjustments() {
     assert_eq!(info.local_mtu, 128);
     // The response FCS option is channel-wide, so it enables FCS even though
     // the local request had it off.
-    assert!(info.ertm.expect("local ERTM parameters").fcs);
+    assert!(info.segmented.expect("local segmentation parameters").fcs);
 }
 
 #[test]
@@ -1059,8 +1059,8 @@ fn echo_and_information_requests_are_answered() {
     assert_eq!(&extended[4..8], &[0x0b, 2, 0x08, 0x00]);
     assert_eq!(&extended[8..10], &[0x02, 0x00]); // info type
     assert_eq!(&extended[10..12], &[0x00, 0x00]); // success
-    // ERTM (bit 3) + FCS (bit 5) + Fixed Channels over BR/EDR (bit 7).
-    assert_eq!(&extended[12..16], &[0xa8, 0x00, 0x00, 0x00]);
+    // ERTM (bit 3) + Streaming (bit 4) + FCS (bit 5) + Fixed Channels over BR/EDR (bit 7).
+    assert_eq!(&extended[12..16], &[0xb8, 0x00, 0x00, 0x00]);
 
     inject_signaling(
         &mut stack,

@@ -1,15 +1,17 @@
-//! Enhanced Retransmission Mode reliability state machine.
+//! Segmented L2CAP reliability state machine (ERTM and Streaming).
 //!
-//! This module layers transmit and receive reliability on top of the stateless
-//! frame codec in [`super::ertm`]. It owns the 6-bit sequence space, the
-//! transmit window, retransmission and monitor timers, and receive-window
-//! tracking. The SDU buffers themselves live in [`super::state::Channel`] so
-//! that Basic and ERTM channels share the same per-channel storage.
+//! This module layers transmit and receive behavior on top of the stateless
+//! frame codec in [`super::frame`]. For ERTM it owns the 6-bit sequence space,
+//! the transmit window, retransmission and monitor timers, and receive-window
+//! tracking. For Streaming mode it keeps the sequence and SAR state but sends
+//! every segment immediately, without acknowledgements, windows, or timers. The
+//! SDU buffers themselves live in [`super::state::Channel`] so that Basic and
+//! segmented channels share the same per-channel storage.
 
 use crate::collections::Vec;
 
-use super::ertm::{self, Control, MAX_SEQ, Sar, Supervisory};
-use super::{ErtmCounters, ErtmParams};
+use super::frame::{self, Control, MAX_SEQ, Sar, Supervisory};
+use super::{ErtmParams, ReliabilityCounters, SegmentedParams};
 use crate::time::{Duration, Instant};
 
 /// The width of the ERTM sequence space.
@@ -23,7 +25,7 @@ fn distance(base: u8, seq: u8) -> u8 {
 
 /// An I-frame or supervisory frame selected for transmission.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum ErtmTxFrame {
+pub(crate) enum TxFrame {
     /// An information frame.
     I {
         /// Transmit sequence number.
@@ -55,7 +57,7 @@ pub(crate) enum ErtmTxFrame {
     },
 }
 
-impl ErtmTxFrame {
+impl TxFrame {
     /// Returns the length of the information field.
     const fn information_len(self) -> usize {
         match self {
@@ -77,7 +79,7 @@ impl ErtmTxFrame {
 
 /// The outcome of a retransmission or monitor-timer expiry.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum ErtmTimeout {
+pub(crate) enum TimeoutOutcome {
     /// No deadline expired, or the expiry was suppressed.
     None,
     /// A poll (supervisory frame with P=1) was queued, either for the first
@@ -90,9 +92,12 @@ pub(crate) enum ErtmTimeout {
 
 /// The result of processing one complete ERTM PDU.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct ErtmRxResult {
+pub(crate) struct RxResult {
     /// A complete SDU is available in the channel receive buffer.
     pub data: bool,
+    /// The frame contributed to a multi-frame Streaming SDU that is not yet
+    /// complete, so any previously buffered SDU has been discarded.
+    pub incomplete: bool,
     /// The current transmit SDU is fully acknowledged.
     pub tx_complete: bool,
     /// The frame carried a protocol error that requires the channel to be
@@ -104,7 +109,7 @@ pub(crate) struct ErtmRxResult {
 
 /// The outcome of a controller flush.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct ErtmFlush {
+pub(crate) struct FlushOutcome {
     /// The lost transmit sequence range, when frames were outstanding.
     pub lost: Option<(u8, u8)>,
     /// Whether an SDU was aborted and the TX buffer should be released.
@@ -146,7 +151,13 @@ struct RxPdu {
 }
 
 /// The per-channel ERTM reliability state.
-pub(crate) struct ErtmChannel {
+///
+/// The same state also implements Streaming mode (Core Vol 3 Part A §8.7).
+/// Streaming reuses the enhanced control field, SAR, sequence space, and FCS,
+/// but sends only I-frames: no acknowledgements, polls, windows, or timers.
+pub(crate) struct SegmentedChannel {
+    /// Whether the channel uses Streaming mode rather than ERTM.
+    streaming: bool,
     // Effective, negotiated parameters.
     tx_fcs: bool,
     rx_fcs: bool,
@@ -213,42 +224,81 @@ pub(crate) struct ErtmChannel {
     // handshake (§8.6.5.7).
     busy_clear_poll: bool,
 
-    counters: ErtmCounters,
+    counters: ReliabilityCounters,
 }
 
-impl ErtmChannel {
-    /// Creates the reliability state from the negotiated local and peer
+impl SegmentedChannel {
+    /// Creates the ERTM reliability state from the negotiated local and peer
     /// parameters.
     #[must_use]
-    pub(crate) fn new(local: &ErtmParams, remote: &ErtmParams) -> Self {
+    pub(crate) fn new_ertm(
+        local: &SegmentedParams,
+        remote: &SegmentedParams,
+        local_ertm: &ErtmParams,
+        remote_ertm: &ErtmParams,
+    ) -> Self {
+        Self::with_mode(local, remote, Some((local_ertm, remote_ertm)), false)
+    }
+
+    /// Creates the Streaming-mode state from the negotiated local and peer
+    /// segmentation parameters.
+    #[must_use]
+    pub(crate) fn new_streaming(local: &SegmentedParams, remote: &SegmentedParams) -> Self {
+        Self::with_mode(local, remote, None, true)
+    }
+
+    fn with_mode(
+        local: &SegmentedParams,
+        remote: &SegmentedParams,
+        ertm: Option<(&ErtmParams, &ErtmParams)>,
+        streaming: bool,
+    ) -> Self {
         // FCS is a channel-wide option in practice: BTstack activates it when
         // either Configuration Request asks for it, and uses that setting in
         // both directions. Negotiating each direction independently makes us
         // omit the FCS that such a peer still expects and reject the frames it
         // sends, so use the same union here.
         let fcs = local.fcs || remote.fcs;
+        let (tx_window, rx_window, max_transmit, retransmission_timeout, monitor_timeout) =
+            match ertm {
+                Some((local_ertm, remote_ertm)) => (
+                    // The peer's TX window bounds our outstanding frames; our own
+                    // TX window is the receive window we advertised.
+                    remote_ertm.tx_window,
+                    local_ertm.tx_window,
+                    // §5.4: the sender of the Retransmission and Flow Control
+                    // option in a Configure Request specifies the value its peer
+                    // must use, and MaxTransmit in a Configure Response is
+                    // ignored. The peer's request therefore sets our
+                    // retransmission limit.
+                    remote_ertm.max_transmit,
+                    // §8.6.2.1: over ACL-U the Retransmission and Monitor timers
+                    // have locally-derived floors. The peer's request carries
+                    // zeros (the required wire value) and is never used as a
+                    // timer budget.
+                    Duration::from_millis(u64::from(local_ertm.effective_retransmission_timeout())),
+                    Duration::from_millis(u64::from(local_ertm.effective_monitor_timeout())),
+                ),
+                // Streaming reserves these fields; they are never consulted.
+                None => (
+                    super::ERTM_DEFAULT_TX_WINDOW,
+                    super::ERTM_DEFAULT_TX_WINDOW,
+                    super::ERTM_DEFAULT_MAX_TRANSMIT,
+                    Duration::ZERO,
+                    Duration::ZERO,
+                ),
+            };
         Self {
+            streaming,
             tx_fcs: fcs,
             rx_fcs: fcs,
             remote_mps: remote.mps,
             local_mps: local.mps,
-            // The peer's TX window bounds our outstanding frames; our own TX
-            // window is the receive window we advertised.
-            tx_window: remote.tx_window,
-            rx_window: local.tx_window,
-            // §5.4: the sender of the Retransmission and Flow Control option in
-            // a Configure Request specifies the value its peer must use, and
-            // MaxTransmit in a Configure Response is ignored. The peer's request
-            // therefore sets our retransmission limit, while our own preference
-            // only describes the limit the peer must honour for its own sends.
-            max_transmit: remote.max_transmit,
-            // §8.6.2.1: over ACL-U the Retransmission and Monitor timers have
-            // locally-derived floors. The peer's request carries zeros (the
-            // required wire value) and is never used as a timer budget.
-            retransmission_timeout: Duration::from_millis(u64::from(
-                local.effective_retransmission_timeout(),
-            )),
-            monitor_timeout: Duration::from_millis(u64::from(local.effective_monitor_timeout())),
+            tx_window,
+            rx_window,
+            max_transmit,
+            retransmission_timeout,
+            monitor_timeout,
             tx_active: false,
             seg_count: 0,
             seg_base: 0,
@@ -279,7 +329,7 @@ impl ErtmChannel {
             local_busy: false,
             rnr_sent: false,
             busy_clear_poll: false,
-            counters: ErtmCounters::default(),
+            counters: ReliabilityCounters::default(),
         }
     }
 
@@ -340,7 +390,7 @@ impl ErtmChannel {
 
     /// Returns a copy of the reliability counters.
     #[must_use]
-    pub(crate) const fn counters(&self) -> ErtmCounters {
+    pub(crate) const fn counters(&self) -> ReliabilityCounters {
         self.counters
     }
 
@@ -366,6 +416,11 @@ impl ErtmChannel {
     /// Returns whether the channel has a control or information frame ready.
     #[must_use]
     pub(crate) fn has_tx(&self) -> bool {
+        if self.streaming {
+            // Streaming sends every remaining segment as soon as the ACL path
+            // asks; there is no window, remote-busy state, or poll to wait for.
+            return self.tx_active && usize::from(self.seg_base) < usize::from(self.seg_count);
+        }
         if self.send_poll
             || self.busy_clear_poll
             || self.pending_ack
@@ -428,19 +483,21 @@ impl ErtmChannel {
         self.update_stall();
         Ok(())
     }
-
     /// Selects the next frame to transmit.
     ///
     /// Control frames take priority over information frames. When there is
     /// nothing to send, `None` is returned.
-    pub(crate) fn next_frame(&mut self, now: Instant, sdu: &[u8]) -> Option<ErtmTxFrame> {
+    pub(crate) fn next_frame(&mut self, now: Instant, sdu: &[u8]) -> Option<TxFrame> {
+        if self.streaming {
+            return self.next_streaming_frame(sdu);
+        }
         let frame = self.select_frame(now, sdu)?;
         // Track the next expected sequence that went on the wire. The sender's
         // window is anchored at the last acknowledged sequence, so the
         // invalid-TxSeq check below must not assume every received frame has
         // already been acknowledged.
         let req_seq = match frame {
-            ErtmTxFrame::I { req_seq, .. } | ErtmTxFrame::S { req_seq, .. } => req_seq,
+            TxFrame::I { req_seq, .. } | TxFrame::S { req_seq, .. } => req_seq,
         };
         if distance(self.rx_buffer_seq, req_seq) <= distance(self.rx_buffer_seq, self.rx_expected) {
             self.rx_buffer_seq = req_seq;
@@ -448,7 +505,7 @@ impl ErtmChannel {
         Some(frame)
     }
 
-    fn select_frame(&mut self, now: Instant, sdu: &[u8]) -> Option<ErtmTxFrame> {
+    fn select_frame(&mut self, now: Instant, sdu: &[u8]) -> Option<TxFrame> {
         if self.busy_clear_poll {
             // §8.6.5.7 XMIT, `Local-Busy-Clear` with RNRsent = TRUE: send
             // RR(P=1), RetryCount := 1, stop the Retransmission Timer, start
@@ -472,7 +529,7 @@ impl ErtmChannel {
                 Supervisory::Rr
             };
             self.note_s_frame_sent(function);
-            return Some(ErtmTxFrame::S {
+            return Some(TxFrame::S {
                 function,
                 req_seq: self.rx_expected,
                 poll: true,
@@ -491,7 +548,7 @@ impl ErtmChannel {
             self.rx_srej_requested |= frame;
             let final_bit = core::mem::take(&mut self.respond_poll);
             self.note_s_frame_sent(Supervisory::Srej);
-            return Some(ErtmTxFrame::S {
+            return Some(TxFrame::S {
                 function: Supervisory::Srej,
                 req_seq: self.rx_expected.wrapping_add(offset) & MAX_SEQ,
                 poll: false,
@@ -516,7 +573,7 @@ impl ErtmChannel {
             // leave `respond_poll` set to emit a trailing RR(F=1) when owed.
             self.pending_ack = self.respond_poll;
             self.note_s_frame_sent(function);
-            return Some(ErtmTxFrame::S {
+            return Some(TxFrame::S {
                 function,
                 req_seq: self.rx_expected,
                 poll: true,
@@ -530,7 +587,7 @@ impl ErtmChannel {
             self.rnr_sent |= self.local_busy;
             let final_bit = core::mem::take(&mut self.respond_poll);
             self.note_s_frame_sent(Supervisory::Rnr);
-            return Some(ErtmTxFrame::S {
+            return Some(TxFrame::S {
                 function: Supervisory::Rnr,
                 req_seq: self.rx_expected,
                 poll: false,
@@ -548,7 +605,7 @@ impl ErtmChannel {
                 Supervisory::Rr
             };
             self.note_s_frame_sent(function);
-            return Some(ErtmTxFrame::S {
+            return Some(TxFrame::S {
                 function,
                 req_seq: self.rx_expected,
                 poll: false,
@@ -587,13 +644,58 @@ impl ErtmChannel {
         None
     }
 
+    /// Selects the next Streaming-mode I-frame.
+    ///
+    /// §8.7.1: ReqSeq is always zero, TxSeq is the next sequence number, and
+    /// every segment is sent without waiting for an acknowledgement. The F-bit
+    /// is always zero.
+    fn next_streaming_frame(&mut self, sdu: &[u8]) -> Option<TxFrame> {
+        if !self.tx_active || usize::from(self.seg_base) >= usize::from(self.seg_count) {
+            return None;
+        }
+        let (sar, data_offset, data_len, sdu_length) =
+            segment_layout(sdu.len(), self.remote_mps, self.seg_base)?;
+        let seq = self.next_seq;
+        self.next_seq = seq.wrapping_add(1) & MAX_SEQ;
+        self.send_seq = self.next_seq;
+        self.seg_base = self.seg_base.saturating_add(1);
+        self.counters.iframes_sent = self.counters.iframes_sent.saturating_add(1);
+        Some(TxFrame::I {
+            seq,
+            req_seq: 0,
+            sar,
+            data_offset,
+            data_len,
+            sdu_length,
+            final_bit: false,
+        })
+    }
+
+    /// Reports that one encoded frame was fully handed to the ACL transport.
+    ///
+    /// Streaming mode keeps the transmit SDU alive until the last I-frame has
+    /// been written, so the application cannot overwrite the buffer mid-frame.
+    /// Returns `true` when this frame completed the SDU.
+    #[must_use]
+    pub(crate) fn frame_complete(&mut self) -> bool {
+        if !self.streaming || !self.tx_active {
+            return false;
+        }
+        if usize::from(self.seg_base) < usize::from(self.seg_count) {
+            return false;
+        }
+        self.tx_active = false;
+        self.stalled = false;
+        true
+    }
+
     fn build_i_frame(
         &mut self,
         now: Instant,
         sdu: &[u8],
         seq: u8,
         advance: bool,
-    ) -> Option<ErtmTxFrame> {
+    ) -> Option<TxFrame> {
         let offset = distance(self.base_seq, seq);
         if offset > self.unacked {
             return None;
@@ -637,7 +739,7 @@ impl ErtmChannel {
         self.update_stall();
 
         self.counters.iframes_sent = self.counters.iframes_sent.saturating_add(1);
-        Some(ErtmTxFrame::I {
+        Some(TxFrame::I {
             seq,
             req_seq: self.rx_expected,
             sar,
@@ -739,7 +841,12 @@ impl ErtmChannel {
 
     /// Handles a retransmission or monitor timer expiry.
     #[must_use]
-    pub(crate) fn handle_timeout(&mut self, now: Instant) -> ErtmTimeout {
+    pub(crate) fn handle_timeout(&mut self, now: Instant) -> TimeoutOutcome {
+        if self.streaming {
+            // §8.7: the Monitor and Retransmission timers are not used in
+            // Streaming mode.
+            return TimeoutOutcome::None;
+        }
         if self.wait_f {
             // §8.6.5.8 WAIT_F, `MonitorTimer-Expires`: retry the poll up to
             // MaxTransmit, then close the channel.
@@ -747,7 +854,7 @@ impl ErtmChannel {
                 .monitor_deadline
                 .is_some_and(|deadline| Instant::reached(now, deadline))
             {
-                return ErtmTimeout::None;
+                return TimeoutOutcome::None;
             }
             self.counters.monitor_timeouts = self.counters.monitor_timeouts.saturating_add(1);
             // MaxTransmit = 0 means infinite retransmissions (CORE-ERTM-003);
@@ -756,27 +863,27 @@ impl ErtmChannel {
                 self.counters.max_transmit_exceeded =
                     self.counters.max_transmit_exceeded.saturating_add(1);
                 self.monitor_deadline = None;
-                return ErtmTimeout::Fatal;
+                return TimeoutOutcome::Fatal;
             }
             self.retry_count = self.retry_count.saturating_add(1);
             self.send_poll = true;
             self.monitor_deadline = Some(now.wrapping_add(self.monitor_timeout));
-            return ErtmTimeout::Retransmit;
+            return TimeoutOutcome::Retransmit;
         }
 
         if self.unacked == 0 {
             self.retransmission_deadline = None;
             self.monitor_deadline = None;
-            return ErtmTimeout::None;
+            return TimeoutOutcome::None;
         }
         if !self.tx_active {
-            return ErtmTimeout::None;
+            return TimeoutOutcome::None;
         }
         if !self
             .retransmission_deadline
             .is_some_and(|deadline| Instant::reached(now, deadline))
         {
-            return ErtmTimeout::None;
+            return TimeoutOutcome::None;
         }
         // MaxTransmit = 0 means infinite retransmissions (CORE-ERTM-003); it
         // must never trip the I-frame retry limit.
@@ -784,7 +891,7 @@ impl ErtmChannel {
         {
             self.counters.max_transmit_exceeded =
                 self.counters.max_transmit_exceeded.saturating_add(1);
-            return ErtmTimeout::Fatal;
+            return TimeoutOutcome::Fatal;
         }
 
         // §8.6.5.7 XMIT, `RetransTimer-Expires`: Send RRorRNR(P=1),
@@ -796,7 +903,7 @@ impl ErtmChannel {
         self.send_poll = true;
         self.wait_f = true;
         self.monitor_deadline = Some(now.wrapping_add(self.monitor_timeout));
-        ErtmTimeout::Retransmit
+        TimeoutOutcome::Retransmit
     }
 
     /// Leaves WAIT_F after the outstanding poll is answered or superseded.
@@ -808,8 +915,21 @@ impl ErtmChannel {
 
     /// Releases the transmit SDU after a controller flush.
     #[must_use]
-    pub(crate) fn flush(&mut self) -> ErtmFlush {
+    pub(crate) fn flush(&mut self) -> FlushOutcome {
         self.counters.flushes = self.counters.flushes.saturating_add(1);
+        if self.streaming {
+            // Streaming has no sequence-recovery state to report; the SDU is
+            // simply aborted and the owner may resend it.
+            let aborted = self.tx_active;
+            self.tx_active = false;
+            self.seg_count = 0;
+            self.seg_base = 0;
+            self.stalled = false;
+            return FlushOutcome {
+                lost: None,
+                aborted,
+            };
+        }
         let lost = (self.tx_active && self.unacked > 0).then(|| {
             (
                 self.base_seq,
@@ -834,7 +954,7 @@ impl ErtmChannel {
         self.stalled = false;
         self.tx_counts = [0; SEQ_MODULUS as usize];
 
-        ErtmFlush { lost, aborted }
+        FlushOutcome { lost, aborted }
     }
 
     /// Stops retransmission after a fatal expiry.
@@ -876,6 +996,11 @@ impl ErtmChannel {
     /// Marks the receive buffer as consumed and acknowledges it on the next
     /// opportunity.
     pub(crate) fn rx_consumed(&mut self) {
+        if self.streaming {
+            // Streaming sends no acknowledgements; consuming the buffer only
+            // makes room for the next SDU.
+            return;
+        }
         self.pending_rnr = false;
         if self.local_busy {
             self.local_busy = false;
@@ -959,7 +1084,7 @@ impl ErtmChannel {
             start_len: [0; 2],
             fcs: [0; 2],
             fcs_seen: 0,
-            crc: ertm::compute_fcs(header),
+            crc: frame::compute_fcs(header),
             action: RxAction::Pending,
             malformed: false,
             needs_clear: false,
@@ -988,10 +1113,12 @@ impl ErtmChannel {
         let rx_buffer_seq = self.rx_buffer_seq;
         let rx_sdu_len = self.rx_sdu_len;
         let rx_sdu_expected = self.rx_sdu_expected;
+        let streaming = self.streaming;
         // §8.6.5.3: the application owning the previous SDU is what makes the
         // local receiver busy. Mirror the channel's receive-buffer state before
         // the frame is classified so a poll and an out-of-order I-frame see it.
-        self.local_busy = rx_ready;
+        // Streaming mode never applies backpressure, so it is never "busy".
+        self.local_busy = rx_ready && !streaming;
 
         let Some(pdu) = self.rx_pdu.as_mut() else {
             return;
@@ -1004,27 +1131,36 @@ impl ErtmChannel {
 
             if position < 2 {
                 pdu.control[position] = byte;
-                pdu.crc = ertm::update_fcs(pdu.crc, byte);
+                pdu.crc = frame::update_fcs(pdu.crc, byte);
                 pdu.control_len += 1;
                 if pdu.control_len == 2 {
-                    decide(
-                        pdu,
-                        rx_ready,
-                        local_mps,
-                        rx_window,
-                        rx_expected,
-                        rx_buffer_seq,
-                        rx_sdu_len,
-                        rx_sdu_expected,
-                    );
+                    if streaming {
+                        decide_streaming(pdu, local_mps, rx_expected, rx_sdu_len, rx_sdu_expected);
+                    } else {
+                        decide(
+                            pdu,
+                            rx_ready,
+                            local_mps,
+                            rx_window,
+                            rx_expected,
+                            rx_buffer_seq,
+                            rx_sdu_len,
+                            rx_sdu_expected,
+                        );
+                    }
                     if pdu.action == RxAction::Deliver && pdu.needs_clear {
                         sdu.clear();
                         self.rx_sdu_len = 0;
+                        if streaming {
+                            // A Start/Complete begins a new SDU; any partial
+                            // reassembly is flushed (§8.7.2).
+                            self.rx_sdu_expected = None;
+                        }
                         pdu.needs_clear = false;
                     }
                 }
             } else if position < info_end {
-                pdu.crc = ertm::update_fcs(pdu.crc, byte);
+                pdu.crc = frame::update_fcs(pdu.crc, byte);
                 if pdu.action == RxAction::Deliver {
                     push_info(
                         pdu,
@@ -1054,9 +1190,12 @@ impl ErtmChannel {
         &mut self,
         sdu: &mut Vec<u8, N>,
         now: Instant,
-    ) -> ErtmRxResult {
+    ) -> RxResult {
+        if self.streaming {
+            return self.finish_streaming_pdu(sdu);
+        }
         let Some(pdu) = self.rx_pdu.take() else {
-            return ErtmRxResult::default();
+            return RxResult::default();
         };
 
         if pdu.fcs_len > 0
@@ -1064,13 +1203,13 @@ impl ErtmChannel {
         {
             self.rollback(sdu, &pdu);
             self.counters.fcs_errors = self.counters.fcs_errors.saturating_add(1);
-            return ErtmRxResult::default();
+            return RxResult::default();
         }
 
         let Some(control) = pdu.decoded else {
             self.rollback(sdu, &pdu);
             self.counters.sequence_errors = self.counters.sequence_errors.saturating_add(1);
-            return ErtmRxResult::default();
+            return RxResult::default();
         };
 
         if pdu.malformed {
@@ -1082,8 +1221,9 @@ impl ErtmChannel {
                 self.rollback(sdu, &pdu);
             }
             self.counters.framing_errors = self.counters.framing_errors.saturating_add(1);
-            return ErtmRxResult {
+            return RxResult {
                 data: false,
+                incomplete: false,
                 tx_complete: false,
                 fatal: true,
             };
@@ -1108,8 +1248,9 @@ impl ErtmChannel {
         // state or delivers a payload.
         if pdu.action == RxAction::InvalidTxSeq {
             self.counters.invalid_tx_seq = self.counters.invalid_tx_seq.saturating_add(1);
-            return ErtmRxResult {
+            return RxResult {
                 data: false,
+                incomplete: false,
                 tx_complete: false,
                 fatal: self.rx_window > SEQ_MODULUS / 2,
             };
@@ -1128,7 +1269,7 @@ impl ErtmChannel {
             }
         ) {
             self.counters.sequence_errors = self.counters.sequence_errors.saturating_add(1);
-            return ErtmRxResult::default();
+            return RxResult::default();
         }
 
         let req_seq = match control {
@@ -1149,7 +1290,7 @@ impl ErtmChannel {
                 ..
             }
         );
-        let mut result = ErtmRxResult::default();
+        let mut result = RxResult::default();
         if acknowledges {
             let Some(tx_complete) = self.acknowledge(req_seq, now) else {
                 // §8.6.5.5 With-Invalid-ReqSeq / §8.6.5.9: the peer
@@ -1161,8 +1302,9 @@ impl ErtmChannel {
                     self.rollback(sdu, &pdu);
                 }
                 self.counters.invalid_req_seq = self.counters.invalid_req_seq.saturating_add(1);
-                return ErtmRxResult {
+                return RxResult {
                     data: false,
+                    incomplete: false,
                     tx_complete: false,
                     fatal: true,
                 };
@@ -1174,8 +1316,9 @@ impl ErtmChannel {
             // window remains a §8.6.5.9 `With-Invalid-ReqSeq` protocol error
             // (CORE-ERTM-007).
             self.counters.invalid_req_seq = self.counters.invalid_req_seq.saturating_add(1);
-            return ErtmRxResult {
+            return RxResult {
                 data: false,
+                incomplete: false,
                 tx_complete: false,
                 fatal: true,
             };
@@ -1259,7 +1402,7 @@ impl ErtmChannel {
                             if self.retransmit_exhausted(self.base_seq, self.unacked) {
                                 self.counters.max_transmit_exceeded =
                                     self.counters.max_transmit_exceeded.saturating_add(1);
-                                return ErtmRxResult {
+                                return RxResult {
                                     fatal: true,
                                     ..result
                                 };
@@ -1279,7 +1422,7 @@ impl ErtmChannel {
                             if self.retransmit_exhausted(req_seq, 1) {
                                 self.counters.max_transmit_exceeded =
                                     self.counters.max_transmit_exceeded.saturating_add(1);
-                                return ErtmRxResult {
+                                return RxResult {
                                     fatal: true,
                                     ..result
                                 };
@@ -1332,6 +1475,108 @@ impl ErtmChannel {
         result
     }
 
+    /// Completes a Streaming-mode PDU.
+    ///
+    /// §8.7.2: a valid in-order I-frame is delivered. When the peer skipped
+    /// sequence numbers the missing I-frames are treated as lost and
+    /// `ExpectedTxSeq` jumps to the received sequence, so a lost Start frame
+    /// leaves its Continue/End fragments to be ignored until the next Start or
+    /// Complete arrives. No acknowledgement is generated.
+    fn finish_streaming_pdu<const N: usize>(&mut self, sdu: &mut Vec<u8, N>) -> RxResult {
+        let Some(pdu) = self.rx_pdu.take() else {
+            return RxResult::default();
+        };
+        if pdu.fcs_len > 0
+            && (usize::from(pdu.fcs_seen) != pdu.fcs_len || pdu.crc != u16::from_le_bytes(pdu.fcs))
+        {
+            // A corrupted frame breaks the SDU being reassembled; drop the
+            // partial data and wait for the next Start/Complete.
+            sdu.clear();
+            self.rx_sdu_len = 0;
+            self.rx_sdu_expected = None;
+            self.counters.fcs_errors = self.counters.fcs_errors.saturating_add(1);
+            return RxResult::default();
+        }
+        let Some(control) = pdu.decoded else {
+            sdu.clear();
+            self.rx_sdu_len = 0;
+            self.rx_sdu_expected = None;
+            self.counters.sequence_errors = self.counters.sequence_errors.saturating_add(1);
+            return RxResult::default();
+        };
+        if pdu.malformed {
+            // Unlike ERTM, a malformed or unsequenced frame never closes a
+            // Streaming channel: the partial SDU is dropped and the next
+            // Start/Complete resynchronises the stream.
+            sdu.clear();
+            self.rx_sdu_len = 0;
+            self.rx_sdu_expected = None;
+            self.counters.framing_errors = self.counters.framing_errors.saturating_add(1);
+            return RxResult::default();
+        }
+
+        let Control::I { sar, tx_seq, .. } = control else {
+            // §8.7: S-frames are not used in Streaming mode and are ignored.
+            self.counters.sframes_received = self.counters.sframes_received.saturating_add(1);
+            return RxResult::default();
+        };
+        self.counters.iframes_received = self.counters.iframes_received.saturating_add(1);
+
+        if pdu.action != RxAction::Deliver {
+            // A dropped I-frame means at least one frame is missing. Abandon
+            // any partial SDU so later surviving fragments cannot be spliced
+            // into it; the next Start or Complete resynchronises the stream.
+            sdu.clear();
+            self.rx_sdu_len = 0;
+            self.rx_sdu_expected = None;
+            return RxResult::default();
+        }
+
+        let complete = match sar {
+            Sar::Complete => {
+                self.rx_sdu_len = pdu.info_len;
+                self.rx_sdu_expected = None;
+                true
+            }
+            Sar::Start | Sar::Continue => false,
+            Sar::End => {
+                if self
+                    .rx_sdu_expected
+                    .is_some_and(|expected| self.rx_sdu_len == expected)
+                {
+                    self.rx_sdu_expected = None;
+                    true
+                } else {
+                    self.rollback(sdu, &pdu);
+                    self.counters.sequence_errors = self.counters.sequence_errors.saturating_add(1);
+                    false
+                }
+            }
+        };
+
+        // Resynchronise to the received sequence number. Frames the peer
+        // skipped are lost, which the caller reports through the usual
+        // missing-SDU accounting rather than a retransmission request.
+        self.rx_expected = tx_seq.wrapping_add(1) & MAX_SEQ;
+        self.clear_rx_gaps();
+        if complete {
+            self.rx_sdu_len = 0;
+            RxResult {
+                data: true,
+                incomplete: false,
+                tx_complete: false,
+                fatal: false,
+            }
+        } else {
+            RxResult {
+                data: false,
+                incomplete: true,
+                tx_complete: false,
+                fatal: false,
+            }
+        }
+    }
+
     /// Abandons a partially received PDU and restores the reassembly state.
     pub(crate) fn abort_pdu<const N: usize>(&mut self, sdu: &mut Vec<u8, N>) {
         if let Some(pdu) = self.rx_pdu.take() {
@@ -1382,14 +1627,14 @@ fn decide(
             // L2CAP SDU Length prefix, which is not part of the payload, so
             // that field may be up to `MPS + 2` octets (§3.3.1, §3.3.7 a).
             let data_len = if matches!(sar, Sar::Start) {
-                pdu.info_len.saturating_sub(ertm::SDU_LENGTH_LEN)
+                pdu.info_len.saturating_sub(frame::SDU_LENGTH_LEN)
             } else {
                 pdu.info_len
             };
             let shape_valid = data_len <= usize::from(local_mps)
                 && match sar {
                     Sar::Complete => true,
-                    Sar::Start => pdu.info_len >= ertm::SDU_LENGTH_LEN,
+                    Sar::Start => pdu.info_len >= frame::SDU_LENGTH_LEN,
                     Sar::Continue | Sar::End => pdu.info_len > 0,
                 };
 
@@ -1452,6 +1697,67 @@ fn decide(
                     pdu.action = RxAction::OutOfOrder;
                 }
             }
+        }
+    }
+}
+
+/// Selects the receive action for a Streaming-mode frame.
+///
+/// §8.7.2: every valid I-frame is delivered by sequence number; frames the
+/// peer skipped are treated as lost rather than selectively rejected. Only the
+/// SAR state is checked, and a frame that cannot continue the current SDU is
+/// dropped instead of closing the channel.
+fn decide_streaming(
+    pdu: &mut RxPdu,
+    local_mps: u16,
+    rx_expected: u8,
+    rx_sdu_len: usize,
+    rx_sdu_expected: Option<usize>,
+) {
+    let control = Control::decode(u16::from_le_bytes(pdu.control));
+    pdu.decoded = Some(control);
+
+    match control {
+        Control::S { .. } => {
+            // S-frames shall not be used in Streaming mode (§8.7). Ignore them.
+            pdu.action = RxAction::Discard;
+        }
+        Control::I { sar, tx_seq, .. } => {
+            let data_len = if matches!(sar, Sar::Start) {
+                pdu.info_len.saturating_sub(frame::SDU_LENGTH_LEN)
+            } else {
+                pdu.info_len
+            };
+            let shape_valid = data_len <= usize::from(local_mps)
+                && match sar {
+                    Sar::Complete => true,
+                    Sar::Start => pdu.info_len >= frame::SDU_LENGTH_LEN,
+                    Sar::Continue | Sar::End => pdu.info_len > 0,
+                };
+            // A Start or Complete resynchronises the stream. A Continue or End
+            // must directly follow the previous frame: a gap means part of the
+            // SDU is lost, so the partial reassembly is dropped rather than
+            // spliced together with the surviving fragments.
+            let state_valid = match sar {
+                Sar::Complete | Sar::Start => true,
+                Sar::Continue => {
+                    tx_seq == rx_expected
+                        && rx_sdu_expected
+                            .is_some_and(|expected| rx_sdu_len + pdu.info_len <= expected)
+                }
+                Sar::End => {
+                    tx_seq == rx_expected
+                        && rx_sdu_expected
+                            .is_some_and(|expected| rx_sdu_len + pdu.info_len == expected)
+                }
+            };
+            if !shape_valid || !state_valid {
+                pdu.malformed = !shape_valid;
+                pdu.action = RxAction::Discard;
+                return;
+            }
+            pdu.action = RxAction::Deliver;
+            pdu.needs_clear = matches!(sar, Sar::Complete | Sar::Start);
         }
     }
 }
@@ -1562,7 +1868,7 @@ fn segment_layout(
 /// Writes a slice of an encoded ERTM frame into `out` and returns the number of
 /// bytes written.
 pub(crate) fn write_frame(
-    frame: &ErtmTxFrame,
+    frame: &TxFrame,
     cid: u16,
     fcs: bool,
     sdu: &[u8],
@@ -1612,13 +1918,13 @@ pub(crate) fn write_frame(
     written
 }
 
-fn frame_header(frame: &ErtmTxFrame, cid: u16, fcs: bool) -> [u8; 6] {
+fn frame_header(frame: &TxFrame, cid: u16, fcs: bool) -> [u8; 6] {
     let info_len = frame.information_len();
     let length = (2 + info_len + if fcs { 2 } else { 0 }) as u16;
     let length = length.to_le_bytes();
     let cid = cid.to_le_bytes();
     let control = match *frame {
-        ErtmTxFrame::I {
+        TxFrame::I {
             seq,
             req_seq,
             sar,
@@ -1630,7 +1936,7 @@ fn frame_header(frame: &ErtmTxFrame, cid: u16, fcs: bool) -> [u8; 6] {
             tx_seq: seq,
             final_bit,
         },
-        ErtmTxFrame::S {
+        TxFrame::S {
             function,
             req_seq,
             poll,
@@ -1646,12 +1952,12 @@ fn frame_header(frame: &ErtmTxFrame, cid: u16, fcs: bool) -> [u8; 6] {
     [length[0], length[1], cid[0], cid[1], control[0], control[1]]
 }
 
-fn frame_fcs(frame: &ErtmTxFrame, cid: u16, fcs: bool, sdu: &[u8]) -> u16 {
+fn frame_fcs(frame: &TxFrame, cid: u16, fcs: bool, sdu: &[u8]) -> u16 {
     let mut crc = 0u16;
     for &byte in &frame_header(frame, cid, fcs) {
-        crc = ertm::update_fcs(crc, byte);
+        crc = frame::update_fcs(crc, byte);
     }
-    if let ErtmTxFrame::I {
+    if let TxFrame::I {
         data_offset,
         data_len,
         sdu_length,
@@ -1660,20 +1966,20 @@ fn frame_fcs(frame: &ErtmTxFrame, cid: u16, fcs: bool, sdu: &[u8]) -> u16 {
     {
         if let Some(prefix) = sdu_length {
             for &byte in &prefix.to_le_bytes() {
-                crc = ertm::update_fcs(crc, byte);
+                crc = frame::update_fcs(crc, byte);
             }
         }
         let start = data_offset.min(sdu.len());
         let end = (data_offset + data_len).min(sdu.len());
         for &byte in &sdu[start..end] {
-            crc = ertm::update_fcs(crc, byte);
+            crc = frame::update_fcs(crc, byte);
         }
     }
     crc
 }
 
-fn write_info(frame: &ErtmTxFrame, sdu: &[u8], info_offset: usize, out: &mut [u8]) {
-    let ErtmTxFrame::I {
+fn write_info(frame: &TxFrame, sdu: &[u8], info_offset: usize, out: &mut [u8]) {
+    let TxFrame::I {
         data_offset,
         data_len,
         sdu_length,
@@ -1726,7 +2032,7 @@ mod tests {
             for mps in [2u16, 3, 10, 30, 64, 672] {
                 let count = segment_count(len, mps).unwrap();
                 let mut index = 0u16;
-                for segment in ertm::SduSegments::new(&sdu[..len], mps).unwrap() {
+                for segment in frame::SduSegments::new(&sdu[..len], mps).unwrap() {
                     let (sar, offset, data_len, sdu_length) =
                         segment_layout(len, mps, index).unwrap();
                     assert_eq!(sar, segment.sar, "len {len} mps {mps} index {index}");
@@ -1752,7 +2058,7 @@ mod tests {
     #[test]
     fn frame_bytes_match_the_codec_encoder() {
         let sdu = [0x11u8; 40];
-        let frame = ErtmTxFrame::I {
+        let frame = TxFrame::I {
             seq: 7,
             req_seq: 3,
             sar: Sar::Start,
@@ -1764,7 +2070,7 @@ mod tests {
         let mut encoded = [0u8; 32];
         let len = write_frame(&frame, 0x0040, true, &sdu, 0, &mut encoded);
         assert_eq!(len, frame.encoded_len(true));
-        let decoded = ertm::Frame::decode(&encoded[..len], true).unwrap();
+        let decoded = frame::Frame::decode(&encoded[..len], true).unwrap();
         assert_eq!(
             decoded.control,
             Control::I {
@@ -1795,25 +2101,25 @@ mod tests {
 
     /// Feeds one complete ERTM PDU into the reliability receive path.
     fn receive(
-        channel: &mut ErtmChannel,
+        channel: &mut SegmentedChannel,
         sdu: &mut Vec<u8, 1024>,
         control: Control,
         info: &[u8],
         fcs: bool,
-    ) -> ErtmRxResult {
+    ) -> RxResult {
         receive_with_mtu(channel, sdu, DEFAULT_MTU, control, info, fcs)
     }
 
     /// Feeds one complete ERTM PDU into the reliability receive path with an
     /// explicit channel receive MTU.
     fn receive_with_mtu(
-        channel: &mut ErtmChannel,
+        channel: &mut SegmentedChannel,
         sdu: &mut Vec<u8, 1024>,
         local_mtu: u16,
         control: Control,
         info: &[u8],
         fcs: bool,
-    ) -> ErtmRxResult {
+    ) -> RxResult {
         receive_with_state(channel, sdu, local_mtu, false, control, info, fcs)
     }
 
@@ -1822,14 +2128,14 @@ mod tests {
     /// channel passes for the frame.
     #[allow(clippy::too_many_arguments)]
     fn receive_with_state(
-        channel: &mut ErtmChannel,
+        channel: &mut SegmentedChannel,
         sdu: &mut Vec<u8, 1024>,
         local_mtu: u16,
         rx_ready: bool,
         control: Control,
         info: &[u8],
         fcs: bool,
-    ) -> ErtmRxResult {
+    ) -> RxResult {
         let fcs_len = if fcs { 2 } else { 0 };
         let info_len = info.len();
         let length = (info_len + fcs_len) as u16;
@@ -1841,9 +2147,9 @@ mod tests {
         bytes.extend_from_slice(&raw).unwrap();
         bytes.extend_from_slice(info).unwrap();
         if fcs {
-            let mut crc = ertm::compute_fcs(&header);
+            let mut crc = frame::compute_fcs(&header);
             for byte in &bytes {
-                crc = ertm::update_fcs(crc, *byte);
+                crc = frame::update_fcs(crc, *byte);
             }
             bytes.extend_from_slice(&crc.to_le_bytes()).unwrap();
         }
@@ -1853,8 +2159,8 @@ mod tests {
 
     #[test]
     fn fcs_is_active_when_either_side_requests_it() {
-        let mut local = ErtmParams::new();
-        let mut remote = ErtmParams::new();
+        let mut local = SegmentedParams::new();
+        let mut remote = SegmentedParams::new();
         for (local_fcs, remote_fcs, expected) in [
             (true, true, true),
             (true, false, true),
@@ -1863,7 +2169,8 @@ mod tests {
         ] {
             local.fcs = local_fcs;
             remote.fcs = remote_fcs;
-            let channel = ErtmChannel::new(&local, &remote);
+            let channel =
+                SegmentedChannel::new_ertm(&local, &remote, &ErtmParams::new(), &ErtmParams::new());
             assert_eq!(channel.tx_fcs(), expected, "tx {local_fcs}/{remote_fcs}");
             assert_eq!(channel.rx_fcs(), expected, "rx {local_fcs}/{remote_fcs}");
         }
@@ -1874,26 +2181,30 @@ mod tests {
         let mut local = ErtmParams::new();
         local.tx_window = 3;
         local.max_transmit = 1;
-        local.mps = 128;
+        let mut local_segmented = SegmentedParams::new();
+        local_segmented.mps = 128;
         let mut remote = ErtmParams::new();
         remote.tx_window = 9;
         remote.max_transmit = 7;
-        remote.mps = 512;
+        let mut remote_segmented = SegmentedParams::new();
+        remote_segmented.mps = 512;
 
-        let channel = ErtmChannel::new(&local, &remote);
+        let channel =
+            SegmentedChannel::new_ertm(&local_segmented, &remote_segmented, &local, &remote);
         // §5.4: the value in the peer's Configure Request is the limit we must
         // honour; our own value only binds the peer's transmissions.
         assert_eq!(channel.max_transmit, remote.max_transmit);
         // The directionality of the other parameters must not change.
         assert_eq!(channel.tx_window, remote.tx_window);
         assert_eq!(channel.rx_window, local.tx_window);
-        assert_eq!(channel.remote_mps, remote.mps);
-        assert_eq!(channel.local_mps, local.mps);
+        assert_eq!(channel.remote_mps, remote_segmented.mps);
+        assert_eq!(channel.local_mps, local_segmented.mps);
 
         // A peer that requests infinite retransmissions keeps that meaning
         // even when our local preference is finite (CORE-ERTM-003).
         remote.max_transmit = ERTM_INFINITE_MAX_TRANSMIT;
-        let channel = ErtmChannel::new(&local, &remote);
+        let channel =
+            SegmentedChannel::new_ertm(&local_segmented, &remote_segmented, &local, &remote);
         assert_eq!(channel.max_transmit, ERTM_INFINITE_MAX_TRANSMIT);
     }
 
@@ -1903,7 +2214,12 @@ mod tests {
         // never become a zero-duration local timer.
         let local = ErtmParams::new();
         let remote = ErtmParams::new();
-        let channel = ErtmChannel::new(&local, &remote);
+        let channel = SegmentedChannel::new_ertm(
+            &SegmentedParams::new(),
+            &SegmentedParams::new(),
+            &local,
+            &remote,
+        );
         assert_eq!(channel.retransmission_timeout, Duration::from_millis(2_000));
         assert_eq!(channel.monitor_timeout, Duration::from_millis(12_000));
     }
@@ -1914,7 +2230,12 @@ mod tests {
         local.retransmission_timeout = 200;
         local.monitor_timeout = 1_000;
         let remote = ErtmParams::new();
-        let channel = ErtmChannel::new(&local, &remote);
+        let channel = SegmentedChannel::new_ertm(
+            &SegmentedParams::new(),
+            &SegmentedParams::new(),
+            &local,
+            &remote,
+        );
         assert_eq!(channel.retransmission_timeout, Duration::from_millis(2_000));
         assert_eq!(channel.monitor_timeout, Duration::from_millis(12_000));
     }
@@ -1925,7 +2246,12 @@ mod tests {
         local.retransmission_timeout = 5_000;
         local.monitor_timeout = 12_000;
         let remote = ErtmParams::new();
-        let channel = ErtmChannel::new(&local, &remote);
+        let channel = SegmentedChannel::new_ertm(
+            &SegmentedParams::new(),
+            &SegmentedParams::new(),
+            &local,
+            &remote,
+        );
         assert_eq!(channel.retransmission_timeout, Duration::from_millis(5_000));
         assert_eq!(channel.monitor_timeout, Duration::from_millis(12_000));
     }
@@ -1935,7 +2261,12 @@ mod tests {
         // A post-OPEN reconfiguration may change only these two values (§5.4).
         let local = ErtmParams::new();
         let remote = ErtmParams::new();
-        let mut channel = ErtmChannel::new(&local, &remote);
+        let mut channel = SegmentedChannel::new_ertm(
+            &SegmentedParams::new(),
+            &SegmentedParams::new(),
+            &local,
+            &remote,
+        );
         assert_eq!(
             channel.timeouts(),
             (Duration::from_millis(2_000), Duration::from_millis(12_000))
@@ -1966,10 +2297,11 @@ mod tests {
         // A peer may segment with a smaller MPS than the one we advertised.
         // Zephyr caps its transmit MPS at CONFIG_BT_L2CAP_MPS, so a peer with a
         // 672-octet announced MPS still sends 48-octet Start/Continue frames.
-        let local = ErtmParams::new();
+        let local = SegmentedParams::new();
         assert_eq!(local.mps, 672);
-        let remote = ErtmParams::new();
-        let mut channel = ErtmChannel::new(&local, &remote);
+        let remote = SegmentedParams::new();
+        let mut channel =
+            SegmentedChannel::new_ertm(&local, &remote, &ErtmParams::new(), &ErtmParams::new());
         let mut sdu = Vec::<u8, 1024>::new();
         let payload = [0x5au8; 12];
 
@@ -2000,11 +2332,12 @@ mod tests {
         // Length prefix. A conformant peer (e.g. Linux/BlueZ) fills a Start
         // frame with a full MPS of data, so its information field is MPS + 2
         // octets and must not be treated as an invalid frame.
-        let mut local = ErtmParams::new();
+        let mut local = SegmentedParams::new();
         local.mps = 8;
-        let mut remote = ErtmParams::new();
+        let mut remote = SegmentedParams::new();
         remote.mps = 8;
-        let mut channel = ErtmChannel::new(&local, &remote);
+        let mut channel =
+            SegmentedChannel::new_ertm(&local, &remote, &ErtmParams::new(), &ErtmParams::new());
         let mut sdu = Vec::<u8, 1024>::new();
 
         let payload = [0x5au8; 12];
@@ -2046,7 +2379,12 @@ mod tests {
     fn invalid_req_seq_aborts_and_requests_close() {
         let local = ErtmParams::new();
         let remote = ErtmParams::new();
-        let mut channel = ErtmChannel::new(&local, &remote);
+        let mut channel = SegmentedChannel::new_ertm(
+            &SegmentedParams::new(),
+            &SegmentedParams::new(),
+            &local,
+            &remote,
+        );
         let mut sdu = Vec::<u8, 1024>::new();
 
         // No frame is outstanding, so any ReqSeq other than the initial
@@ -2074,7 +2412,12 @@ mod tests {
         let mut local = ErtmParams::new();
         local.tx_window = 40;
         let remote = ErtmParams::new();
-        let mut channel = ErtmChannel::new(&local, &remote);
+        let mut channel = SegmentedChannel::new_ertm(
+            &SegmentedParams::new(),
+            &SegmentedParams::new(),
+            &local,
+            &remote,
+        );
         let mut sdu = Vec::<u8, 1024>::new();
 
         // Receive in order without building any acknowledgement, so the buffer
@@ -2112,7 +2455,12 @@ mod tests {
         let mut local = ErtmParams::new();
         local.tx_window = 4;
         let remote = ErtmParams::new();
-        let mut channel = ErtmChannel::new(&local, &remote);
+        let mut channel = SegmentedChannel::new_ertm(
+            &SegmentedParams::new(),
+            &SegmentedParams::new(),
+            &local,
+            &remote,
+        );
         let mut sdu = Vec::<u8, 1024>::new();
 
         let first = receive(
@@ -2151,7 +2499,12 @@ mod tests {
         let mut local = ErtmParams::new();
         local.tx_window = 40;
         let remote = ErtmParams::new();
-        let mut channel = ErtmChannel::new(&local, &remote);
+        let mut channel = SegmentedChannel::new_ertm(
+            &SegmentedParams::new(),
+            &SegmentedParams::new(),
+            &local,
+            &remote,
+        );
         let mut sdu = Vec::<u8, 1024>::new();
 
         // Deliver frame 0 in order without building an acknowledgement, so
@@ -2169,7 +2522,7 @@ mod tests {
         // channel waits for ExpectedTxSeq = 1.
         assert!(matches!(
             channel.next_frame(Instant::ZERO, &[]),
-            Some(ErtmTxFrame::S {
+            Some(TxFrame::S {
                 function: Supervisory::Rr,
                 ..
             })
@@ -2204,7 +2557,12 @@ mod tests {
         let mut local = ErtmParams::new();
         local.tx_window = 8;
         let remote = ErtmParams::new();
-        let mut channel = ErtmChannel::new(&local, &remote);
+        let mut channel = SegmentedChannel::new_ertm(
+            &SegmentedParams::new(),
+            &SegmentedParams::new(),
+            &local,
+            &remote,
+        );
         let mut sdu = Vec::<u8, 1024>::new();
 
         let result = receive(
@@ -2232,11 +2590,11 @@ mod tests {
 
     /// Feeds a complete ERTM PDU whose FCS octets are deliberately wrong.
     fn receive_corrupt_fcs(
-        channel: &mut ErtmChannel,
+        channel: &mut SegmentedChannel,
         sdu: &mut Vec<u8, 1024>,
         control: Control,
         info: &[u8],
-    ) -> ErtmRxResult {
+    ) -> RxResult {
         let fcs_len = 2;
         let info_len = info.len();
         let length = (info_len + fcs_len) as u16;
@@ -2247,9 +2605,9 @@ mod tests {
         let mut bytes = Vec::<u8, 700>::new();
         bytes.extend_from_slice(&raw).unwrap();
         bytes.extend_from_slice(info).unwrap();
-        let mut crc = ertm::compute_fcs(&header);
+        let mut crc = frame::compute_fcs(&header);
         for byte in &bytes {
-            crc = ertm::update_fcs(crc, *byte);
+            crc = frame::update_fcs(crc, *byte);
         }
         let mut fcs = crc.to_le_bytes();
         fcs[0] ^= 0xff;
@@ -2264,7 +2622,12 @@ mod tests {
         // carries an information field) is a fatal framing error.
         let local = ErtmParams::new();
         let remote = ErtmParams::new();
-        let mut channel = ErtmChannel::new(&local, &remote);
+        let mut channel = SegmentedChannel::new_ertm(
+            &SegmentedParams::new(),
+            &SegmentedParams::new(),
+            &local,
+            &remote,
+        );
         let mut sdu = Vec::<u8, 1024>::new();
 
         let result = receive(
@@ -2291,7 +2654,12 @@ mod tests {
         // Length field.
         let local = ErtmParams::new();
         let remote = ErtmParams::new();
-        let mut channel = ErtmChannel::new(&local, &remote);
+        let mut channel = SegmentedChannel::new_ertm(
+            &SegmentedParams::new(),
+            &SegmentedParams::new(),
+            &local,
+            &remote,
+        );
         let mut sdu = Vec::<u8, 1024>::new();
 
         let result = receive(
@@ -2315,7 +2683,12 @@ mod tests {
         // invalid SAR sequence.
         let local = ErtmParams::new();
         let remote = ErtmParams::new();
-        let mut channel = ErtmChannel::new(&local, &remote);
+        let mut channel = SegmentedChannel::new_ertm(
+            &SegmentedParams::new(),
+            &SegmentedParams::new(),
+            &local,
+            &remote,
+        );
         let mut sdu = Vec::<u8, 1024>::new();
 
         let result = receive(
@@ -2338,7 +2711,12 @@ mod tests {
         // an invalid SAR sequence.
         let local = ErtmParams::new();
         let remote = ErtmParams::new();
-        let mut channel = ErtmChannel::new(&local, &remote);
+        let mut channel = SegmentedChannel::new_ertm(
+            &SegmentedParams::new(),
+            &SegmentedParams::new(),
+            &local,
+            &remote,
+        );
         let mut sdu = Vec::<u8, 1024>::new();
 
         let result = receive(&mut channel, &mut sdu, i_frame(Sar::End, 0), &[0x01], true);
@@ -2354,7 +2732,12 @@ mod tests {
         // reassembled is not a valid SAR sequence.
         let local = ErtmParams::new();
         let remote = ErtmParams::new();
-        let mut channel = ErtmChannel::new(&local, &remote);
+        let mut channel = SegmentedChannel::new_ertm(
+            &SegmentedParams::new(),
+            &SegmentedParams::new(),
+            &local,
+            &remote,
+        );
         let mut sdu = Vec::<u8, 1024>::new();
 
         let start = [0x04, 0x00, 0xaa, 0xbb];
@@ -2375,7 +2758,12 @@ mod tests {
         // larger (1024 octets), so only the MTU bound can reject this frame.
         let local = ErtmParams::new();
         let remote = ErtmParams::new();
-        let mut channel = ErtmChannel::new(&local, &remote);
+        let mut channel = SegmentedChannel::new_ertm(
+            &SegmentedParams::new(),
+            &SegmentedParams::new(),
+            &local,
+            &remote,
+        );
         let mut sdu = Vec::<u8, 1024>::new();
 
         let mut info = Vec::<u8, 8>::new();
@@ -2402,7 +2790,12 @@ mod tests {
         // valid and must reach the application.
         let local = ErtmParams::new();
         let remote = ErtmParams::new();
-        let mut channel = ErtmChannel::new(&local, &remote);
+        let mut channel = SegmentedChannel::new_ertm(
+            &SegmentedParams::new(),
+            &SegmentedParams::new(),
+            &local,
+            &remote,
+        );
         let mut sdu = Vec::<u8, 1024>::new();
 
         let mut start = Vec::<u8, 8>::new();
@@ -2435,7 +2828,12 @@ mod tests {
         // buffer-capacity bound is a secondary defence behind the MTU check.
         let local = ErtmParams::new();
         let remote = ErtmParams::new();
-        let mut channel = ErtmChannel::new(&local, &remote);
+        let mut channel = SegmentedChannel::new_ertm(
+            &SegmentedParams::new(),
+            &SegmentedParams::new(),
+            &local,
+            &remote,
+        );
         let mut sdu = Vec::<u8, 1024>::new();
 
         let mut info = Vec::<u8, 8>::new();
@@ -2461,7 +2859,12 @@ mod tests {
         // §3.3.7 step 2: an FCS error is ignored and the channel stays open.
         let local = ErtmParams::new();
         let remote = ErtmParams::new();
-        let mut channel = ErtmChannel::new(&local, &remote);
+        let mut channel = SegmentedChannel::new_ertm(
+            &SegmentedParams::new(),
+            &SegmentedParams::new(),
+            &local,
+            &remote,
+        );
         let mut sdu = Vec::<u8, 1024>::new();
 
         let result = receive_corrupt_fcs(
@@ -2492,14 +2895,17 @@ mod tests {
     /// Builds a channel with five outstanding I-frames (a 38-octet SDU
     /// segmented at an MPS of 8: 8 octets in Start, then 8, 8, 8 in Continue
     /// and 6 in End).
-    fn channel_with_five_unacked() -> ErtmChannel {
+    fn channel_with_five_unacked() -> SegmentedChannel {
         let mut local = ErtmParams::new();
-        local.mps = 8;
         local.tx_window = 8;
         let mut remote = ErtmParams::new();
-        remote.mps = 8;
         remote.tx_window = 8;
-        let mut channel = ErtmChannel::new(&local, &remote);
+        let mut local_segmented = SegmentedParams::new();
+        local_segmented.mps = 8;
+        let mut remote_segmented = SegmentedParams::new();
+        remote_segmented.mps = 8;
+        let mut channel =
+            SegmentedChannel::new_ertm(&local_segmented, &remote_segmented, &local, &remote);
         let payload = [0xaau8; 38];
         channel.start_sdu(payload.len()).unwrap();
         assert_eq!(channel.seg_count, 5);
@@ -2507,7 +2913,7 @@ mod tests {
             let frame = channel
                 .next_frame(Instant::ZERO, &payload)
                 .expect("no I-frame");
-            assert!(matches!(frame, ErtmTxFrame::I { .. }));
+            assert!(matches!(frame, TxFrame::I { .. }));
         }
         assert_eq!(channel.base_seq, 0);
         assert_eq!(channel.unacked, 5);
@@ -2525,9 +2931,9 @@ mod tests {
 
     /// Selects the next SREJ and returns its ReqSeq, panicking on any other
     /// frame so a test cannot silently skip a queued SREJ.
-    fn next_srej(channel: &mut ErtmChannel) -> Option<u8> {
+    fn next_srej(channel: &mut SegmentedChannel) -> Option<u8> {
         match channel.next_frame(Instant::ZERO, &[]) {
-            Some(ErtmTxFrame::S {
+            Some(TxFrame::S {
                 function: Supervisory::Srej,
                 req_seq,
                 ..
@@ -2537,23 +2943,26 @@ mod tests {
         }
     }
 
-    fn channel_with_max_transmit(max_transmit: u8) -> (ErtmChannel, [u8; 38]) {
+    fn channel_with_max_transmit(max_transmit: u8) -> (SegmentedChannel, [u8; 38]) {
         let mut local = ErtmParams::new();
-        local.mps = 8;
         local.tx_window = 8;
         let mut remote = ErtmParams::new();
-        remote.mps = 8;
         remote.tx_window = 8;
         // §5.4: the peer's Configure Request sets the retransmission limit.
         remote.max_transmit = max_transmit;
-        let mut channel = ErtmChannel::new(&local, &remote);
+        let mut local_segmented = SegmentedParams::new();
+        local_segmented.mps = 8;
+        let mut remote_segmented = SegmentedParams::new();
+        remote_segmented.mps = 8;
+        let mut channel =
+            SegmentedChannel::new_ertm(&local_segmented, &remote_segmented, &local, &remote);
         let payload = [0xaau8; 38];
         channel.start_sdu(payload.len()).unwrap();
         for _ in 0..5 {
             let frame = channel
                 .next_frame(Instant::ZERO, &payload)
                 .expect("no I-frame");
-            assert!(matches!(frame, ErtmTxFrame::I { .. }));
+            assert!(matches!(frame, TxFrame::I { .. }));
         }
         (channel, payload)
     }
@@ -2579,7 +2988,7 @@ mod tests {
             let frame = channel
                 .next_frame(Instant::ZERO, &payload)
                 .expect("no retransmission");
-            assert!(matches!(frame, ErtmTxFrame::I { seq: 0, .. }));
+            assert!(matches!(frame, TxFrame::I { seq: 0, .. }));
             assert_eq!(channel.tx_counts[0], expected);
         }
 
@@ -2640,7 +3049,7 @@ mod tests {
         assert!(
             matches!(
                 first,
-                ErtmTxFrame::I {
+                TxFrame::I {
                     seq: 0,
                     final_bit: true,
                     ..
@@ -2655,7 +3064,7 @@ mod tests {
         assert!(
             matches!(
                 second,
-                ErtmTxFrame::I {
+                TxFrame::I {
                     seq: 1,
                     final_bit: false,
                     ..
@@ -2694,7 +3103,7 @@ mod tests {
         let frame = channel
             .next_frame(Instant::ZERO, &payload)
             .expect("no selective retransmission");
-        assert!(matches!(frame, ErtmTxFrame::I { seq: 1, .. }));
+        assert!(matches!(frame, TxFrame::I { seq: 1, .. }));
         assert_eq!(channel.counters().retransmissions, 1);
         assert_eq!(channel.tx_counts[1], 2);
         assert_eq!(channel.send_seq, 5, "a P=0 retransmission advanced SendSeq");
@@ -2740,7 +3149,7 @@ mod tests {
         assert!(
             matches!(
                 frame,
-                ErtmTxFrame::I {
+                TxFrame::I {
                     seq: 1,
                     final_bit: true,
                     ..
@@ -2857,7 +3266,12 @@ mod tests {
     fn poll_while_local_busy_is_answered_with_rnr() {
         // §8.6.5.6 `Send IorRRorRNR(F=1)`: an RNR must answer the poll while
         // LocalBusy is TRUE.
-        let mut channel = ErtmChannel::new(&ErtmParams::new(), &ErtmParams::new());
+        let mut channel = SegmentedChannel::new_ertm(
+            &SegmentedParams::new(),
+            &SegmentedParams::new(),
+            &ErtmParams::new(),
+            &ErtmParams::new(),
+        );
         let mut sdu = Vec::<u8, 1024>::new();
 
         let delivered = receive(
@@ -2889,7 +3303,7 @@ mod tests {
             .next_frame(Instant::ZERO, &[])
             .expect("no poll answer");
         match frame {
-            ErtmTxFrame::S {
+            TxFrame::S {
                 function,
                 poll,
                 final_bit,
@@ -2908,7 +3322,12 @@ mod tests {
     fn out_of_order_iframe_while_local_busy_does_not_srej() {
         // §8.6.5.9 RECV: with LocalBusy = TRUE an unexpected I-frame is only
         // passed to the transmitter; no SREJ is requested.
-        let mut channel = ErtmChannel::new(&ErtmParams::new(), &ErtmParams::new());
+        let mut channel = SegmentedChannel::new_ertm(
+            &SegmentedParams::new(),
+            &SegmentedParams::new(),
+            &ErtmParams::new(),
+            &ErtmParams::new(),
+        );
         let mut sdu = Vec::<u8, 1024>::new();
 
         let delivered = receive(
@@ -2923,7 +3342,7 @@ mod tests {
         let ack = channel.next_frame(Instant::ZERO, &[]).expect("no ack");
         assert!(matches!(
             ack,
-            ErtmTxFrame::S {
+            TxFrame::S {
                 function: Supervisory::Rr,
                 ..
             }
@@ -2962,7 +3381,12 @@ mod tests {
     fn out_of_order_window_requests_every_gap_in_one_pass() {
         // Frames 0 and 1 never arrive; frames 2 and 4 do. The receiver must
         // request each of 0, 1, and 3 once, instead of only the head gap.
-        let mut channel = ErtmChannel::new(&ErtmParams::new(), &ErtmParams::new());
+        let mut channel = SegmentedChannel::new_ertm(
+            &SegmentedParams::new(),
+            &SegmentedParams::new(),
+            &ErtmParams::new(),
+            &ErtmParams::new(),
+        );
         let mut sdu = Vec::<u8, 1024>::new();
 
         receive(
@@ -3021,7 +3445,7 @@ mod tests {
             .expect("no acknowledgement");
         assert!(matches!(
             frame,
-            ErtmTxFrame::S {
+            TxFrame::S {
                 function: Supervisory::Rr,
                 ..
             }
@@ -3035,7 +3459,12 @@ mod tests {
 
     #[test]
     fn late_out_of_order_frame_fills_its_gap_without_a_new_srej() {
-        let mut channel = ErtmChannel::new(&ErtmParams::new(), &ErtmParams::new());
+        let mut channel = SegmentedChannel::new_ertm(
+            &SegmentedParams::new(),
+            &SegmentedParams::new(),
+            &ErtmParams::new(),
+            &ErtmParams::new(),
+        );
         let mut sdu = Vec::<u8, 1024>::new();
 
         // Frame 2 arrives first, so 0 and 1 are requested.
@@ -3068,7 +3497,12 @@ mod tests {
 
     #[test]
     fn out_of_order_gaps_wrap_at_sixty_four() {
-        let mut channel = ErtmChannel::new(&ErtmParams::new(), &ErtmParams::new());
+        let mut channel = SegmentedChannel::new_ertm(
+            &SegmentedParams::new(),
+            &SegmentedParams::new(),
+            &ErtmParams::new(),
+            &ErtmParams::new(),
+        );
         let mut sdu = Vec::<u8, 1024>::new();
 
         // Advance ExpectedTxSeq to 63, then flush the queued acknowledgements.
@@ -3121,7 +3555,12 @@ mod tests {
     #[test]
     fn busy_clear_after_rnr_sends_rr_poll_and_waits_for_final() {
         // §8.6.5.7 XMIT, `Local-Busy-Clear` with RNRsent = TRUE.
-        let mut channel = ErtmChannel::new(&ErtmParams::new(), &ErtmParams::new());
+        let mut channel = SegmentedChannel::new_ertm(
+            &SegmentedParams::new(),
+            &SegmentedParams::new(),
+            &ErtmParams::new(),
+            &ErtmParams::new(),
+        );
         let mut sdu = Vec::<u8, 1024>::new();
 
         let delivered = receive(
@@ -3147,7 +3586,7 @@ mod tests {
         let answer = channel.next_frame(Instant::ZERO, &[]).expect("no answer");
         assert!(matches!(
             answer,
-            ErtmTxFrame::S {
+            TxFrame::S {
                 function: Supervisory::Rnr,
                 final_bit: true,
                 ..
@@ -3164,7 +3603,7 @@ mod tests {
             .next_frame(Instant::ZERO, &[])
             .expect("no busy-clear poll");
         match poll {
-            ErtmTxFrame::S {
+            TxFrame::S {
                 function,
                 poll,
                 final_bit,
@@ -3208,7 +3647,12 @@ mod tests {
     #[test]
     fn busy_clear_without_rnr_sends_a_plain_rr() {
         // §8.6.5.7 XMIT, `Local-Busy-Clear` with RNRsent = FALSE.
-        let mut channel = ErtmChannel::new(&ErtmParams::new(), &ErtmParams::new());
+        let mut channel = SegmentedChannel::new_ertm(
+            &SegmentedParams::new(),
+            &SegmentedParams::new(),
+            &ErtmParams::new(),
+            &ErtmParams::new(),
+        );
         let mut sdu = Vec::<u8, 1024>::new();
 
         let delivered = receive(
@@ -3227,7 +3671,7 @@ mod tests {
 
         let frame = channel.next_frame(Instant::ZERO, &[]).expect("no ack");
         match frame {
-            ErtmTxFrame::S {
+            TxFrame::S {
                 function,
                 poll,
                 final_bit,
@@ -3241,5 +3685,204 @@ mod tests {
         }
         assert!(!channel.wait_f);
         assert_eq!(channel.monitor_deadline, None);
+    }
+
+    #[test]
+    fn streaming_sends_every_segment_without_waiting_for_acks() {
+        let mut local = SegmentedParams::new();
+        local.mps = 8;
+        let mut remote = SegmentedParams::new();
+        remote.mps = 8;
+        let mut channel = SegmentedChannel::new_streaming(&local, &remote);
+        let payload = [0x44u8; 20];
+
+        channel.start_sdu(payload.len()).unwrap();
+        assert_eq!(channel.seg_count, 3);
+
+        // Start, Continue, End, all with ReqSeq = 0 and F = 0 (§8.7.1).
+        for (index, expected_sar) in [Sar::Start, Sar::Continue, Sar::End].iter().enumerate() {
+            let frame = channel
+                .next_frame(Instant::ZERO, &payload)
+                .expect("missing I-frame");
+            match frame {
+                TxFrame::I {
+                    seq,
+                    req_seq,
+                    sar,
+                    final_bit,
+                    ..
+                } => {
+                    assert_eq!(seq, index as u8);
+                    assert_eq!(req_seq, 0);
+                    assert_eq!(sar, *expected_sar);
+                    assert!(!final_bit);
+                }
+                other => panic!("unexpected frame {other:?}"),
+            }
+            // No acknowledgement is required before the next segment.
+            assert!(!channel.stalled());
+            let last = index == 2;
+            assert_eq!(channel.has_tx(), !last);
+            assert_eq!(channel.frame_complete(), last);
+        }
+
+        assert!(!channel.tx_active());
+        assert_eq!(channel.next_deadline(), None);
+        assert_eq!(channel.handle_timeout(Instant::ZERO), TimeoutOutcome::None);
+
+        // Sequence numbers continue across SDUs; there is no reset to zero.
+        channel.start_sdu(payload.len()).unwrap();
+        let next = channel
+            .next_frame(Instant::ZERO, &payload)
+            .expect("missing I-frame");
+        assert!(matches!(next, TxFrame::I { seq: 3, .. }));
+    }
+
+    #[test]
+    fn streaming_receive_delivers_in_order_and_resynchronises_after_a_gap() {
+        let mut local = SegmentedParams::new();
+        local.mps = 8;
+        let remote = SegmentedParams::new();
+        let mut channel = SegmentedChannel::new_streaming(&local, &remote);
+        let mut sdu = Vec::<u8, 1024>::new();
+
+        let first = receive(
+            &mut channel,
+            &mut sdu,
+            i_frame(Sar::Complete, 0),
+            b"abc",
+            true,
+        );
+        assert!(first.data);
+        assert!(!first.fatal);
+        assert_eq!(sdu.as_slice(), b"abc");
+
+        // Frames 1 and 2 are lost; frame 3 is still delivered and the stream
+        // continues from there (§8.7.2).
+        sdu.clear();
+        let skipped = receive(
+            &mut channel,
+            &mut sdu,
+            i_frame(Sar::Complete, 3),
+            b"def",
+            true,
+        );
+        assert!(skipped.data);
+        assert!(!skipped.fatal);
+        assert_eq!(sdu.as_slice(), b"def");
+        assert_eq!(channel.counters().iframes_received, 2);
+        assert_eq!(channel.counters().sequence_errors, 0);
+    }
+
+    #[test]
+    fn streaming_receive_ignores_supervisory_frames() {
+        let local = SegmentedParams::new();
+        let remote = SegmentedParams::new();
+        let mut channel = SegmentedChannel::new_streaming(&local, &remote);
+        let mut sdu = Vec::<u8, 1024>::new();
+
+        let result = receive(
+            &mut channel,
+            &mut sdu,
+            s_frame_with_req(Supervisory::Rr, 0, true),
+            &[],
+            true,
+        );
+        assert!(!result.fatal);
+        assert!(!result.data);
+        assert_eq!(channel.counters().sframes_received, 1);
+        // No acknowledgement or poll is generated in response.
+        assert!(!channel.has_tx());
+    }
+
+    #[test]
+    fn streaming_mid_sdu_gap_abandons_the_partial_sdu() {
+        let mut local = SegmentedParams::new();
+        local.mps = 8;
+        let remote = SegmentedParams::new();
+        let mut channel = SegmentedChannel::new_streaming(&local, &remote);
+        let mut sdu = Vec::<u8, 1024>::new();
+
+        let mut start = Vec::<u8, 10>::new();
+        start.extend_from_slice(&20u16.to_le_bytes()).unwrap();
+        start.extend_from_slice(&[0x01; 8]).unwrap();
+        let first = receive(&mut channel, &mut sdu, i_frame(Sar::Start, 0), &start, true);
+        assert!(!first.data);
+        assert_eq!(sdu.len(), 8);
+
+        // Frame 1 is lost. The surviving Continue and End must not be spliced
+        // onto the partial SDU even though their lengths could add up to the
+        // declared SDU length.
+        let gap = receive(
+            &mut channel,
+            &mut sdu,
+            i_frame(Sar::Continue, 2),
+            &[0x02; 8],
+            true,
+        );
+        assert!(!gap.data);
+        assert!(!gap.fatal);
+        let end = receive(
+            &mut channel,
+            &mut sdu,
+            i_frame(Sar::End, 3),
+            &[0x03; 4],
+            true,
+        );
+        assert!(!end.data);
+        assert!(!end.fatal);
+        assert!(sdu.is_empty(), "the partial SDU must be abandoned");
+
+        // The next Complete resynchronises and is delivered.
+        let complete = receive(
+            &mut channel,
+            &mut sdu,
+            i_frame(Sar::Complete, 4),
+            b"ok",
+            true,
+        );
+        assert!(complete.data);
+        assert_eq!(sdu.as_slice(), b"ok");
+    }
+
+    #[test]
+    fn streaming_missing_start_drops_continuation_and_resyncs_on_complete() {
+        let mut local = SegmentedParams::new();
+        local.mps = 8;
+        let remote = SegmentedParams::new();
+        let mut channel = SegmentedChannel::new_streaming(&local, &remote);
+        let mut sdu = Vec::<u8, 1024>::new();
+
+        // Start of a 20-octet SDU.
+        let mut start = Vec::<u8, 10>::new();
+        start.extend_from_slice(&20u16.to_le_bytes()).unwrap();
+        start.extend_from_slice(&[0x01; 8]).unwrap();
+        let first = receive(&mut channel, &mut sdu, i_frame(Sar::Start, 0), &start, true);
+        assert!(!first.data);
+        assert!(!first.fatal);
+        assert_eq!(sdu.len(), 8);
+
+        // The next frame is lost; the End no longer matches the partial SDU
+        // and is dropped without closing the channel.
+        let end = receive(
+            &mut channel,
+            &mut sdu,
+            i_frame(Sar::End, 2),
+            &[0x02; 4],
+            true,
+        );
+        assert!(!end.data);
+        assert!(!end.fatal);
+
+        // A later Complete resynchronises the stream.
+        let complete = receive(
+            &mut channel,
+            &mut sdu,
+            i_frame(Sar::Complete, 3),
+            b"xyz",
+            true,
+        );
+        assert!(complete.data);
+        assert_eq!(sdu.as_slice(), b"xyz");
     }
 }

@@ -18,9 +18,10 @@ forward-looking plan is in [`PLAN.md`](../PLAN.md).
   `HostConfig::accept_role`.
 - Local EIR construction and advertisement (`Write Extended Inquiry Response`),
   including `EirAdvertisement`, `HostConfig::eir`, and `Host::set_eir`.
-- L2CAP basic mode and ERTM, including multi-channel-per-PSM support, FCS,
-  retransmission/reliability, and per-channel cleanup. Mode configuration
-  follows a peer's ERTM request and settles on Basic when the peer requires it.
+- L2CAP basic mode, ERTM, and Streaming mode, including multi-channel-per-PSM
+  support, FCS, retransmission/reliability, and per-channel cleanup. Mode
+  configuration follows a peer's ERTM or Streaming request and settles on Basic
+  when the peer requires it.
 - SCO/eSCO synchronous audio: setup, accept/reject, enhanced eSCO parameters,
   voice settings, bounded per-link TX/RX buffers, and SCO packet credits.
 - SDP server/client with a static `ServiceSet` registry and continuation.

@@ -141,8 +141,12 @@ impl Session {
             L2capMode::Basic => L2capChannelParams::basic(self.config.media_mtu),
             L2capMode::EnhancedRetransmission => L2capChannelParams::enhanced_retransmission(
                 self.config.media_mtu,
+                self.config.media_segmented,
                 self.config.media_ertm,
             ),
+            L2capMode::Streaming => {
+                L2capChannelParams::streaming(self.config.media_mtu, self.config.media_segmented)
+            }
         };
         match self.config.media_flush_timeout {
             Some(timeout) => params.with_flush_timeout(timeout),

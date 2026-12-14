@@ -10,8 +10,8 @@
 mod support;
 
 use bt_classic_core::{
-    ChannelId, ChannelState, DefaultHost, Duration, ErtmCounters, ErtmParams, Event,
-    L2capChannelParams, L2capMode, PbFlag, PsmPolicy, SIGNALING_CID, Status,
+    ChannelId, ChannelState, DefaultHost, Duration, ErtmParams, Event, L2capChannelParams,
+    L2capMode, PbFlag, PsmPolicy, ReliabilityCounters, SIGNALING_CID, SegmentedParams, Status,
     hci::codes::event_code,
 };
 use support::{
@@ -76,32 +76,39 @@ fn drain(stack: &mut DefaultHost) -> Vec<TestEvent> {
     events
 }
 
+#[derive(Clone, Copy)]
+struct Params {
+    segmented: SegmentedParams,
+    ertm: ErtmParams,
+}
+
 fn params(
     tx_window: u8,
     mps: u16,
     max_transmit: u8,
     retransmission_timeout: u16,
     monitor_timeout: u16,
-) -> ErtmParams {
-    ErtmParams {
-        tx_window,
-        max_transmit,
-        retransmission_timeout,
-        monitor_timeout,
-        mps,
-        fcs: true,
+) -> Params {
+    Params {
+        segmented: SegmentedParams { mps, fcs: true },
+        ertm: ErtmParams {
+            tx_window,
+            max_transmit,
+            retransmission_timeout,
+            monitor_timeout,
+        },
     }
 }
 
-fn establish_pair(acl_mtu: u16, params: ErtmParams) -> (Pair, ChannelId, ChannelId) {
+fn establish_pair(acl_mtu: u16, params: Params) -> (Pair, ChannelId, ChannelId) {
     establish_pair_with(acl_mtu, params, params)
 }
 
 /// Establishes an ERTM pair with independent parameter sets on each side.
 fn establish_pair_with(
     acl_mtu: u16,
-    a_params: ErtmParams,
-    b_params: ErtmParams,
+    a_params: Params,
+    b_params: Params,
 ) -> (Pair, ChannelId, ChannelId) {
     establish_pair_with_mtu(acl_mtu, 672, a_params, 672, b_params)
 }
@@ -109,16 +116,16 @@ fn establish_pair_with(
 /// Establishes an ERTM pair with independent parameter sets and receive MTUs.
 fn establish_pair_with_mtu(
     acl_mtu: u16,
-    a_mtu: u16,
-    a_params: ErtmParams,
+    a_mtu_b: u16,
+    a_params: Params,
     b_mtu: u16,
-    b_params: ErtmParams,
+    b_params: Params,
 ) -> (Pair, ChannelId, ChannelId) {
     let mut pair = Pair::new(acl_mtu);
     pair.b
         .register_psm(
             bt_classic_core::Psm::new(PSM).unwrap(),
-            PsmPolicy::accepting_ertm(b_mtu, b_params),
+            PsmPolicy::accepting_ertm(b_mtu, b_params.segmented, b_params.ertm),
         )
         .unwrap();
     let cid_a = pair
@@ -127,7 +134,7 @@ fn establish_pair_with_mtu(
             pair.now,
             pair.handle,
             bt_classic_core::Psm::new(PSM).unwrap(),
-            L2capChannelParams::enhanced_retransmission(a_mtu, a_params),
+            L2capChannelParams::enhanced_retransmission(a_mtu_b, a_params.segmented, a_params.ertm),
         )
         .unwrap();
     pair.pump();
@@ -143,10 +150,11 @@ fn establish_pair_with_mtu(
     let info = pair.a.l2cap_channel(cid_a).unwrap();
     assert_eq!(info.state, ChannelState::Open);
     assert_eq!(info.mode, L2capMode::EnhancedRetransmission);
-    assert_eq!(info.ertm, Some(a_params));
+    assert_eq!(info.segmented, Some(a_params.segmented));
+    assert_eq!(info.ertm, Some(a_params.ertm));
     // The peer's Configure Request carries zero timeouts by specification
     // (§8.6.2.1), so the stored remote parameters keep those wire values.
-    assert_eq!(info.remote_ertm, Some(b_params.request_timeouts()));
+    assert_eq!(info.remote_ertm, Some(b_params.ertm.request_timeouts()));
 
     (pair, cid_a, cid_b)
 }
@@ -283,7 +291,7 @@ fn sdu_larger_than_acl_mtu_segments_and_reassembles() {
         "initiator did not report TX readiness: {events:?}"
     );
 
-    let counters = pair.a.l2cap_ertm_counters(cid_a).unwrap();
+    let counters = pair.a.l2cap_reliability_counters(cid_a).unwrap();
     assert_eq!(counters.retransmissions, 0);
     assert_eq!(counters.sequence_errors, 0);
     assert_eq!(counters.fcs_errors, 0);
@@ -317,7 +325,7 @@ fn loss_triggers_retransmission_and_recovers() {
     }
     assert!(dropped, "the first frame was not transmitted");
 
-    let counters = pair.a.l2cap_ertm_counters(cid_a).unwrap();
+    let counters = pair.a.l2cap_reliability_counters(cid_a).unwrap();
     assert_eq!(counters.retransmissions, 0);
 
     // The retransmission timer recovers the dropped frame.
@@ -335,7 +343,7 @@ fn loss_triggers_retransmission_and_recovers() {
         .expect("responder did not recover the SDU");
     assert_eq!(received, sdu);
 
-    let counters = pair.a.l2cap_ertm_counters(cid_a).unwrap();
+    let counters = pair.a.l2cap_reliability_counters(cid_a).unwrap();
     assert!(counters.retransmissions > 0, "no retransmission counted");
 }
 
@@ -356,7 +364,10 @@ fn retransmission_timer_uses_the_two_second_acl_u_floor() {
         "the retransmission timer fired below the 2 s ACL-U floor"
     );
     assert_eq!(
-        pair.a.l2cap_ertm_counters(cid_a).unwrap().retransmissions,
+        pair.a
+            .l2cap_reliability_counters(cid_a)
+            .unwrap()
+            .retransmissions,
         0
     );
 
@@ -394,7 +405,7 @@ fn duplicate_frames_are_discarded_and_acknowledged() {
         .collect();
     assert_eq!(received, vec![sdu.to_vec()], "duplicate SDU delivered");
 
-    let counters = pair.a.l2cap_ertm_counters(cid_a).unwrap();
+    let counters = pair.a.l2cap_reliability_counters(cid_a).unwrap();
     assert_eq!(counters.sequence_errors, 0);
 }
 
@@ -440,8 +451,8 @@ fn full_window_stalls_tx_and_is_observable() {
     assert_eq!(frames.len(), 2, "TX window was not enforced");
 
     let info = pair.a.l2cap_channel(cid_a).unwrap();
-    assert!(info.ertm_stalled, "stall was not observable");
-    let counters = info.ertm_counters.unwrap();
+    assert!(info.stalled, "stall was not observable");
+    let counters = info.reliability_counters.unwrap();
     assert!(counters.window_stalls > 0, "window stall not counted");
 
     // Delivering the frames reopens the window and completes the SDU.
@@ -492,7 +503,7 @@ fn idle_channel_survives_past_the_monitor_timeout() {
         "unexpected connection-timeout close: {events:?}"
     );
 
-    let totals = pair.a.l2cap_ertm_totals();
+    let totals = pair.a.l2cap_reliability_totals();
     assert_eq!(totals.monitor_timeouts, 0);
     assert_eq!(totals.max_transmit_exceeded, 0);
     assert_eq!(
@@ -518,7 +529,7 @@ fn remote_busy_channel_survives_past_the_monitor_timeout() {
     pair.pump();
 
     let info = pair.a.l2cap_channel(cid_a).unwrap();
-    assert!(info.ertm_stalled, "remote-busy was not observable");
+    assert!(info.stalled, "remote-busy was not observable");
 
     // Remote-busy does not suppress the retransmission timeout: the pending
     // data triggers a poll, and the poll's Monitor Timer waits for the F=1
@@ -541,7 +552,7 @@ fn remote_busy_channel_survives_past_the_monitor_timeout() {
         )),
         "unexpected connection-timeout close: {events:?}"
     );
-    assert_eq!(pair.a.l2cap_ertm_totals().monitor_timeouts, 0);
+    assert_eq!(pair.a.l2cap_reliability_totals().monitor_timeouts, 0);
 }
 
 #[test]
@@ -574,7 +585,10 @@ fn retransmission_timeout_sends_a_poll_and_defers_i_frames_until_final() {
     assert!(ertm::poll(&poll[0].2), "the S-frame did not carry P=1");
     assert!(!ertm::final_bit(&poll[0].2));
     assert_eq!(
-        pair.a.l2cap_ertm_counters(cid_a).unwrap().retransmissions,
+        pair.a
+            .l2cap_reliability_counters(cid_a)
+            .unwrap()
+            .retransmissions,
         0,
         "I-frames were retransmitted before the F=1 response"
     );
@@ -605,7 +619,10 @@ fn retransmission_timeout_sends_a_poll_and_defers_i_frames_until_final() {
         assert!(!ertm::final_bit(&frame.2));
     }
     assert_eq!(
-        pair.a.l2cap_ertm_counters(cid_a).unwrap().retransmissions,
+        pair.a
+            .l2cap_reliability_counters(cid_a)
+            .unwrap()
+            .retransmissions,
         3,
         "each unacknowledged frame should be retransmitted once"
     );
@@ -651,7 +668,7 @@ fn maximum_transmit_limit_closes_the_channel() {
     let polls = poll_all(&mut pair, true);
     assert_eq!(polls.len(), 1);
     assert!(ertm::poll(&polls[0].2));
-    assert_eq!(pair.a.l2cap_ertm_totals().monitor_timeouts, 0);
+    assert_eq!(pair.a.l2cap_reliability_totals().monitor_timeouts, 0);
 
     // §8.6.5.8: every Monitor expiry resends the poll until RetryCount reaches
     // MaxTransmit (3).
@@ -661,7 +678,7 @@ fn maximum_transmit_limit_closes_the_channel() {
         let polls = poll_all(&mut pair, true);
         assert_eq!(polls.len(), 1, "the poll was not resent");
         assert!(ertm::poll(&polls[0].2));
-        assert_eq!(pair.a.l2cap_ertm_totals().monitor_timeouts, expected);
+        assert_eq!(pair.a.l2cap_reliability_totals().monitor_timeouts, expected);
         assert!(
             pair.a.l2cap_channel(cid_a).is_some(),
             "the channel closed before MaxTransmit was reached"
@@ -680,7 +697,7 @@ fn maximum_transmit_limit_closes_the_channel() {
         Status::CONNECTION_TIMEOUT,
         "the application must learn why the channel closed"
     );
-    let totals = pair.a.l2cap_ertm_totals();
+    let totals = pair.a.l2cap_reliability_totals();
     assert_eq!(totals.max_transmit_exceeded, 1);
     assert_eq!(totals.monitor_timeouts, 3);
 }
@@ -707,7 +724,7 @@ fn corrupt_req_seq_closes_with_a_disconnection_request() {
     let reason = complete_fatal_disconnection(&mut pair, true, cid_a);
     assert_eq!(reason, Status::CONNECTION_TERMINATED_BY_LOCAL_HOST);
 
-    let totals = pair.a.l2cap_ertm_totals();
+    let totals = pair.a.l2cap_reliability_totals();
     assert_eq!(totals.invalid_req_seq, 1);
     assert_eq!(totals.sequence_errors, 0);
 }
@@ -734,7 +751,7 @@ fn malformed_i_frame_closes_with_a_disconnection_request() {
     let reason = complete_fatal_disconnection(&mut pair, true, cid_a);
     assert_eq!(reason, Status::CONNECTION_TERMINATED_BY_LOCAL_HOST);
 
-    let totals = pair.a.l2cap_ertm_totals();
+    let totals = pair.a.l2cap_reliability_totals();
     assert_eq!(totals.framing_errors, 1);
     assert_eq!(totals.sequence_errors, 0);
     assert_eq!(totals.fcs_errors, 0);
@@ -772,7 +789,7 @@ fn start_sdu_length_above_negotiated_mtu_closes_with_a_disconnection_request() {
     let reason = complete_fatal_disconnection(&mut pair, false, cid_b);
     assert_eq!(reason, Status::CONNECTION_TERMINATED_BY_LOCAL_HOST);
 
-    let totals = pair.b.l2cap_ertm_totals();
+    let totals = pair.b.l2cap_reliability_totals();
     assert_eq!(totals.framing_errors, 1);
     assert_eq!(totals.sequence_errors, 0);
 }
@@ -800,8 +817,8 @@ fn zero_max_transmit_never_closes_the_channel() {
         let polls = poll_all(&mut pair, true);
         assert_eq!(polls.len(), 1, "the poll was not resent");
         assert!(ertm::poll(&polls[0].2));
-        assert_eq!(pair.a.l2cap_ertm_totals().monitor_timeouts, expected);
-        assert_eq!(pair.a.l2cap_ertm_totals().max_transmit_exceeded, 0);
+        assert_eq!(pair.a.l2cap_reliability_totals().monitor_timeouts, expected);
+        assert_eq!(pair.a.l2cap_reliability_totals().max_transmit_exceeded, 0);
         assert!(
             pair.a.l2cap_channel(cid_a).is_some(),
             "the channel closed despite MaxTransmit = 0 (infinite)"
@@ -836,8 +853,8 @@ fn peer_max_transmit_overrides_the_local_preference() {
         let polls = poll_all(&mut pair, true);
         assert_eq!(polls.len(), 1, "the poll was not resent");
         assert!(ertm::poll(&polls[0].2));
-        assert_eq!(pair.a.l2cap_ertm_totals().monitor_timeouts, expected);
-        assert_eq!(pair.a.l2cap_ertm_totals().max_transmit_exceeded, 0);
+        assert_eq!(pair.a.l2cap_reliability_totals().monitor_timeouts, expected);
+        assert_eq!(pair.a.l2cap_reliability_totals().max_transmit_exceeded, 0);
         assert!(
             pair.a.l2cap_channel(cid_a).is_some(),
             "the channel closed before the peer's MaxTransmit was reached"
@@ -850,7 +867,7 @@ fn peer_max_transmit_overrides_the_local_preference() {
     pair.a.handle_timeout(pair.now);
     let reason = complete_fatal_disconnection(&mut pair, true, cid_a);
     assert_eq!(reason, Status::CONNECTION_TIMEOUT);
-    let totals = pair.a.l2cap_ertm_totals();
+    let totals = pair.a.l2cap_reliability_totals();
     assert_eq!(totals.max_transmit_exceeded, 1);
     assert_eq!(totals.monitor_timeouts, 5);
 }
@@ -879,8 +896,8 @@ fn peer_zero_max_transmit_overrides_a_finite_local_preference() {
         let polls = poll_all(&mut pair, true);
         assert_eq!(polls.len(), 1, "the poll was not resent");
         assert!(ertm::poll(&polls[0].2));
-        assert_eq!(pair.a.l2cap_ertm_totals().monitor_timeouts, expected);
-        assert_eq!(pair.a.l2cap_ertm_totals().max_transmit_exceeded, 0);
+        assert_eq!(pair.a.l2cap_reliability_totals().monitor_timeouts, expected);
+        assert_eq!(pair.a.l2cap_reliability_totals().max_transmit_exceeded, 0);
         assert!(
             pair.a.l2cap_channel(cid_a).is_some(),
             "a finite local preference capped the peer's infinite MaxTransmit"
@@ -940,7 +957,7 @@ fn teardown_releases_ertm_state() {
     pair.a.l2cap_send(cid_a, &sdu).unwrap();
     let _ = pair.poll_pdu(true).expect("no frame from A");
 
-    let before = pair.a.l2cap_ertm_totals();
+    let before = pair.a.l2cap_reliability_totals();
     pair.a.l2cap_disconnect(cid_a).unwrap();
     pair.pump();
 
@@ -954,7 +971,7 @@ fn teardown_releases_ertm_state() {
     pair.a
         .handle_timeout(pair.now.wrapping_add(Duration::from_secs(60)));
 
-    let after = pair.a.l2cap_ertm_totals();
+    let after = pair.a.l2cap_reliability_totals();
     assert!(after.retransmissions >= before.retransmissions);
     assert_eq!(after.monitor_timeouts, 0);
 }
@@ -972,7 +989,7 @@ fn remote_busy_is_honored_until_the_receiver_consumes() {
     pair.pump();
 
     let info = pair.a.l2cap_channel(cid_a).unwrap();
-    assert!(info.ertm_stalled, "remote-busy was not observable");
+    assert!(info.stalled, "remote-busy was not observable");
 
     // Consuming the first SDU frees the receiver and sends an RR, which
     // resumes the stalled transmitter.
@@ -1098,10 +1115,13 @@ fn basic_mode_counters_are_absent() {
     );
 
     let info = pair.a.l2cap_channel(cid_a).unwrap();
-    assert!(!info.ertm_stalled);
-    assert_eq!(info.ertm_counters, None);
-    assert_eq!(pair.a.l2cap_ertm_counters(cid_a), None);
-    assert_eq!(pair.a.l2cap_ertm_totals(), ErtmCounters::default());
+    assert!(!info.stalled);
+    assert_eq!(info.reliability_counters, None);
+    assert_eq!(pair.a.l2cap_reliability_counters(cid_a), None);
+    assert_eq!(
+        pair.a.l2cap_reliability_totals(),
+        ReliabilityCounters::default()
+    );
 }
 
 #[test]
@@ -1120,7 +1140,7 @@ fn corrupted_i_frame_is_dropped_and_recovered() {
         "corrupt SDU delivered"
     );
     assert_eq!(
-        pair.b.l2cap_ertm_counters(cid_b).unwrap().fcs_errors,
+        pair.b.l2cap_reliability_counters(cid_b).unwrap().fcs_errors,
         1,
         "the FCS error was not counted"
     );
@@ -1140,10 +1160,17 @@ fn corrupted_i_frame_is_dropped_and_recovered() {
         "the retransmission did not recover the SDU"
     );
     assert!(
-        pair.a.l2cap_ertm_counters(cid_a).unwrap().retransmissions > 0,
+        pair.a
+            .l2cap_reliability_counters(cid_a)
+            .unwrap()
+            .retransmissions
+            > 0,
         "no retransmission was counted"
     );
-    assert_eq!(pair.b.l2cap_ertm_counters(cid_b).unwrap().fcs_errors, 1);
+    assert_eq!(
+        pair.b.l2cap_reliability_counters(cid_b).unwrap().fcs_errors,
+        1
+    );
 }
 
 #[test]
@@ -1162,7 +1189,7 @@ fn corrupted_supervisory_frame_does_not_acknowledge() {
     pair.deliver(false, rr);
 
     assert_eq!(
-        pair.a.l2cap_ertm_counters(cid_a).unwrap().fcs_errors,
+        pair.a.l2cap_reliability_counters(cid_a).unwrap().fcs_errors,
         1,
         "the corrupt RR was not counted"
     );
@@ -1234,7 +1261,10 @@ fn srej_is_emitted_for_a_gap_and_retransmits_from_the_requested_sequence() {
         "the SREJ recovery did not reassemble the SDU"
     );
     assert_eq!(
-        pair.a.l2cap_ertm_counters(cid_a).unwrap().retransmissions,
+        pair.a
+            .l2cap_reliability_counters(cid_a)
+            .unwrap()
+            .retransmissions,
         4,
         "expected each discarded frame to be retransmitted once"
     );
@@ -1264,7 +1294,10 @@ fn srej_without_poll_does_not_acknowledge_but_still_retransmits() {
     assert!(!ertm::is_supervisory(&retransmission.2));
     assert_eq!(ertm::tx_seq(&retransmission.2), 1);
     assert_eq!(
-        pair.a.l2cap_ertm_counters(cid_a).unwrap().retransmissions,
+        pair.a
+            .l2cap_reliability_counters(cid_a)
+            .unwrap()
+            .retransmissions,
         1
     );
 
@@ -1425,7 +1458,10 @@ fn rej_restarts_transmission_from_the_requested_sequence() {
         "the REJ recovery did not reassemble the SDU"
     );
     assert_eq!(
-        pair.a.l2cap_ertm_counters(cid_a).unwrap().retransmissions,
+        pair.a
+            .l2cap_reliability_counters(cid_a)
+            .unwrap()
+            .retransmissions,
         3,
         "expected go-back-N over the three outstanding frames"
     );
@@ -1450,7 +1486,7 @@ fn rej_retransmissions_respect_max_transmit() {
     inject(&mut pair, false, &rej);
     let reason = complete_fatal_disconnection(&mut pair, true, cid_a);
     assert_eq!(reason, Status::CONNECTION_TERMINATED_BY_LOCAL_HOST);
-    assert_eq!(pair.a.l2cap_ertm_totals().max_transmit_exceeded, 1);
+    assert_eq!(pair.a.l2cap_reliability_totals().max_transmit_exceeded, 1);
 }
 
 #[test]
@@ -1516,7 +1552,7 @@ fn sequence_numbers_wrap_after_sixty_four_frames() {
         "SDUs were not delivered across the wrap"
     );
 
-    let counters = pair.a.l2cap_ertm_counters(cid_a).unwrap();
+    let counters = pair.a.l2cap_reliability_counters(cid_a).unwrap();
     assert_eq!(counters.retransmissions, 0);
     assert_eq!(counters.sequence_errors, 0);
 }
@@ -1606,10 +1642,10 @@ fn sdu_size_boundaries_are_handled() {
 }
 
 /// Builds the options of a peer Configure Request for ERTM with `ertm`.
-fn ertm_reconfiguration_options(ertm: ErtmParams) -> Vec<u8> {
-    let retransmission = ertm.retransmission_timeout.to_le_bytes();
-    let monitor = ertm.monitor_timeout.to_le_bytes();
-    let mps = ertm.mps.to_le_bytes();
+fn ertm_reconfiguration_options(params: Params) -> Vec<u8> {
+    let retransmission = params.ertm.retransmission_timeout.to_le_bytes();
+    let monitor = params.ertm.monitor_timeout.to_le_bytes();
+    let mps = params.segmented.mps.to_le_bytes();
     let mut options = Vec::new();
     options.extend_from_slice(&[0x01, 0x02]); // MTU
     options.extend_from_slice(&672u16.to_le_bytes());
@@ -1617,8 +1653,8 @@ fn ertm_reconfiguration_options(ertm: ErtmParams) -> Vec<u8> {
         0x04,
         0x09,
         0x03,
-        ertm.tx_window,
-        ertm.max_transmit,
+        params.ertm.tx_window,
+        params.ertm.max_transmit,
         retransmission[0],
         retransmission[1],
         monitor[0],
@@ -1626,7 +1662,7 @@ fn ertm_reconfiguration_options(ertm: ErtmParams) -> Vec<u8> {
         mps[0],
         mps[1],
     ]);
-    options.extend_from_slice(&[0x05, 0x01, u8::from(ertm.fcs)]);
+    options.extend_from_slice(&[0x05, 0x01, u8::from(params.segmented.fcs)]);
     options
 }
 
@@ -1635,12 +1671,12 @@ fn ertm_reconfiguration_options(ertm: ErtmParams) -> Vec<u8> {
 fn inject_ertm_reconfiguration(
     pair: &mut Pair,
     local_cid: ChannelId,
-    ertm: ErtmParams,
+    params: Params,
 ) -> Vec<Packet> {
     let mut data = Vec::new();
     data.extend_from_slice(&local_cid.raw().to_le_bytes());
     data.extend_from_slice(&0u16.to_le_bytes());
-    data.extend_from_slice(&ertm_reconfiguration_options(ertm));
+    data.extend_from_slice(&ertm_reconfiguration_options(params));
     let command = signal_command(0x04, 60, &data);
     inject(pair, false, &l2cap_pdu(SIGNALING_CID, &command));
     poll_all(pair, true)

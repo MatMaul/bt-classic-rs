@@ -347,7 +347,7 @@ impl<
                 L2capEvent::RxOverrun { handle, cid, owner } => {
                     let _ = self.push_event(EventMeta::RxOverrun { handle, cid, owner });
                 }
-                L2capEvent::ErtmFlush {
+                L2capEvent::FlushOutcome {
                     handle,
                     cid,
                     first_seq,

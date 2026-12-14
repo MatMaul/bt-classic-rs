@@ -30,7 +30,7 @@ use bt_classic_avrcp::{
 use bt_classic_core::{
     BdAddr, ConnHandle, DEFAULT_MTU, DefaultHost, ErtmParams, Event as CoreEvent, HostConfig,
     Instant, L2capAction, L2capChannelParams, L2capModeMask, OBEX_PSM, PsmPolicy, SdpConfig,
-    ServiceRecord, ServiceSet, sdp_services_from_records,
+    SegmentedParams, ServiceRecord, ServiceSet, sdp_services_from_records,
 };
 use bt_classic_obex::bip_imaging_responder_record;
 use bt_classic_tests::support::avrcp::{Seen, seen, seen_cover_art};
@@ -380,7 +380,11 @@ impl AvrcpHarness {
         }
 
         let cover_art_params = if cover_art_transport.ertm {
-            L2capChannelParams::enhanced_retransmission(DEFAULT_MTU, ErtmParams::new())
+            L2capChannelParams::enhanced_retransmission(
+                DEFAULT_MTU,
+                SegmentedParams::new(),
+                ErtmParams::new(),
+            )
         } else {
             L2capChannelParams::basic(DEFAULT_MTU)
         };
@@ -1007,7 +1011,11 @@ fn respond_to_cover_art(
 
 fn browsing_params(browsing: bool) -> L2capChannelParams {
     if browsing {
-        L2capChannelParams::enhanced_retransmission(BROWSING_MTU, ErtmParams::new())
+        L2capChannelParams::enhanced_retransmission(
+            BROWSING_MTU,
+            SegmentedParams::new(),
+            ErtmParams::new(),
+        )
     } else {
         L2capChannelParams::basic(DEFAULT_MTU)
     }

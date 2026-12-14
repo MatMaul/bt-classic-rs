@@ -12,7 +12,7 @@
 use crate::collections::Vec;
 use crate::wire::Reader;
 
-use super::{ErtmParams, MIN_MTU, Psm};
+use super::{ErtmParams, MIN_MTU, Psm, SegmentedParams};
 use crate::error::Error;
 
 /// The signaling PDU header length.
@@ -131,6 +131,8 @@ pub(crate) mod extended_features {
     /// ERTM, so it must match the specification's ERTM position. Its own
     /// advertised mask is `0x28` (ERTM and FCS).
     pub const ENHANCED_RETRANSMISSION: u32 = 1 << 3;
+    /// Bit 4: Streaming mode (Core Vol 3 Part A §4.12 Table 4.12).
+    pub const STREAMING: u32 = 1 << 4;
     /// Bit 5: the FCS option.
     pub const FCS: u32 = 1 << 5;
     /// Bit 7: Fixed Channels supported over BR/EDR.
@@ -140,7 +142,7 @@ pub(crate) mod extended_features {
     /// the mandatory signaling channel).
     pub const FIXED_CHANNELS: u32 = 1 << 7;
     /// The features supported by this implementation.
-    pub const SUPPORTED: u32 = ENHANCED_RETRANSMISSION | FCS | FIXED_CHANNELS;
+    pub const SUPPORTED: u32 = ENHANCED_RETRANSMISSION | STREAMING | FCS | FIXED_CHANNELS;
 }
 
 /// Returns whether `code` identifies a signaling response.
@@ -300,7 +302,11 @@ pub(crate) struct ConfigOptions {
     /// Requested mode, if the peer sent a valid Retransmission and Flow Control
     /// option. `None` means the option was absent, which implies Basic mode.
     pub mode: Option<super::L2capMode>,
-    /// Requested ERTM parameters, when the mode is Enhanced Retransmission.
+    /// Requested segmentation parameters, when the mode is Enhanced
+    /// Retransmission or Streaming.
+    pub segmented: Option<SegmentedParams>,
+    /// Requested ERTM flow-control parameters, when the mode is Enhanced
+    /// Retransmission.
     pub ertm: Option<ErtmParams>,
     /// FCS option value, when the peer sent a valid FCS option.
     pub fcs: Option<bool>,
@@ -337,21 +343,44 @@ pub(crate) struct ConfigOptions {
     pub fcs_bytes: Option<[u8; 3]>,
 }
 
-/// Encodes a Retransmission and Flow Control option (type `0x04`).
+/// Encodes a Retransmission and Flow Control option for `mode` with the raw
+/// timeout fields (no ACL-U zeroing).
 ///
-/// The timeout fields are encoded verbatim; use [`encode_rfc_request_option`]
-/// or [`encode_rfc_response_option`] so they follow the §8.6.2.1 wire rules.
+/// Enhanced Retransmission mode carries the full parameter block. Streaming
+/// mode reuses the option layout but reserves the transmit window, maximum
+/// transmit, and both timeout fields; only the MPS is meaningful (Core Vol 3
+/// Part A §5.4), so the reserved fields are encoded as zero.
 #[must_use]
-pub(crate) fn encode_rfc_option(params: &ErtmParams) -> [u8; 11] {
-    let retransmission = params.retransmission_timeout.to_le_bytes();
-    let monitor = params.monitor_timeout.to_le_bytes();
-    let mps = params.mps.to_le_bytes();
+pub(crate) fn encode_rfc_mode_option(
+    mode: super::L2capMode,
+    segmented: &SegmentedParams,
+    ertm: &ErtmParams,
+) -> [u8; 11] {
+    if mode.is_streaming() {
+        let mps = segmented.mps.to_le_bytes();
+        return [
+            option::RETRANSMISSION_AND_FLOW_CONTROL,
+            RFC_OPTION_LEN as u8,
+            mode.as_raw(),
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            mps[0],
+            mps[1],
+        ];
+    }
+    let retransmission = ertm.retransmission_timeout.to_le_bytes();
+    let monitor = ertm.monitor_timeout.to_le_bytes();
+    let mps = segmented.mps.to_le_bytes();
     [
         option::RETRANSMISSION_AND_FLOW_CONTROL,
         RFC_OPTION_LEN as u8,
-        super::L2capMode::EnhancedRetransmission.as_raw(),
-        params.tx_window,
-        params.max_transmit,
+        mode.as_raw(),
+        ertm.tx_window,
+        ertm.max_transmit,
         retransmission[0],
         retransmission[1],
         monitor[0],
@@ -361,24 +390,33 @@ pub(crate) fn encode_rfc_option(params: &ErtmParams) -> [u8; 11] {
     ]
 }
 
-/// Encodes the Retransmission and Flow Control option for a Configure Request.
+/// Encodes the Retransmission and Flow Control option for a Configure Request in
+/// `mode`.
 ///
 /// Over ACL-U the Retransmission and Monitor timeout fields shall be zero
 /// (Core Vol 3 Part A §8.6.2.1); the effective timers are derived locally from
 /// the link's flush timeout, or from the no-flush floor.
 #[must_use]
-pub(crate) fn encode_rfc_request_option(params: &ErtmParams) -> [u8; 11] {
-    encode_rfc_option(&params.request_timeouts())
+pub(crate) fn encode_rfc_request_option(
+    mode: super::L2capMode,
+    segmented: &SegmentedParams,
+    ertm: &ErtmParams,
+) -> [u8; 11] {
+    encode_rfc_mode_option(mode, segmented, &ertm.request_timeouts())
 }
 
 /// Encodes the Retransmission and Flow Control option for a positive Configure
-/// Response.
+/// Response in `mode`.
 ///
 /// The timeout fields carry the effective local values the responder will use
 /// (Core Vol 3 Part A §5.4), never a peer's wire zeros.
 #[must_use]
-pub(crate) fn encode_rfc_response_option(params: &ErtmParams) -> [u8; 11] {
-    encode_rfc_option(&params.response_timeouts())
+pub(crate) fn encode_rfc_response_option(
+    mode: super::L2capMode,
+    segmented: &SegmentedParams,
+    ertm: &ErtmParams,
+) -> [u8; 11] {
+    encode_rfc_mode_option(mode, segmented, &ertm.response_timeouts())
 }
 
 /// Encodes the FCS option (type `0x05`).
@@ -413,9 +451,13 @@ pub(crate) fn encode_qos_best_effort_option() -> [u8; QOS_OPTION_LEN + 2] {
 /// after the mode octet. Enhanced Retransmission mode carries the supplied
 /// parameters with the effective local timeout values, as required in a
 /// positive response (Core Vol 3 Part A §5.4). The caller must have validated
-/// the parameters with [`ErtmParams::is_valid`].
+/// the parameters.
 #[must_use]
-pub(crate) fn encode_mode_option(mode: super::L2capMode, params: &ErtmParams) -> [u8; 11] {
+pub(crate) fn encode_mode_option(
+    mode: super::L2capMode,
+    segmented: &SegmentedParams,
+    ertm: &ErtmParams,
+) -> [u8; 11] {
     match mode {
         super::L2capMode::Basic => [
             option::RETRANSMISSION_AND_FLOW_CONTROL,
@@ -430,7 +472,10 @@ pub(crate) fn encode_mode_option(mode: super::L2capMode, params: &ErtmParams) ->
             0,
             0,
         ],
-        super::L2capMode::EnhancedRetransmission => encode_rfc_response_option(params),
+        super::L2capMode::EnhancedRetransmission => {
+            encode_rfc_response_option(mode, segmented, ertm)
+        }
+        super::L2capMode::Streaming => encode_rfc_mode_option(mode, segmented, ertm),
     }
 }
 
@@ -451,6 +496,7 @@ pub(crate) fn parse_config_options(data: &[u8]) -> Result<ConfigOptions, Error> 
         mtu: None,
         flush_timeout: None,
         mode: None,
+        segmented: None,
         ertm: None,
         fcs: None,
         result: config_result::SUCCESS,
@@ -532,11 +578,13 @@ pub(crate) fn parse_config_options(data: &[u8]) -> Result<ConfigOptions, Error> 
                         options.mode = Some(super::L2capMode::Basic);
                     }
                     Some(super::L2capMode::EnhancedRetransmission) => {
-                        let params = ErtmParams {
+                        let ertm = ErtmParams {
                             tx_window: value.u8()?,
                             max_transmit: value.u8()?,
                             retransmission_timeout: value.le_u16()?,
                             monitor_timeout: value.le_u16()?,
+                        };
+                        let segmented = SegmentedParams {
                             mps: value.le_u16()?,
                             // Enhanced Retransmission mode uses a 16-bit FCS by
                             // default. BTstack and Zephyr both omit the FCS
@@ -549,9 +597,32 @@ pub(crate) fn parse_config_options(data: &[u8]) -> Result<ConfigOptions, Error> 
                         // Zero is in fact the required ACL-U value (§8.6.2.1),
                         // so accept it as-is; the local timers are derived
                         // independently and never from the peer's zeros.
-                        if params.is_valid() {
+                        if ertm.is_valid() && segmented.is_valid() {
                             options.mode = Some(super::L2capMode::EnhancedRetransmission);
-                            options.ertm = Some(params);
+                            options.segmented = Some(segmented);
+                            options.ertm = Some(ertm);
+                        } else {
+                            options.rfc_rejected = true;
+                            mark_failure(&mut options, config_result::UNACCEPTABLE_PARAMETERS, raw);
+                        }
+                    }
+                    Some(super::L2capMode::Streaming) => {
+                        // §5.4: in Streaming mode the TxWindow, MaxTransmit,
+                        // Retransmission timeout, and Monitor timeout fields
+                        // are reserved. Only the MPS describes a limit this
+                        // device must honour, so read past the reserved fields
+                        // and validate the MPS alone.
+                        let _tx_window = value.u8()?;
+                        let _max_transmit = value.u8()?;
+                        let _retransmission_timeout = value.le_u16()?;
+                        let _monitor_timeout = value.le_u16()?;
+                        let segmented = SegmentedParams {
+                            mps: value.le_u16()?,
+                            fcs: true,
+                        };
+                        if segmented.is_valid() {
+                            options.mode = Some(super::L2capMode::Streaming);
+                            options.segmented = Some(segmented);
                         } else {
                             options.rfc_rejected = true;
                             mark_failure(&mut options, config_result::UNACCEPTABLE_PARAMETERS, raw);
@@ -592,8 +663,8 @@ pub(crate) fn parse_config_options(data: &[u8]) -> Result<ConfigOptions, Error> 
 
     if options.result == config_result::SUCCESS {
         match options.mode {
-            Some(super::L2capMode::EnhancedRetransmission) => {
-                if let (Some(params), Some(fcs)) = (options.ertm.as_mut(), options.fcs) {
+            Some(super::L2capMode::EnhancedRetransmission | super::L2capMode::Streaming) => {
+                if let (Some(params), Some(fcs)) = (options.segmented.as_mut(), options.fcs) {
                     params.fcs = fcs;
                 }
             }
@@ -639,6 +710,7 @@ pub(crate) fn append_negative_response_options(
     options: &ConfigOptions,
     local_mtu: u16,
     local_mode: super::L2capMode,
+    local_segmented: &SegmentedParams,
     local_ertm: &ErtmParams,
     out: &mut Vec<u8, MAX_PDU>,
 ) {
@@ -648,12 +720,12 @@ pub(crate) fn append_negative_response_options(
     }
     if options.rfc_rejected
         || options.efs_rejected
-        || (options.fcs_rejected && !local_mode.is_ertm())
+        || (options.fcs_rejected && !local_mode.is_segmented())
     {
-        let _ = out.extend_from_slice(&encode_mode_option(local_mode, local_ertm));
+        let _ = out.extend_from_slice(&encode_mode_option(local_mode, local_segmented, local_ertm));
     }
-    if options.fcs_rejected && local_mode.is_ertm() {
-        let _ = out.extend_from_slice(&encode_fcs_option(local_ertm.fcs));
+    if options.fcs_rejected && local_mode.is_segmented() {
+        let _ = out.extend_from_slice(&encode_fcs_option(local_segmented.fcs));
     }
     if options.qos_rejected {
         let _ = out.extend_from_slice(&encode_qos_best_effort_option());
@@ -675,10 +747,11 @@ mod tests {
 
     #[test]
     fn extended_features_advertise_fixed_channels() {
-        // §4.12 Table 4.12: ERTM is bit 3, FCS is bit 5, and Fixed Channels
-        // over BR/EDR is bit 7. The Fixed Channels bit is required because the
-        // signaling channel answers InfoType 0x0003 (§4.10).
-        assert_eq!(extended_features::SUPPORTED, 0x00a8);
+        // §4.12 Table 4.12: ERTM is bit 3, Streaming is bit 4, FCS is bit 5,
+        // and Fixed Channels over BR/EDR is bit 7. The Fixed Channels bit is
+        // required because the signaling channel answers InfoType 0x0003
+        // (§4.10).
+        assert_eq!(extended_features::SUPPORTED, 0x00b8);
         assert_ne!(
             extended_features::SUPPORTED & extended_features::FIXED_CHANNELS,
             0
@@ -851,8 +924,9 @@ mod tests {
         assert_eq!(params.max_transmit, 3);
         assert_eq!(params.retransmission_timeout, 200);
         assert_eq!(params.monitor_timeout, 12_000);
-        assert_eq!(params.mps, 672);
-        assert!(params.fcs);
+        let segmented = options.segmented.expect("segmentation parameters");
+        assert_eq!(segmented.mps, 672);
+        assert!(segmented.fcs);
     }
 
     #[test]
@@ -861,7 +935,7 @@ mod tests {
         // 16-bit FCS, so an absent option must leave FCS enabled.
         let options = parse_config_options(&ERTM_OPTION).unwrap();
         assert_eq!(options.result, config_result::SUCCESS);
-        assert!(options.ertm.expect("ERTM parameters").fcs);
+        assert!(options.segmented.expect("segmentation parameters").fcs);
     }
 
     #[test]
@@ -969,11 +1043,17 @@ mod tests {
             max_transmit: 3,
             retransmission_timeout: 200,
             monitor_timeout: 12_000,
+        };
+        let segmented = SegmentedParams {
             mps: 672,
             fcs: true,
         };
         assert_eq!(
-            encode_rfc_option(&params),
+            encode_rfc_mode_option(
+                super::super::L2capMode::EnhancedRetransmission,
+                &segmented,
+                &params
+            ),
             [
                 0x04, 0x09, 0x03, 0x08, 0x03, 0xc8, 0x00, 0xe0, 0x2e, 0xa0, 0x02
             ]
@@ -989,13 +1069,19 @@ mod tests {
             max_transmit: 3,
             retransmission_timeout: 500,
             monitor_timeout: 5_000,
+        };
+        let segmented = SegmentedParams {
             mps: 672,
             fcs: true,
         };
         // Core Vol 3 Part A §8.6.2.1: both timeout fields shall be zero over
         // ACL-U, regardless of the local configuration.
         assert_eq!(
-            encode_rfc_request_option(&params),
+            encode_rfc_request_option(
+                super::super::L2capMode::EnhancedRetransmission,
+                &segmented,
+                &params
+            ),
             [
                 0x04, 0x09, 0x03, 0x08, 0x03, 0x00, 0x00, 0x00, 0x00, 0xa0, 0x02
             ]
@@ -1011,11 +1097,17 @@ mod tests {
             max_transmit: 3,
             retransmission_timeout: 0,
             monitor_timeout: 0,
+        };
+        let segmented = SegmentedParams {
             mps: 672,
             fcs: true,
         };
         assert_eq!(
-            encode_rfc_response_option(&params),
+            encode_rfc_response_option(
+                super::super::L2capMode::EnhancedRetransmission,
+                &segmented,
+                &params
+            ),
             [
                 0x04, 0x09, 0x03, 0x08, 0x03, 0xd0, 0x07, // 2000 ms
                 0xe0, 0x2e, // 12000 ms
@@ -1050,18 +1142,20 @@ mod tests {
         assert_eq!(options.echo.as_slice(), &data[..]);
 
         let local = ErtmParams::new();
+        let local_segmented = SegmentedParams::new();
         let mut response = Vec::<u8, MAX_PDU>::new();
         append_negative_response_options(
             &options,
             672,
             super::super::L2capMode::Basic,
+            &local_segmented,
             &local,
             &mut response,
         );
         // The negative response proposes the local Basic mode, never EFS.
         assert_eq!(
             response.as_slice(),
-            &encode_mode_option(super::super::L2capMode::Basic, &local)
+            &encode_mode_option(super::super::L2capMode::Basic, &local_segmented, &local)
         );
         assert_eq!(response[0], option::RETRANSMISSION_AND_FLOW_CONTROL);
     }
@@ -1085,6 +1179,7 @@ mod tests {
             &options,
             672,
             super::super::L2capMode::Basic,
+            &SegmentedParams::new(),
             &ErtmParams::new(),
             &mut response,
         );
@@ -1111,6 +1206,7 @@ mod tests {
             &options,
             672,
             super::super::L2capMode::Basic,
+            &SegmentedParams::new(),
             &ErtmParams::new(),
             &mut response,
         );
@@ -1154,6 +1250,7 @@ mod tests {
             &options,
             672,
             super::super::L2capMode::Basic,
+            &SegmentedParams::new(),
             &ErtmParams::new(),
             &mut response,
         );
@@ -1212,6 +1309,7 @@ mod tests {
             &options,
             672,
             super::super::L2capMode::Basic,
+            &SegmentedParams::new(),
             &local_ertm,
             &mut response,
         );
@@ -1229,6 +1327,7 @@ mod tests {
             // A channel MTU below the minimum is still clamped for the probe.
             16,
             super::super::L2capMode::Basic,
+            &SegmentedParams::new(),
             &ErtmParams::new(),
             &mut response,
         );
@@ -1249,6 +1348,8 @@ mod tests {
             max_transmit: 4,
             retransmission_timeout: 500,
             monitor_timeout: 5_000,
+        };
+        let local_segmented = SegmentedParams {
             mps: 500,
             fcs: true,
         };
@@ -1258,12 +1359,20 @@ mod tests {
             &options,
             672,
             super::super::L2capMode::EnhancedRetransmission,
+            &local_segmented,
             &local,
             &mut response,
         );
         // The proposal carries the local mode and effective parameters, not
         // the peer's.
-        assert_eq!(response.as_slice(), &encode_rfc_response_option(&local));
+        assert_eq!(
+            response.as_slice(),
+            &encode_rfc_response_option(
+                super::super::L2capMode::EnhancedRetransmission,
+                &local_segmented,
+                &local
+            )
+        );
         assert_ne!(response.as_slice(), &data[..]);
     }
 
@@ -1281,6 +1390,7 @@ mod tests {
             &options,
             672,
             super::super::L2capMode::Basic,
+            &SegmentedParams::new(),
             &ErtmParams::new(),
             &mut response,
         );
@@ -1316,6 +1426,7 @@ mod tests {
             &options,
             672,
             super::super::L2capMode::Basic,
+            &SegmentedParams::new(),
             &ErtmParams::new(),
             &mut response,
         );
@@ -1426,8 +1537,15 @@ mod tests {
                                 "{}: monitor_timeout",
                                 vector.id
                             );
-                            assert_eq!(actual.mps, expected.mps, "{}: mps", vector.id);
-                            assert_eq!(actual.fcs, expected.fcs != 0, "{}: fcs", vector.id);
+                            let actual_segmented =
+                                parsed.segmented.expect("segmentation parameters");
+                            assert_eq!(actual_segmented.mps, expected.mps, "{}: mps", vector.id);
+                            assert_eq!(
+                                actual_segmented.fcs,
+                                expected.fcs != 0,
+                                "{}: fcs",
+                                vector.id
+                            );
                         }
                         (actual, expected) => panic!(
                             "{}: ERTM parameters mismatch: actual {actual:?}, expected {expected:?}",

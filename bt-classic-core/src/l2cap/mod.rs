@@ -4,8 +4,8 @@
 //! machine is driven by [`crate::Host`]:
 //!
 //! - the signaling channel (`CID 0x0001`) with request/response matching,
-//! - dynamic connection-oriented channels in basic mode,
-//! - Enhanced Retransmission Mode (ERTM) configuration and mode negotiation,
+//! - dynamic connection-oriented channels in Basic, Enhanced Retransmission,
+//!   and Streaming modes,
 //! - a bounded PSM registry,
 //! - segmentation and reassembly across the HCI ACL MTU.
 //!
@@ -14,18 +14,21 @@
 //! SDU is waiting to be consumed, further complete SDUs are dropped and
 //! reported with [`crate::Event::RxOverrun`]; after [`RX_OVERRUN_LIMIT`]
 //! consecutive overruns the channel is closed because the application is not
-//! draining its receive buffer (Vol 3 Part A §7.6).
+//! draining its receive buffer (Vol 3 Part A §7.6). Streaming-mode channels are
+//! the exception: a newer SDU replaces the buffered one instead of applying
+//! backpressure (§8.7.2).
 //!
-//! ERTM mode negotiation selects the channel mode through the L2CAP
-//! configuration options. The state-independent ERTM frame codec handles the
-//! extended control field, SAR, MPS boundaries, and FCS; the per-channel
-//! reliability state machine adds retransmission and flow control. Several
-//! simultaneous channels may share a PSM on one connection, each with its own
-//! negotiated mode, parameters, windows, timers, and teardown.
+//! ERTM and Streaming mode negotiation selects the channel mode through the
+//! L2CAP configuration options. The state-independent frame codec in
+//! [`frame`] handles the extended control field, SAR, MPS boundaries, and FCS;
+//! the per-channel reliability state machine adds retransmission and flow
+//! control for ERTM and sequenced, unacknowledged delivery for Streaming
+//! mode. Several simultaneous channels may share a PSM on one connection, each
+//! with its own negotiated mode, parameters, windows, timers, and teardown.
 
 // Some standalone codec helpers are exercised only by unit tests.
 #[allow(dead_code)]
-pub(crate) mod ertm;
+pub(crate) mod frame;
 pub(crate) mod reliability;
 pub(crate) mod signal;
 pub(crate) mod state;
@@ -249,14 +252,13 @@ pub const ERTM_DEFAULT_RETRANSMISSION_TIMEOUT: u16 = 0;
 pub const ERTM_DEFAULT_MONITOR_TIMEOUT: u16 = 0;
 
 /// The default Maximum PDU Size (MPS) advertised for ERTM channels.
-pub const ERTM_DEFAULT_MPS: u16 = DEFAULT_MTU;
+pub const DEFAULT_MPS: u16 = DEFAULT_MTU;
 
 /// The L2CAP channel mode.
 ///
-/// Only Basic and Enhanced Retransmission modes are supported. Streaming mode
-/// is intentionally not implemented; legacy Retransmission mode (0x01), Flow
-/// Control mode (0x02), and the Extended Window Size option are non-goals (see
-/// `doc/L2CAP.md`).
+/// Basic, Enhanced Retransmission, and Streaming modes are supported. Legacy
+/// Retransmission mode (0x01), Flow Control mode (0x02), and the Extended
+/// Window Size option are non-goals (see `doc/L2CAP.md`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub enum L2capMode {
@@ -264,6 +266,12 @@ pub enum L2capMode {
     Basic,
     /// Enhanced Retransmission Mode, used by A2DP media transport.
     EnhancedRetransmission,
+    /// Streaming mode: sequenced and segmented, but not acknowledged or
+    /// retransmitted (Core Vol 3 Part A §8.7).
+    ///
+    /// The receive side flushes buffered data instead of applying backpressure,
+    /// which suits isochronous traffic that must not be stalled by flow control.
+    Streaming,
 }
 
 impl L2capMode {
@@ -273,17 +281,19 @@ impl L2capMode {
         match self {
             Self::Basic => 0x00,
             Self::EnhancedRetransmission => 0x03,
+            Self::Streaming => 0x04,
         }
     }
 
     /// Decodes a mode value.
     ///
-    /// Retransmission, flow-control, streaming, and reserved values return
-    /// `None`; they are rejected during configuration.
+    /// Retransmission, flow-control, and reserved values return `None`; they
+    /// are rejected during configuration.
     pub const fn from_raw(raw: u8) -> Option<Self> {
         match raw {
             0x00 => Some(Self::Basic),
             0x03 => Some(Self::EnhancedRetransmission),
+            0x04 => Some(Self::Streaming),
             _ => None,
         }
     }
@@ -292,6 +302,19 @@ impl L2capMode {
     #[must_use]
     pub const fn is_ertm(self) -> bool {
         matches!(self, Self::EnhancedRetransmission)
+    }
+
+    /// Returns whether this is Streaming mode.
+    #[must_use]
+    pub const fn is_streaming(self) -> bool {
+        matches!(self, Self::Streaming)
+    }
+
+    /// Returns whether this mode uses the enhanced control field and
+    /// segmentation (Enhanced Retransmission or Streaming).
+    #[must_use]
+    pub const fn is_segmented(self) -> bool {
+        matches!(self, Self::EnhancedRetransmission | Self::Streaming)
     }
 }
 
@@ -311,8 +334,10 @@ impl L2capModeMask {
     pub const BASIC: Self = Self(1 << 0);
     /// Enhanced Retransmission Mode.
     pub const ENHANCED_RETRANSMISSION: Self = Self(1 << 1);
-    /// Both Basic and Enhanced Retransmission modes.
-    pub const ALL: Self = Self(Self::BASIC.0 | Self::ENHANCED_RETRANSMISSION.0);
+    /// Streaming mode.
+    pub const STREAMING: Self = Self(1 << 2);
+    /// Basic, Enhanced Retransmission, and Streaming modes.
+    pub const ALL: Self = Self(Self::BASIC.0 | Self::ENHANCED_RETRANSMISSION.0 | Self::STREAMING.0);
 
     /// Returns the mask containing exactly `mode`.
     #[must_use]
@@ -320,6 +345,7 @@ impl L2capModeMask {
         match mode {
             L2capMode::Basic => Self::BASIC,
             L2capMode::EnhancedRetransmission => Self::ENHANCED_RETRANSMISSION,
+            L2capMode::Streaming => Self::STREAMING,
         }
     }
 
@@ -356,10 +382,51 @@ impl core::ops::BitOr for L2capModeMask {
     }
 }
 
-/// Bounded Enhanced Retransmission Mode parameters.
+/// Segmentation parameters shared by ERTM and Streaming mode.
 ///
-/// Timeouts are expressed in milliseconds. The same parameter set is used in a
-/// Configure Request and exposed through [`ChannelInfo::ertm`].
+/// These are the parameters of the Retransmission and Flow Control option that
+/// are meaningful in every segmented mode: the receive MPS and the FCS option
+/// (Core Vol 3 Part A §5.4/§5.5).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub struct SegmentedParams {
+    /// Maximum PDU payload size: the largest I-frame payload (1-65535).
+    pub mps: u16,
+    /// Whether I-frames carry a 16-bit FCS.
+    pub fcs: bool,
+}
+
+impl SegmentedParams {
+    /// Creates segmentation parameters with the default MPS and FCS enabled.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            mps: DEFAULT_MPS,
+            fcs: true,
+        }
+    }
+
+    /// Returns whether the MPS is non-zero.
+    ///
+    /// The upper bound relative to the local MTU is checked when a channel is
+    /// created.
+    #[must_use]
+    pub const fn is_valid(&self) -> bool {
+        self.mps >= 1
+    }
+}
+
+impl Default for SegmentedParams {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Bounded Enhanced Retransmission Mode flow-control parameters.
+///
+/// These fields exist only in ERTM; Streaming mode reserves them (Core Vol 3
+/// Part A §5.4). The MPS and FCS live in [`SegmentedParams`] because both
+/// segmented modes use them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct ErtmParams {
@@ -383,10 +450,6 @@ pub struct ErtmParams {
     /// (§8.6.2.1); the effective local timer is then derived from the link's
     /// flush timeout, or from the ACL-U no-flush floor.
     pub monitor_timeout: u16,
-    /// Maximum PDU Size: the largest I-frame payload (1-65535).
-    pub mps: u16,
-    /// Whether I-frames and S-frames carry a 16-bit FCS.
-    pub fcs: bool,
 }
 
 impl ErtmParams {
@@ -398,8 +461,6 @@ impl ErtmParams {
             max_transmit: ERTM_DEFAULT_MAX_TRANSMIT,
             retransmission_timeout: ERTM_DEFAULT_RETRANSMISSION_TIMEOUT,
             monitor_timeout: ERTM_DEFAULT_MONITOR_TIMEOUT,
-            mps: ERTM_DEFAULT_MPS,
-            fcs: true,
         }
     }
 
@@ -409,9 +470,7 @@ impl ErtmParams {
     /// Configure Request over ACL-U (§8.6.2.1); a non-zero value must still be
     /// inside the option's range. `max_transmit` is accepted over its full
     /// range, including zero, which means unlimited retransmissions in Enhanced
-    /// Retransmission mode. The MPS is additionally required to be non-zero;
-    /// upper bounds relative to the local MTU are checked when a channel is
-    /// created.
+    /// Retransmission mode.
     #[must_use]
     pub const fn is_valid(&self) -> bool {
         self.tx_window >= ERTM_MIN_TX_WINDOW
@@ -422,7 +481,6 @@ impl ErtmParams {
             && (self.monitor_timeout == 0
                 || (self.monitor_timeout >= ERTM_MIN_MONITOR_TIMEOUT
                     && self.monitor_timeout <= ERTM_MAX_MONITOR_TIMEOUT))
-            && self.mps >= 1
     }
 
     /// Returns the effective Retransmission timeout for an ACL-U link, in
@@ -441,8 +499,7 @@ impl ErtmParams {
         }
     }
 
-    /// Returns the effective Monitor timeout for an ACL-U link, in
-    /// milliseconds.
+    /// Returns the effective Monitor timeout for an ACL-U link, in milliseconds.
     ///
     /// Core Vol 3 Part A §8.6.2.1: without a flush timeout the value shall be at
     /// least 12 seconds. The stack has no controller-level flush timeout
@@ -493,8 +550,8 @@ impl Default for ErtmParams {
 /// Per-channel L2CAP parameters.
 ///
 /// The default is a Basic-mode channel with the default MTU, no flush timeout,
-/// and default ERTM parameters that are only used when [`Self::mode`] is
-/// [`L2capMode::EnhancedRetransmission`].
+/// and default segmentation parameters that are only used when [`Self::mode`]
+/// is a segmented mode.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct L2capChannelParams {
@@ -511,13 +568,17 @@ pub struct L2capChannelParams {
     pub mtu: u16,
     /// Flush timeout in milliseconds, when the option should be sent.
     pub flush_timeout: Option<u16>,
-    /// ERTM parameters, used when `mode` is Enhanced Retransmission.
+    /// Segmentation parameters (MPS and FCS), used by ERTM and Streaming mode.
+    pub segmented: SegmentedParams,
+    /// ERTM flow-control parameters, used when `mode` is Enhanced
+    /// Retransmission.
     pub ertm: ErtmParams,
     /// Modes the channel may settle on when the peer asks for another one.
     ///
-    /// Defaults to both modes, so a channel follows a peer that requests
-    /// Enhanced Retransmission instead of failing the configuration. Narrow
-    /// it with [`Self::with_accept_modes`] to force the preferred mode.
+    /// Defaults to every supported mode, so a channel follows a peer that
+    /// requests Enhanced Retransmission or Streaming instead of failing the
+    /// configuration. Narrow it with [`Self::with_accept_modes`] to force the
+    /// preferred mode.
     ///
     /// For an inbound channel, [`PsmPolicy::accept_modes`] bounds the
     /// negotiation instead: the policy belongs to the listening service and is
@@ -533,6 +594,7 @@ impl L2capChannelParams {
             mode: L2capMode::Basic,
             mtu,
             flush_timeout: None,
+            segmented: SegmentedParams::new(),
             ertm: ErtmParams::new(),
             accept_modes: L2capModeMask::ALL,
         }
@@ -540,12 +602,30 @@ impl L2capChannelParams {
 
     /// Creates Enhanced Retransmission-mode parameters.
     #[must_use]
-    pub const fn enhanced_retransmission(mtu: u16, ertm: ErtmParams) -> Self {
+    pub const fn enhanced_retransmission(
+        mtu: u16,
+        segmented: SegmentedParams,
+        ertm: ErtmParams,
+    ) -> Self {
         Self {
             mode: L2capMode::EnhancedRetransmission,
             mtu,
             flush_timeout: None,
+            segmented,
             ertm,
+            accept_modes: L2capModeMask::ALL,
+        }
+    }
+
+    /// Creates Streaming-mode parameters.
+    #[must_use]
+    pub const fn streaming(mtu: u16, segmented: SegmentedParams) -> Self {
+        Self {
+            mode: L2capMode::Streaming,
+            mtu,
+            flush_timeout: None,
+            segmented,
+            ertm: ErtmParams::new(),
             accept_modes: L2capModeMask::ALL,
         }
     }
@@ -568,11 +648,27 @@ impl L2capChannelParams {
         self
     }
 
-    /// Sets the ERTM parameters and selects Enhanced Retransmission mode.
+    /// Sets the segmentation parameters (MPS and FCS).
+    #[must_use]
+    pub const fn with_segmented(mut self, segmented: SegmentedParams) -> Self {
+        self.segmented = segmented;
+        self
+    }
+
+    /// Sets the ERTM flow-control parameters and selects Enhanced
+    /// Retransmission mode.
     #[must_use]
     pub const fn with_ertm(mut self, ertm: ErtmParams) -> Self {
         self.mode = L2capMode::EnhancedRetransmission;
         self.ertm = ertm;
+        self
+    }
+
+    /// Sets the segmentation parameters and selects Streaming mode.
+    #[must_use]
+    pub const fn with_streaming(mut self, segmented: SegmentedParams) -> Self {
+        self.mode = L2capMode::Streaming;
+        self.segmented = segmented;
         self
     }
 
@@ -583,6 +679,7 @@ impl L2capChannelParams {
             mode: policy.mode,
             mtu,
             flush_timeout: policy.flush_timeout,
+            segmented: policy.segmented,
             ertm: policy.ertm,
             accept_modes: policy.accept_modes,
         }
@@ -713,12 +810,15 @@ pub struct PsmPolicy {
     /// requests another mode in this set.
     ///
     /// Defaults to [`L2capModeMask::ALL`], so a service interoperates with
-    /// peers that request either mode. Narrow it when the default mode must be
-    /// enforced.
+    /// peers that request any supported mode. Narrow it when the default mode
+    /// must be enforced.
     pub accept_modes: L2capModeMask,
     /// Flush timeout advertised for channels using this policy.
     pub flush_timeout: Option<u16>,
-    /// ERTM parameters used when the selected mode is Enhanced Retransmission.
+    /// Segmentation parameters (MPS and FCS) for ERTM and Streaming channels.
+    pub segmented: SegmentedParams,
+    /// ERTM flow-control parameters used when the selected mode is Enhanced
+    /// Retransmission.
     pub ertm: ErtmParams,
 }
 
@@ -733,6 +833,7 @@ impl PsmPolicy {
             mode: L2capMode::Basic,
             accept_modes: L2capModeMask::ALL,
             flush_timeout: None,
+            segmented: SegmentedParams::new(),
             ertm: ErtmParams::new(),
         }
     }
@@ -769,6 +870,13 @@ impl PsmPolicy {
         self
     }
 
+    /// Sets the segmentation parameters (MPS and FCS).
+    #[must_use]
+    pub const fn with_segmented(mut self, segmented: SegmentedParams) -> Self {
+        self.segmented = segmented;
+        self
+    }
+
     /// Sets the ERTM parameters and prefers Enhanced Retransmission mode.
     ///
     /// The accepted modes are unchanged, so a peer that asks for Basic mode is
@@ -783,10 +891,31 @@ impl PsmPolicy {
         self
     }
 
+    /// Sets the segmentation parameters and prefers Streaming mode.
+    ///
+    /// The accepted modes are unchanged, so a peer that asks for Basic or
+    /// Enhanced Retransmission mode is still followed unless
+    /// [`Self::accept_modes`] is narrowed.
+    #[must_use]
+    pub const fn with_streaming(mut self, segmented: SegmentedParams) -> Self {
+        self.mode = L2capMode::Streaming;
+        self.accept_modes = self.accept_modes.union(L2capModeMask::STREAMING);
+        self.segmented = segmented;
+        self
+    }
+
+    /// Creates an auto-accept policy that prefers Streaming mode.
+    #[must_use]
+    pub const fn accepting_streaming(mtu: u16, segmented: SegmentedParams) -> Self {
+        Self::new(true, mtu).with_streaming(segmented)
+    }
+
     /// Creates an auto-accept policy that prefers Enhanced Retransmission mode.
     #[must_use]
-    pub const fn accepting_ertm(mtu: u16, ertm: ErtmParams) -> Self {
-        Self::new(true, mtu).with_ertm(ertm)
+    pub const fn accepting_ertm(mtu: u16, segmented: SegmentedParams, ertm: ErtmParams) -> Self {
+        Self::new(true, mtu)
+            .with_segmented(segmented)
+            .with_ertm(ertm)
     }
 
     /// Creates an auto-accept policy.
@@ -803,8 +932,9 @@ impl PsmPolicy {
 
     /// Creates a manual-accept policy from channel parameters.
     ///
-    /// The MTU, preferred mode, accepted modes, flush timeout, and ERTM
-    /// parameters are taken from `params`. No security requirements are added.
+    /// The MTU, preferred mode, accepted modes, flush timeout, segmentation and
+    /// ERTM parameters are taken from `params`. No security requirements are
+    /// added.
     #[must_use]
     pub const fn from_channel_params(params: L2capChannelParams) -> Self {
         Self {
@@ -814,6 +944,7 @@ impl PsmPolicy {
             mode: params.mode,
             accept_modes: params.accept_modes,
             flush_timeout: params.flush_timeout,
+            segmented: params.segmented,
             ertm: params.ertm,
         }
     }
@@ -875,14 +1006,15 @@ pub enum ChannelDirection {
     Inbound,
 }
 
-/// Counters for an Enhanced Retransmission Mode channel.
+/// Counters for a segmented L2CAP channel (ERTM or Streaming).
 ///
 /// Counters are monotonically increasing for the lifetime of a channel. They
 /// are also accumulated by the L2CAP layer when a channel is torn down, so a
-/// monitor timeout remains observable after the channel is gone.
+/// monitor timeout remains observable after the channel is gone. Fields that
+/// only apply to ERTM stay zero on a Streaming channel.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
-pub struct ErtmCounters {
+pub struct ReliabilityCounters {
     /// I-frames retransmitted because of a timeout, REJ, or SREJ.
     pub retransmissions: u32,
     /// Frames or acknowledgements rejected as out of sequence or malformed.
@@ -929,7 +1061,7 @@ pub struct ErtmCounters {
     pub max_unacked_frames: u32,
 }
 
-impl ErtmCounters {
+impl ReliabilityCounters {
     /// Adds the counters from another channel to this one.
     pub(crate) fn accumulate(&mut self, other: Self) {
         self.retransmissions = self.retransmissions.saturating_add(other.retransmissions);
@@ -987,16 +1119,23 @@ pub struct ChannelInfo {
     pub mode: L2capMode,
     /// Flush timeout advertised for this channel.
     pub flush_timeout: Option<u16>,
-    /// Local ERTM parameters, present when `mode` is Enhanced Retransmission.
+    /// Local segmentation parameters (MPS and FCS), present for ERTM and
+    /// Streaming channels.
+    pub segmented: Option<SegmentedParams>,
+    /// Peer segmentation parameters, present once the peer has configured a
+    /// segmented channel.
+    pub remote_segmented: Option<SegmentedParams>,
+    /// Local ERTM flow-control parameters, present when `mode` is Enhanced
+    /// Retransmission.
     pub ertm: Option<ErtmParams>,
-    /// Peer ERTM parameters, present once the peer has configured an ERTM
-    /// channel.
+    /// Peer ERTM flow-control parameters, present once the peer has configured
+    /// an ERTM channel.
     pub remote_ertm: Option<ErtmParams>,
     /// Whether ERTM transmission is currently stalled by a full transmit window
     /// or a remote-busy condition.
-    pub ertm_stalled: bool,
-    /// ERTM reliability counters, present for ERTM channels.
-    pub ertm_counters: Option<ErtmCounters>,
+    pub stalled: bool,
+    /// Reliability counters, present for ERTM and Streaming channels.
+    pub reliability_counters: Option<ReliabilityCounters>,
 }
 
 impl ConnectionResult {

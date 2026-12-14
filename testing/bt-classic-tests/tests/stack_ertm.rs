@@ -8,7 +8,7 @@ mod support;
 
 use bt_classic_core::{
     ChannelId, ChannelState, ConnHandle, DefaultHost, Error, ErtmParams, Event, Instant,
-    L2capChannelParams, L2capMode, L2capModeMask, PbFlag, PsmPolicy,
+    L2capChannelParams, L2capMode, L2capModeMask, PbFlag, PsmPolicy, SegmentedParams,
 };
 use support::{
     fake_controller::FakeController,
@@ -54,13 +54,11 @@ fn ertm_params(tx_window: u8) -> ErtmParams {
         // Zero is the required ACL-U Configure Request value (§8.6.2.1).
         retransmission_timeout: 0,
         monitor_timeout: 0,
-        mps: 672,
-        fcs: true,
     }
 }
 
 fn ertm_channel(tx_window: u8) -> L2capChannelParams {
-    L2capChannelParams::enhanced_retransmission(672, ertm_params(tx_window))
+    L2capChannelParams::enhanced_retransmission(672, SegmentedParams::new(), ertm_params(tx_window))
 }
 
 /// Returns whether a Configure Request PDU carries `option_type` in its
@@ -164,7 +162,7 @@ fn ertm_pair_negotiates_mode_and_parameters() {
     let b_params = ertm_channel(4);
     let (mut pair, cid_a, cid_b) = establish_pair(
         a_params,
-        PsmPolicy::accepting_ertm(672, b_params.ertm),
+        PsmPolicy::accepting_ertm(672, b_params.segmented, b_params.ertm),
         None,
     );
     let cid_b = cid_b.expect("responder did not open the channel");
@@ -259,7 +257,7 @@ fn ertm_responder_follows_a_basic_only_peer() {
     pair.b
         .register_psm(
             bt_classic_core::Psm::new(PSM).unwrap(),
-            PsmPolicy::accepting_ertm(672, ertm_params(8)),
+            PsmPolicy::accepting_ertm(672, SegmentedParams::new(), ertm_params(8)),
         )
         .unwrap();
     let cid_a = pair
@@ -395,7 +393,7 @@ fn basic_wins_while_the_responder_awaits_the_feature_mask() {
     pair.b
         .register_psm(
             bt_classic_core::Psm::new(PSM).unwrap(),
-            PsmPolicy::accepting_ertm(672, ertm_params(8)),
+            PsmPolicy::accepting_ertm(672, SegmentedParams::new(), ertm_params(8)),
         )
         .unwrap();
     let cid_a = pair
@@ -582,7 +580,7 @@ fn policy_registration_validates_mode_and_parameters() {
     assert_eq!(
         stack.register_psm(
             bt_classic_core::Psm::new(PSM).unwrap(),
-            PsmPolicy::accepting_ertm(672, invalid)
+            PsmPolicy::accepting_ertm(672, SegmentedParams::new(), invalid)
         ),
         Err(Error::InvalidParameter)
     );
@@ -598,7 +596,7 @@ fn outbound_connect_validates_ertm_parameters() {
             pair.now,
             pair.handle,
             bt_classic_core::Psm::new(PSM).unwrap(),
-            L2capChannelParams::enhanced_retransmission(672, invalid),
+            L2capChannelParams::enhanced_retransmission(672, SegmentedParams::new(), invalid,),
         ),
         Err(Error::InvalidParameter)
     );
@@ -645,7 +643,7 @@ fn setup_inbound_ertm_channel(
     stack
         .register_psm(
             bt_classic_core::Psm::new(PSM).unwrap(),
-            PsmPolicy::accepting_ertm(672, ertm_params(8)),
+            PsmPolicy::accepting_ertm(672, SegmentedParams::new(), ertm_params(8)),
         )
         .unwrap();
     let connect = l2cap_pdu(
@@ -721,7 +719,7 @@ fn a_peer_without_ertm_is_configured_in_basic() {
     stack
         .register_psm(
             bt_classic_core::Psm::new(PSM).unwrap(),
-            PsmPolicy::accepting_ertm(672, ertm_params(8)),
+            PsmPolicy::accepting_ertm(672, SegmentedParams::new(), ertm_params(8)),
         )
         .unwrap();
     let cid = stack
@@ -763,7 +761,7 @@ fn fcs_is_not_offered_when_the_peer_lacks_the_bit() {
     stack
         .register_psm(
             bt_classic_core::Psm::new(PSM).unwrap(),
-            PsmPolicy::accepting_ertm(672, ertm_params(8)),
+            PsmPolicy::accepting_ertm(672, SegmentedParams::new(), ertm_params(8)),
         )
         .unwrap();
     let cid = stack

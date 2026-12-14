@@ -1,4 +1,5 @@
 use super::*;
+use crate::l2cap::frame::{self, Control, Sar};
 
 const TEST_PSM: u16 = 0x1001;
 const PEER_CID: u16 = 0x0042;
@@ -116,7 +117,10 @@ fn fcs_option_is_omitted_when_the_peer_lacks_the_bit() {
         "the FCS option requires the advertised bit"
     );
     let channel = state.channels.iter().flatten().next().unwrap();
-    assert!(channel.params.ertm.fcs, "the default FCS stays enabled");
+    assert!(
+        channel.params.segmented.fcs,
+        "the default FCS stays enabled"
+    );
 }
 
 /// Returns the positive Configure Response emitted for an inbound ERTM
@@ -294,8 +298,12 @@ fn configure_state_with_rtx(
             poll_signaling(&mut state, now)
         }
         ChannelDirection::Outbound => {
-            let params = L2capChannelParams::enhanced_retransmission(MIN_MTU, ErtmParams::new())
-                .with_accept_modes(accept_modes);
+            let params = L2capChannelParams::enhanced_retransmission(
+                MIN_MTU,
+                SegmentedParams::new(),
+                ErtmParams::new(),
+            )
+            .with_accept_modes(accept_modes);
             let cid = state.connect_with(handle, TEST_PSM, params, now).unwrap();
             let request = poll_signaling(&mut state, now);
             assert_eq!(request[4], code::CONNECTION_REQUEST);
@@ -408,19 +416,34 @@ fn ertm_configure_request(destination_cid: u16, identifier: u8) -> std::vec::Vec
 
 /// An ERTM Configure Request carrying exactly `params`.
 ///
-/// [`signal::encode_rfc_option`] encodes the timeout fields verbatim, so a
-/// test can request a non-zero value that a conformant ACL-U peer would not
-/// send.
+/// The RFC option is encoded with a fresh default [`SegmentedParams`], so a
+/// test can request a non-zero timeout value that a conformant ACL-U peer would
+/// not send.
 fn ertm_configure_request_with(
     destination_cid: u16,
     identifier: u8,
     params: &ErtmParams,
 ) -> std::vec::Vec<u8> {
+    ertm_configure_request_full(destination_cid, identifier, &SegmentedParams::new(), params)
+}
+
+/// An ERTM Configure Request carrying explicit segmentation and flow-control
+/// parameters.
+fn ertm_configure_request_full(
+    destination_cid: u16,
+    identifier: u8,
+    segmented: &SegmentedParams,
+    params: &ErtmParams,
+) -> std::vec::Vec<u8> {
     let mut options = std::vec::Vec::new();
     options.extend_from_slice(&[option::MTU, 2]);
     options.extend_from_slice(&MIN_MTU.to_le_bytes());
-    options.extend_from_slice(&signal::encode_rfc_option(params));
-    options.extend_from_slice(&signal::encode_fcs_option(params.fcs));
+    options.extend_from_slice(&signal::encode_rfc_mode_option(
+        L2capMode::EnhancedRetransmission,
+        segmented,
+        params,
+    ));
+    options.extend_from_slice(&signal::encode_fcs_option(segmented.fcs));
     configure_request_with_flags(destination_cid, identifier, 0, &options)
 }
 
@@ -430,7 +453,11 @@ fn ertm_configure_request_without_fcs(destination_cid: u16, identifier: u8) -> s
     let mut options = std::vec::Vec::new();
     options.extend_from_slice(&[option::MTU, 2]);
     options.extend_from_slice(&MIN_MTU.to_le_bytes());
-    options.extend_from_slice(&signal::encode_rfc_option(&ErtmParams::new()));
+    options.extend_from_slice(&signal::encode_rfc_mode_option(
+        L2capMode::EnhancedRetransmission,
+        &SegmentedParams::new(),
+        &ErtmParams::new(),
+    ));
     configure_request_with_flags(destination_cid, identifier, 0, &options)
 }
 
@@ -1149,7 +1176,11 @@ fn configure_request_in_open_renegotiates_both_directions() {
     let mut options = std::vec::Vec::new();
     options.extend_from_slice(&[option::MTU, 2]);
     options.extend_from_slice(&512u16.to_le_bytes());
-    options.extend_from_slice(&signal::encode_rfc_request_option(&ErtmParams::new()));
+    options.extend_from_slice(&signal::encode_rfc_request_option(
+        L2capMode::EnhancedRetransmission,
+        &SegmentedParams::new(),
+        &ErtmParams::new(),
+    ));
     options.extend_from_slice(&signal::encode_fcs_option(true));
     let effects = state
         .receive(
@@ -1410,7 +1441,7 @@ fn unacceptable_configure_request_in_open_keeps_the_channel_open() {
 }
 
 /// Opens an ERTM channel through the full two-phase exchange, so the live
-/// [`ErtmChannel`] exists and `remote_ertm` holds the peer's request.
+/// [`SegmentedChannel`] exists and `remote_ertm` holds the peer's request.
 fn open_ertm_channel() -> (L2capState<2, 4, 64>, ConnHandle, u16) {
     let now = Instant::from_micros(0);
     let (mut state, handle, local_cid, configure_id) =
@@ -1443,7 +1474,8 @@ fn open_ertm_channel() -> (L2capState<2, 4, 64>, ConnHandle, u16) {
         .find(|channel| channel.local_cid == local_cid)
         .expect("channel exists");
     assert_eq!(channel.state, ChannelState::Open);
-    assert!(channel.ertm.is_some(), "the ERTM engine must be live");
+    assert!(channel.segmented.is_some(), "the ERTM engine must be live");
+    assert_eq!(channel.remote_segmented, Some(SegmentedParams::new()));
     assert_eq!(
         channel.remote_ertm,
         Some(ErtmParams::new().request_timeouts())
@@ -1503,7 +1535,7 @@ fn post_open_reconfiguration_applies_timeout_changes() {
     assert_eq!(channel.params.ertm.retransmission_timeout, 5_000);
     assert_eq!(channel.params.ertm.monitor_timeout, 12_000);
     assert_eq!(
-        channel.ertm.as_ref().unwrap().timeouts(),
+        channel.segmented.as_ref().unwrap().timeouts(),
         (Duration::from_millis(5_000), Duration::from_millis(12_000)),
         "the live reliability timers must be updated"
     );
@@ -1532,7 +1564,7 @@ fn post_open_reconfiguration_applies_timeout_changes() {
         .unwrap();
     assert_eq!(channel.state, ChannelState::Open);
     assert_eq!(
-        channel.ertm.as_ref().unwrap().timeouts(),
+        channel.segmented.as_ref().unwrap().timeouts(),
         (Duration::from_millis(5_000), Duration::from_millis(12_000))
     );
 }
@@ -1549,16 +1581,16 @@ fn post_open_reconfiguration_rejects_forbidden_parameter_changes() {
     tx_window.tx_window = 8;
     let mut max_transmit = base;
     max_transmit.max_transmit = 7;
-    let mut mps = base;
+    let mut mps = SegmentedParams::new();
     mps.mps = 48;
-    let mut fcs = base;
+    let mut fcs = SegmentedParams::new();
     fcs.fcs = false;
 
-    for (label, requested) in [
-        ("tx_window", tx_window),
-        ("max_transmit", max_transmit),
-        ("mps", mps),
-        ("fcs", fcs),
+    for (label, requested_segmented, requested_ertm) in [
+        ("tx_window", SegmentedParams::new(), tx_window),
+        ("max_transmit", SegmentedParams::new(), max_transmit),
+        ("mps", mps, ErtmParams::new()),
+        ("fcs", fcs, ErtmParams::new()),
     ] {
         let (mut state, handle, local_cid) = open_ertm_channel();
         let channel = state
@@ -1568,14 +1600,16 @@ fn post_open_reconfiguration_rejects_forbidden_parameter_changes() {
             .find(|channel| channel.local_cid == local_cid)
             .unwrap();
         let old_params = channel.params.ertm;
+        let old_segmented = channel.params.segmented;
         let old_remote = channel.remote_ertm;
-        let old_timeouts = channel.ertm.as_ref().unwrap().timeouts();
+        let old_remote_segmented = channel.remote_segmented;
+        let old_timeouts = channel.segmented.as_ref().unwrap().timeouts();
 
         let effects = state
             .receive(
                 handle,
                 PbFlag::Complete,
-                &ertm_configure_request_with(local_cid, 12, &requested),
+                &ertm_configure_request_full(local_cid, 12, &requested_segmented, &requested_ertm),
                 now,
             )
             .unwrap();
@@ -1610,9 +1644,17 @@ fn post_open_reconfiguration_rejects_forbidden_parameter_changes() {
             .unwrap();
         assert_eq!(channel.state, ChannelState::Open, "{label}");
         assert_eq!(channel.params.ertm, old_params, "{label}: local params");
+        assert_eq!(
+            channel.params.segmented, old_segmented,
+            "{label}: local segmentation params"
+        );
         assert_eq!(channel.remote_ertm, old_remote, "{label}: remote params");
         assert_eq!(
-            channel.ertm.as_ref().unwrap().timeouts(),
+            channel.remote_segmented, old_remote_segmented,
+            "{label}: remote segmentation params"
+        );
+        assert_eq!(
+            channel.segmented.as_ref().unwrap().timeouts(),
             old_timeouts,
             "{label}: live timers must be untouched"
         );
@@ -1639,7 +1681,11 @@ fn post_open_reconfiguration_rejects_a_smaller_mtu() {
     let mut options = std::vec::Vec::new();
     options.extend_from_slice(&[option::MTU, 2]);
     options.extend_from_slice(&500u16.to_le_bytes());
-    options.extend_from_slice(&signal::encode_rfc_option(&ErtmParams::new()));
+    options.extend_from_slice(&signal::encode_rfc_mode_option(
+        L2capMode::EnhancedRetransmission,
+        &SegmentedParams::new(),
+        &ErtmParams::new(),
+    ));
     options.extend_from_slice(&signal::encode_fcs_option(true));
     let effects = state
         .receive(
@@ -1702,7 +1748,11 @@ fn reconfiguration_ignores_a_smaller_configure_response_mtu() {
     let mut options = std::vec::Vec::new();
     options.extend_from_slice(&[option::MTU, 2]);
     options.extend_from_slice(&MIN_MTU.to_le_bytes());
-    options.extend_from_slice(&signal::encode_rfc_option(&ErtmParams::new()));
+    options.extend_from_slice(&signal::encode_rfc_mode_option(
+        L2capMode::EnhancedRetransmission,
+        &SegmentedParams::new(),
+        &ErtmParams::new(),
+    ));
     options.extend_from_slice(&signal::encode_fcs_option(true));
     state
         .receive(
@@ -1780,7 +1830,10 @@ fn post_open_basic_downgrade_drops_the_ertm_engine() {
         .unwrap();
     assert_eq!(channel.state, ChannelState::Config);
     assert_eq!(channel.mode, L2capMode::Basic);
-    assert!(channel.ertm.is_none(), "the ERTM engine must be dropped");
+    assert!(
+        channel.segmented.is_none(),
+        "the ERTM engine must be dropped"
+    );
     assert_eq!(channel.remote_ertm, None);
 
     // The reverse direction completes in Basic and no ERTM engine returns.
@@ -1815,7 +1868,7 @@ fn post_open_basic_downgrade_drops_the_ertm_engine() {
         .find(|channel| channel.local_cid == local_cid)
         .unwrap();
     assert_eq!(channel.state, ChannelState::Open);
-    assert!(channel.ertm.is_none());
+    assert!(channel.segmented.is_none());
 }
 
 fn disconnection_request_with_wrong_scid_is_discarded(direction: ChannelDirection) {
@@ -2715,8 +2768,12 @@ fn unacceptable_configure_response_uses_proposed_flush_timeout() {
 #[test]
 fn unacceptable_configure_response_uses_proposed_ertm_parameters() {
     let now = Instant::from_micros(0);
-    let params = L2capChannelParams::enhanced_retransmission(MIN_MTU, ErtmParams::new())
-        .with_accept_modes(L2capModeMask::ENHANCED_RETRANSMISSION);
+    let params = L2capChannelParams::enhanced_retransmission(
+        MIN_MTU,
+        SegmentedParams::new(),
+        ErtmParams::new(),
+    )
+    .with_accept_modes(L2capModeMask::ENHANCED_RETRANSMISSION);
     let (mut state, handle, local_cid, configure_id, rejected) = outbound_config_with(params);
 
     let proposed = ErtmParams {
@@ -2724,12 +2781,18 @@ fn unacceptable_configure_response_uses_proposed_ertm_parameters() {
         max_transmit: 2,
         retransmission_timeout: 0,
         monitor_timeout: 0,
+    };
+    let proposed_segmented = SegmentedParams {
         mps: 128,
         fcs: true,
     };
     let mut options = std::vec::Vec::new();
-    options.extend_from_slice(&signal::encode_rfc_option(&proposed));
-    options.extend_from_slice(&signal::encode_fcs_option(true));
+    options.extend_from_slice(&signal::encode_rfc_mode_option(
+        L2capMode::EnhancedRetransmission,
+        &proposed_segmented,
+        &proposed,
+    ));
+    options.extend_from_slice(&signal::encode_fcs_option(proposed_segmented.fcs));
     state
         .receive(
             handle,
@@ -2753,7 +2816,10 @@ fn unacceptable_configure_response_uses_proposed_ertm_parameters() {
     let ertm = parsed.ertm.expect("an ERTM RFC option");
     assert_eq!(ertm.tx_window, proposed.tx_window);
     assert_eq!(ertm.max_transmit, proposed.max_transmit);
-    assert_eq!(ertm.mps, proposed.mps);
+    assert_eq!(
+        parsed.segmented.expect("segmentation parameters").mps,
+        proposed_segmented.mps
+    );
     assert_eq!(
         ertm.retransmission_timeout, 0,
         "ACL-U request timeouts are zero"
@@ -3184,8 +3250,12 @@ fn over_long_connection_response_is_rejected_without_completing_connect() {
     let now = Instant::from_micros(0);
     let (mut state, handle) = linked_state();
 
-    let params = L2capChannelParams::enhanced_retransmission(MIN_MTU, ErtmParams::new())
-        .with_accept_modes(L2capModeMask::ALL);
+    let params = L2capChannelParams::enhanced_retransmission(
+        MIN_MTU,
+        SegmentedParams::new(),
+        ErtmParams::new(),
+    )
+    .with_accept_modes(L2capModeMask::ALL);
     let cid = state.connect_with(handle, TEST_PSM, params, now).unwrap();
     let request = poll_signaling(&mut state, now);
     assert_eq!(request[4], code::CONNECTION_REQUEST);
@@ -3274,8 +3344,12 @@ fn short_command_reject_is_dropped_without_closing_the_channel() {
     let now = Instant::from_micros(0);
     let (mut state, handle) = linked_state();
 
-    let params = L2capChannelParams::enhanced_retransmission(MIN_MTU, ErtmParams::new())
-        .with_accept_modes(L2capModeMask::ALL);
+    let params = L2capChannelParams::enhanced_retransmission(
+        MIN_MTU,
+        SegmentedParams::new(),
+        ErtmParams::new(),
+    )
+    .with_accept_modes(L2capModeMask::ALL);
     let cid = state.connect_with(handle, TEST_PSM, params, now).unwrap();
     let request = poll_signaling(&mut state, now);
 
@@ -3437,5 +3511,182 @@ fn effects_from_a_resumed_command_are_returned_from_the_tx_path() {
             .unwrap()
             .deferred_signaling
             .is_empty()
+    );
+}
+
+/// A Streaming-mode Configure Request carrying `segmented`.
+fn streaming_configure_request(
+    destination_cid: u16,
+    identifier: u8,
+    segmented: &SegmentedParams,
+) -> std::vec::Vec<u8> {
+    let mut options = std::vec::Vec::new();
+    options.extend_from_slice(&[option::MTU, 2]);
+    options.extend_from_slice(&MIN_MTU.to_le_bytes());
+    options.extend_from_slice(&signal::encode_rfc_mode_option(
+        L2capMode::Streaming,
+        segmented,
+        &ErtmParams::new(),
+    ));
+    options.extend_from_slice(&signal::encode_fcs_option(segmented.fcs));
+    configure_request_with_flags(destination_cid, identifier, 0, &options)
+}
+
+/// Opens a Streaming-mode channel through the full two-phase exchange.
+fn open_streaming_channel() -> (L2capState<2, 4, 64>, ConnHandle, u16) {
+    let now = Instant::from_micros(0);
+    let mut segmented = SegmentedParams::new();
+    segmented.mps = MIN_MTU;
+    let (mut state, handle, local_cid, configure_id, request) =
+        outbound_config_with(L2capChannelParams::streaming(MIN_MTU, segmented));
+    assert!(
+        has_option(&request, option::RETRANSMISSION_AND_FLOW_CONTROL),
+        "the Streaming RFC option must be offered"
+    );
+    assert_eq!(
+        request[18],
+        L2capMode::Streaming.as_raw(),
+        "the RFC mode byte must select Streaming"
+    );
+
+    state
+        .receive(
+            handle,
+            PbFlag::Complete,
+            &configure_response(local_cid, configure_id, config_result::SUCCESS),
+            now,
+        )
+        .unwrap();
+    state
+        .receive(
+            handle,
+            PbFlag::Complete,
+            &streaming_configure_request(local_cid, 2, &segmented),
+            now,
+        )
+        .unwrap();
+    let response = poll_signaling(&mut state, now);
+    assert_eq!(response[4], code::CONFIGURE_RESPONSE);
+    assert_eq!(response_result(&response), config_result::SUCCESS);
+
+    let channel = state
+        .channels
+        .iter()
+        .flatten()
+        .find(|channel| channel.local_cid == local_cid)
+        .expect("channel exists");
+    assert_eq!(channel.state, ChannelState::Open);
+    assert_eq!(channel.mode, L2capMode::Streaming);
+    assert!(
+        channel.segmented.is_some(),
+        "the streaming engine must be live"
+    );
+    assert_eq!(channel.remote_segmented, Some(segmented));
+    assert_eq!(channel.remote_ertm, None);
+    (state, handle, local_cid)
+}
+
+#[test]
+fn peer_without_the_streaming_bit_falls_back_to_basic() {
+    let now = Instant::from_micros(0);
+    let mut state = L2capState::<2, 4, 64>::new(Duration::from_secs(30), Duration::from_secs(300));
+    let handle = ConnHandle::new(1).unwrap();
+    state.add_connection(handle).unwrap();
+    let conn_index = state.connection_index(handle).unwrap();
+    state.connections[conn_index]
+        .as_mut()
+        .unwrap()
+        .peer_features = Some(extended_features::ENHANCED_RETRANSMISSION | extended_features::FCS);
+
+    let policy = PsmPolicy::accepting_streaming(MIN_MTU, SegmentedParams::new());
+    state.register_psm(TEST_PSM, policy).unwrap();
+    let data = [TEST_PSM.to_le_bytes(), PEER_CID.to_le_bytes()].concat();
+    state
+        .receive(
+            handle,
+            PbFlag::Complete,
+            &signal_pdu(&command(code::CONNECTION_REQUEST, 1, &data)),
+            now,
+        )
+        .unwrap();
+    let response = poll_signaling(&mut state, now);
+    assert_eq!(response[4], code::CONNECTION_RESPONSE);
+    let configure = poll_signaling(&mut state, now);
+    assert_eq!(configure[4], code::CONFIGURE_REQUEST);
+    assert!(
+        !has_option(&configure, option::RETRANSMISSION_AND_FLOW_CONTROL),
+        "Streaming must not be offered without the advertised bit"
+    );
+    let channel = state.channels.iter().flatten().next().unwrap();
+    assert_eq!(channel.mode, L2capMode::Basic);
+}
+
+#[test]
+fn streaming_channel_sends_flushable_sequenced_frames() {
+    let now = Instant::from_micros(0);
+    let (mut state, _handle, local_cid) = open_streaming_channel();
+    let cid = ChannelId::from_raw(local_cid);
+
+    state.send(cid, b"hello").unwrap();
+    let mut out = [0u8; 64];
+    let capacity = out.len();
+    let tx = state.poll_tx(&mut out, capacity, now).expect("no PDU");
+    assert_eq!(
+        tx.pb,
+        PbFlag::FirstFlushable,
+        "Streaming PDUs carry a finite flush timeout and must stay flushable"
+    );
+    let frame = frame::Frame::decode(&out[..tx.len], true).expect("bad frame");
+    assert_eq!(
+        frame.control,
+        Control::I {
+            sar: Sar::Complete,
+            req_seq: 0,
+            tx_seq: 0,
+            final_bit: false,
+        }
+    );
+    assert_eq!(frame.information, b"hello");
+    assert_eq!(
+        tx.completed,
+        Some(cid),
+        "the SDU completes with its last frame"
+    );
+}
+
+#[test]
+fn streaming_channel_reports_received_sdus() {
+    let now = Instant::from_micros(0);
+    let (mut state, handle, local_cid) = open_streaming_channel();
+    let cid = ChannelId::from_raw(local_cid);
+
+    let frame = TxFrame::I {
+        seq: 0,
+        req_seq: 0,
+        sar: Sar::Complete,
+        data_offset: 0,
+        data_len: 3,
+        sdu_length: None,
+        final_bit: false,
+    };
+    let payload = b"abc";
+    let mut buf = [0u8; 32];
+    let len = reliability::write_frame(&frame, local_cid, true, payload, 0, &mut buf);
+    let effects = state
+        .receive(handle, PbFlag::Complete, &buf[..len], now)
+        .unwrap();
+    assert!(
+        matches!(effects.as_slice(), [L2capEvent::Data { cid: event_cid, .. }] if event_cid.raw() == local_cid),
+        "expected a data event: {effects:?}"
+    );
+    assert_eq!(state.rx_data(cid).unwrap(), payload);
+    assert_eq!(
+        state
+            .channel(cid)
+            .unwrap()
+            .reliability_counters
+            .unwrap()
+            .iframes_received,
+        1
     );
 }

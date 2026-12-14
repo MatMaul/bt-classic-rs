@@ -9,7 +9,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
     pub(crate) fn next_deadline(&self) -> Option<Instant> {
         let mut deadline = None;
         for channel in self.channels.iter().flatten() {
-            let channel_deadline = match (channel.deadline, channel.ertm.as_ref()) {
+            let channel_deadline = match (channel.deadline, channel.segmented.as_ref()) {
                 (Some(protocol), Some(ertm)) => match ertm.next_deadline() {
                     Some(reliability) if Instant::reached(reliability, protocol) => {
                         Some(reliability)
@@ -115,9 +115,9 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
             };
             let timeout = self.channels[index]
                 .as_mut()
-                .and_then(|channel| channel.ertm.as_mut())
-                .map_or(ErtmTimeout::None, |ertm| ertm.handle_timeout(now));
-            if timeout != ErtmTimeout::Fatal {
+                .and_then(|channel| channel.segmented.as_mut())
+                .map_or(TimeoutOutcome::None, |ertm| ertm.handle_timeout(now));
+            if timeout != TimeoutOutcome::Fatal {
                 continue;
             }
 
@@ -168,7 +168,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
         };
         // The expiry consumed its retry budget; stop the reliability timers so
         // the elapsed deadline cannot fire again while the disconnect runs.
-        if let Some(ertm) = channel.ertm.as_mut() {
+        if let Some(ertm) = channel.segmented.as_mut() {
             ertm.abort();
         }
         let state = channel.state;
@@ -181,7 +181,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
         if let Some(conn_index) = conn_index
             && let Some(conn) = self.connections[conn_index].as_mut()
             && conn.tx_active.is_some_and(|active| {
-                matches!(active.source, TxSource::Ertm { index: active_index, .. } if active_index == index)
+                matches!(active.source, TxSource::Segmented { index: active_index, .. } if active_index == index)
             })
         {
             conn.tx_active = None;
@@ -301,9 +301,14 @@ mod tests {
         let mut remote = ErtmParams::new();
         remote.max_transmit = max_transmit;
         remote.tx_window = 4;
-        remote.mps = 32;
+        let mut remote_segmented = SegmentedParams::new();
+        remote_segmented.mps = 32;
 
-        let params = L2capChannelParams::enhanced_retransmission(MIN_MTU, ErtmParams::new());
+        let params = L2capChannelParams::enhanced_retransmission(
+            MIN_MTU,
+            SegmentedParams::new(),
+            ErtmParams::new(),
+        );
         let cid = state.connect_with(handle, TEST_PSM, params, now).unwrap();
 
         let connect = poll_pdu(&mut state, now);
@@ -349,8 +354,12 @@ mod tests {
         let mut options = std::vec::Vec::new();
         options.extend_from_slice(&[option::MTU, 2]);
         options.extend_from_slice(&MIN_MTU.to_le_bytes());
-        options.extend_from_slice(&signal::encode_rfc_request_option(&remote));
-        options.extend_from_slice(&signal::encode_fcs_option(true));
+        options.extend_from_slice(&signal::encode_rfc_request_option(
+            L2capMode::EnhancedRetransmission,
+            &remote_segmented,
+            &remote,
+        ));
+        options.extend_from_slice(&signal::encode_fcs_option(remote_segmented.fcs));
         let mut request = std::vec::Vec::new();
         request.extend_from_slice(&cid.raw().to_le_bytes());
         request.extend_from_slice(&0u16.to_le_bytes());

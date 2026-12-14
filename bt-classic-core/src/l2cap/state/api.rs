@@ -24,10 +24,10 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
         let policy = self.normalize_psm_policy(policy)?;
         debug!("l2cap", "psm registered", |line| {
             line.u16("psm", psm);
-            line.text(if policy.mode.is_ertm() {
-                "ertm"
-            } else {
-                "basic"
+            line.text(match policy.mode {
+                L2capMode::Basic => "basic",
+                L2capMode::EnhancedRetransmission => "ertm",
+                L2capMode::Streaming => "streaming",
             });
             line.u16("mtu", policy.mtu);
             line.bool("auto_accept", policy.auto_accept);
@@ -93,16 +93,23 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
             return Err(Error::InvalidParameter);
         }
 
-        let mut ertm = policy.ertm;
-        if policy.mode.is_ertm()
+        let mut segmented = policy.segmented;
+        let ertm = policy.ertm;
+        let accepts_ertm = policy.mode.is_ertm()
             || policy
                 .accept_modes
-                .contains(L2capMode::EnhancedRetransmission)
-        {
+                .contains(L2capMode::EnhancedRetransmission);
+        let accepts_streaming =
+            policy.mode.is_streaming() || policy.accept_modes.contains(L2capMode::Streaming);
+        if accepts_ertm {
             if !ertm.is_valid() {
                 return Err(Error::InvalidParameter);
             }
-            ertm.mps = ertm.mps.min(mtu);
+        } else if accepts_streaming && !segmented.is_valid() {
+            return Err(Error::InvalidParameter);
+        }
+        if accepts_ertm || accepts_streaming {
+            segmented.mps = segmented.mps.min(mtu);
         }
 
         Ok(PsmPolicy {
@@ -112,6 +119,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
             mode: policy.mode,
             accept_modes: policy.accept_modes,
             flush_timeout: policy.flush_timeout,
+            segmented,
             ertm,
         })
     }
@@ -332,18 +340,18 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
         }
 
         let Channel {
-            ertm,
+            segmented,
             tx_buf,
             tx_pending,
             mode,
             ..
         } = channel;
-        if mode.is_ertm() {
-            let ertm = ertm.as_mut().ok_or(Error::UnexpectedEvent)?;
-            if ertm.tx_active() {
+        if mode.is_segmented() {
+            let engine = segmented.as_mut().ok_or(Error::UnexpectedEvent)?;
+            if engine.tx_active() {
                 return Err(Error::WouldBlock);
             }
-            ertm.start_sdu(data.len())?;
+            engine.start_sdu(data.len())?;
             tx_buf.clear();
             tx_buf
                 .extend_from_slice(data)
@@ -382,7 +390,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
         {
             let active_channel = conn.tx_active.is_some_and(|active| match active.source {
                 TxSource::Channel(active_index) => active_index == index,
-                TxSource::Ertm {
+                TxSource::Segmented {
                     index: active_index,
                     ..
                 } => active_index == index,
@@ -398,9 +406,9 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
         };
         // ERTM tracks the accepted SDU in its reliability state; aborting stops
         // retransmissions and polls so only the Disconnection Request follows.
-        let released = if let Some(ertm) = channel.ertm.as_mut() {
-            let active = ertm.tx_active();
-            ertm.abort();
+        let released = if let Some(engine) = channel.segmented.as_mut() {
+            let active = engine.tx_active();
+            engine.abort();
             active
         } else {
             channel.tx_pending
@@ -521,21 +529,22 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
         self.protocol_errors
     }
 
-    /// Returns the reliability counters for `cid`, if it is an ERTM channel.
-    pub(crate) fn ertm_counters(&self, cid: ChannelId) -> Option<ErtmCounters> {
+    /// Returns the reliability counters for `cid`, if it is a segmented (ERTM
+    /// or Streaming) channel.
+    pub(crate) fn reliability_counters(&self, cid: ChannelId) -> Option<ReliabilityCounters> {
         self.channel_index(cid.raw())
             .and_then(|index| self.channels[index].as_ref())
-            .and_then(|channel| channel.ertm.as_ref())
-            .map(ErtmChannel::counters)
+            .and_then(|channel| channel.segmented.as_ref())
+            .map(SegmentedChannel::counters)
     }
 
     /// Returns reliability counters accumulated across all channels, including
     /// channels that have been torn down.
     #[must_use]
-    pub(crate) fn ertm_totals(&self) -> ErtmCounters {
-        let mut totals = self.removed_ertm;
+    pub(crate) fn reliability_totals(&self) -> ReliabilityCounters {
+        let mut totals = self.removed_counters;
         for channel in self.channels.iter().flatten() {
-            if let Some(ertm) = channel.ertm.as_ref() {
+            if let Some(ertm) = channel.segmented.as_ref() {
                 totals.accumulate(ertm.counters());
             }
         }
@@ -550,7 +559,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
         {
             channel.rx_ready = false;
             channel.rx_overruns = 0;
-            if let Some(ertm) = channel.ertm.as_mut() {
+            if let Some(ertm) = channel.segmented.as_mut() {
                 ertm.rx_consumed();
             }
         }
@@ -572,7 +581,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
         {
             channel.rx_ready = false;
             channel.rx_overruns = 0;
-            if let Some(ertm) = channel.ertm.as_mut() {
+            if let Some(ertm) = channel.segmented.as_mut() {
                 ertm.rx_consumed();
             }
         }
@@ -605,12 +614,14 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
 
     /// Discards a partial ERTM PDU and restores the SDU reassembly snapshot.
     pub(super) fn abort_ertm_rx(&mut self, target: RxTarget) {
-        if let RxTarget::Ertm(index) = target
+        if let RxTarget::Segmented(index) = target
             && let Some(channel) = self.channels[index].as_mut()
         {
-            let Channel { ertm, rx_buf, .. } = channel;
-            if let Some(ertm) = ertm.as_mut() {
-                ertm.abort_pdu(rx_buf);
+            let Channel {
+                segmented, rx_buf, ..
+            } = channel;
+            if let Some(engine) = segmented.as_mut() {
+                engine.abort_pdu(rx_buf);
             }
         }
     }

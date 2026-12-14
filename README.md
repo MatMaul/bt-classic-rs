@@ -13,7 +13,7 @@ The workspace contains the following crates, plus a standalone ESP32
 example workspace:
 
 - [`bt-classic-core`](bt-classic-core/) — the protocol core: HCI, GAP, L2CAP
-  (basic + ERTM), SCO/eSCO, and SDP.
+  (basic + ERTM + streaming), SCO/eSCO, and SDP.
 - [`bt-classic-a2dp`](bt-classic-a2dp/) — the sans-IO A2DP profile crate:
   AVDTP signaling and stream endpoints, RTP framing, Audio Source/Sink SDP
   records, and the SBC `A2dpSource`/`A2dpSink` facades.

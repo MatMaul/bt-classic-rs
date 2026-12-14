@@ -366,10 +366,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
 /// the wire (§8.6.2.1), so a difference in them alone does not make the request
 /// differ from the one the peer just rejected.
 fn ertm_request_differs(current: &ErtmParams, proposed: &ErtmParams) -> bool {
-    current.tx_window != proposed.tx_window
-        || current.max_transmit != proposed.max_transmit
-        || current.mps != proposed.mps
-        || current.fcs != proposed.fcs
+    current.tx_window != proposed.tx_window || current.max_transmit != proposed.max_transmit
 }
 
 fn disconnection_data(destination_cid: u16, source_cid: u16) -> [u8; 4] {

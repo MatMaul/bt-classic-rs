@@ -20,7 +20,7 @@ use std::time::{Duration as StdDuration, Instant as StdInstant};
 use bt_classic_core::{
     ChannelId, DEFAULT_MTU, DefaultHost, Duration as CoreDuration, ErtmParams, Event as CoreEvent,
     HostConfig, Instant, L2capAction, L2capChannelParams, Psm, PsmPolicy, ScanEnable, SdpConfig,
-    SecurityRequirements, Service, ServiceRecord, Status, sdp_services,
+    SecurityRequirements, SegmentedParams, Service, ServiceRecord, Status, sdp_services,
 };
 use bt_classic_map::{
     ApplicationParameters, ClientEvent, DefaultMapClient, DefaultMapNotificationRfcommServer,
@@ -150,7 +150,11 @@ fn map_config(bearer: TestBearer) -> MapConfig {
             ..ObexConfig::default()
         },
         security: Some(SecurityRequirements::NONE),
-        l2cap_params: L2capChannelParams::enhanced_retransmission(DEFAULT_MTU, ErtmParams::new()),
+        l2cap_params: L2capChannelParams::enhanced_retransmission(
+            DEFAULT_MTU,
+            SegmentedParams::new(),
+            ErtmParams::new(),
+        ),
         mas_rfcomm_server_channel: rfcomm_channel(RFCOMM_MAS_CHANNEL),
         preference: if bearer.is_rfcomm() {
             BearerPreference::RfcommOnly

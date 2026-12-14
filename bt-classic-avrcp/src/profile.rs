@@ -523,6 +523,7 @@ mod tests {
     use super::*;
     use bt_classic_core::{
         EncryptionEnabled, ErtmParams, Event, L2capMode, L2capModeMask, LinkEvent, SecurityState,
+        SegmentedParams,
     };
 
     #[test]
@@ -560,8 +561,12 @@ mod tests {
     #[test]
     fn control_psm_policy_follows_the_control_params() {
         let config = AvrcpConfig {
-            control_params: L2capChannelParams::enhanced_retransmission(400, ErtmParams::new())
-                .with_accept_modes(L2capModeMask::ENHANCED_RETRANSMISSION),
+            control_params: L2capChannelParams::enhanced_retransmission(
+                400,
+                SegmentedParams::new(),
+                ErtmParams::new(),
+            )
+            .with_accept_modes(L2capModeMask::ENHANCED_RETRANSMISSION),
             ..AvrcpConfig::default()
         };
         let policy = config.control_psm_policy();

@@ -3,8 +3,8 @@
 use std::time::{Duration as StdDuration, Instant as StdInstant};
 
 use bt_classic_core::{
-    ChannelId, ChannelState, ConnHandle, Error, ErtmCounters, ErtmParams, Event as CoreEvent,
-    L2capChannelParams, L2capMode, Status,
+    ChannelId, ChannelState, ConnHandle, Error, ErtmParams, Event as CoreEvent, L2capChannelParams,
+    L2capMode, ReliabilityCounters, SegmentedParams, Status,
 };
 
 use super::super::a2dp::{InteropSession, SessionOptions, event_count};
@@ -30,13 +30,12 @@ fn ertm_channel_params() -> L2capChannelParams {
 fn ertm_channel_params_with_mps(mps: u16) -> L2capChannelParams {
     L2capChannelParams::enhanced_retransmission(
         672,
+        SegmentedParams { mps, fcs: true },
         ErtmParams {
             tx_window: ERTM_TX_WINDOW,
             max_transmit: 3,
             retransmission_timeout: 200,
             monitor_timeout: 12_000,
-            mps,
-            fcs: true,
         },
     )
 }
@@ -196,7 +195,7 @@ fn open_ertm_channel_with_params(
 }
 
 struct ErtmExchange {
-    counters: ErtmCounters,
+    counters: ReliabilityCounters,
 }
 
 /// Sends one SDU at a time, waits for its echo, and records the peer's own
@@ -266,7 +265,7 @@ fn exchange_ertm(
 
     let counters = link
         .stack
-        .l2cap_ertm_counters(cid)
+        .l2cap_reliability_counters(cid)
         .ok_or_else(|| "the ERTM channel has no counters".to_string())?;
     Ok(ErtmExchange { counters })
 }
@@ -410,12 +409,15 @@ pub fn ertm_channel_exchanges_data<B: Backend>() {
         .expect("the ERTM channel should still exist");
     assert_eq!(info.mode, L2capMode::EnhancedRetransmission);
     assert_eq!(info.local_mtu, 672);
+    let remote_segmented = info
+        .remote_segmented
+        .expect("the peer did not configure ERTM segmentation");
     let remote = info.remote_ertm.expect("the peer did not configure ERTM");
-    assert!(remote.fcs, "the peer disabled FCS");
+    assert!(remote_segmented.fcs, "the peer disabled FCS");
     assert!(
-        remote.mps >= ERTM_MPS,
+        remote_segmented.mps >= ERTM_MPS,
         "the peer advertised an MPS smaller than ours: {}",
-        remote.mps
+        remote_segmented.mps
     );
     assert_eq!(
         remote.tx_window, ERTM_TX_WINDOW,
@@ -505,9 +507,11 @@ pub fn ertm_channel_survives_a_peer_without_fcs<B: Backend>() {
         .stack
         .l2cap_channel(cid)
         .expect("the ERTM channel should still exist");
-    let remote = info.remote_ertm.expect("the peer did not configure ERTM");
+    let remote_segmented = info
+        .remote_segmented
+        .expect("the peer did not configure ERTM segmentation");
     assert!(
-        !remote.fcs,
+        !remote_segmented.fcs,
         "the stack did not record the peer's FCS option"
     );
 

@@ -63,7 +63,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
             if channel.handle != handle {
                 continue;
             }
-            if let Some(ertm) = channel.ertm.as_mut() {
+            if let Some(ertm) = channel.segmented.as_mut() {
                 let flushed = ertm.flush();
                 if flushed.aborted {
                     channel.tx_buf.clear();
@@ -78,7 +78,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                 if let Some((first_seq, last_seq)) = flushed.lost {
                     emit(
                         &mut effects,
-                        L2capEvent::ErtmFlush {
+                        L2capEvent::FlushOutcome {
                             handle,
                             cid: ChannelId::from_raw(channel.local_cid),
                             first_seq,

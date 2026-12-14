@@ -156,12 +156,18 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
             channel.remote_cfg_options.clear();
         }
 
-        // A Configure Request that selects Enhanced Retransmission mode, or
-        // carries the FCS option, is itself evidence that the peer supports
-        // them. Cache that so the reverse Configure Request can be offered
-        // without a separate query (§5.4, §5.5).
-        if parsed.mode == Some(L2capMode::EnhancedRetransmission) {
-            let mut inferred = extended_features::ENHANCED_RETRANSMISSION;
+        // A Configure Request that selects a segmented mode, or carries the FCS
+        // option, is itself evidence that the peer supports them. Cache that so
+        // the reverse Configure Request can be offered without a separate query
+        // (§5.4, §5.5).
+        if let Some(mode) = parsed.mode
+            && mode.is_segmented()
+        {
+            let mut inferred = match mode {
+                L2capMode::EnhancedRetransmission => extended_features::ENHANCED_RETRANSMISSION,
+                L2capMode::Streaming => extended_features::STREAMING,
+                L2capMode::Basic => 0,
+            };
             if parsed.fcs.is_some() {
                 inferred |= extended_features::FCS;
             }
@@ -205,11 +211,16 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                     text("peer refused; closing channel")
                 );
             }
-            let (local_mtu, local_mode, local_ertm) = {
+            let (local_mtu, local_mode, local_segmented, local_ertm) = {
                 let Some(channel) = self.channels[index].as_ref() else {
                     return Ok(());
                 };
-                (channel.local_mtu, channel.mode, channel.params.ertm)
+                (
+                    channel.local_mtu,
+                    channel.mode,
+                    channel.params.segmented,
+                    channel.params.ertm,
+                )
             };
             // §7.1.4 rule 2: the rejected parameters must carry values that
             // are acceptable to this device, so propose the local MTU/mode
@@ -219,6 +230,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                 &parsed,
                 local_mtu,
                 local_mode,
+                &local_segmented,
                 &local_ertm,
                 &mut response_options,
             );
@@ -298,7 +310,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
             // follows the request would wait for ours: answer it now and
             // supersede the outstanding request instead. Its response describes
             // the old mode and is replaced when it arrives.
-            let supersede_outstanding = own_config_pending && local_mode.is_ertm();
+            let supersede_outstanding = own_config_pending && local_mode.is_segmented();
             let may_switch = matches!(state, ChannelState::Config | ChannelState::Open)
                 && !deferred
                 && accept_modes.contains(requested_mode);
@@ -316,23 +328,24 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                         effects,
                     );
                 }
-                let mut dropped_ertm = None;
+                let mut dropped_counters = None;
                 let mut tx_released = false;
                 if let Some(channel) = self.channels[index].as_mut() {
                     let mut params = channel.params;
                     params.mode = requested_mode;
-                    if requested_mode.is_ertm() {
-                        // The flush timeout option belongs to Basic mode.
-                        params.flush_timeout = None;
-                    } else if let Some(ertm) = channel.ertm.take() {
-                        // Leaving ERTM: its sequence state does not carry over
-                        // into Basic mode. Release an SDU that can no longer be
-                        // acknowledged so the owner can resend it.
-                        if ertm.tx_active() {
+                    if let Some(engine) = channel.segmented.take() {
+                        // Leaving a segmented mode: its sequence state does not
+                        // carry over. Release an SDU that the old engine still
+                        // owned so the application can resend it.
+                        if engine.tx_active() {
                             channel.tx_buf.clear();
                             tx_released = true;
                         }
-                        dropped_ertm = Some(ertm.counters());
+                        dropped_counters = Some(engine.counters());
+                    }
+                    if requested_mode.is_ertm() {
+                        // The flush timeout option belongs to Basic mode.
+                        params.flush_timeout = None;
                     }
                     channel.set_params(params);
                     channel.local_cfg_sent = false;
@@ -341,6 +354,11 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                     channel.local_cfg_superseded |= supersede_outstanding;
                     channel.remote_mtu = Some(parsed.mtu.unwrap_or(DEFAULT_MTU));
                     channel.remote_mode = Some(requested_mode);
+                    channel.remote_segmented = if requested_mode.is_segmented() {
+                        parsed.segmented
+                    } else {
+                        None
+                    };
                     channel.remote_ertm = if requested_mode.is_ertm() {
                         parsed.ertm
                     } else {
@@ -350,8 +368,8 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                     channel.remote_cfg_rsp_sent = false;
                     channel.set_configuration_deadline(now, self.rtx);
                 }
-                if let Some(counters) = dropped_ertm {
-                    self.removed_ertm.accumulate(counters);
+                if let Some(counters) = dropped_counters {
+                    self.removed_counters.accumulate(counters);
                 }
                 if tx_released && let Some(channel) = self.channels[index].as_ref() {
                     emit(
@@ -364,10 +382,10 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                 }
 
                 debug!("l2cap", "follower mode switch", |line| {
-                    line.text(if requested_mode.is_ertm() {
-                        "following peer into ertm"
-                    } else {
-                        "following peer into basic"
+                    line.text(match requested_mode {
+                        L2capMode::Basic => "following peer into basic",
+                        L2capMode::EnhancedRetransmission => "following peer into ertm",
+                        L2capMode::Streaming => "following peer into streaming",
                     });
                 });
                 if signaling_free {
@@ -382,7 +400,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                         channel.remote_cfg_rsp_sent = true;
                     }
                     self.try_open(index, effects);
-                } else if supersede_outstanding || !requested_mode.is_ertm() {
+                } else if supersede_outstanding || matches!(requested_mode, L2capMode::Basic) {
                     // Basic has the highest precedence in state 1, so answer the
                     // peer now. Either its answer supersedes our outstanding
                     // request (re-issued when that request completes), or this
@@ -429,8 +447,11 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
             // §5.4 part two: reject by proposing this device's desired mode
             // with valid parameters instead of echoing the peer's option.
             let mut echo = Vec::<u8, 11>::new();
-            let _ =
-                echo.extend_from_slice(&signal::encode_mode_option(local_mode, &local_params.ertm));
+            let _ = echo.extend_from_slice(&signal::encode_mode_option(
+                local_mode,
+                &local_params.segmented,
+                &local_params.ertm,
+            ));
             let response = configure_response_data(
                 remote_cid,
                 config_result::UNACCEPTABLE_PARAMETERS,
@@ -448,6 +469,11 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
             return Ok(());
         }
 
+        let remote_segmented = if requested_mode.is_segmented() {
+            parsed.segmented
+        } else {
+            None
+        };
         let remote_ertm = if requested_mode.is_ertm() {
             parsed.ertm
         } else {
@@ -478,13 +504,14 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                 if requested.monitor_timeout != 0 {
                     channel.params.ertm.monitor_timeout = requested.monitor_timeout;
                 }
-                if let Some(ertm) = channel.ertm.as_mut() {
+                if let Some(engine) = channel.segmented.as_mut() {
                     let params = channel.params.ertm;
-                    ertm.set_effective_timeouts(&params);
+                    engine.set_effective_timeouts(&params);
                 }
             }
             channel.remote_mtu = Some(parsed.mtu.unwrap_or(DEFAULT_MTU));
             channel.remote_mode = Some(requested_mode);
+            channel.remote_segmented = remote_segmented;
             channel.remote_ertm = remote_ertm;
             channel.remote_cfg_received = true;
         }
@@ -519,15 +546,15 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
         let Some(channel) = self.channels[index].as_ref() else {
             return false;
         };
-        if channel.state != ChannelState::Open || !channel.mode.is_ertm() {
+        if channel.state != ChannelState::Open || !channel.mode.is_segmented() {
             return false;
         }
-        if parsed.mode != Some(L2capMode::EnhancedRetransmission) {
+        if parsed.mode != Some(channel.mode) {
             return false;
         }
         let mut forbidden = false;
-        // §5.1: an ERTM channel's MTU may not be reconfigured to a smaller size.
-        // Compare the effective request value (an absent option means the
+        // §5.1: a segmented channel's MTU may not be reconfigured to a smaller
+        // size. Compare the effective request value (an absent option means the
         // default 672, §5.1) with the peer receive MTU already in force.
         if let Some(current) = channel.remote_mtu
             && parsed.mtu.unwrap_or(DEFAULT_MTU) < current
@@ -536,13 +563,24 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
             parsed.mtu_rejected = true;
             forbidden = true;
         }
-        // §5.4: only the two timeout fields may change.
-        if let (Some(requested), Some(previous)) = (parsed.ertm, channel.remote_ertm)
-            && (requested.tx_window != previous.tx_window
-                || requested.max_transmit != previous.max_transmit
-                || requested.mps != previous.mps
-                || requested.fcs != channel.params.ertm.fcs)
-        {
+        // §5.4: after OPEN only the Retransmission and Monitor timeouts may
+        // change for ERTM. Streaming reserves those fields, so every
+        // meaningful parameter is fixed once the channel is open.
+        let segmented_changed = match (parsed.segmented, channel.remote_segmented) {
+            (Some(requested), Some(previous)) => {
+                requested.mps != previous.mps || requested.fcs != channel.params.segmented.fcs
+            }
+            _ => false,
+        };
+        let ertm_changed = channel.mode.is_ertm()
+            && match (parsed.ertm, channel.remote_ertm) {
+                (Some(requested), Some(previous)) => {
+                    requested.tx_window != previous.tx_window
+                        || requested.max_transmit != previous.max_transmit
+                }
+                _ => false,
+            };
+        if segmented_changed || ertm_changed {
             parsed.rfc_rejected = true;
             forbidden = true;
         }
@@ -834,23 +872,23 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
             channel.params.mtu = agreed;
         }
 
-        if !channel.mode.is_ertm() {
+        if !channel.mode.is_segmented() {
             return;
         }
 
         // FCS is channel-wide: either side requesting it enables it in both
         // directions. Fold the response into the local parameters only; the
-        // peer's own request stays untouched in `remote_ertm`, which must keep
-        // reporting what the peer asked for. `ErtmChannel::new` unions the two
-        // sides when it builds the effective state. The response's TxWindow/MPS
+        // peer's own request stays untouched in `remote_segmented`, which must
+        // keep reporting what the peer asked for. `SegmentedChannel` unions the
+        // two sides when it builds the effective state. The response's TxWindow/MPS
         // describe the responder's outgoing flow (our receive direction), so
         // they do not replace the peer-receive parameters learned from its own
         // Configure Request.
-        if let Some(response) = options.ertm {
-            channel.params.ertm.fcs |= response.fcs;
+        if let Some(response) = options.segmented {
+            channel.params.segmented.fcs |= response.fcs;
         }
         if let Some(fcs) = options.fcs {
-            channel.params.ertm.fcs |= fcs;
+            channel.params.segmented.fcs |= fcs;
         }
     }
 
@@ -894,15 +932,24 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                 changed = true;
             }
             params.mode = mode;
-            if mode.is_ertm() {
-                if let Some(ertm) = options.ertm {
+            if mode.is_segmented() {
+                if let Some(segmented) = options.segmented {
+                    if segmented != params.segmented {
+                        changed = true;
+                    }
+                    params.segmented = segmented;
+                }
+                if mode.is_ertm()
+                    && let Some(ertm) = options.ertm
+                {
                     if ertm_request_differs(&params.ertm, &ertm) {
                         changed = true;
                     }
                     params.ertm = ertm;
                 }
-                // The flush timeout option is only valid in Basic mode.
-                if params.flush_timeout.take().is_some() {
+                // The flush timeout option belongs to Basic mode; Streaming
+                // mode keeps it because it requires a finite flush timeout.
+                if mode.is_ertm() && params.flush_timeout.take().is_some() {
                     changed = true;
                 }
             }
@@ -917,10 +964,10 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
         }
 
         if let Some(fcs) = options.fcs
-            && params.mode.is_ertm()
-            && params.ertm.fcs != fcs
+            && params.mode.is_segmented()
+            && params.segmented.fcs != fcs
         {
-            params.ertm.fcs = fcs;
+            params.segmented.fcs = fcs;
             changed = true;
         }
 
@@ -942,13 +989,27 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
         if channel.local_cfg_retried || channel.state != ChannelState::Config {
             return false;
         }
-        let other = match channel.mode {
-            L2capMode::Basic => L2capMode::EnhancedRetransmission,
-            L2capMode::EnhancedRetransmission => L2capMode::Basic,
-        };
-        if !channel.params.accept_modes.contains(other)
-            || channel.remote_mode.is_some_and(|mode| mode != other)
+        // Pick an accepted alternative mode, preferring Basic (the mandatory
+        // fallback), then ERTM, then Streaming.
+        let other = if !matches!(channel.mode, L2capMode::Basic)
+            && channel.params.accept_modes.contains(L2capMode::Basic)
         {
+            L2capMode::Basic
+        } else if !channel.mode.is_ertm()
+            && channel
+                .params
+                .accept_modes
+                .contains(L2capMode::EnhancedRetransmission)
+        {
+            L2capMode::EnhancedRetransmission
+        } else if !channel.mode.is_streaming()
+            && channel.params.accept_modes.contains(L2capMode::Streaming)
+        {
+            L2capMode::Streaming
+        } else {
+            return false;
+        };
+        if channel.remote_mode.is_some_and(|mode| mode != other) {
             return false;
         }
         let mut params = channel.params;

@@ -1,15 +1,16 @@
 # L2CAP
 
 This document describes the core L2CAP implementation: basic mode, signaling,
-configuration, fragmentation, the PSM registry, the security hook, and Enhanced
-Retransmission Mode (ERTM).
+configuration, fragmentation, the PSM registry, the security hook, Enhanced
+Retransmission Mode (ERTM), and Streaming mode.
 
 ## Scope and layering
 
 - BR/EDR only.
 - Fixed channel: signaling (`0x0001`). ATT/SMP routing hooks remain a post-core
   extension.
-- Dynamic connection-oriented channels in basic mode and ERTM.
+- Dynamic connection-oriented channels in basic mode, ERTM, and Streaming
+  mode.
 - One L2CAP PDU at a time per channel in each direction.
 - L2CAP is the transport for SDP, A2DP/AVDTP, RFCOMM, and AVCTP.
 
@@ -256,9 +257,10 @@ stateDiagram-v2
 TX:
 
 - Reliable traffic (the signaling channel and ERTM) uses
-  `PbFlag::FirstNonFlushable` for the first fragment, and Basic-mode data
-  channels use `PbFlag::FirstFlushable` (Core Vol 3 Part A §7.5). L2CAP never
-  emits `PbFlag::Complete` because `0b11` is reserved for ACL data packets.
+  `PbFlag::FirstNonFlushable` for the first fragment, Basic-mode data channels
+  and Streaming-mode channels use `PbFlag::FirstFlushable` (Core Vol 3 Part A
+  §7.5/§8.7). L2CAP never emits `PbFlag::Complete` because `0b11` is reserved
+  for ACL data packets.
 - Later fragments of either kind use `PbFlag::Continuing`.
 - Each fragment is at most `min(controller ACL MTU, output buffer, remaining
   L2CAP bytes)`.
@@ -371,11 +373,14 @@ RX:
 Basic mode remains the preferred mode for signaling, SDP, RFCOMM, AVCTP, and
 application channels. The configuration procedure follows the peer in either
 direction: `L2capChannelParams::accept_modes` and `PsmPolicy::accept_modes`
-default to both modes, so a channel adopts the mode the peer requests — upgrading
-to ERTM, or downgrading to Basic, which has the highest precedence in state 1 —
-and only refuses a mode it does not accept. ERTM is implemented as a generic
-L2CAP feature in `l2cap/ertm.rs` and `l2cap/reliability.rs` and is used by A2DP
-media when configured.
+default to every supported mode, so a channel adopts the mode the peer requests —
+Basic, ERTM, or Streaming — and only refuses a mode it does not accept. Basic
+has the highest precedence in state 1, ERTM next, and Streaming after it. ERTM
+and Streaming share the frame codec in `l2cap/frame.rs` and the segmented state
+machine in `l2cap/reliability.rs`; ERTM is used by A2DP media when configured.
+`SegmentedParams` carries the MPS and FCS shared by both modes, while
+`ErtmParams` carries the flow-control and retransmission parameters that only
+exist in ERTM.
 
 - Mode negotiation uses the Retransmission and Flow Control option (`0x04`),
   FCS option (`0x05`), and extended-feature advertisement.
@@ -454,12 +459,50 @@ media when configured.
 - ERTM is not required for RFCOMM, SPP, HSP/HFP, or AVCTP; those channels
   still follow a peer that requests it.
 
+## Streaming mode
+
+Streaming mode (RFC mode `0x04`) is for isochronous traffic that must not be
+stalled by L2CAP flow control (Core Vol 3 Part A §8.7). It reuses the ERTM
+frame format, sequence space, SAR, MPS, and FCS, but is not acknowledged.
+
+- It is selected through the Retransmission and Flow Control option and may
+  only be offered to a peer that advertised bit 4 (Streaming) in its Extended
+  Feature Mask. Like ERTM, the stack queries and caches the mask, and falls
+  back to Basic when the peer does not advertise the mode (§5.4).
+- Only I-frames are sent or accepted. S-frames (RR, RNR, REJ, SREJ) are never
+  generated; a received S-frame is ignored. ReqSeq is always sent as zero and
+  the received ReqSeq and F-bit are ignored (§8.7).
+- The Retransmission and Flow Control option reserves TxWindow, MaxTransmit,
+  Retransmission Timeout, and Monitor Timeout. Only MPS and the FCS option are
+  meaningful; parsers ignore the reserved wire values and encoders zero them.
+- There is no transmit window, retransmission, poll, or L2CAP timer. Every
+  segment of an SDU is emitted as soon as the ACL path has room, and the SDU
+  buffer is released when its last I-frame has been fully written. The
+  application is told through `Event::L2capTxReady` at that point. Streaming
+  PDUs use the flushable Packet_Boundary_Flag, unlike ERTM (§7.5).
+- The receive side does not apply backpressure. An in-order I-frame advances
+  `ExpectedTxSeq`; a frame with a later TxSeq causes the skipped frames to be
+  treated as lost and the stream resynchronises. A lost Start frame leaves the
+  following Continue/End fragments to be dropped until the next Start or
+  Complete arrives. A complete SDU that the application has not consumed is
+  replaced by a newer one instead of being reported as an overrun (§8.7.2).
+- Framing errors close an ERTM channel but are non-fatal in Streaming mode: the
+  frame is dropped, counted, and the next Start/Complete resynchronises the
+  stream.
+- Streaming mode is intended to run with a finite Flush Timeout on the
+  transmitter (§8.7). The caller should set `L2capChannelParams::flush_timeout`;
+  the stack advertises it but does not program the Controller's ACL flush
+  timeout.
+- After a channel reaches `Open`, its MPS and FCS are fixed; Streaming reserves
+  the timeout fields that ERTM may still reconfigure (§5.4).
+
 ## Known pitfalls
 
 - **L2CAP mode negotiation:** `L2capChannelParams::mode` is the preferred mode
   and `accept_modes` (default `L2capModeMask::ALL`) is what the channel may
-  settle on. `PsmPolicy::accept_modes` also defaults to both modes, so a service
-  follows the peer's requested mode without extra configuration, in either role.
+  settle on. `PsmPolicy::accept_modes` also defaults to all supported modes, so
+  a service follows the peer's requested mode without extra configuration, in
+  either role.
   A negative Configure Response is retried with the acceptable values it
   proposes for the rejected negotiable options (MTU, Flush Timeout, RFC mode and
   parameters, FCS), keeping every other option unchanged (§7.1.4 rule 3). If the
@@ -530,10 +573,10 @@ media when configured.
   (`local || remote`) and uses that setting in both directions. Our reliability
   state uses the same union; negotiating each direction independently makes us
   omit the FCS that such a peer still expects. The extended-features mask uses
-  the specification bit positions: ERTM is bit 3, FCS is bit 5, and Fixed
-  Channels over BR/EDR is bit 7 (`0xa8`). The last bit must stay set because the
-  stack answers InfoType `0x0003`, and §4.10 forbids peers from asking until
-  they have seen it.
+  the specification bit positions: ERTM is bit 3, Streaming is bit 4, FCS is
+  bit 5, and Fixed Channels over BR/EDR is bit 7 (`0xb8`). The last bit must
+  stay set because the stack answers InfoType `0x0003`, and §4.10 forbids peers
+  from asking until they have seen it.
 - **ERTM timers on ACL-U:** the Retransmission and Monitor timeout fields in a
   Configure Request are zero over ACL-U (Core Vol 3 Part A §8.6.2.1), and the
   stack always encodes them that way via `encode_rfc_request_option`. The

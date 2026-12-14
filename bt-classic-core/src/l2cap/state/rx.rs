@@ -100,7 +100,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
             // Set when the frame violates the §3.3.7 step 3 length rules. The
             // payload is still discarded below, then the channel is closed
             // through the normal disconnection procedure.
-            let mut fatal_ertm: Option<usize> = None;
+            let mut fatal_segmented: Option<usize> = None;
             // Set when the application has left a received SDU unconsumed for too
             // long. The PDU is discarded, then the channel is closed through the
             // normal disconnection procedure.
@@ -128,10 +128,10 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                 let (channel_handle, owner, state, mode, busy, capacity, local_mps, fcs) = {
                     let channel = self.channels[index].as_ref().ok_or(Error::NotFound)?;
                     let (local_mps, fcs) = channel
-                        .ertm
+                        .segmented
                         .as_ref()
                         .map(|ertm| (ertm.local_mps(), ertm.rx_fcs()))
-                        .unwrap_or((channel.params.ertm.mps, channel.params.ertm.fcs));
+                        .unwrap_or((channel.params.segmented.mps, channel.params.segmented.fcs));
                     (
                         channel.handle,
                         channel.owner,
@@ -169,7 +169,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                     // channel whose application leaves [`RX_OVERRUN_LIMIT`] SDUs
                     // unconsumed (§7.6).
                     if state == ChannelState::Config {
-                        if mode.is_ertm() {
+                        if mode.is_segmented() {
                             let fcs_len = if fcs { 2 } else { 0 };
                             // §3.3.4: MPS bounds the Information Payload. A Start
                             // frame also carries the two-octet L2CAP SDU Length, so
@@ -188,7 +188,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                                         owner,
                                     },
                                 );
-                                fatal_ertm = Some(index);
+                                fatal_segmented = Some(index);
                             } else {
                                 let info_len = length - 2 - fcs_len;
                                 let header = self.connections[conn_index]
@@ -197,10 +197,10 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                                     .rx
                                     .header;
                                 if let Some(channel) = self.channels[index].as_mut()
-                                    && let Some(ertm) = channel.ertm.as_mut()
+                                    && let Some(ertm) = channel.segmented.as_mut()
                                 {
                                     ertm.begin_pdu(&header, info_len, fcs_len);
-                                    target = RxTarget::Ertm(index);
+                                    target = RxTarget::Segmented(index);
                                 }
                                 // Without an ERTM receive state the frame
                                 // cannot be processed; discarding it during
@@ -228,7 +228,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                             target = RxTarget::Channel(index);
                         }
                     }
-                } else if mode.is_ertm() {
+                } else if mode.is_segmented() {
                     let fcs_len = if fcs { 2 } else { 0 };
                     // §3.3.4: MPS bounds the Information Payload. A Start frame
                     // also carries the two-octet L2CAP SDU Length, so the
@@ -245,7 +245,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                                 owner,
                             },
                         );
-                        fatal_ertm = Some(index);
+                        fatal_segmented = Some(index);
                     } else {
                         let info_len = length - 2 - fcs_len;
                         let header = self.connections[conn_index]
@@ -254,10 +254,10 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                             .rx
                             .header;
                         if let Some(channel) = self.channels[index].as_mut()
-                            && let Some(ertm) = channel.ertm.as_mut()
+                            && let Some(ertm) = channel.segmented.as_mut()
                         {
                             ertm.begin_pdu(&header, info_len, fcs_len);
-                            target = RxTarget::Ertm(index);
+                            target = RxTarget::Segmented(index);
                         }
                     }
                 } else if busy || length > capacity {
@@ -300,7 +300,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                 conn.rx.target = target;
             }
 
-            if let Some(index) = fatal_ertm {
+            if let Some(index) = fatal_segmented {
                 // §3.3.7 steps 3a/3b/3c: a PDU that is too small or larger than
                 // the local MPS (or an S-frame with the wrong length) closes the
                 // channel, or disconnects the ACL for fixed channels. Fixed
@@ -310,7 +310,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                 // is not reassembled or delivered.
                 if let Some(ertm) = self.channels[index]
                     .as_mut()
-                    .and_then(|channel| channel.ertm.as_mut())
+                    .and_then(|channel| channel.segmented.as_mut())
                 {
                     ertm.note_framing_error();
                 }
@@ -348,7 +348,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                         channel.rx_buf.clear();
                     }
                 }
-                RxTarget::Ertm(_) => {}
+                RxTarget::Segmented(_) => {}
                 RxTarget::None | RxTarget::Discard | RxTarget::OversizeSignaling => {}
             }
         }
@@ -396,7 +396,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                         .rx
                         .received += count;
                 }
-                RxTarget::Ertm(index) => {
+                RxTarget::Segmented(index) => {
                     let payload_offset = received.saturating_sub(signal::HEADER_LEN);
                     if let Some(channel) = self.channels[index].as_mut() {
                         let ready = channel.rx_ready;
@@ -404,9 +404,11 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                         // receive MTU negotiated for this channel, not by the
                         // shared buffer capacity (§3.3.7 step 4c).
                         let local_mtu = channel.local_mtu;
-                        let Channel { ertm, rx_buf, .. } = channel;
-                        if let Some(ertm) = ertm.as_mut() {
-                            ertm.ingest(
+                        let Channel {
+                            segmented, rx_buf, ..
+                        } = channel;
+                        if let Some(engine) = segmented.as_mut() {
+                            engine.ingest(
                                 rx_buf,
                                 ready,
                                 local_mtu,
@@ -511,8 +513,8 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                     }
                 }
             }
-            RxTarget::Ertm(index) => {
-                let mut result = ErtmRxResult::default();
+            RxTarget::Segmented(index) => {
+                let mut result = RxResult::default();
                 let mut cid = None;
                 let mut owner = OwnerId::UNOWNED;
                 let mut deliver = false;
@@ -520,21 +522,27 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                     cid = Some(ChannelId::from_raw(channel.local_cid));
                     owner = channel.owner;
                     let Channel {
-                        ertm,
+                        segmented,
                         rx_buf,
                         tx_buf,
                         rx_ready,
                         state,
                         ..
                     } = channel;
-                    if let Some(ertm) = ertm.as_mut() {
-                        result = ertm.finish_pdu(rx_buf, now);
+                    if let Some(engine) = segmented.as_mut() {
+                        result = engine.finish_pdu(rx_buf, now);
                     }
                     if result.tx_complete {
                         tx_buf.clear();
                     }
                     if result.data && !*rx_ready {
                         *rx_ready = true;
+                    }
+                    // Streaming mode replaces an unconsumed SDU with a newer
+                    // one; while a multi-frame replacement is still arriving,
+                    // the application must not read the partial reassembly.
+                    if result.incomplete {
+                        *rx_ready = false;
                     }
                     // A complete SDU is only reported in OPEN. S-frames are
                     // still processed above (acknowledgements and poll
@@ -667,11 +675,8 @@ mod tests {
         let local_cid = MIN_DYNAMIC_CID;
         let params = L2capChannelParams::enhanced_retransmission(
             64,
-            ErtmParams {
-                mps,
-                fcs: true,
-                ..ErtmParams::new()
-            },
+            SegmentedParams { mps, fcs: true },
+            ErtmParams::new(),
         );
         let index = state.free_channel_slot().expect("free channel slot");
         let mut channel = Channel::new(
@@ -686,7 +691,12 @@ mod tests {
             params.accept_modes,
             None,
         );
-        channel.ertm = Some(ErtmChannel::new(&params.ertm, &params.ertm));
+        channel.segmented = Some(SegmentedChannel::new_ertm(
+            &params.segmented,
+            &params.segmented,
+            &params.ertm,
+            &params.ertm,
+        ));
         state.channels[index] = Some(channel);
         (state, handle, local_cid)
     }
@@ -700,7 +710,7 @@ mod tests {
             "the channel was not handed to the disconnection procedure"
         );
         let counters = state
-            .ertm_counters(ChannelId::from_raw(cid))
+            .reliability_counters(ChannelId::from_raw(cid))
             .expect("ERTM counters");
         assert_eq!(counters.framing_errors, 1);
         assert_eq!(counters.sequence_errors, 0);
@@ -1090,7 +1100,7 @@ mod tests {
             "an unknown CID must not close a channel"
         );
         let counters = state
-            .ertm_counters(ChannelId::from_raw(cid))
+            .reliability_counters(ChannelId::from_raw(cid))
             .expect("ERTM counters");
         assert_eq!(counters.framing_errors, 0);
         assert!(poll_signaling(&mut state, now).is_none());

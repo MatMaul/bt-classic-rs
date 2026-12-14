@@ -545,8 +545,11 @@ mod tests {
     #[test]
     fn outbound_connect_uses_configured_l2cap_params() {
         let mut config = config();
-        config.l2cap_params =
-            L2capChannelParams::enhanced_retransmission(672, bt_classic_core::ErtmParams::new());
+        config.l2cap_params = L2capChannelParams::enhanced_retransmission(
+            672,
+            bt_classic_core::SegmentedParams::new(),
+            bt_classic_core::ErtmParams::new(),
+        );
         let mut session = RfcommSession::<8, 256, 512, 8>::new(config).unwrap();
         let conn = handle(1);
         session.connect(Instant::ZERO, conn, server(3)).unwrap();

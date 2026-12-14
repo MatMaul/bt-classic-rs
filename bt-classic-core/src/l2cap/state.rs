@@ -8,15 +8,15 @@ use crate::{debug, info, warn};
 
 use crate::collections::{Deque, Vec};
 
-use super::reliability::{self, ErtmChannel, ErtmRxResult, ErtmTimeout, ErtmTxFrame};
+use super::reliability::{self, RxResult, SegmentedChannel, TimeoutOutcome, TxFrame};
 use super::signal::{
     self, Command, CommandIter, MAX_CONFIG_OPTIONS, MAX_PDU, code, config_result,
     extended_features, info_result, info_type, option,
 };
 use super::{
     ChannelDirection, ChannelId, ChannelInfo, ChannelState, ConnectionResult, DEFAULT_MTU,
-    ErtmCounters, ErtmParams, L2capChannelParams, L2capMode, L2capModeMask, MIN_DYNAMIC_CID,
-    MIN_MTU, OwnerId, Psm, PsmPolicy, RX_OVERRUN_LIMIT, SIGNALING_CID,
+    ErtmParams, L2capChannelParams, L2capMode, L2capModeMask, MIN_DYNAMIC_CID, MIN_MTU, OwnerId,
+    Psm, PsmPolicy, RX_OVERRUN_LIMIT, ReliabilityCounters, SIGNALING_CID, SegmentedParams,
 };
 use crate::addr::ConnHandle;
 use crate::error::Error;
@@ -120,7 +120,7 @@ pub(crate) enum L2capEvent {
         cid: Option<ChannelId>,
         owner: OwnerId,
     },
-    ErtmFlush {
+    FlushOutcome {
         handle: ConnHandle,
         cid: ChannelId,
         first_seq: u8,
@@ -234,7 +234,7 @@ struct SignalPdu {
 enum TxSource {
     Signal,
     Channel(usize),
-    Ertm { index: usize, frame: ErtmTxFrame },
+    Segmented { index: usize, frame: TxFrame },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -249,7 +249,7 @@ enum RxTarget {
     None,
     Signaling,
     Channel(usize),
-    Ertm(usize),
+    Segmented(usize),
     /// An oversized signaling C-frame. Only its first command header is kept,
     /// to answer with a single Command Reject.
     OversizeSignaling,
@@ -456,8 +456,9 @@ struct Channel<const L2CAP_MTU: usize> {
     local_mtu: u16,
     remote_mtu: Option<u16>,
     remote_mode: Option<L2capMode>,
+    remote_segmented: Option<SegmentedParams>,
     remote_ertm: Option<ErtmParams>,
-    ertm: Option<ErtmChannel>,
+    segmented: Option<SegmentedChannel>,
     rx_buf: Vec<u8, L2CAP_MTU>,
     rx_ready: bool,
     /// Consecutive complete SDUs dropped because `rx_ready` was still set.
@@ -574,8 +575,9 @@ impl<const L2CAP_MTU: usize> Channel<L2CAP_MTU> {
             local_mtu: params.mtu,
             remote_mtu: None,
             remote_mode: None,
+            remote_segmented: None,
             remote_ertm: None,
-            ertm: None,
+            segmented: None,
             rx_buf: Vec::new(),
             rx_ready: false,
             rx_overruns: 0,
@@ -633,6 +635,8 @@ impl<const L2CAP_MTU: usize> Channel<L2CAP_MTU> {
     }
 
     fn info(&self) -> ChannelInfo {
+        let ertm = self.mode.is_ertm();
+        let segmented = self.mode.is_segmented();
         ChannelInfo {
             handle: self.handle,
             local_cid: ChannelId::from_raw(self.local_cid),
@@ -645,10 +649,28 @@ impl<const L2CAP_MTU: usize> Channel<L2CAP_MTU> {
             remote_mtu: self.remote_mtu,
             mode: self.mode,
             flush_timeout: self.params.flush_timeout,
-            ertm: self.mode.is_ertm().then_some(self.params.ertm),
-            remote_ertm: self.remote_ertm,
-            ertm_stalled: self.ertm.as_ref().is_some_and(ErtmChannel::stalled),
-            ertm_counters: self.ertm.as_ref().map(ErtmChannel::counters),
+            segmented: if segmented {
+                Some(self.params.segmented)
+            } else {
+                None
+            },
+            remote_segmented: if segmented {
+                self.remote_segmented
+            } else {
+                None
+            },
+            ertm: if ertm { Some(self.params.ertm) } else { None },
+            remote_ertm: if ertm { self.remote_ertm } else { None },
+            stalled: ertm
+                && self
+                    .segmented
+                    .as_ref()
+                    .is_some_and(SegmentedChannel::stalled),
+            reliability_counters: if segmented {
+                self.segmented.as_ref().map(SegmentedChannel::counters)
+            } else {
+                None
+            },
         }
     }
 
@@ -664,8 +686,13 @@ impl<const L2CAP_MTU: usize> Channel<L2CAP_MTU> {
     /// reliable connection, and §5.2 defines a reliable channel as one with an
     /// infinite Flush Timeout (`0xFFFF`, also the default when the option is
     /// absent). Enhanced Retransmission mode recovers lost PDUs through its own
-    /// ARQ, so its frames are never at the Controller's mercy.
+    /// ARQ, so its frames are never at the Controller's mercy. Streaming mode
+    /// is the opposite: it relies on a finite flush timeout to drop late data
+    /// (§8.7), so its PDUs stay flushable.
     fn is_reliable(&self) -> bool {
+        if self.mode.is_streaming() {
+            return false;
+        }
         self.mode.is_ertm()
             || match self.params.flush_timeout {
                 None | Some(u16::MAX) => true,
@@ -689,7 +716,7 @@ pub(crate) struct L2capState<
     /// Guards a request the peer answered with `Pending` (Vol 3 Part A §6.2.2).
     ertx: Duration,
     protocol_errors: u32,
-    removed_ertm: ErtmCounters,
+    removed_counters: ReliabilityCounters,
     /// Effects produced while retained inbound commands are resumed from the TX
     /// path, where the original `receive` call can no longer return them.
     deferred_effects: Effects,
@@ -713,7 +740,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
             rtx: rtx.clamp(MIN_RTX, MAX_RTX),
             ertx: ertx.clamp(MIN_ERTX, MAX_ERTX),
             protocol_errors: 0,
-            removed_ertm: ErtmCounters::default(),
+            removed_counters: ReliabilityCounters::default(),
             deferred_effects: Effects::new(),
         }
     }
@@ -897,11 +924,14 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
         mut params: L2capChannelParams,
     ) -> Result<L2capChannelParams, Error> {
         params.mtu = self.clamp_mtu(params.mtu);
-        if params.mode.is_ertm() {
-            if !params.ertm.is_valid() {
+        if params.mode.is_ertm() && !params.ertm.is_valid() {
+            return Err(Error::InvalidParameter);
+        }
+        if params.mode.is_segmented() {
+            if !params.segmented.is_valid() {
                 return Err(Error::InvalidParameter);
             }
-            params.ertm.mps = params.ertm.mps.min(params.mtu);
+            params.segmented.mps = params.segmented.mps.min(params.mtu);
         }
         Ok(params)
     }

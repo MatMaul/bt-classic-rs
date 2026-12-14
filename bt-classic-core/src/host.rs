@@ -33,8 +33,8 @@ use crate::hci::{
 };
 use crate::l2cap::{
     ChannelDirection, ChannelId, ChannelInfo, ConnectionResult, DEFAULT_MTU,
-    Effects as L2capEffects, ErtmCounters, L2capChannelParams, L2capEvent, L2capState, OwnerId,
-    PsmPolicy,
+    Effects as L2capEffects, L2capChannelParams, L2capEvent, L2capState, OwnerId, PsmPolicy,
+    ReliabilityCounters,
 };
 use crate::sco::{
     ESCO_LINK_TYPE, PendingScoIncoming, PendingScoSetup, SCO_LINK_TYPE, ScoInfo, ScoLink,
