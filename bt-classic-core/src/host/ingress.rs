@@ -359,10 +359,12 @@ impl<
         // packet has been copied into the stack, whether or not the payload is
         // accepted, or the controller stops delivering once the advertised
         // `host_acl_packets` count is exhausted.
-        if self.hci.host_flow_control
-            && let Some(connection) = self.gap.connection_mut(handle)
-        {
-            connection.host_completions = connection.host_completions.saturating_add(1);
+        if self.hci.host_flow_control {
+            if let Some(connection) = self.gap.connection_mut(handle) {
+                connection.host_completions = connection.host_completions.saturating_add(1);
+            } else {
+                self.record_unknown_acl_completion(handle);
+            }
         }
         if data.len() > ACL_MTU {
             warn!(
@@ -395,6 +397,35 @@ impl<
         let effects = self.l2cap.receive(handle, pb, data, now)?;
         self.push_l2cap_effects(effects);
         Ok(())
+    }
+
+    /// Records an inbound ACL buffer consumed for a handle with no live
+    /// connection, so the controller still gets the buffer back.
+    fn record_unknown_acl_completion(&mut self, handle: ConnHandle) {
+        if let Some((_, count)) = self
+            .hci
+            .unknown_acl_completions
+            .iter_mut()
+            .flatten()
+            .find(|(entry, _)| *entry == handle)
+        {
+            *count = count.saturating_add(1);
+            return;
+        }
+        if let Some(slot) = self
+            .hci
+            .unknown_acl_completions
+            .iter_mut()
+            .find(|slot| slot.is_none())
+        {
+            *slot = Some((handle, 1));
+            return;
+        }
+        warn!(
+            "hci",
+            "no slot for unknown-handle host completion",
+            u16("handle", handle.raw())
+        );
     }
 
     /// Handles an HCI synchronous data packet.

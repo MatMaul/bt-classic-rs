@@ -86,6 +86,11 @@ impl<
                 }
             }
         }
+        for slot in &mut self.hci.unknown_acl_completions {
+            if let Some((handle, count)) = slot.take() {
+                return Some(Command::HostNumberOfCompletedPackets { handle, count });
+            }
+        }
         None
     }
 

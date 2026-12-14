@@ -75,6 +75,10 @@ use init::InitState;
 /// The maximum number of queued HCI commands.
 const MAX_PENDING_COMMANDS: usize = 4;
 
+/// Maximum number of unknown handles whose inbound ACL buffers are awaiting a
+/// `Host Number Of Completed Packets` command.
+const MAX_UNKNOWN_COMPLETION_HANDLES: usize = 8;
+
 /// The maximum number of queued outbound ACL messages.
 #[cfg(feature = "raw-acl")]
 const MAX_PENDING_ACL: usize = 2;
@@ -1101,6 +1105,12 @@ struct HciState {
     /// for selecting the extended OOB data reply.
     secure_connections_host_support: bool,
     unknown_completed_packets: u32,
+    /// Inbound ACL buffer returns for handles with no live connection.
+    ///
+    /// A packet consumed for a stale or unknown handle still frees a controller
+    /// buffer (Vol 4 Part E §4.2, §7.3.40), so the completion cannot be tied to
+    /// the connection table.
+    unknown_acl_completions: [Option<(ConnHandle, u16)>; MAX_UNKNOWN_COMPLETION_HANDLES],
 }
 
 impl HciState {
@@ -1127,6 +1137,7 @@ impl HciState {
             local_features: [0; 8],
             secure_connections_host_support: false,
             unknown_completed_packets: 0,
+            unknown_acl_completions: [None; MAX_UNKNOWN_COMPLETION_HANDLES],
         }
     }
 }

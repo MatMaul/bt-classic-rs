@@ -155,6 +155,33 @@ fn inbound_acl_packets_return_host_buffers() {
 }
 
 #[test]
+fn inbound_acl_packet_for_an_unknown_handle_returns_host_buffer() {
+    let now = Instant::from_micros(0);
+    let controller = FakeController::default();
+    let mut stack = initialized_with(&controller, flow_controlled(), now);
+    let unknown = ConnHandle::new(0x0abc).unwrap();
+
+    // L2CAP rejects the unknown handle, but the controller buffer was still
+    // consumed and must be returned.
+    assert_eq!(
+        stack.handle_acl_data(now, unknown, PbFlag::Complete, &[0, 0, 0, 0]),
+        Err(Error::NotFound)
+    );
+
+    let command = stack
+        .poll_command()
+        .expect("a consumed buffer must be returned even for an unknown handle");
+    assert_eq!(command.opcode(), op::HOST_NUMBER_OF_COMPLETED_PACKETS);
+    let mut packet = [0u8; 259];
+    let len = command.encode(&mut packet).unwrap();
+    assert_eq!(
+        &packet[3..len],
+        &[1, 0xbc, 0x0a, 0x01, 0x00],
+        "the completion names the unknown handle"
+    );
+}
+
+#[test]
 fn inbound_acl_packets_do_not_return_buffers_without_flow_control() {
     let now = Instant::from_micros(0);
     let controller = FakeController::default();
