@@ -118,7 +118,9 @@ Request/response details:
   list, continuation state.
 - Search-attribute request/response combine the search pattern with attribute
   selection.
-- Error response: error code (u16) plus optional info.
+- Error response: error code (u16) plus optional info. A reserved/unknown
+  code is surfaced as `SdpError::Unknown(code)` rather than remapped to
+  `InvalidRequestSyntax`.
 
 Implementation notes:
 

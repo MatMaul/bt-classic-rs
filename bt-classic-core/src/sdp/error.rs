@@ -34,6 +34,11 @@ pub enum SdpError {
     /// The operation is not supported.
     #[display("unsupported SDP operation")]
     Unsupported,
+    /// A wire error code the host does not recognise (reserved for future use,
+    /// Vol 3 Part B §4.4.1).
+    #[display("unknown SDP error 0x{_0:04x}")]
+    #[error(ignore)]
+    Unknown(u16),
     /// A stack resource was exhausted.
     #[display("out of resources")]
     NoResources,
@@ -79,6 +84,7 @@ impl SdpError {
             Self::InvalidPduSize => 0x0004,
             Self::InvalidContinuationState => 0x0005,
             Self::InsufficientResources => 0x0006,
+            Self::Unknown(code) => code,
             Self::ConnectionClosed
             | Self::Timeout
             | Self::Malformed
@@ -87,7 +93,10 @@ impl SdpError {
         }
     }
 
-    /// Decodes a wire error code.
+    /// Decodes a defined wire error code.
+    ///
+    /// Reserved codes return `None`; use [`Self::Unknown`] to carry the raw
+    /// value when the peer sends one.
     pub const fn from_raw(value: u16) -> Option<Self> {
         match value {
             0x0001 => Some(Self::InvalidSdpVersion),

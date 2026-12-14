@@ -646,7 +646,7 @@ pub fn parse_response(pdu_id: u8, parameters: &[u8]) -> Result<Response<'_>, Sdp
                 return Err(SdpError::InvalidPduSize);
             }
             let code = u16::from_be_bytes([parameters[0], parameters[1]]);
-            let error = SdpError::from_raw(code).unwrap_or(SdpError::InvalidRequestSyntax);
+            let error = SdpError::from_raw(code).unwrap_or(SdpError::Unknown(code));
             // Be lenient about trailing bytes: the specification defines only
             // `ErrorCode`, but some peers append implementation-defined data.
             Ok(Response::Error(ErrorResponse { error }))
@@ -1571,6 +1571,28 @@ mod tests {
         let len = encode_error_response(&mut buffer, 1, SdpError::InvalidRequestSyntax).unwrap();
         buffer[4] = buffer[4].wrapping_add(1);
         assert_eq!(parse_pdu(&buffer[..len]), Err(SdpError::InvalidPduSize));
+    }
+
+    #[test]
+    fn error_response_preserves_reserved_code() {
+        let mut buffer = [0u8; 32];
+        let len = encode_error_response(&mut buffer, 7, SdpError::Unknown(0x1234)).unwrap();
+        let (header, parameters) = parse_pdu(&buffer[..len]).unwrap();
+        assert_eq!(
+            parse_response(header.pdu_id, parameters),
+            Ok(Response::Error(ErrorResponse {
+                error: SdpError::Unknown(0x1234),
+            }))
+        );
+
+        // A reserved code from a peer is preserved rather than remapped to
+        // `InvalidRequestSyntax`.
+        assert_eq!(
+            parse_response(PDU_ERROR_RESPONSE, &[0x00, 0x42]),
+            Ok(Response::Error(ErrorResponse {
+                error: SdpError::Unknown(0x0042),
+            }))
+        );
     }
 
     #[test]
