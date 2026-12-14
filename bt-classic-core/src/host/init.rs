@@ -506,8 +506,32 @@ impl<
             return Ok(());
         }
 
+        self.handle_init_stage_failure(stage, status);
+        Ok(())
+    }
+
+    /// Applies the recovery policy for a rejected initialization stage.
+    ///
+    /// Shared by the `Command Complete` and `Command Status` paths so both
+    /// apply the same optional-stage tolerance and flow-control bookkeeping.
+    pub(super) fn handle_init_stage_failure(&mut self, stage: InitStage, status: Status) {
         if self.retry_acl_only_flow_control(stage, status) {
-            return Ok(());
+            return;
+        }
+
+        // Vol 4 Part E §7.3.39 and §7.3.40: controller-to-host flow control
+        // requires an accepted `Host Buffer Size` before the first
+        // `Host Number Of Completed Packets`. If the advertisement is rejected,
+        // stop returning completions for a buffer model the controller never
+        // accepted.
+        if stage == InitStage::HostBufferSize && self.hci.host_flow_control {
+            warn!(
+                "hci",
+                "host buffer size rejected; disabling controller-to-host flow control",
+                u8("status", status.raw())
+            );
+            self.hci.host_flow_control = false;
+            self.hci.sco_host_flow_control = false;
         }
 
         if Self::tolerate_init_error(stage, status) {
@@ -521,7 +545,6 @@ impl<
         } else {
             self.fail_init(stage, status);
         }
-        Ok(())
     }
 
     /// Re-queues `Set Controller To Host Flow Control` with ACL-only flow
@@ -713,6 +736,24 @@ mod tests {
             .expect("command buffer too small");
         assert_eq!(len, 4);
         buffer[3]
+    }
+
+    #[test]
+    fn rejected_host_buffer_size_disables_controller_to_host_flow_control() {
+        let config = HostConfig {
+            controller_to_host_flow_control: true,
+            sco_over_hci: true,
+            ..HostConfig::default()
+        };
+        let mut stack: Host<4, 8, 1024, 672, 16, 64> = Host::new(config);
+        stack.hci.host_flow_control = true;
+        stack.hci.sco_host_flow_control = true;
+
+        stack.handle_init_stage_failure(InitStage::HostBufferSize, Status::COMMAND_DISALLOWED);
+
+        assert!(!stack.hci.host_flow_control);
+        assert!(!stack.hci.sco_host_flow_control);
+        assert!(!matches!(stack.init, InitState::Failed(_)));
     }
 
     #[test]

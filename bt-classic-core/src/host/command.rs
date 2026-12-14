@@ -663,12 +663,8 @@ impl<
                     // complete with Command Complete, which carries the return
                     // parameters. A success status alone is a protocol error.
                     self.fail_init(stage, Status::HOST_PROTOCOL_ERROR);
-                } else if !self.retry_acl_only_flow_control(stage, status) {
-                    if Self::tolerate_init_error(stage, status) {
-                        self.start_init_stage(stage.next());
-                    } else {
-                        self.fail_init(stage, status);
-                    }
+                } else {
+                    self.handle_init_stage_failure(stage, status);
                 }
             }
             context => self.handle_command_result(context, status, in_flight.pending),

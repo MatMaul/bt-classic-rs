@@ -65,6 +65,33 @@ fn initialization_reaches_ready() {
 }
 
 #[test]
+fn rejected_host_buffer_size_disables_controller_to_host_flow_control() {
+    let now = Instant::from_micros(0);
+    let config = HostConfig {
+        controller_to_host_flow_control: true,
+        ..HostConfig::default()
+    };
+    let mut stack = DefaultHost::new(config);
+    let mut controller = FakeController::default();
+    controller.set_status(op::HOST_BUFFER_SIZE, Status::COMMAND_DISALLOWED.raw());
+
+    stack.init(now);
+    controller
+        .run_until_ready(&mut stack, now)
+        .expect("a rejected optional stage still reaches Ready");
+
+    let unknown = ConnHandle::new(0x0123).unwrap();
+    assert_eq!(
+        stack.handle_acl_data(now, unknown, PbFlag::Complete, &[0, 0, 0, 0]),
+        Err(Error::NotFound)
+    );
+    assert!(
+        stack.poll_command().is_none(),
+        "no completions may be returned for a rejected buffer model"
+    );
+}
+
+#[test]
 fn initialization_writes_configured_scan_parameters() {
     let now = Instant::from_micros(0);
     let mut stack = DefaultHost::new(HostConfig {
