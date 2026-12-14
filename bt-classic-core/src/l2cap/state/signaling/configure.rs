@@ -170,22 +170,21 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
             }
         }
 
-        // Vol 3 Part A §5.4: after the channel has reached OPEN, a subsequent
-        // reconfiguration may change only the Retransmission and Monitor
-        // timeout fields of the Retransmission and Flow Control option. Every
-        // other ERTM parameter is fixed, so a request that changes one is
-        // refused through the normal negative response; the channel stays OPEN
-        // with its negotiated values.
-        if self.post_open_reconfiguration_forbidden(index, &parsed) {
+        // Vol 3 Part A §5.1/§5.4: after the channel has reached OPEN, a
+        // reconfiguration may not shrink the MTU of an ERTM channel (§5.1) and
+        // may change only the Retransmission and Monitor timeout fields of the
+        // Retransmission and Flow Control option (§5.4). Every other ERTM
+        // parameter is fixed, so a request that changes one is refused through
+        // the normal negative response; the channel stays OPEN with its
+        // negotiated values. The function marks the rejected options so the
+        // negative response proposes acceptable values (§7.1.4 rule 2).
+        if self.post_open_reconfiguration_forbidden(index, &mut parsed) {
             debug!(
                 "l2cap",
                 "configuration rejected",
                 text("forbidden post-OPEN ERTM parameter change")
             );
             parsed.result = config_result::UNACCEPTABLE_PARAMETERS;
-            // Make the negative response propose the local ERTM option (§7.1.4
-            // rule 2) instead of echoing the rejected values.
-            parsed.rfc_rejected = true;
         }
 
         if parsed.result != config_result::SUCCESS {
@@ -503,15 +502,19 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
     }
 
     /// Whether a Configure Request received on an OPEN ERTM channel changes a
-    /// parameter that Vol 3 Part A §5.4 forbids changing after OPEN.
+    /// parameter that Vol 3 Part A §5.1/§5.4 forbids changing after OPEN.
     ///
-    /// Only the Retransmission and Monitor timeouts may differ in a subsequent
-    /// reconfiguration. A mode change is not handled here: it follows the §5.4
-    /// state-1 precedence rules before reaching this check.
+    /// The MTU may not be reconfigured to a smaller size (§5.1), and only the
+    /// Retransmission and Monitor timeouts may differ in a subsequent
+    /// reconfiguration (§5.4). A mode change is not handled here: it follows the
+    /// §5.4 state-1 precedence rules before reaching this check.
+    ///
+    /// On refusal the rejected options are marked in `parsed` so the caller's
+    /// negative response proposes locally acceptable values (§7.1.4 rule 2).
     fn post_open_reconfiguration_forbidden(
         &self,
         index: usize,
-        parsed: &signal::ConfigOptions,
+        parsed: &mut signal::ConfigOptions,
     ) -> bool {
         let Some(channel) = self.channels[index].as_ref() else {
             return false;
@@ -522,15 +525,28 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
         if parsed.mode != Some(L2capMode::EnhancedRetransmission) {
             return false;
         }
-        let (Some(requested), Some(previous)) = (parsed.ertm, channel.remote_ertm) else {
-            return false;
-        };
-        // FCS is agreed channel-wide (`local || remote`), so compare against the
-        // setting in force rather than the peer's previous request alone.
-        requested.tx_window != previous.tx_window
-            || requested.max_transmit != previous.max_transmit
-            || requested.mps != previous.mps
-            || requested.fcs != channel.params.ertm.fcs
+        let mut forbidden = false;
+        // §5.1: an ERTM channel's MTU may not be reconfigured to a smaller size.
+        // Compare the effective request value (an absent option means the
+        // default 672, §5.1) with the peer receive MTU already in force.
+        if let Some(current) = channel.remote_mtu
+            && parsed.mtu.unwrap_or(DEFAULT_MTU) < current
+        {
+            parsed.mtu = None;
+            parsed.mtu_rejected = true;
+            forbidden = true;
+        }
+        // §5.4: only the two timeout fields may change.
+        if let (Some(requested), Some(previous)) = (parsed.ertm, channel.remote_ertm)
+            && (requested.tx_window != previous.tx_window
+                || requested.max_transmit != previous.max_transmit
+                || requested.mps != previous.mps
+                || requested.fcs != channel.params.ertm.fcs)
+        {
+            parsed.rfc_rejected = true;
+            forbidden = true;
+        }
+        forbidden
     }
 
     pub(super) fn handle_configure_response(
@@ -807,7 +823,13 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
         };
 
         if let Some(mtu) = options.mtu {
-            let agreed = channel.local_mtu.min(mtu);
+            // §5.1: while an ERTM channel is being reconfigured its MTU shall not
+            // be reduced; keep the value in force instead of adopting a smaller
+            // one the peer proposes.
+            let agreed = match channel.reconfig_local_mtu_floor {
+                Some(floor) => channel.local_mtu.min(mtu).max(floor),
+                None => channel.local_mtu.min(mtu),
+            };
             channel.local_mtu = agreed;
             channel.params.mtu = agreed;
         }
@@ -852,7 +874,10 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
         let mut changed = false;
 
         if let Some(mtu) = options.mtu {
-            let agreed = channel.local_mtu.min(mtu);
+            let agreed = match channel.reconfig_local_mtu_floor {
+                Some(floor) => channel.local_mtu.min(mtu).max(floor),
+                None => channel.local_mtu.min(mtu),
+            };
             if agreed != channel.local_mtu || agreed != params.mtu {
                 changed = true;
             }

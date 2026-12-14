@@ -433,6 +433,10 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
         channel.local_cfg_rsp_options.clear();
         channel.local_cfg_rsp_result = config_result::SUCCESS;
         channel.reconfiguring = true;
+        // §5.1: an ERTM channel's MTU may not be reconfigured to a smaller size.
+        // Remember the value in force so a smaller one is refused for the rest
+        // of the reconfiguration. A channel that was Basic has no floor.
+        channel.reconfig_local_mtu_floor = channel.mode.is_ertm().then_some(channel.local_mtu);
         channel.start_configuration(now, rtx);
         emit(
             effects,
@@ -493,6 +497,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
             channel.deadline = None;
             channel.config_start = None;
             channel.reconfiguring = false;
+            channel.reconfig_local_mtu_floor = None;
             pending_rx = channel.rx_ready;
             if mode.is_ertm()
                 && let Some(remote) = remote_ertm

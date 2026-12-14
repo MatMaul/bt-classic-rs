@@ -1560,6 +1560,139 @@ fn post_open_reconfiguration_rejects_forbidden_parameter_changes() {
     }
 }
 
+/// §5.1: an ERTM channel's MTU may not be reconfigured to a smaller size. A
+/// request that shrinks the peer receive MTU is refused with Unacceptable
+/// Parameters and the channel stays OPEN with its previous value.
+#[test]
+fn post_open_reconfiguration_rejects_a_smaller_mtu() {
+    let now = Instant::from_micros(0);
+    let (mut state, handle, local_cid) = open_ertm_channel();
+    // The helper opens with the minimum MTU; raise it so a shrink is possible.
+    if let Some(channel) = state
+        .channels
+        .iter_mut()
+        .flatten()
+        .find(|channel| channel.local_cid == local_cid)
+    {
+        channel.remote_mtu = Some(600);
+    }
+
+    let mut options = std::vec::Vec::new();
+    options.extend_from_slice(&[option::MTU, 2]);
+    options.extend_from_slice(&500u16.to_le_bytes());
+    options.extend_from_slice(&signal::encode_rfc_option(&ErtmParams::new()));
+    options.extend_from_slice(&signal::encode_fcs_option(true));
+    let effects = state
+        .receive(
+            handle,
+            PbFlag::Complete,
+            &configure_request_with_flags(local_cid, 21, 0, &options),
+            now,
+        )
+        .unwrap();
+    assert!(
+        effects.is_empty(),
+        "a refused reconfiguration must not change state: {effects:?}"
+    );
+
+    let response = poll_signaling(&mut state, now);
+    assert_eq!(response[4], code::CONFIGURE_RESPONSE);
+    assert_eq!(response[5], 21);
+    assert_eq!(
+        response_result(&response),
+        config_result::UNACCEPTABLE_PARAMETERS
+    );
+    assert_eq!(
+        response[14],
+        option::MTU,
+        "the rejection must propose an acceptable MTU"
+    );
+    let mut out = [0u8; 64];
+    assert!(
+        state.poll_tx(&mut out, 64, now).is_none(),
+        "no reverse request may be sent"
+    );
+
+    let channel = state
+        .channels
+        .iter()
+        .flatten()
+        .find(|channel| channel.local_cid == local_cid)
+        .unwrap();
+    assert_eq!(channel.state, ChannelState::Open);
+    assert_eq!(channel.remote_mtu, Some(600), "the MTU must not shrink");
+}
+
+/// §5.1: a positive Configure Response may not shrink an ERTM channel's MTU
+/// during a reconfiguration; the value in force is kept.
+#[test]
+fn reconfiguration_ignores_a_smaller_configure_response_mtu() {
+    let now = Instant::from_micros(0);
+    let (mut state, handle, local_cid) = open_ertm_channel();
+    if let Some(channel) = state
+        .channels
+        .iter_mut()
+        .flatten()
+        .find(|channel| channel.local_cid == local_cid)
+    {
+        channel.local_mtu = 64;
+        channel.params.mtu = 64;
+    }
+
+    // A peer-initiated reconfiguration that keeps ERTM and the current MTU.
+    let mut options = std::vec::Vec::new();
+    options.extend_from_slice(&[option::MTU, 2]);
+    options.extend_from_slice(&MIN_MTU.to_le_bytes());
+    options.extend_from_slice(&signal::encode_rfc_option(&ErtmParams::new()));
+    options.extend_from_slice(&signal::encode_fcs_option(true));
+    state
+        .receive(
+            handle,
+            PbFlag::Complete,
+            &configure_request_with_flags(local_cid, 7, 0, &options),
+            now,
+        )
+        .unwrap();
+    let response = poll_signaling(&mut state, now);
+    assert_eq!(response[4], code::CONFIGURE_RESPONSE);
+    let request = poll_signaling(&mut state, now);
+    assert_eq!(request[4], code::CONFIGURE_REQUEST);
+    let reverse_id = request[5];
+
+    // The peer answers positively but proposes a smaller receive MTU.
+    let mut rsp_options = std::vec::Vec::new();
+    rsp_options.extend_from_slice(&[option::MTU, 2]);
+    rsp_options.extend_from_slice(&MIN_MTU.to_le_bytes());
+    let effects = state
+        .receive(
+            handle,
+            PbFlag::Complete,
+            &configure_response_with_flags(
+                local_cid,
+                reverse_id,
+                0,
+                config_result::SUCCESS,
+                &rsp_options,
+            ),
+            now,
+        )
+        .unwrap();
+    assert!(
+        matches!(effects.as_slice(), [L2capEvent::Reconfigured { .. }]),
+        "expected a reconfiguration completion: {effects:?}"
+    );
+
+    let channel = state
+        .channels
+        .iter()
+        .flatten()
+        .find(|channel| channel.local_cid == local_cid)
+        .unwrap();
+    assert_eq!(channel.state, ChannelState::Open);
+    assert_eq!(channel.local_mtu, 64, "the local MTU must not shrink");
+    assert_eq!(channel.params.mtu, 64);
+}
+
 /// A post-OPEN switch to Basic follows the state-1 precedence rule and
 /// tears down the ERTM engine so no stale sequence state survives.
 #[test]

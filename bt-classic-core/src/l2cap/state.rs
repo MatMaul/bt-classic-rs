@@ -513,6 +513,15 @@ struct Channel<const L2CAP_MTU: usize> {
     /// CONFIG→OPEN transition reports [`L2capEvent::Reconfigured`] instead of
     /// a second [`L2capEvent::ChannelOpened`].
     reconfiguring: bool,
+    /// Local receive MTU in force when an OPEN ERTM channel started a
+    /// reconfiguration.
+    ///
+    /// Vol 3 Part A §5.1 forbids reconfiguring an ERTM channel's MTU to a
+    /// smaller size, so this acts as a floor until the reconfiguration
+    /// completes. `None` when the channel is not reconfiguring, or when the
+    /// mode in force before the reconfiguration was Basic (the rule only
+    /// applies to ERTM).
+    reconfig_local_mtu_floor: Option<u16>,
     connect_request_id: Option<u8>,
     /// The peer's connection request was answered with `Pending` and is held
     /// while the link's `SecurityState` does not satisfy the PSM policy.
@@ -584,6 +593,7 @@ impl<const L2CAP_MTU: usize> Channel<L2CAP_MTU> {
             remote_cfg_received: false,
             remote_cfg_rsp_sent: false,
             reconfiguring: false,
+            reconfig_local_mtu_floor: None,
             connect_request_id: None,
             security_pending: false,
             disconnect_deferred: false,
