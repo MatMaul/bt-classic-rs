@@ -4830,6 +4830,10 @@ fn event_expect_schema(event: &str) -> Option<EventSchema> {
                 "eir",
             ],
         },
+        "PageScanRepetitionModeChange" => EventSchema {
+            required: &["address", "page_scan_repetition_mode"],
+            allowed: &["address", "page_scan_repetition_mode"],
+        },
         "ConnectionComplete" => EventSchema {
             required: &[
                 "status",

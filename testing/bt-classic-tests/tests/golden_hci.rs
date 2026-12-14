@@ -523,6 +523,30 @@ fn assert_event(vector: &HciEventVector, expected: &EventExpect) {
             );
         }
         (
+            "PageScanRepetitionModeChange",
+            HciEvent::PageScanRepetitionModeChange {
+                addr,
+                page_scan_repetition_mode,
+            },
+        ) => {
+            assert_eq!(
+                addr,
+                BdAddr::new(required(vector, "address", expected.address)),
+                "{}",
+                vector.id
+            );
+            assert_eq!(
+                page_scan_repetition_mode,
+                required(
+                    vector,
+                    "page_scan_repetition_mode",
+                    expected.page_scan_repetition_mode
+                ),
+                "{}",
+                vector.id
+            );
+        }
+        (
             "ConnectionComplete",
             HciEvent::ConnectionComplete {
                 status,
