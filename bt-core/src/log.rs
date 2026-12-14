@@ -16,9 +16,9 @@
 //! # What gets logged
 //!
 //! Byte-level packet records are emitted at the **HCI boundary only**: every
-//! command, event, ACL fragment, and synchronous packet is rendered once, in
-//! [`Host::handle_hci_event`](crate::Host::handle_hci_event) and its
-//! neighbours. Higher layers log *decisions* instead of re-rendering the same
+//! command, event, ACL fragment, and synchronous packet is rendered once, at
+//! the BR/EDR host's HCI ingress and its neighbours. Higher layers log
+//! *decisions* instead of re-rendering the same
 //! bytes: state transitions, negotiated parameters, timers, drops, and errors.
 //!
 //! Every record carries a [`Level`] so a host can filter by severity:

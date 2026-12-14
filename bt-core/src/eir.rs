@@ -46,7 +46,8 @@ pub const EIR_MANUFACTURER_DATA: u8 = 0xff;
 
 /// A local Extended Inquiry Response advertisement.
 ///
-/// The advertisement is a fixed-size buffer so it can live in [`HostConfig`].
+/// The advertisement is a fixed-size buffer so it can live in the BR/EDR
+/// host's `HostConfig`.
 /// Build it with the `add_*` methods, which append length-type-value records and
 /// return [`Error::BufferTooSmall`] rather than truncating. The EIR wire format
 /// allows at most 240 octets of records.
@@ -215,7 +216,7 @@ impl EirAdvertisement {
     /// Returns a copy whose local-name record reflects `name`.
     ///
     /// The device name sent in the EIR is owned by the Host
-    /// ([`HostConfig::local_name`]), not by the advertisement, so any complete
+    /// (`HostConfig::local_name`), not by the advertisement, so any complete
     /// (`0x09`) or shortened (`0x08`) name record already present is dropped and
     /// a fresh one is appended following the rules in Vol 3 Part C §8:
     ///

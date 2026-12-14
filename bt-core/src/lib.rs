@@ -14,7 +14,7 @@
 //! - [`addr`] — protocol value types: device addresses, connection handles,
 //!   class of device, and security-related fixed-size values.
 //! - [`collections`] — bounded `Vec`, `Deque`, `String`, and `ByteQueue`.
-//! - [`error`] — the shared [`Error`] type.
+//! - [`mod@error`] — the shared [`Error`] type.
 //! - [`eir`] — EIR/AD length-type-value parsing and construction.
 //! - [`hci`] — HCI constants (`codes`) and ACL header helpers (`acl`).
 //! - [`log`] — the opt-in logging module and the level macros.

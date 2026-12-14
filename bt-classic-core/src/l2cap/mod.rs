@@ -20,7 +20,7 @@
 //!
 //! ERTM and Streaming mode negotiation selects the channel mode through the
 //! L2CAP configuration options. The state-independent frame codec in
-//! [`frame`] handles the extended control field, SAR, MPS boundaries, and FCS;
+//! `frame` handles the extended control field, SAR, MPS boundaries, and FCS;
 //! the per-channel reliability state machine adds retransmission and flow
 //! control for ERTM and sequenced, unacknowledged delivery for Streaming
 //! mode. Several simultaneous channels may share a PSM on one connection, each
