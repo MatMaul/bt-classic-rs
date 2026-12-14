@@ -392,12 +392,16 @@ impl<
             return Err(Error::NotFound);
         };
         let addr = self.sco.pending_incoming[index].addr;
+        self.reject_sco_request(addr, reason)?;
+        let _ = self.sco.pending_incoming.swap_remove(index);
+        Ok(())
+    }
+
+    fn reject_sco_request(&mut self, addr: BdAddr, reason: Reason) -> Result<(), Error> {
         self.enqueue_command(
             CommandContext::ScoReject { addr },
             Command::RejectSynchronousConnectionRequest { addr, reason },
-        )?;
-        let _ = self.sco.pending_incoming.swap_remove(index);
-        Ok(())
+        )
     }
 
     /// Disconnects an established synchronous link.
@@ -461,13 +465,7 @@ impl<
         link_type: u8,
     ) -> Result<(), Error> {
         let Some(link_type) = ScoLinkType::from_hci(link_type) else {
-            let _ = self.enqueue_command(
-                CommandContext::ScoReject { addr },
-                Command::RejectSynchronousConnectionRequest {
-                    addr,
-                    reason: Reason::UNSUPPORTED_FEATURE,
-                },
-            );
+            let _ = self.reject_sco_request(addr, Reason::UNSUPPORTED_FEATURE);
             return Ok(());
         };
 
@@ -476,15 +474,18 @@ impl<
             .connection_by_addr(addr)
             .map(|connection| connection.handle)
         else {
-            let _ = self.enqueue_command(
-                CommandContext::ScoReject { addr },
-                Command::RejectSynchronousConnectionRequest {
-                    addr,
-                    reason: Reason::REJECTED_DUE_TO_LIMITED_RESOURCES,
-                },
-            );
+            let _ = self.reject_sco_request(addr, Reason::REJECTED_DUE_TO_LIMITED_RESOURCES);
             return Ok(());
         };
+
+        // Vol 4 Part E §7.1.28: if the ACL link uses AES-CCM, the Host shall
+        // reject an incoming SCO request with Rejected due to Security Reasons.
+        // Do not expose it to the profile, which would otherwise have to
+        // reject a request that can never be accepted.
+        if link_type == ScoLinkType::Sco && self.acl_blocks_sco(acl_handle) {
+            let _ = self.reject_sco_request(addr, Reason::REJECTED_DUE_TO_SECURITY_REASONS);
+            return Ok(());
+        }
 
         let occupied = !self.sco.accept_incoming
             || self.sco.link_for_acl(acl_handle).is_some()
@@ -498,10 +499,7 @@ impl<
             } else {
                 Reason::UNSUPPORTED_FEATURE
             };
-            let _ = self.enqueue_command(
-                CommandContext::ScoReject { addr },
-                Command::RejectSynchronousConnectionRequest { addr, reason },
-            );
+            let _ = self.reject_sco_request(addr, reason);
             return Ok(());
         }
 
@@ -1162,6 +1160,49 @@ mod tests {
             Err(Error::InvalidParameter)
         );
         assert!(stack.commands.is_empty(), "no command may be sent");
+    }
+
+    #[test]
+    fn incoming_sco_on_aes_ccm_is_rejected_at_request_time() {
+        let mut stack = ready_host();
+        let acl_handle = acl_link(&mut stack, EncryptionEnabled::OnAesCcm);
+        let addr = BdAddr::new([1, 2, 3, 4, 5, 6]);
+
+        assert_eq!(
+            stack.handle_sco_connection_request(addr, SCO_LINK_TYPE),
+            Ok(())
+        );
+        assert!(
+            stack.sco.pending_incoming_for_acl(acl_handle).is_none(),
+            "the doomed request must not be queued"
+        );
+        assert!(matches!(
+            stack.poll_command(),
+            Some(Command::RejectSynchronousConnectionRequest { addr: a, reason })
+                if a == addr && reason == Reason::REJECTED_DUE_TO_SECURITY_REASONS
+        ));
+        assert!(stack.poll_event().is_none(), "no request event expected");
+    }
+
+    #[test]
+    fn incoming_esco_on_aes_ccm_is_still_reported() {
+        let mut stack = ready_host();
+        stack.set_sco_acceptance(true);
+        let acl_handle = acl_link(&mut stack, EncryptionEnabled::OnAesCcm);
+        let addr = BdAddr::new([1, 2, 3, 4, 5, 6]);
+
+        assert_eq!(
+            stack.handle_sco_connection_request(addr, ESCO_LINK_TYPE),
+            Ok(())
+        );
+        assert!(stack.sco.pending_incoming_for_acl(acl_handle).is_some());
+        assert!(matches!(
+            stack.poll_event(),
+            Some(Event::ScoConnectionRequest {
+                addr: a,
+                link_type: ScoLinkType::Esco,
+            }) if a == addr
+        ));
     }
 
     #[test]

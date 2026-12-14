@@ -362,7 +362,7 @@ fn sco_setup_is_allowed_on_an_e0_link() {
 }
 
 #[test]
-fn incoming_sco_request_cannot_be_accepted_on_an_aes_ccm_link() {
+fn incoming_sco_request_is_rejected_on_an_aes_ccm_link() {
     let now = Instant::from_micros(0);
     let controller = FakeController::default();
     let mut stack = connected(&controller, now);
@@ -376,33 +376,26 @@ fn incoming_sco_request_cannot_be_accepted_on_an_aes_ccm_link() {
         bt_core::ClassOfDevice::UNSPECIFIED,
         ScoLinkType::Sco.to_hci(),
     );
-    assert!(matches!(
-        stack.poll_event(),
-        Some(Event::ScoConnectionRequest {
-            link_type: ScoLinkType::Sco,
-            ..
-        })
-    ));
-
-    assert_eq!(
-        stack.accept_sco(now, acl_handle(), ScoParams::default()),
-        Err(Error::InsufficientSecurity)
-    );
     assert!(
-        controller.poll_commands(&mut stack).is_empty(),
-        "no accept command may be sent"
+        stack.poll_event().is_none(),
+        "a doomed SCO request is not surfaced"
     );
 
-    // The request is still pending, so the application can reject it with the
-    // reason the core reported instead of waiting for the accept timeout.
-    stack
-        .reject_sco(acl_handle(), Reason::REJECTED_DUE_TO_SECURITY_REASONS)
-        .unwrap();
+    // Vol 4 Part E 7.1.28: the Host rejects the request itself with Rejected
+    // due to Security Reasons instead of leaving it for the application.
     let commands = controller.poll_commands(&mut stack);
     assert_eq!(commands.len(), 1);
     assert_eq!(
         commands[0].opcode,
         op::REJECT_SYNCHRONOUS_CONNECTION_REQUEST
+    );
+    assert_eq!(
+        commands[0].packet[9],
+        Reason::REJECTED_DUE_TO_SECURITY_REASONS.raw()
+    );
+    assert_eq!(
+        stack.accept_sco(now, acl_handle(), ScoParams::default()),
+        Err(Error::NotFound)
     );
 }
 

@@ -114,7 +114,9 @@ pub enum Event<'a> {
     ///
     /// Reply with [`crate::Host::accept_sco`] or
     /// [`crate::Host::reject_sco`]. Incoming requests are only reported when
-    /// [`crate::Host::set_sco_acceptance`] enables them.
+    /// [`crate::Host::set_sco_acceptance`] enables them. An incoming SCO request
+    /// on an AES-CCM link is rejected automatically with `Rejected due to
+    /// Security Reasons` (Vol 4 Part E §7.1.28) and is not reported.
     ScoConnectionRequest {
         /// Remote address.
         addr: BdAddr,
