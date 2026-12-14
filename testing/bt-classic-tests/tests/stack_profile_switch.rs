@@ -17,7 +17,8 @@ use bt_classic_a2dp::{
     sdp as a2dp_sdp,
 };
 use bt_classic_core::{
-    Event, PsmPolicy, ScoLinkType, ServiceRecord, ServiceSet, sdp_services_from_records,
+    Event, PacketStatusFlag, PsmPolicy, ScoLinkType, ServiceRecord, ServiceSet,
+    sdp_services_from_records,
 };
 use bt_classic_hfp::{CallState, HfpAudioGateway, HfpConfig, HfpEvent, HfpFacade, HfpHandsFree};
 use bt_classic_tests::support::{
@@ -357,7 +358,7 @@ impl Harness {
                         now,
                         &Event::ScoData {
                             handle: self.sco_handle,
-                            packet_status: 0,
+                            packet_status: PacketStatusFlag::CorrectlyReceived,
                             data: &data,
                         },
                     )
@@ -369,7 +370,7 @@ impl Harness {
                         now,
                         &Event::ScoData {
                             handle: self.sco_handle,
-                            packet_status: 0,
+                            packet_status: PacketStatusFlag::CorrectlyReceived,
                             data: &data,
                         },
                     )
@@ -411,7 +412,7 @@ impl Harness {
                         now,
                         &Event::ScoData {
                             handle: self.sco_handle,
-                            packet_status: 0,
+                            packet_status: PacketStatusFlag::CorrectlyReceived,
                             data: &data,
                         },
                     )
@@ -423,7 +424,7 @@ impl Harness {
                         now,
                         &Event::ScoData {
                             handle: self.sco_handle,
-                            packet_status: 0,
+                            packet_status: PacketStatusFlag::CorrectlyReceived,
                             data: &data,
                         },
                     )

@@ -623,7 +623,7 @@ impl<
             tx: Deque::new(),
             rx: None,
             delivered: None,
-            rx_status: 0,
+            rx_status: PacketStatusFlag::CorrectlyReceived,
             rx_queued: false,
         };
 
@@ -743,7 +743,7 @@ mod tests {
             tx,
             rx: None,
             delivered: None,
-            rx_status: 0,
+            rx_status: PacketStatusFlag::CorrectlyReceived,
             rx_queued: false,
         }
     }

@@ -120,8 +120,13 @@ impl<'a, const SCO_PACKET: usize, const EVENTS: usize> Engine<'a, SCO_PACKET, EV
         }
     }
 
-    pub(super) fn on_sco_data(&mut self, handle: ConnHandle, packet_status: u8, data: &[u8]) {
-        if self.sco_handle != Some(handle) || packet_status != 0 {
+    pub(super) fn on_sco_data(
+        &mut self,
+        handle: ConnHandle,
+        packet_status: PacketStatusFlag,
+        data: &[u8],
+    ) {
+        if self.sco_handle != Some(handle) || packet_status != PacketStatusFlag::CorrectlyReceived {
             return;
         }
         let mut dropped = 0;

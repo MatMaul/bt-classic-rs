@@ -6,8 +6,8 @@
 //! mapping functions in the sibling modules.
 
 use bt_classic_core::{
-    AttributeList, ChannelDirection, ChannelId, DefaultHost, Event as CoreEvent, ScoLinkType,
-    SdpError, SecurityRequirements,
+    AttributeList, ChannelDirection, ChannelId, DefaultHost, Event as CoreEvent, PacketStatusFlag,
+    ScoLinkType, SdpError, SecurityRequirements,
 };
 use bt_core::{BdAddr, ConnHandle, Role, Status};
 
@@ -87,7 +87,7 @@ pub enum CoreRecord {
     },
     ScoData {
         handle: ConnHandle,
-        packet_status: u8,
+        packet_status: PacketStatusFlag,
         data: Vec<u8>,
     },
     ScoTxReady {

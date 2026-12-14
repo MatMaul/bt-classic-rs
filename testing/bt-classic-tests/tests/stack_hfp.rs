@@ -5,8 +5,8 @@ mod support;
 
 use bt_classic_core::{
     Attribute, CodingFormat, EncryptionEnabled, Event, HostConfig, L2capAction, Listening,
-    PsmPolicy, ScoLinkType, ScoParams, SdpConfig, SecurityRequirements, SecurityState,
-    ServiceRecord, ServiceSet, Value, sdp_services_from_records,
+    PacketStatusFlag, PsmPolicy, ScoLinkType, ScoParams, SdpConfig, SecurityRequirements,
+    SecurityState, ServiceRecord, ServiceSet, Value, sdp_services_from_records,
 };
 use bt_classic_hfp::ServerChannel;
 use bt_classic_hfp::{
@@ -414,7 +414,7 @@ impl Harness {
                     now,
                     &Event::ScoData {
                         handle: self.sco_handle,
-                        packet_status: 0,
+                        packet_status: PacketStatusFlag::CorrectlyReceived,
                         data: &data,
                     },
                 )
@@ -426,7 +426,7 @@ impl Harness {
                     now,
                     &Event::ScoData {
                         handle: self.sco_handle,
-                        packet_status: 0,
+                        packet_status: PacketStatusFlag::CorrectlyReceived,
                         data: &data,
                     },
                 )

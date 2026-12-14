@@ -1,6 +1,6 @@
 //! Application-facing events.
 
-use crate::hci::EncryptionEnabled;
+use crate::hci::{EncryptionEnabled, PacketStatusFlag};
 use crate::sco::ScoLinkType;
 use crate::{
     gap::AssociationModel, gap::DeviceInfo, gap::SecurityRequestKind, gap::SecurityRequirements,
@@ -142,7 +142,7 @@ pub enum Event<'a> {
         /// SCO/eSCO connection handle.
         handle: ConnHandle,
         /// HCI received packet status.
-        packet_status: u8,
+        packet_status: PacketStatusFlag,
         /// Payload bytes, borrowed from the link RX buffer.
         data: &'a [u8],
     },

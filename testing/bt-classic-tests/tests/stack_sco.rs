@@ -782,7 +782,7 @@ fn received_packets_are_delivered_and_overruns_are_visible() {
                 data,
             } => {
                 assert_eq!(handle, sco_handle());
-                assert_eq!(packet_status, 0x00);
+                assert_eq!(packet_status, PacketStatusFlag::CorrectlyReceived);
                 assert_eq!(data, &[9, 8, 7]);
             }
             other => panic!("expected ScoData, got {other:?}"),
@@ -800,7 +800,7 @@ fn received_packets_are_delivered_and_overruns_are_visible() {
     assert!(matches!(
         stack.poll_event(),
         Some(Event::ScoData {
-            packet_status: 0x01,
+            packet_status: PacketStatusFlag::PossiblyInvalid,
             ..
         })
     ));

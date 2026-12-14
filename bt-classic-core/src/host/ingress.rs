@@ -388,8 +388,8 @@ impl<
     /// Handles an HCI synchronous data packet.
     ///
     /// `header` is the decoded three-octet HCI Synchronous Data header. The
-    /// controller may report any `Packet_Status_Flag` value (Core spec, Vol 4,
-    /// Part E, section 5.4.3); the raw two bits are surfaced in
+    /// controller may report any [`crate::hci::PacketStatusFlag`] value (Core
+    /// spec, Vol 4, Part E, section 5.4.3); the decoded value is surfaced in
     /// [`Event::ScoData`]. Unknown handles are ignored and counted
     /// in [`Self::sco_protocol_errors`]. A payload larger than the host's
     /// `SCO_MTU` is rejected, and one larger than the link's negotiated RX
@@ -405,10 +405,10 @@ impl<
     ) -> Result<(), Error> {
         self.now = now;
         let handle = header.handle;
-        let packet_status = header.packet_status.to_bits();
+        let packet_status = header.packet_status;
         trace!("hci", "rx sco", |line| {
             line.u16("handle", handle.raw());
-            line.u8("status", packet_status);
+            line.u8("status", packet_status.to_bits());
             line.u16("len", data.len().min(u16::MAX as usize) as u16);
         });
         // As for ACL data, the controller's synchronous buffer is free as soon

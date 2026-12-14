@@ -3,8 +3,8 @@
 use bt_core::{debug, info, warn};
 
 use bt_classic_core::{
-    ChannelDirection, EscoParams, Event, L2capAction, L2capEvent, LinkEvent, ScoLinkType,
-    ScoParams, SecurityState, sdp::SDP_PSM,
+    ChannelDirection, EscoParams, Event, L2capAction, L2capEvent, LinkEvent, PacketStatusFlag,
+    ScoLinkType, ScoParams, SecurityState, sdp::SDP_PSM,
 };
 use bt_classic_rfcomm::{MAX_DATA_EVENT, RfcommEvent, RfcommSession, ServerChannel};
 use bt_classic_sbc::msbc::{MSBC_PACKET_LEN, MSBC_PCM_SAMPLES, MsbcDecoder, MsbcEncoder};

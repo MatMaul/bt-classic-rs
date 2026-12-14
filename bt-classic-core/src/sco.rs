@@ -7,7 +7,7 @@
 
 use bt_core::collections::{Deque, Vec};
 
-use crate::hci::ScoHeader;
+use crate::hci::{PacketStatusFlag, ScoHeader};
 use bt_core::addr::{BdAddr, ConnHandle};
 use bt_core::error::Error;
 use bt_core::time::Instant;
@@ -718,7 +718,7 @@ pub(crate) struct ScoLink<const SCO_MTU: usize> {
     pub tx: Deque<Vec<u8, SCO_MTU>, MAX_SCO_TX_PACKETS>,
     pub rx: Option<Vec<u8, SCO_MTU>>,
     pub delivered: Option<Vec<u8, SCO_MTU>>,
-    pub rx_status: u8,
+    pub rx_status: PacketStatusFlag,
     pub rx_queued: bool,
 }
 
@@ -1134,7 +1134,7 @@ mod tests {
             tx: Deque::new(),
             rx: None,
             delivered: None,
-            rx_status: 0,
+            rx_status: PacketStatusFlag::CorrectlyReceived,
             rx_queued: false,
         };
         assert_eq!(state.insert(link), Some(ConnHandle::new(1).unwrap()));
@@ -1159,7 +1159,7 @@ mod tests {
             tx: Deque::new(),
             rx: None,
             delivered: None,
-            rx_status: 0,
+            rx_status: PacketStatusFlag::CorrectlyReceived,
             rx_queued: false,
         };
         assert_eq!(state.insert(link), None);

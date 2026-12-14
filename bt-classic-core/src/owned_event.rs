@@ -11,7 +11,7 @@
 use alloc::{string::String, vec::Vec};
 
 use crate::event::Event;
-use crate::hci::EncryptionEnabled;
+use crate::hci::{EncryptionEnabled, PacketStatusFlag};
 use crate::sco::ScoLinkType;
 use crate::{
     gap::AssociationModel, gap::DeviceInfo, gap::SecurityRequestKind, gap::SecurityRequirements,
@@ -174,7 +174,7 @@ pub enum OwnedEvent {
         /// SCO/eSCO connection handle.
         handle: ConnHandle,
         /// HCI received packet status.
-        packet_status: u8,
+        packet_status: PacketStatusFlag,
         /// Payload bytes.
         data: Vec<u8>,
     },
