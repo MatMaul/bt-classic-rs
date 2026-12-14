@@ -136,6 +136,79 @@ pub enum MajorDeviceClass {
     Reserved(u8),
 }
 
+/// Minor Device Class values for [`MajorDeviceClass::AudioVideo`].
+///
+/// Bluetooth Assigned Numbers, "Class of Device" (Vol 3 Part C §3.2.4).
+/// Values not listed are reserved.
+pub mod audio_video_minor {
+    /// Uncategorized audio/video device.
+    pub const UNCATEGORIZED: u8 = 0x00;
+    /// Wearable headset device.
+    pub const WEARABLE_HEADSET: u8 = 0x01;
+    /// Hands-free device.
+    pub const HANDS_FREE: u8 = 0x02;
+    /// Microphone.
+    pub const MICROPHONE: u8 = 0x04;
+    /// Loudspeaker.
+    pub const LOUDSPEAKER: u8 = 0x05;
+    /// Headphones.
+    pub const HEADPHONES: u8 = 0x06;
+    /// Portable audio.
+    pub const PORTABLE_AUDIO: u8 = 0x07;
+    /// Car audio.
+    pub const CAR_AUDIO: u8 = 0x08;
+    /// Set-top box.
+    pub const SET_TOP_BOX: u8 = 0x09;
+    /// HiFi audio device.
+    pub const HIFI_AUDIO: u8 = 0x0a;
+    /// VCR.
+    pub const VCR: u8 = 0x0b;
+    /// Video camera.
+    pub const VIDEO_CAMERA: u8 = 0x0c;
+    /// Camcorder.
+    pub const CAMCORDER: u8 = 0x0d;
+    /// Video monitor.
+    pub const VIDEO_MONITOR: u8 = 0x0e;
+    /// Video display and loudspeaker.
+    pub const VIDEO_DISPLAY_AND_LOUDSPEAKER: u8 = 0x0f;
+    /// Video conferencing.
+    pub const VIDEO_CONFERENCING: u8 = 0x10;
+    /// Gaming/toy.
+    pub const GAMING_TOY: u8 = 0x12;
+}
+
+/// Minor Device Class values for [`MajorDeviceClass::Peripheral`].
+///
+/// The six-bit field is split into a two-bit device category (bits 4-5) and a
+/// four-bit subtype (bits 0-3), so category and subtype constants combine with
+/// `|`. Bluetooth Assigned Numbers, "Class of Device" (Vol 3 Part C §3.2.4).
+pub mod peripheral_minor {
+    /// Uncategorized peripheral.
+    pub const UNCATEGORIZED: u8 = 0x00;
+    /// Keyboard category (bits 4-5).
+    pub const KEYBOARD: u8 = 0x10;
+    /// Pointing-device category (bits 4-5).
+    pub const POINTING_DEVICE: u8 = 0x20;
+    /// Combo keyboard/pointing-device category (bits 4-5).
+    pub const COMBO_KEYBOARD_POINTING: u8 = 0x30;
+    /// Joystick subtype.
+    pub const JOYSTICK: u8 = 0x01;
+    /// Gamepad subtype.
+    pub const GAMEPAD: u8 = 0x02;
+    /// Remote-control subtype.
+    pub const REMOTE_CONTROL: u8 = 0x03;
+    /// Sensing-device subtype.
+    pub const SENSING_DEVICE: u8 = 0x04;
+    /// Digitizer-tablet subtype.
+    pub const DIGITIZER_TABLET: u8 = 0x05;
+    /// Card-reader subtype.
+    pub const CARD_READER: u8 = 0x06;
+    /// Standalone keyboard (no subtype).
+    pub const STANDALONE_KEYBOARD: u8 = KEYBOARD;
+    /// Standalone pointing device (no subtype).
+    pub const POINTING: u8 = POINTING_DEVICE;
+}
+
 impl MajorDeviceClass {
     /// Decodes the 5-bit Major Device Class field.
     #[must_use]
@@ -866,6 +939,34 @@ mod tests {
         let cod = cod.with_limited_discoverable(false);
         assert_eq!(cod, ClassOfDevice::UNSPECIFIED);
         assert!(!cod.limited_discoverable());
+    }
+
+    #[test]
+    fn minor_device_class_constants_build_known_device_classes() {
+        let headset = ClassOfDevice::from_parts(
+            ServiceClass::AUDIO | ServiceClass::RENDERING,
+            MajorDeviceClass::AudioVideo,
+            audio_video_minor::WEARABLE_HEADSET,
+        );
+        assert_eq!(headset.major_device_class(), MajorDeviceClass::AudioVideo);
+        assert_eq!(
+            headset.minor_device_class(),
+            audio_video_minor::WEARABLE_HEADSET
+        );
+        assert_eq!(headset.format_type(), 0);
+
+        let keyboard_mouse = ClassOfDevice::from_parts(
+            ServiceClass::NONE,
+            MajorDeviceClass::Peripheral,
+            peripheral_minor::KEYBOARD
+                | peripheral_minor::POINTING_DEVICE
+                | peripheral_minor::GAMEPAD,
+        );
+        assert_eq!(
+            keyboard_mouse.minor_device_class(),
+            0x32,
+            "categories and subtypes combine in the six-bit minor field"
+        );
     }
 
     #[test]
