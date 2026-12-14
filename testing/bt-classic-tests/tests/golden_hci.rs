@@ -52,7 +52,10 @@ fn scan_activity(vector: &bt_classic_test_vectors::HciCommandVector) -> ScanActi
 }
 
 fn role(value: u8) -> Role {
-    Role::from_hci(value).unwrap_or_else(|| panic!("unknown role value {value:#04x}"))
+    match Role::from_hci(value) {
+        Role::Unknown(raw) => panic!("unknown role value {raw:#04x}"),
+        role => role,
+    }
 }
 
 fn pb_flag(value: PbName) -> PbFlag {

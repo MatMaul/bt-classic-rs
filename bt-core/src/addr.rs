@@ -448,11 +448,15 @@ pub enum Role {
 
 impl Role {
     /// Decodes the HCI role value.
-    pub const fn from_hci(value: u8) -> Option<Self> {
+    ///
+    /// Reserved values are preserved as [`Self::Unknown`], matching the HCI
+    /// event parser (Vol 4 Part E §7.7.18 reserves every value above `0x01`).
+    #[must_use]
+    pub const fn from_hci(value: u8) -> Self {
         match value {
-            0x00 => Some(Self::Central),
-            0x01 => Some(Self::Peripheral),
-            _ => None,
+            0x00 => Self::Central,
+            0x01 => Self::Peripheral,
+            raw => Self::Unknown(raw),
         }
     }
 
@@ -967,6 +971,14 @@ mod tests {
             0x32,
             "categories and subtypes combine in the six-bit minor field"
         );
+    }
+
+    #[test]
+    fn role_preserves_reserved_wire_values() {
+        assert_eq!(Role::from_hci(0x00), Role::Central);
+        assert_eq!(Role::from_hci(0x01), Role::Peripheral);
+        assert_eq!(Role::from_hci(0x05), Role::Unknown(0x05));
+        assert_eq!(Role::from_hci(0x05).to_hci(), 0x05);
     }
 
     #[test]

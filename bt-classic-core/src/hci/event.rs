@@ -899,14 +899,9 @@ pub fn parse(code: u8, params: &[u8]) -> Result<Option<HciEvent<'_>>, Error> {
             // the link; `New_Role` is not.
             let addr = reader.addr()?;
             let new_role = if status.is_success() {
-                let raw_role = reader.u8()?;
-                Role::from_hci(raw_role).unwrap_or(Role::Unknown(raw_role))
+                Role::from_hci(reader.u8()?)
             } else {
-                reader
-                    .u8()
-                    .ok()
-                    .and_then(Role::from_hci)
-                    .unwrap_or(Role::Central)
+                reader.u8().map(Role::from_hci).unwrap_or(Role::Central)
             };
             HciEvent::RoleChange {
                 status,
