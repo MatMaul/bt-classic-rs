@@ -350,6 +350,7 @@ impl<
             version: None,
             link_info: Some(LinkInfoStage::Features),
             disconnecting: false,
+            disconnect_deadline: None,
             outstanding_acl: 0,
             host_completions: 0,
             link_supervision_timeout: None,
@@ -420,6 +421,7 @@ impl<
             } else if let Some(connection) = self.gap.connection_mut(handle) {
                 // The link is still up; allow the application to retry.
                 connection.disconnecting = false;
+                connection.disconnect_deadline = None;
             }
             return Ok(());
         }
@@ -437,6 +439,7 @@ impl<
                 }
             } else if let Some(link) = self.sco.link_mut(handle) {
                 link.disconnecting = false;
+                link.disconnect_deadline = None;
             }
         }
         Ok(())

@@ -707,6 +707,14 @@ pub(crate) struct ScoLink<const SCO_MTU: usize> {
     /// this.
     pub host_completions: u16,
     pub disconnecting: bool,
+    /// Deadline for the `Disconnection Complete` event once the controller has
+    /// accepted a `Disconnect` for this synchronous link.
+    ///
+    /// `Disconnect` uses the two-event model: the controller answers with
+    /// `Command Status` and later sends the completion event (Vol 4 Part E
+    /// §4.4). The command deadline only covers the status, so this bounds the
+    /// wait for the completion. `None` while no completion is outstanding.
+    pub disconnect_deadline: Option<Instant>,
     pub tx: Deque<Vec<u8, SCO_MTU>, MAX_SCO_TX_PACKETS>,
     pub rx: Option<Vec<u8, SCO_MTU>>,
     pub delivered: Option<Vec<u8, SCO_MTU>>,
@@ -1122,6 +1130,7 @@ mod tests {
             credits_reported: false,
             host_completions: 0,
             disconnecting: false,
+            disconnect_deadline: None,
             tx: Deque::new(),
             rx: None,
             delivered: None,
@@ -1146,6 +1155,7 @@ mod tests {
             credits_reported: false,
             host_completions: 0,
             disconnecting: false,
+            disconnect_deadline: None,
             tx: Deque::new(),
             rx: None,
             delivered: None,

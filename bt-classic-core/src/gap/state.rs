@@ -219,6 +219,14 @@ pub(crate) struct Connection {
     pub version: Option<RemoteVersion>,
     pub link_info: Option<LinkInfoStage>,
     pub disconnecting: bool,
+    /// Deadline for the `Disconnection Complete` event once the controller has
+    /// accepted a `Disconnect` for this link.
+    ///
+    /// `Disconnect` uses the two-event model: the controller answers with
+    /// `Command Status` and later sends the completion event (Vol 4 Part E
+    /// §4.4). The command deadline only covers the status, so this bounds the
+    /// wait for the completion. `None` while no completion is outstanding.
+    pub disconnect_deadline: Option<Instant>,
     /// ACL fragments outstanding on this connection according to the
     /// controller's completed-packet reports.
     pub outstanding_acl: u16,
@@ -897,6 +905,7 @@ mod tests {
             version: None,
             link_info: Some(LinkInfoStage::Features),
             disconnecting: false,
+            disconnect_deadline: None,
             outstanding_acl: 0,
             host_completions: 0,
             link_supervision_timeout: None,

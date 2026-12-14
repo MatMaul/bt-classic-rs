@@ -332,6 +332,7 @@ impl<
             CommandContext::GapDisconnect(handle) => {
                 if let Some(connection) = self.gap.connection_mut(handle) {
                     connection.disconnecting = false;
+                    connection.disconnect_deadline = None;
                 }
             }
             CommandContext::GapDisconnectRaw(_) => {}
@@ -384,6 +385,7 @@ impl<
             CommandContext::ScoDisconnect { handle } => {
                 if let Some(link) = self.sco.link_mut(handle) {
                     link.disconnecting = false;
+                    link.disconnect_deadline = None;
                 }
             }
         }
@@ -428,6 +430,22 @@ impl<
                         status,
                     });
                 }
+                // `Disconnect` carries no return parameters in `Command Status`;
+                // the link is gone only once the separate completion event
+                // arrives. Start its deadline now so a lost completion cannot
+                // wedge the link (Vol 4 Part E §4.4).
+                CommandContext::GapDisconnect(handle) => {
+                    if let Some(connection) = self.gap.connection_mut(handle) {
+                        connection.disconnect_deadline =
+                            Some(self.now.wrapping_add(self.config.disconnect_timeout));
+                    }
+                }
+                CommandContext::ScoDisconnect { handle } => {
+                    if let Some(link) = self.sco.link_mut(handle) {
+                        link.disconnect_deadline =
+                            Some(self.now.wrapping_add(self.config.disconnect_timeout));
+                    }
+                }
                 _ => {}
             }
             return;
@@ -471,6 +489,7 @@ impl<
                     self.drop_lost_link(handle, status);
                 } else if let Some(connection) = self.gap.connection_mut(handle) {
                     connection.disconnecting = false;
+                    connection.disconnect_deadline = None;
                 }
             }
             CommandContext::GapDisconnectRaw(_) => {}
@@ -546,6 +565,7 @@ impl<
                     }
                 } else if let Some(link) = self.sco.link_mut(handle) {
                     link.disconnecting = false;
+                    link.disconnect_deadline = None;
                 }
             }
         }

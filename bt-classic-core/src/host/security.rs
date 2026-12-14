@@ -1397,6 +1397,7 @@ mod tests {
                     version: None,
                     link_info: None,
                     disconnecting: false,
+                    disconnect_deadline: None,
                     outstanding_acl: 0,
                     host_completions: 0,
                     link_supervision_timeout: None,

@@ -3,7 +3,7 @@
 mod support;
 
 use bt_classic_core::{
-    BdAddr, ConnHandle, DefaultHost, Error, EscoParams, Event, HostConfig, Instant,
+    BdAddr, ConnHandle, DefaultHost, Duration, Error, EscoParams, Event, HostConfig, Instant,
     PacketStatusFlag, Reason, RetransmissionEffort, ScoHeader, ScoLinkType, ScoParams, Status,
     VoiceSetting, hci::EncryptionEnabled, hci::codes::op,
 };
@@ -203,6 +203,47 @@ fn setup_and_teardown_sco_link() {
         }
     }
     assert!(disconnected);
+    assert!(stack.sco_connection(sco_handle()).is_none());
+    assert!(stack.sco_connections().next().is_none());
+}
+
+#[test]
+fn sco_disconnect_completion_timeout_releases_the_link() {
+    // A synchronous `Disconnect` also uses `Command Status` plus
+    // `Disconnection Complete`. A lost completion must not leave the link
+    // marked as disconnecting forever.
+    let now = Instant::from_micros(0);
+    let controller = FakeController::default();
+    let timeout = Duration::from_millis(100);
+    let mut stack = initialized_with(
+        &controller,
+        HostConfig {
+            disconnect_timeout: timeout,
+            ..HostConfig::default()
+        },
+        now,
+    );
+    establish_link(&mut stack, &controller, now, acl_handle(), PEER_A);
+    establish_sco(&mut stack, &controller, now, ScoParams::default());
+
+    stack.disconnect_sco(sco_handle()).unwrap();
+    let commands = controller.poll_commands(&mut stack);
+    assert_eq!(commands.len(), 1);
+    assert_eq!(commands[0].opcode, op::DISCONNECT);
+    controller.command_status(&mut stack, now, op::DISCONNECT, Status::SUCCESS);
+
+    assert_eq!(stack.next_deadline(), Some(now.wrapping_add(timeout)));
+    stack.handle_timeout(Instant::from_micros(99_999));
+    assert!(stack.sco_connection(sco_handle()).is_some());
+
+    stack.handle_timeout(Instant::from_micros(100_000));
+    assert_eq!(
+        stack.poll_event(),
+        Some(Event::ScoDisconnected {
+            handle: sco_handle(),
+            reason: Status::HOST_TIMEOUT,
+        })
+    );
     assert!(stack.sco_connection(sco_handle()).is_none());
     assert!(stack.sco_connections().next().is_none());
 }

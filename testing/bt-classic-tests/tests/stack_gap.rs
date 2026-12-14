@@ -524,6 +524,71 @@ fn failed_disconnect_keeps_the_link_unless_the_controller_lost_it() {
 }
 
 #[test]
+fn disconnect_completion_timeout_releases_the_link() {
+    // `Disconnect` completes through `Command Status` plus a separate
+    // `Disconnection Complete` event. A controller that accepts the command but
+    // never sends that event must not wedge the link forever (Vol 4 Part E
+    // §4.4): the host bounds the wait with `disconnect_timeout` and reports the
+    // loss so the application can reconnect.
+    let now = Instant::from_micros(0);
+    let controller = FakeController::default();
+    let timeout = Duration::from_millis(100);
+    let mut stack = initialized_with(
+        &controller,
+        HostConfig {
+            disconnect_timeout: timeout,
+            ..HostConfig::default()
+        },
+        now,
+    );
+    let handle = ConnHandle::new(1).unwrap();
+
+    stack.connect(now, PEER).unwrap();
+    let commands = controller.poll_commands(&mut stack);
+    controller.command_status(&mut stack, now, commands[0].opcode, Status::SUCCESS);
+    controller.connection_complete(&mut stack, now, Status::SUCCESS, handle, PEER, 0x01, false);
+    assert!(matches!(
+        stack.poll_event(),
+        Some(Event::Connected { handle: h, .. }) if h == handle
+    ));
+    complete_link_info(&mut stack, &controller, now, handle);
+
+    stack
+        .disconnect(handle, Reason::CONNECTION_TERMINATED_BY_LOCAL_HOST)
+        .unwrap();
+    let commands = controller.poll_commands(&mut stack);
+    assert_eq!(commands[0].opcode, op::DISCONNECT);
+    controller.command_status(&mut stack, now, op::DISCONNECT, Status::SUCCESS);
+
+    // Once the controller accepts the command, the completion deadline is the
+    // only active timer.
+    assert_eq!(stack.next_deadline(), Some(now.wrapping_add(timeout)));
+
+    // Just before the deadline the link is still pending.
+    stack.handle_timeout(Instant::from_micros(99_999));
+    assert!(stack.connection(handle).is_some());
+    assert!(stack.poll_event().is_none());
+
+    stack.handle_timeout(Instant::from_micros(100_000));
+    assert_eq!(
+        stack.poll_event(),
+        Some(Event::Disconnected {
+            handle,
+            addr: PEER,
+            reason: Status::HOST_TIMEOUT,
+        })
+    );
+    assert!(stack.connection(handle).is_none());
+    assert_eq!(stack.connections().count(), 0);
+    assert!(stack.next_deadline().is_none());
+
+    // The recovered link no longer blocks a new page.
+    stack.connect(Instant::from_micros(100_000), PEER).unwrap();
+    let commands = controller.poll_commands(&mut stack);
+    assert_eq!(commands[0].opcode, op::CREATE_CONNECTION);
+}
+
+#[test]
 fn connection_status_failure_is_reported() {
     let now = Instant::from_micros(0);
     let controller = FakeController::default();

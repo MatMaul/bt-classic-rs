@@ -143,6 +143,17 @@ pub struct HostConfig {
     pub accept_role: Role,
     /// Maximum time to wait for a connection procedure to complete.
     pub connect_timeout: Duration,
+    /// Maximum time to wait for the `Disconnection Complete` event after the
+    /// controller accepts a `Disconnect` command.
+    ///
+    /// `Disconnect` uses the two-event model: `Command Status` confirms that the
+    /// controller accepted the command, then a separate completion event reports
+    /// the teardown (Vol 4 Part E §4.4). The command deadline only covers the
+    /// status, so without a bound here a lost completion event would leave the
+    /// link marked as disconnecting forever. On expiry the host releases its
+    /// local state and reports [`Event::Disconnected`] or
+    /// [`Event::ScoDisconnected`] with [`Status::HOST_TIMEOUT`].
+    pub disconnect_timeout: Duration,
     /// Configure controller-to-host flow control during initialization.
     ///
     /// The stack advertises the [`Self::host_acl_packets`] buffers and, when
@@ -271,6 +282,7 @@ impl Default for HostConfig {
             auto_accept_connections: false,
             accept_role: Role::Peripheral,
             connect_timeout: Duration::from_secs(10),
+            disconnect_timeout: Duration::from_secs(10),
             controller_to_host_flow_control: false,
             sco_over_hci: false,
             host_acl_mtu: 1024,

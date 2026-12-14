@@ -503,6 +503,60 @@ impl<
             }
         }
 
+        // `Disconnect` is a two-event command: `Command Status` says the
+        // controller accepted it, and the separate completion event reports the
+        // teardown. If that event never arrives the link would stay marked as
+        // disconnecting forever, so recover on the completion deadline by
+        // treating the link as gone and reporting the timeout (Vol 4 Part E
+        // §4.4).
+        let mut index = 0;
+        while index < self.gap.connections.len() {
+            let expired = self.gap.connections[index]
+                .as_ref()
+                .and_then(|connection| connection.disconnect_deadline)
+                .is_some_and(|deadline| Instant::reached(now, deadline));
+            if expired {
+                if let Some(handle) = self.gap.connections[index]
+                    .as_ref()
+                    .map(|connection| connection.handle)
+                {
+                    warn!(
+                        "gap",
+                        "disconnect completion timeout",
+                        u16("handle", handle.raw())
+                    );
+                    self.drop_lost_link(handle, Status::HOST_TIMEOUT);
+                }
+            } else {
+                index += 1;
+            }
+        }
+
+        let mut index = 0;
+        while index < self.sco.links.len() {
+            let expired = self.sco.links[index]
+                .as_ref()
+                .and_then(|link| link.disconnect_deadline)
+                .is_some_and(|deadline| Instant::reached(now, deadline));
+            if expired {
+                if let Some(handle) = self.sco.links[index].as_ref().map(|link| link.handle)
+                    && self.remove_sco_link(handle).is_some()
+                {
+                    warn!(
+                        "sco",
+                        "disconnect completion timeout",
+                        u16("handle", handle.raw())
+                    );
+                    self.push_event(EventMeta::ScoDisconnected {
+                        handle,
+                        reason: Status::HOST_TIMEOUT,
+                    });
+                }
+            } else {
+                index += 1;
+            }
+        }
+
         if self.gap.inquiry.active && Instant::reached(now, self.gap.inquiry.deadline) {
             self.gap.inquiry.active = false;
             self.push_event(EventMeta::InquiryComplete {
@@ -613,8 +667,18 @@ impl<
         if let Some(security_deadline) = self.gap.security_deadline() {
             deadline = Self::earlier(deadline, security_deadline);
         }
+        for connection in self.gap.connections.iter().flatten() {
+            if let Some(disconnect_deadline) = connection.disconnect_deadline {
+                deadline = Self::earlier(deadline, disconnect_deadline);
+            }
+        }
         for pending in &self.sco.pending_setups {
             deadline = Self::earlier(deadline, pending.deadline);
+        }
+        for link in self.sco.links.iter().flatten() {
+            if let Some(disconnect_deadline) = link.disconnect_deadline {
+                deadline = Self::earlier(deadline, disconnect_deadline);
+            }
         }
         for pending in &self.sco.pending_incoming {
             deadline = Self::earlier(deadline, pending.deadline);
