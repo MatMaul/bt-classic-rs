@@ -777,6 +777,15 @@ impl<
 
         if let Some(connection) = self.gap.connection_mut_by_addr(addr) {
             connection.security.bonded = true;
+            // A `Link Key Notification` reports a key the controller derived
+            // during a successful pairing/authentication, so the link is
+            // authenticated regardless of the key's strength. The key type and
+            // `mitm_protected` carry how strong that authentication was, which
+            // is what the GAP level check consults. Keeping the two facts
+            // separate is also why a responder -- which never receives
+            // `Authentication Complete` (Vol 4 Part E §7.7.6) -- still records a
+            // successful pairing here.
+            connection.security.authenticated = true;
             // Record the key type so the GAP level check can rank the link.
             // A changed combination key keeps the type it replaces because the
             // changed key preserves that key's strength.
@@ -786,41 +795,29 @@ impl<
             match key_type {
                 LinkKeyType::AuthenticatedCombination
                 | LinkKeyType::AuthenticatedCombinationP256 => {
-                    connection.security.authenticated = true;
                     connection.security.mitm_protected = true;
                 }
-                // A changed combination key keeps the authentication
-                // properties of the key it replaces. Re-apply them from the
-                // type remembered for this peer so the flags are restored
-                // even when the change is reported before the link has been
-                // marked authenticated in this session. An unreported or
-                // non-authenticated prior type cannot prove MITM protection;
-                // it leaves the link's authenticated flag alone because that
-                // flag reflects the HCI authentication result, not the key
-                // type.
+                // A changed combination key keeps the MITM property of the key
+                // it replaces. An unreported prior type cannot prove MITM
+                // protection, so it leaves the flag alone.
                 LinkKeyType::ChangedCombination => {
                     if let Some(previous) = connection.security.key_type {
-                        let authenticated = matches!(
+                        connection.security.mitm_protected = matches!(
                             previous,
                             LinkKeyType::AuthenticatedCombination
                                 | LinkKeyType::AuthenticatedCombinationP256
                         );
-                        connection.security.mitm_protected = authenticated;
-                        if authenticated {
-                            connection.security.authenticated = true;
-                        }
                     }
                 }
                 // Every other key type is either legacy (combination) or
-                // explicitly unauthenticated (Just Works / debug). Clear both
-                // flags so a previous authenticated pairing cannot leak into
-                // this one.
+                // explicitly unauthenticated (Just Works / debug). It proves
+                // authentication but not MITM protection; the lower key rank
+                // keeps it from satisfying the higher GAP levels.
                 LinkKeyType::Combination
                 | LinkKeyType::DebugCombination
                 | LinkKeyType::UnauthenticatedCombination
                 | LinkKeyType::UnauthenticatedCombinationP256
                 | LinkKeyType::Unknown(_) => {
-                    connection.security.authenticated = false;
                     connection.security.mitm_protected = false;
                 }
             }
@@ -920,16 +917,17 @@ impl<
             .map(|connection| connection.handle);
         let mut changed = false;
         if let Some(connection) = self.gap.connection_mut_by_addr(addr) {
+            // Vol 4 Part E §7.7.45: a successful `Simple Pairing Complete`
+            // means Secure Simple Pairing succeeded on this link. Mark the link
+            // authenticated here because `Authentication Complete` -- the only
+            // other event that would do so -- is generated on the initiator
+            // only (§7.7.6). The responder would otherwise never record a
+            // successful pairing. MITM protection is left to the following
+            // `Link Key Notification`, whose key type carries the strength.
+            connection.security.authenticated = status.is_success();
             if !status.is_success() {
-                connection.security.authenticated = false;
                 connection.security.mitm_protected = false;
             }
-            // A successful Simple Pairing Complete only ends the SSP phases
-            // 1-4. The controller follows it with `Link Key Notification`
-            // (which reports the key type) and `Authentication Complete`
-            // (which finishes Phase 5). Do not assert authenticated or
-            // MITM-protected here: the key type decides whether the link is
-            // authenticated, per the locally requested requirements.
             // The pairing phase is over, but an `Authentication Requested`
             // procedure is still outstanding: the controller follows this event
             // with `Authentication Complete`. Clearing it here would let a host
@@ -1963,6 +1961,38 @@ mod tests {
     }
 
     #[test]
+    fn responder_ssp_records_authentication_without_authentication_complete() {
+        // A responder receives `Simple Pairing Complete` and `Link Key
+        // Notification`, but never `Authentication Complete` (Vol 4 Part E
+        // §7.7.6). A successful Just Works pairing must still leave the link
+        // authenticated so GAP Level 2 can be met once encryption is on.
+        let mut host = host_with(HostConfig::default(), None);
+
+        host.handle_simple_pairing_complete(Status::SUCCESS, link_addr());
+        host.handle_link_key_notification(
+            link_addr(),
+            LinkKey::new([0x11; 16]),
+            LinkKeyType::UnauthenticatedCombination,
+        );
+        host.handle_encryption_change(
+            Status::SUCCESS,
+            link_handle(),
+            EncryptionEnabled::OnAesCcm,
+            Some(16),
+        );
+
+        let security = host.security(link_handle()).expect("security");
+        assert!(security.authenticated);
+        assert!(!security.mitm_protected);
+        assert_eq!(
+            security.key_type,
+            Some(LinkKeyType::UnauthenticatedCombination)
+        );
+        assert!(security.meets_level(SecurityLevel::Level2));
+        assert!(!security.meets_level(SecurityLevel::Level3));
+    }
+
+    #[test]
     fn encryption_change_without_a_procedure_leaves_none_outstanding() {
         let mut host = host_with_procedure(None);
 
@@ -2246,8 +2276,11 @@ mod tests {
                 key_type: LinkKeyType::UnauthenticatedCombination,
             }) if handle == link_handle() && addr == link_addr()
         ));
+        // The link is authenticated (a key was generated), but the
+        // unauthenticated key type proves no MITM protection, which is what the
+        // mismatch reports.
         let security = host.security(link_handle()).expect("security");
-        assert!(!security.authenticated);
+        assert!(security.authenticated);
         assert!(!security.mitm_protected);
 
         // A key that meets the model does not produce the notice.

@@ -294,10 +294,11 @@ fn ssp_numeric_comparison_flow_completes() {
             ..
         }) if event_handle == handle
     ));
-    // Simple Pairing Complete alone must not claim authentication or MITM
-    // protection; the link key type is reported separately.
+    // A successful Simple Pairing Complete marks the link authenticated (a
+    // responder never receives Authentication Complete); the link key type
+    // reported separately decides MITM protection.
     let security = stack.security(handle).unwrap();
-    assert!(!security.authenticated);
+    assert!(security.authenticated);
     assert!(!security.mitm_protected);
 
     let key = LinkKey::new([0x5a; 16]);
@@ -342,7 +343,8 @@ fn unauthenticated_repairing_clears_mitm_state() {
     assert!(security.mitm_protected);
 
     // A later Just Works re-pairing reports an unauthenticated key and must
-    // clear the previous MITM guarantee.
+    // clear the previous MITM guarantee, while the successful re-pairing still
+    // leaves the link authenticated.
     let unauthenticated_key = LinkKey::new([0x22; 16]);
     controller.link_key_notification(
         &mut stack,
@@ -352,7 +354,7 @@ fn unauthenticated_repairing_clears_mitm_state() {
         LinkKeyType::UnauthenticatedCombination,
     );
     let security = stack.security(handle).unwrap();
-    assert!(!security.authenticated);
+    assert!(security.authenticated);
     assert!(!security.mitm_protected);
 
     // A changed-combination key retains the properties of its predecessor.
@@ -2242,8 +2244,10 @@ fn association_model_mismatch_is_reported_for_a_weaker_key() {
             key_type: LinkKeyType::UnauthenticatedCombination,
         }) if event_handle == handle
     ));
+    // The link is authenticated (a key was generated) but the unauthenticated
+    // key type proves no MITM protection, which is what the mismatch reports.
     let security = stack.security(handle).unwrap();
-    assert!(!security.authenticated);
+    assert!(security.authenticated);
     assert!(!security.mitm_protected);
 
     // An authenticated key matches the model and produces no notice.
