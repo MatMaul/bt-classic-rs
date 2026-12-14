@@ -101,6 +101,8 @@ pub(crate) mod option {
     pub const RETRANSMISSION_AND_FLOW_CONTROL: u8 = 0x04;
     pub const FCS: u8 = 0x05;
     pub const EXTENDED_FLOW_SPECIFICATION: u8 = 0x06;
+    // 0x07 Extended Window Size is a non-goal (see `doc/L2CAP.md`), so the
+    // window stays within the 6-bit Enhanced Control Field range of 1..=63.
 }
 
 /// The length of the Retransmission and Flow Control option value.

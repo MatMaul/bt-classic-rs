@@ -229,8 +229,8 @@ pub const ERTM_DEFAULT_MAX_TRANSMIT: u8 = 3;
 /// The ERTM `MaxTransmit` value that requests unlimited retransmissions.
 ///
 /// In Enhanced Retransmission mode a `MaxTransmit` of zero means infinite
-/// retransmissions (Core Vol 3 Part A §5.4). It is invalid only in legacy
-/// Retransmission mode, which this stack does not implement.
+/// retransmissions (Core Vol 3 Part A §5.4). It is invalid in legacy
+/// Retransmission mode, which is a non-goal (see `doc/L2CAP.md`).
 pub const ERTM_INFINITE_MAX_TRANSMIT: u8 = 0;
 
 /// The ERTM retransmission timeout sent in a Configure Request, in
@@ -253,7 +253,10 @@ pub const ERTM_DEFAULT_MPS: u16 = DEFAULT_MTU;
 
 /// The L2CAP channel mode.
 ///
-/// Streaming mode is intentionally not implemented.
+/// Only Basic and Enhanced Retransmission modes are supported. Streaming mode
+/// is intentionally not implemented; legacy Retransmission mode (0x01), Flow
+/// Control mode (0x02), and the Extended Window Size option are non-goals (see
+/// `doc/L2CAP.md`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub enum L2capMode {

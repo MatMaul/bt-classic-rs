@@ -13,6 +13,18 @@ Retransmission Mode (ERTM).
 - One L2CAP PDU at a time per channel in each direction.
 - L2CAP is the transport for SDP, A2DP/AVDTP, RFCOMM, and AVCTP.
 
+## Non-goals
+
+These L2CAP features are deliberately out of scope and will not be implemented.
+They are optional in Vol 3 Part A, and no profile in this workspace needs them;
+Basic mode remains the fallback for any peer that cannot negotiate ERTM.
+
+- **Extended Window Size option** (§5.7) and the Extended Control Field
+  (§3.3.2). The transmit window therefore stays within 1–63 frames and the
+  6-bit Enhanced Control Field is always used.
+- **Legacy Retransmission mode** (0x01, §8.4). Superseded by ERTM.
+- **Flow Control mode** (0x02, §8.5). Superseded by ERTM.
+
 ## CIDs and channel table
 
 - Signaling CID: `0x0001`.
@@ -558,7 +570,8 @@ media when configured.
   Configure Request, and the retransmission and monitor (`WAIT_F`) close checks
   are skipped so a zero-`MaxTransmit` channel never closes on the retry limit.
   Set `max_transmit: ERTM_INFINITE_MAX_TRANSMIT` (or `0`) to request it locally;
-  `0` is invalid only in legacy Retransmission mode, which is not implemented.
+  `0` is invalid in legacy Retransmission mode, which is a non-goal (see
+  [Non-goals](#non-goals)).
 - **Unacceptable configuration parameters:** a responder that answers
   `Unacceptable Parameters` must keep the channel in the configuration state so
   the requester can retry; the configuration deadline still bounds it. Removing

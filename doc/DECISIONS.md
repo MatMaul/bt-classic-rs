@@ -367,6 +367,30 @@ the pacing loop, inline arrays cannot be placed in a DMA region without moving
 the entire facade, and duplicating the ring in each profile crate would let the
 storage semantics drift.
 
+## D19 — L2CAP legacy and extended-window modes are non-goals
+
+**Context:** Vol 3 Part A marks every channel mode beyond Basic and Enhanced
+Retransmission as optional. No profile in this workspace (SDP, RFCOMM, AVCTP,
+A2DP, HFP, HID, OBEX, PAN) negotiates Streaming, legacy Retransmission, or Flow
+Control mode, and a 63-frame ERTM window covers the throughput they need.
+
+**Decision:** Basic and Enhanced Retransmission modes (D8) are the only L2CAP
+channel modes. The Extended Window Size option / Extended Control Field (§5.7,
+§3.3.2), legacy Retransmission mode (0x01, §8.4), and Flow Control mode (0x02,
+§8.5) are non-goals and will not be implemented. They are unadvertised and
+rejected during configuration; Basic mode remains the fallback for peers that
+cannot negotiate ERTM. Streaming mode remains unimplemented but is tracked
+separately, not as a non-goal.
+
+**Consequences:** The transmit window stays within 1–63 frames and the 6-bit
+Enhanced Control Field is always used. `doc/L2CAP.md` records the same scope
+under `## Non-goals`.
+
+**Alternatives rejected:** The legacy modes add ARQ variants for peers that are
+rare today, and the Extended Control Field doubles the sequence-space
+bookkeeping; both expand the bounded reliability state for no workspace interop
+benefit.
+
 ## Changing a decision
 
 If a decision needs to change:
