@@ -410,14 +410,11 @@ impl<'a> Eir<'a> {
     /// so the all-zero EIR a controller reports when it failed to receive an
     /// extended inquiry response is empty even though [`Eir::raw`] is not. A
     /// truncated first record is also empty because [`Eir::records`] yields
-    /// nothing for it.
+    /// nothing for it. A valid first record followed by a truncated tail is
+    /// still non-empty; the iterator simply stops at the truncated record.
     #[must_use]
-    pub const fn is_empty(self) -> bool {
-        if self.raw.is_empty() {
-            return true;
-        }
-        let length = self.raw[0] as usize;
-        length == 0 || self.raw.len() < length + 1
+    pub fn is_empty(self) -> bool {
+        self.records().next().is_none()
     }
 
     /// Iterates over the raw records.
@@ -818,8 +815,10 @@ mod tests {
         assert!(Eir::new(&[0x00, 0xff]).is_empty());
         // A truncated first record yields no records, so it is empty.
         assert!(Eir::new(&[0x05, EIR_FLAGS, 0x06]).is_empty());
-        // A complete first record makes the blob non-empty.
+        // A complete first record makes the blob non-empty, even when a
+        // truncated record follows it.
         assert!(!Eir::new(&[0x02, EIR_FLAGS, 0x06]).is_empty());
+        assert!(!Eir::new(&[0x02, EIR_FLAGS, 0x06, 0x05, EIR_TX_POWER]).is_empty());
     }
 
     #[test]
