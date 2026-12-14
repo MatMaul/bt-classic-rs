@@ -118,8 +118,8 @@ enum RxAction {
     Deliver,
     Duplicate,
     OutOfOrder,
-    /// The I-frame's TxSeq is ahead of the receive window and outside the
-    /// window advertised to the peer (§8.6.5.5 `With-Invalid-TxSeq`).
+    /// The I-frame's TxSeq is outside the receive window advertised to the
+    /// peer (§8.6.5.5 `With-Invalid-TxSeq`).
     InvalidTxSeq,
     RemoteBusy,
     Supervisory,
@@ -1393,8 +1393,28 @@ fn decide(
                     Sar::Continue | Sar::End => pdu.info_len > 0,
                 };
 
+            // §8.3.2.3: every I-frame's TxSeq must lie in the receive window
+            // anchored at BufferSeq, i.e. in `[BufferSeq, BufferSeq + TxWindow)`.
+            // The window is the only valid basis for classifying a frame:
+            // ExpectedTxSeq is merely a point inside it. A hard-coded half-space
+            // heuristic would be wrong for every negotiated window above 32
+            // (ERTM allows up to 63).
             let offset = distance(rx_expected, tx_seq);
-            if offset == 0 {
+            let buffer_offset = distance(rx_buffer_seq, tx_seq);
+            let expected_offset = distance(rx_buffer_seq, rx_expected);
+
+            // §8.6.5.5 With-Invalid-TxSeq: a TxSeq outside the receive window.
+            // The caller closes the channel when the window is wide enough that
+            // the sequence is unambiguous (§8.6.5.9).
+            if buffer_offset >= rx_window {
+                pdu.action = RxAction::InvalidTxSeq;
+            } else if offset != 0 && buffer_offset < expected_offset {
+                // §8.6.5.5 With-duplicate-TxSeq: inside the window but earlier
+                // than ExpectedTxSeq, i.e. a frame that has already been
+                // received (a lost acknowledgement being the usual cause). The
+                // payload is discarded and the frame only acknowledged.
+                pdu.action = RxAction::Duplicate;
+            } else if offset == 0 {
                 let state_valid = match sar {
                     Sar::Complete | Sar::Start => rx_sdu_expected.is_none(),
                     Sar::Continue => rx_sdu_expected
@@ -1413,18 +1433,9 @@ fn decide(
                     pdu.action = RxAction::Deliver;
                     pdu.needs_clear = matches!(sar, Sar::Complete | Sar::Start);
                 }
-            } else if offset > SEQ_MODULUS / 2 {
-                // A sequence that is more than half the 6-bit space ahead of
-                // ExpectedTxSeq is actually behind it: the I-frame has already
-                // been received and is a duplicate (with a lost acknowledgement
-                // being the usual cause). Keep the benign duplicate behaviour.
-                pdu.action = RxAction::Duplicate;
             } else {
-                // The frame is ahead of ExpectedTxSeq. It is only valid if it
-                // is still inside the sender's window, which is anchored at the
-                // last sequence number we acknowledged (`BufferSeq`), not at
-                // ExpectedTxSeq. A frame beyond that window is §8.6.5.5
-                // `With-Invalid-TxSeq`. Out-of-order frames are discarded and
+                // §8.6.5.5 With-unexpected-TxSeq: inside the window but later
+                // than ExpectedTxSeq. Out-of-order frames are discarded and
                 // selectively rejected, so only the frame shape is validated
                 // here.
                 if !shape_valid {
@@ -1432,17 +1443,13 @@ fn decide(
                     pdu.action = RxAction::Discard;
                     return;
                 }
-                if distance(rx_buffer_seq, tx_seq) < rx_window {
-                    if rx_ready {
-                        // §8.6.5.9 RECV: with LocalBusy = TRUE a
-                        // Not-With-Expected-TxSeq I-frame is only passed to TX;
-                        // it must not trigger a SREJ/REJ.
-                        pdu.action = RxAction::Discard;
-                    } else {
-                        pdu.action = RxAction::OutOfOrder;
-                    }
+                if rx_ready {
+                    // §8.6.5.9 RECV: with LocalBusy = TRUE a
+                    // Not-With-Expected-TxSeq I-frame is only passed to TX;
+                    // it must not trigger a SREJ/REJ.
+                    pdu.action = RxAction::Discard;
                 } else {
-                    pdu.action = RxAction::InvalidTxSeq;
+                    pdu.action = RxAction::OutOfOrder;
                 }
             }
         }
@@ -2133,6 +2140,62 @@ mod tests {
         assert!(channel.pending_ack, "the duplicate must be acknowledged");
         assert_eq!(channel.counters().invalid_tx_seq, 0);
         assert_eq!(channel.counters().sequence_errors, 0);
+    }
+
+    #[test]
+    fn far_ahead_frame_with_wide_window_is_out_of_order() {
+        // A TxWindow above 32 lets a frame be more than half the 6-bit space
+        // ahead of ExpectedTxSeq while still inside the receive window. It must
+        // be classified as out-of-order and selectively rejected, not written
+        // off as a stale duplicate.
+        let mut local = ErtmParams::new();
+        local.tx_window = 40;
+        let remote = ErtmParams::new();
+        let mut channel = ErtmChannel::new(&local, &remote);
+        let mut sdu = Vec::<u8, 1024>::new();
+
+        // Deliver frame 0 in order without building an acknowledgement, so
+        // BufferSeq stays at 0 while ExpectedTxSeq advances to 1.
+        let first = receive(
+            &mut channel,
+            &mut sdu,
+            i_frame(Sar::Complete, 0),
+            &[0x00],
+            true,
+        );
+        assert!(first.data);
+
+        // Send the acknowledgement, so BufferSeq advances to 1 while the
+        // channel waits for ExpectedTxSeq = 1.
+        assert!(matches!(
+            channel.next_frame(Instant::ZERO, &[]),
+            Some(ErtmTxFrame::S {
+                function: Supervisory::Rr,
+                ..
+            })
+        ));
+
+        // Frame 35 is 34 ahead of ExpectedTxSeq but only 34 into the 40-frame
+        // window anchored at BufferSeq, so it is With-unexpected-TxSeq.
+        let result = receive(
+            &mut channel,
+            &mut sdu,
+            i_frame(Sar::Complete, 35),
+            &[0x35],
+            true,
+        );
+        assert!(!result.fatal, "an in-window TxSeq must not close");
+        assert!(!result.data, "an out-of-order payload must be discarded");
+        assert_eq!(channel.counters().invalid_tx_seq, 0);
+
+        // Frames 1 through 34 are now gaps and must be selectively rejected.
+        let mut srejs = Vec::<u8, 64>::new();
+        while let Some(req_seq) = next_srej(&mut channel) {
+            srejs.push(req_seq).unwrap();
+        }
+        assert_eq!(srejs.len(), 34);
+        assert_eq!(srejs.first().copied(), Some(1));
+        assert_eq!(srejs.last().copied(), Some(34));
     }
 
     #[test]
