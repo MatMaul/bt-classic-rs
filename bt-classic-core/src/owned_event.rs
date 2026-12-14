@@ -350,6 +350,11 @@ pub enum OwnedEvent {
         #[debug("{:?}", "***")]
         passkey: u32,
     },
+    /// The controller needs the remote device's OOB Hash C and Randomizer R.
+    RemoteOobDataRequest {
+        /// Remote address.
+        addr: BdAddr,
+    },
     /// The controller requests a legacy PIN code.
     PinCodeRequest {
         /// Remote address.
@@ -622,6 +627,7 @@ impl Event<'_> {
             Self::UserPasskeyNotification { addr, passkey } => {
                 OwnedEvent::UserPasskeyNotification { addr, passkey }
             }
+            Self::RemoteOobDataRequest { addr } => OwnedEvent::RemoteOobDataRequest { addr },
             Self::PinCodeRequest { addr } => OwnedEvent::PinCodeRequest { addr },
             Self::AuthenticationComplete {
                 handle,

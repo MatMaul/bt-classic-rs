@@ -650,6 +650,9 @@ pub(super) enum EventMeta {
         addr: BdAddr,
         passkey: u32,
     },
+    RemoteOobDataRequest {
+        addr: BdAddr,
+    },
     PinCodeRequest {
         addr: BdAddr,
     },
@@ -755,6 +758,7 @@ impl EventMeta {
             | Self::UserConfirmationRequest { .. }
             | Self::UserPasskeyRequest { .. }
             | Self::UserPasskeyNotification { .. }
+            | Self::RemoteOobDataRequest { .. }
             | Self::PinCodeRequest { .. }
             | Self::AuthenticationComplete { .. }
             | Self::EncryptionChanged { .. }
@@ -934,6 +938,7 @@ impl EventMeta {
             Self::UserPasskeyNotification { addr, passkey } => {
                 Some(Event::UserPasskeyNotification { addr, passkey })
             }
+            Self::RemoteOobDataRequest { addr } => Some(Event::RemoteOobDataRequest { addr }),
             Self::PinCodeRequest { addr } => Some(Event::PinCodeRequest { addr }),
             Self::AuthenticationComplete {
                 handle,

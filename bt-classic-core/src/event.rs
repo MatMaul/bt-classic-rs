@@ -371,6 +371,19 @@ pub enum Event<'a> {
         #[debug("{:?}", "***")]
         passkey: u32,
     },
+    /// The controller needs the remote device's OOB Hash C and Randomizer R
+    /// (Vol 4 Part E §7.7.44).
+    ///
+    /// This is only emitted when no static entry for `addr` exists in
+    /// [`crate::SecurityConfig::oob_data`] but the host advertised OOB data to
+    /// the peer, for example through [`crate::SecurityConfig::oob_data_present`].
+    /// Reply with [`crate::Host::reply_oob_data`], or reject with
+    /// [`crate::Host::reject_pairing`] so the controller falls back to normal
+    /// pairing.
+    RemoteOobDataRequest {
+        /// Remote address.
+        addr: BdAddr,
+    },
     /// The controller requests a legacy PIN code.
     PinCodeRequest {
         /// Remote address.

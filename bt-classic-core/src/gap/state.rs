@@ -157,6 +157,8 @@ pub enum SecurityRequestKind {
     UserConfirmation,
     /// `User Passkey Request`.
     UserPasskey,
+    /// `Remote OOB Data Request`.
+    RemoteOobData,
 }
 
 /// A controller security request awaiting an application reply.

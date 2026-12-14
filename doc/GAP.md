@@ -193,12 +193,18 @@ SSP and legacy pairing:
 - OOB data is configured per peer (`Host::set_oob_data` at runtime, or
   `SecurityConfig::set_oob_data` and the `with_oob_*` builders at construction)
   and carries independent P-192 and P-256 C/R pairs. A `Remote OOB Data
-  Request` is answered automatically for the matching address. When Secure
+  Request` with a matching entry is answered automatically. When Secure
   Connections host support was accepted, the answer is always `Remote OOB
   Extended Data Request Reply`; a missing P-192 or P-256 pair is encoded as
   zeros, as Vol 4 Part E §7.1.53 requires. Without Secure Connections, the host
   uses the legacy P-192 reply when P-192 data exists and rejects a P-256-only
   entry, which the legacy command cannot carry.
+- An application that manages OOB data dynamically can advertise it with
+  `SecurityConfig::oob_data_present` and no static table entry. The resulting
+  `Remote OOB Data Request` is surfaced as `Event::RemoteOobDataRequest`, and
+  the application answers it with `Host::reply_oob_data` (or rejects it with
+  `Host::reject_pairing`). A request is still rejected immediately when the host
+  advertised no OOB data.
 - If Secure Simple Pairing fails, the host discards the peer's OOB data (Vol 3
   Part C §5.2.2.7) so a retry falls back to the in-band association model
   instead of reusing stale C/R values. This is triggered by a negative `Simple

@@ -66,13 +66,17 @@ pub struct SecurityConfig {
     pub pairing_authorization: PairingAuthorization,
     /// Per-peer out-of-band pairing data.
     ///
-    /// A `Remote OOB Data Request` is answered automatically from the entry
-    /// matching the remote address. When Secure Connections host support was
-    /// accepted, the answer is always
-    /// `Remote OOB Extended Data Request Reply`, with zeros for any missing
-    /// P-192 or P-256 pair. Otherwise the legacy P-192 reply is used. A
-    /// request with no matching entry is rejected with the HCI
-    /// OOB-not-available status.
+    /// A `Remote OOB Data Request` matching an entry is answered automatically,
+    /// with the values from that entry. When Secure Connections host support was
+    /// accepted, the answer is always `Remote OOB Extended Data Request Reply`,
+    /// with zeros for any missing P-192 or P-256 pair. Otherwise the legacy
+    /// P-192 reply is used.
+    ///
+    /// When there is no matching entry but [`Self::oob_data_present`] advertises
+    /// OOB data, the request is reported as
+    /// [`crate::Event::RemoteOobDataRequest`] so the application can supply the
+    /// values with [`crate::Host::reply_oob_data`]. A request is rejected with
+    /// the HCI OOB-not-available status when the host advertised no OOB data.
     pub oob_data: [Option<PeerOobData>; MAX_OOB_DATA],
     /// Start link security automatically after each ACL connection completes.
     ///
@@ -212,8 +216,9 @@ impl SecurityConfig {
     /// values it actually carries. P-256 is only advertised when Secure
     /// Connections is enabled, because the host cannot use it otherwise. With
     /// no matching entry the configured [`Self::oob_data_present`] value is
-    /// reported, so an application that manages OOB data itself can still
-    /// advertise it.
+    /// reported, so an application that manages OOB data dynamically can still
+    /// advertise it; the resulting request is then surfaced as
+    /// [`crate::Event::RemoteOobDataRequest`] instead of being refused.
     #[must_use]
     pub fn reported_oob_data_present_for(
         &self,
