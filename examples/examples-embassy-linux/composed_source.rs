@@ -307,6 +307,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("opened HCI device {dev}");
 
     let mut config = common::host_config("bt-classic composed source");
+    // The HFP/HSP gateways carry SCO over HCI, so enable the synchronous
+    // flow-control reporting that replenishes the host-to-controller credit.
+    config.sco_over_hci = true;
     config.controller_to_host_flow_control = true;
     config.sdp = SdpConfig {
         services: SDP_SERVICES,

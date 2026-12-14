@@ -1608,9 +1608,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let transport = bt_hci_linux::Transport::new(options.dev)?;
     println!("opened HCI device {}", options.dev);
     let mut config = common::host_config("bt-classic audio source");
-    // Synchronous flow control must be enabled so the controller reports SCO
-    // packet completions; otherwise the host stalls after the controller's
-    // initial SCO buffer count.
+    // Route SCO over HCI and enable host-to-controller synchronous flow
+    // control, so the controller reports SCO packet completions. Without the
+    // completions the host stalls after the controller's initial SCO buffer
+    // count. The HFP/HSP path carries SCO, so it needs both here.
+    config.sco_over_hci = true;
     config.controller_to_host_flow_control = true;
     config.sdp = SdpConfig {
         services: SDP_SERVICES,

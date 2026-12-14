@@ -168,12 +168,19 @@ pub struct HostConfig {
     /// interface is not wired, which is the case on the Pico W's CYW43439.
     ///
     /// The routing command is only sent when the controller reports a
-    /// matching manufacturer, so other controllers are unaffected. When
+    /// matching manufacturer, so other controllers are unaffected.
+    ///
+    /// Setting this also enables host-to-controller synchronous flow control
+    /// with `Write Synchronous Flow Control Enable`, so the controller reports
+    /// completions for the SCO/eSCO packets the host sends and replenishes the
+    /// `Read Buffer Size` synchronous buffer count. That direction is
+    /// independent of [`Self::controller_to_host_flow_control`]; without the
+    /// command the host stops sending once the initial synchronous count is
+    /// used up (Vol 4 Part E §4.1.1, §7.3.37). When
     /// [`Self::controller_to_host_flow_control`] is also set, the
-    /// initialization sequence enables synchronous flow control reporting and
-    /// advertises one synchronous RX buffer per link. A controller that rejects
-    /// the combined flow-control value falls back to ACL-only flow control and
-    /// zero synchronous buffers.
+    /// initialization sequence additionally advertises one synchronous RX
+    /// buffer per link; a controller that rejects the combined flow-control
+    /// value falls back to ACL-only controller-to-host flow control.
     pub sco_over_hci: bool,
     /// Host ACL buffer size advertised when controller-to-host flow control is
     /// configured.

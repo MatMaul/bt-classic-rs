@@ -233,20 +233,24 @@ SCO/eSCO support belongs to the core. Profiles use it as follows:
   inbound payload larger than the negotiated `RX_Packet_Length` (counting it in
   `sco_protocol_errors`). A negotiated length of zero disables that direction's
   check.
-- **SCO flow control:** `Set Controller To Host Flow Control` requests both ACL
-  and synchronous completions (`0x03`) only when `HostConfig::sco_over_hci` is
-  set; otherwise it sends the ACL-only value (`0x01`). If a controller rejects
-  the combined value with `Command Disallowed` (`0x0c`), initialization retries
-  with `0x01`, advertises zero synchronous buffers, and leaves
-  `Write Synchronous Flow Control Enable` off. That command only controls whether
-  the controller *reports* completions for synchronous packets sent from the
-  host; the `Total_Num_Synchronous_Data_Packets` from `Read Buffer Size` is a
-  host-to-controller credit limit shared by every synchronous link from the
-  first packet regardless of it (Vol 4 Part E §4.1.1). `Host::poll_sco` therefore enforces that count from the
+- **SCO flow control:** `Write Synchronous Flow Control Enable` is sent
+  whenever `HostConfig::sco_over_hci` is set, because it controls whether the
+  controller reports completions for the synchronous packets the host sends
+  (Vol 4 Part E §7.3.37); that host-to-controller direction is independent of
+  controller-to-host flow control. The `Total_Num_Synchronous_Data_Packets`
+  from `Read Buffer Size` is a host-to-controller credit limit shared by every
+  synchronous link from the first packet (Vol 4 Part E §4.1.1), replenished by
+  those completions. `Host::poll_sco` therefore enforces that count from the
   first packet and `Host::sco_host_to_controller_flow_control` reports whether
   the completions that replenish it are enabled. The init stage records its
   success in `HciState::sco_flow_control_enabled`; a rejection leaves it off and
   the advertised count becomes the link's entire credit budget.
+  Separately, `Set Controller To Host Flow Control` requests both ACL and
+  synchronous *inbound* completions (`0x03`) only when `sco_over_hci` is set;
+  otherwise it sends the ACL-only value (`0x01`). If a controller rejects the
+  combined value with `Command Disallowed` (`0x0c`), initialization retries with
+  `0x01` and advertises zero synchronous inbound buffers, but the
+  host-to-controller synchronous completions remain enabled.
   Some controllers (Intel parts, for example) accept synchronous flow control
   but then never send `NumberOfCompletedPackets` for SCO/eSCO packets. The
   advertised count would then stop submission after a few packets, which looks

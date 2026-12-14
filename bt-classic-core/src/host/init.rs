@@ -246,13 +246,14 @@ impl<
             // effectively unlimited when the host will not return completions
             // (see `host_acl_packet_count`).
             InitStage::HostBufferSize => true,
-            InitStage::WriteSynchronousFlowControlEnable => {
-                // Only enable the controller's synchronous completion reporting
-                // when the combined flow-control command actually enabled
-                // synchronous flow control. Falling back to ACL-only leaves it
-                // off.
-                self.hci.sco_host_flow_control
-            }
+            // `Write Synchronous Flow Control Enable` controls whether the
+            // controller reports completions for the synchronous packets the
+            // host sends (Vol 4 Part E §7.3.37). That host-to-controller
+            // direction is independent of controller-to-host flow control, so
+            // it is enabled whenever the host routes SCO over HCI: the
+            // `Read Buffer Size` synchronous buffer count is a hard credit
+            // limit that only these completions replenish (§4.1.1).
+            InitStage::WriteSynchronousFlowControlEnable => self.config.sco_over_hci,
             InitStage::WriteScoRouting => {
                 if !self.config.sco_over_hci {
                     return false;
@@ -581,8 +582,10 @@ impl<
                 // host. Host-to-controller ACL credits from `Read Buffer Size`
                 // are independent and are always enforced.
                 self.hci.host_flow_control = true;
-                // Only the combined value enables synchronous completions; an
-                // ACL-only fallback leaves them off.
+                // Only the combined value enables synchronous completions in the
+                // controller-to-host direction; an ACL-only fallback leaves
+                // them off. The host-to-controller direction is controlled
+                // separately by `Write Synchronous Flow Control Enable`.
                 self.hci.sco_host_flow_control =
                     self.config.sco_over_hci && !self.hci.sco_flow_control_fallback;
             }
@@ -696,6 +699,29 @@ mod tests {
             ..HostConfig::default()
         };
         assert_eq!(flow_control_enable(config), 0x03);
+    }
+
+    #[test]
+    fn synchronous_flow_control_is_enabled_whenever_sco_is_routed_over_hci() {
+        // `Write Synchronous Flow Control Enable` covers host-to-controller
+        // completions and must not be gated on controller-to-host flow control
+        // (Vol 4 Part E §4.1.1, §7.3.37).
+        let stack: Host<4, 8, 1024, 672, 16, 64> = Host::new(HostConfig {
+            controller_to_host_flow_control: false,
+            sco_over_hci: true,
+            ..HostConfig::default()
+        });
+        assert!(stack.init_stage_applicable(InitStage::WriteSynchronousFlowControlEnable));
+    }
+
+    #[test]
+    fn synchronous_flow_control_is_skipped_without_sco_over_hci() {
+        let stack: Host<4, 8, 1024, 672, 16, 64> = Host::new(HostConfig {
+            controller_to_host_flow_control: true,
+            sco_over_hci: false,
+            ..HostConfig::default()
+        });
+        assert!(!stack.init_stage_applicable(InitStage::WriteSynchronousFlowControlEnable));
     }
 
     fn host_buffer_size_params<const ACL_MTU: usize, const SCO_MTU: usize>(

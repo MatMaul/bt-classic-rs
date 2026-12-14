@@ -282,13 +282,59 @@ fn synchronous_flow_control_falls_back_to_acl_only() {
     assert_eq!(
         &host_buffers.packet[3..],
         &[0x00, 0x04, 60, 0x08, 0x00, 0x00, 0x00],
-        "the fallback advertises zero synchronous buffers"
+        "the fallback advertises zero synchronous inbound buffers"
     );
     assert!(
         commands
             .iter()
-            .all(|command| command.opcode != op::WRITE_SYNCHRONOUS_FLOW_CONTROL_ENABLE),
-        "synchronous flow control reporting stays off after the fallback"
+            .any(|command| command.opcode == op::WRITE_SYNCHRONOUS_FLOW_CONTROL_ENABLE),
+        "host-to-controller synchronous completions stay enabled after the \
+         controller-to-host fallback"
+    );
+    assert!(
+        stack.sco_host_to_controller_flow_control(),
+        "the host still receives synchronous completions for packets it sends"
+    );
+    assert!(
+        !stack.sco_controller_to_host_flow_control(),
+        "the controller-to-host synchronous direction fell back to off"
+    );
+}
+
+#[test]
+fn synchronous_flow_control_is_enabled_without_controller_to_host_flow_control() {
+    let now = Instant::from_micros(0);
+    let config = HostConfig {
+        controller_to_host_flow_control: false,
+        sco_over_hci: true,
+        ..HostConfig::default()
+    };
+    let mut stack = DefaultHost::new(config);
+    let controller = FakeController::default();
+
+    stack.init(now);
+    let outcome = controller.run_until_ready(&mut stack, now).unwrap();
+
+    let command = outcome
+        .commands
+        .iter()
+        .find(|command| command.opcode == op::WRITE_SYNCHRONOUS_FLOW_CONTROL_ENABLE)
+        .expect("host-to-controller synchronous completions must be enabled");
+    assert_eq!(command.packet, [0x2f, 0x0c, 0x01, 0x01]);
+    assert!(
+        stack.sco_host_to_controller_flow_control(),
+        "the controller replenishes the host-to-controller SCO credit"
+    );
+    assert!(
+        !stack.sco_controller_to_host_flow_control(),
+        "controller-to-host flow control was not requested"
+    );
+    assert!(
+        outcome
+            .commands
+            .iter()
+            .all(|command| command.opcode != op::SET_CONTROLLER_TO_HOST_FLOW_CONTROL),
+        "controller-to-host flow control is disabled"
     );
 }
 
