@@ -51,7 +51,7 @@ Bluetooth Classic (BR/EDR) host stack, plus profile crates.
 
 Library crates:
 
-- [`bt-classic-core`](bt-classic-core/README.md) — HCI, GAP, L2CAP (basic + ERTM), SCO/eSCO, and SDP.
+- [`bt-classic-core`](bt-classic-core/README.md) — HCI, GAP, L2CAP (basic + ERTM + streaming), SCO/eSCO, and SDP.
 - [`bt-classic-sbc`](bt-classic-sbc/README.md) — the SBC codec, AVDTP SBC capability negotiation, and mSBC.
 - [`bt-classic-a2dp`](bt-classic-a2dp/README.md) — AVDTP, RTP, SDP records, and the A2DP facades.
 - [`bt-classic-rfcomm`](bt-classic-rfcomm/README.md) — TS 07.10 framing, MCC, multiplexer/DLC state machines,
@@ -131,7 +131,8 @@ Test-only crates: `bt-classic-tests`,
 
 ## Working rules
 
-- Prefer small, focused changes that preserve the existing public API.
+- Prefer small, focused changes when possible.
+- For now the API is not stable at all so feel free to break it, we want clean design with no compatibility layer.
 - Add tests at the lowest layer that can catch the regression, then add a
   simulated end-to-end test.
 - Run the live interop suites with the default test-thread count. Do not pass
