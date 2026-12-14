@@ -327,6 +327,12 @@ pub enum Event<'a> {
         key: LinkKey,
         /// Link key type.
         key_type: LinkKeyType,
+        /// Whether either side requested bonding for this pairing.
+        ///
+        /// A non-bonded key may be discarded at any time (Vol 3 Part C
+        /// §5.2.2.3 Table 5.2); a bonded key should be retained by the
+        /// application.
+        bonded: bool,
     },
     /// The controller reported an unusable link key that the host rejected.
     ///

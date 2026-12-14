@@ -407,10 +407,15 @@ link-key-type and key-size constraints remain enforced by
 
 Link-key replies follow Vol 4 Part E §7.7.23. The manager keeps a bounded
 per-peer store keyed by `BdAddr`, holding each key next to the `LinkKeyType`
-reported by `Link Key Notification`, and answers a `Link Key Request` from that
-peer's own entry (Vol 4 Part E §7.7.24, Vol 3 Part C §6.5). The store retains up
-to `MAX_STORED_LINK_KEYS` (8) peers; a new peer evicts the least-recently used
-bond, and re-pairing or re-seeding an existing peer refreshes its recency. The
+and `bonded` flag reported by `Link Key Notification`, and answers a `Link Key
+Request` from that peer's own entry (Vol 4 Part E §7.7.24, Vol 3 Part C §6.5).
+`bonded` is true when either side's `Authentication_Requirements` requested
+dedicated or general bonding; application-seeded keys default to bonded. The
+store retains up to `MAX_STORED_LINK_KEYS` (8) peers; a new peer evicts the
+least-recently used non-bonded entry first, so a transient pairing cannot evict
+a persisted bond, and falls back to the least-recently used bond only when every
+entry is bonded. Re-pairing or re-seeding an existing peer refreshes its
+recency. The
 key is offered only when `link_key_meets_level` accepts its type for the active
 level. The active level is the configured `SecurityLevel`, raised by the most
 recent `Event::SecurityRequired` requirements (a MITM requirement implies

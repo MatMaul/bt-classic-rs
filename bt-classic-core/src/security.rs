@@ -65,8 +65,10 @@ const MAX_SECURITY_NOTICES: usize = 16;
 ///
 /// Bonds outlive connections, so this is deliberately independent of the
 /// host's `MAX_CONNECTIONS`. When the store is full, storing a key for a new
-/// peer evicts the least-recently used entry; keys can be re-seeded from
-/// application persistence with [`SecurityManager::store_link_key`].
+/// peer evicts the least-recently used non-bonded entry first (and the least
+/// recently used bonded entry only when every stored key is bonded); keys can
+/// be re-seeded from application persistence with
+/// [`SecurityManager::store_link_key`].
 pub const MAX_STORED_LINK_KEYS: usize = 8;
 
 /// Maximum number of peers whose authentication failures are being tracked.
@@ -496,6 +498,8 @@ pub struct StoredLinkKey {
     pub key: LinkKey,
     /// Reported key type, or `None` when the type is unknown.
     pub key_type: Option<LinkKeyType>,
+    /// Whether this key came from a bonding pairing and must outlive the link.
+    pub bonded: bool,
 }
 
 impl StoredLinkKey {
@@ -506,6 +510,7 @@ impl StoredLinkKey {
             addr,
             key,
             key_type: None,
+            bonded: true,
         }
     }
 
@@ -516,7 +521,15 @@ impl StoredLinkKey {
             addr,
             key,
             key_type: Some(key_type),
+            bonded: true,
         }
+    }
+
+    /// Sets whether this key came from a bonding pairing.
+    #[must_use]
+    pub const fn with_bonded(mut self, bonded: bool) -> Self {
+        self.bonded = bonded;
+        self
     }
 }
 
@@ -725,16 +738,20 @@ impl SecurityManager {
     /// strength requirement; an entry without one cannot prove a Table 5.8
     /// requirement and is only offered when the active level does not
     /// constrain the key type. Storing again for an existing peer refreshes its
-    /// recency, and when the store is full the least-recently used peer is
-    /// evicted first.
+    /// recency. When the store is full, the least-recently used non-bonded
+    /// entry is evicted first, so a transient pairing cannot evict a persisted
+    /// bond; if every entry is bonded, the least-recently used bond is evicted.
     pub fn store_link_key(&mut self, entry: StoredLinkKey) {
         if let Some(index) = self.find_link_key(entry.addr) {
             // Re-pairing or re-seeding refreshes the entry's recency.
             let _ = self.link_keys.remove(index);
         } else if self.link_keys.is_full() {
-            // Keep the newest bond: drop the least-recently used entry. The
-            // evicted key can be re-seeded from application persistence.
-            let _ = self.link_keys.remove(0);
+            let index = self
+                .link_keys
+                .iter()
+                .position(|stored| !stored.bonded)
+                .unwrap_or(0);
+            let _ = self.link_keys.remove(index);
         }
         let _ = self.link_keys.push(entry);
     }
@@ -868,6 +885,7 @@ impl SecurityManager {
                 addr,
                 key,
                 key_type,
+                bonded,
             } => {
                 // A changed combination key preserves the strength of the key
                 // it replaces, so it keeps a previously reported type for the
@@ -882,6 +900,7 @@ impl SecurityManager {
                     addr: *addr,
                     key: *key,
                     key_type: stored_type,
+                    bonded: *bonded,
                 });
                 self.clear_authentication_failure(*addr);
                 self.notify(SecurityNotice::LinkKeyGenerated {
@@ -1903,6 +1922,7 @@ mod tests {
             addr: PEER,
             key,
             key_type: LinkKeyType::AuthenticatedCombination,
+            bonded: true,
         });
         assert_eq!(
             security.link_key(PEER),
@@ -1950,6 +1970,7 @@ mod tests {
             addr: PEER,
             key,
             key_type: LinkKeyType::AuthenticatedCombination,
+            bonded: true,
         });
         assert_eq!(
             security.link_key(PEER).and_then(|entry| entry.key_type),
@@ -1975,6 +1996,7 @@ mod tests {
             addr: PEER,
             key,
             key_type: LinkKeyType::UnauthenticatedCombination,
+            bonded: true,
         });
         strict.handle_event(&Event::LinkKeyRequest { addr: PEER });
         assert_eq!(
@@ -1990,6 +2012,7 @@ mod tests {
             addr: PEER,
             key,
             key_type: LinkKeyType::UnauthenticatedCombination,
+            bonded: true,
         });
         relaxed.handle_event(&Event::LinkKeyRequest { addr: PEER });
         assert_eq!(
@@ -2009,6 +2032,7 @@ mod tests {
             addr: PEER,
             key: LinkKey::new([0x7c; 16]),
             key_type: LinkKeyType::Combination,
+            bonded: true,
         });
 
         security.handle_event(&Event::LinkKeyRequest { addr: PEER });
@@ -2058,6 +2082,7 @@ mod tests {
             addr: PEER,
             key,
             key_type: LinkKeyType::UnauthenticatedCombination,
+            bonded: true,
         });
         security.handle_event(&Event::SecurityRequired {
             handle: handle(),
@@ -2101,6 +2126,7 @@ mod tests {
                 addr,
                 key,
                 key_type: LinkKeyType::AuthenticatedCombination,
+                bonded: true,
             });
         }
 
@@ -2164,6 +2190,7 @@ mod tests {
             addr: PEER,
             key: replacement,
             key_type: LinkKeyType::AuthenticatedCombination,
+            bonded: true,
         });
 
         assert_eq!(security.link_keys().count(), 2);
@@ -2198,12 +2225,14 @@ mod tests {
             addr: PEER,
             key: first,
             key_type: LinkKeyType::AuthenticatedCombination,
+            bonded: true,
         });
 
         security.handle_event(&Event::LinkKeyNotification {
             addr: PEER,
             key: changed,
             key_type: LinkKeyType::ChangedCombination,
+            bonded: true,
         });
 
         assert_eq!(
@@ -2279,6 +2308,32 @@ mod tests {
     }
 
     #[test]
+    fn a_non_bonded_key_is_evicted_before_a_bonded_one() {
+        let mut security = manager();
+        for index in 0..(MAX_STORED_LINK_KEYS as u8 - 1) {
+            security.store_link_key(StoredLinkKey::with_type(
+                BdAddr::new([index; 6]),
+                LinkKey::new([index; 16]),
+                LinkKeyType::AuthenticatedCombination,
+            ));
+        }
+        let transient_addr = BdAddr::new([0xee; 6]);
+        security.store_link_key(
+            StoredLinkKey::new(transient_addr, LinkKey::new([0xee; 16])).with_bonded(false),
+        );
+        let newcomer = BdAddr::new([0xff; 6]);
+        security.store_link_key(StoredLinkKey::with_type(
+            newcomer,
+            LinkKey::new([0xff; 16]),
+            LinkKeyType::AuthenticatedCombination,
+        ));
+
+        assert_eq!(security.link_key(transient_addr), None);
+        assert!(security.link_key(BdAddr::new([0; 6])).is_some());
+        assert!(security.link_key(newcomer).is_some());
+    }
+
+    #[test]
     fn reset_keeps_stored_link_keys() {
         let mut security = manager();
         let key = LinkKey::new([0x11; 16]);
@@ -2286,6 +2341,7 @@ mod tests {
             addr: PEER,
             key,
             key_type: LinkKeyType::AuthenticatedCombination,
+            bonded: true,
         });
 
         security.on_connected(handle());
@@ -2433,6 +2489,7 @@ mod tests {
             addr: PEER,
             key,
             key_type: LinkKeyType::AuthenticatedCombination,
+            bonded: true,
         });
         security.on_connected(handle);
         security.handle_event(&Event::AuthenticationComplete {

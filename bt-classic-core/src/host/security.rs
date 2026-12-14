@@ -934,6 +934,14 @@ impl<
             .gap
             .connection_by_addr(addr)
             .map(|connection| connection.handle);
+        // A pairing bonds when either side's Authentication_Requirements
+        // requests dedicated or general bonding (Vol 3 Part C §6.5).
+        let bonded = self.authentication_requirements_for(addr).request_bonding()
+            || self.gap.connection_by_addr(addr).is_some_and(|connection| {
+                connection
+                    .remote_authentication_requirements
+                    .request_bonding()
+            });
 
         if let Some(connection) = self.gap.connection_mut_by_addr(addr) {
             connection.security.bonded = true;
@@ -1028,6 +1036,7 @@ impl<
             addr,
             key,
             key_type,
+            bonded,
         });
         if mismatch {
             self.push_event(EventMeta::SecurityMismatch {
@@ -2601,6 +2610,50 @@ mod tests {
             Some(Event::LinkKeyNotification { .. })
         ));
         assert_eq!(host.poll_event(), None);
+    }
+
+    #[test]
+    fn link_key_notification_reports_the_bonding_requirement() {
+        let mut host = ready_host_with(HostConfig::default());
+        host.handle_link_key_notification(
+            link_addr(),
+            LinkKey::new([0x11; 16]),
+            LinkKeyType::UnauthenticatedCombination,
+        );
+        assert!(matches!(
+            host.poll_event(),
+            Some(Event::LinkKeyNotification { bonded: false, .. })
+        ));
+
+        let mut config = HostConfig::default();
+        config.security.authentication_requirements = AuthenticationRequirements::GENERAL_BONDING;
+        let mut host = ready_host_with(config);
+        host.handle_link_key_notification(
+            link_addr(),
+            LinkKey::new([0x22; 16]),
+            LinkKeyType::UnauthenticatedCombination,
+        );
+        assert!(matches!(
+            host.poll_event(),
+            Some(Event::LinkKeyNotification { bonded: true, .. })
+        ));
+
+        let mut host = ready_host_with(HostConfig::default());
+        host.handle_io_capability_response(
+            link_addr(),
+            IoCapabilities::DisplayYesNo.to_hci(),
+            0,
+            AuthenticationRequirements::DEDICATED_BONDING,
+        );
+        host.handle_link_key_notification(
+            link_addr(),
+            LinkKey::new([0x33; 16]),
+            LinkKeyType::AuthenticatedCombination,
+        );
+        assert!(matches!(
+            host.poll_event(),
+            Some(Event::LinkKeyNotification { bonded: true, .. })
+        ));
     }
 
     #[test]

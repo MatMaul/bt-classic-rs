@@ -82,6 +82,7 @@ fn link_key_request_before_connection_is_answered_and_notified() {
             addr,
             key: reported,
             key_type,
+            bonded,
         } => {
             assert_eq!(addr, PEER);
             assert_eq!(reported.as_bytes(), key.as_bytes());
@@ -93,6 +94,7 @@ fn link_key_request_before_connection_is_answered_and_notified() {
                     addr,
                     key: reported,
                     key_type,
+                    bonded,
                 }
             );
             assert!(!text.contains("5a"), "{text}");
@@ -2281,19 +2283,17 @@ fn security_manager_answers_two_reconnecting_peers_with_their_own_keys() {
     }
     assert_eq!(
         security.link_key(PEER),
-        Some(StoredLinkKey::with_type(
-            PEER,
-            first_key,
-            LinkKeyType::AuthenticatedCombination
-        ))
+        Some(
+            StoredLinkKey::with_type(PEER, first_key, LinkKeyType::AuthenticatedCombination)
+                .with_bonded(false)
+        )
     );
     assert_eq!(
         security.link_key(PEER_TWO),
-        Some(StoredLinkKey::with_type(
-            PEER_TWO,
-            second_key,
-            LinkKeyType::AuthenticatedCombination
-        ))
+        Some(
+            StoredLinkKey::with_type(PEER_TWO, second_key, LinkKeyType::AuthenticatedCombination)
+                .with_bonded(false)
+        )
     );
 
     // Both peers drop and later reconnect.

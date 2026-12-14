@@ -632,6 +632,7 @@ pub(super) enum EventMeta {
         addr: BdAddr,
         key: LinkKey,
         key_type: LinkKeyType,
+        bonded: bool,
     },
     LinkKeyRejected {
         handle: Option<ConnHandle>,
@@ -928,10 +929,12 @@ impl EventMeta {
                 addr,
                 key,
                 key_type,
+                bonded,
             } => Some(Event::LinkKeyNotification {
                 addr,
                 key,
                 key_type,
+                bonded,
             }),
             Self::LinkKeyRejected {
                 handle,

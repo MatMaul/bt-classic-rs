@@ -322,6 +322,8 @@ pub enum OwnedEvent {
         key: LinkKey,
         /// Link key type.
         key_type: LinkKeyType,
+        /// Whether either side requested bonding for this pairing.
+        bonded: bool,
     },
     /// The controller reported an unusable link key that the host rejected.
     LinkKeyRejected {
@@ -628,10 +630,12 @@ impl Event<'_> {
                 addr,
                 key,
                 key_type,
+                bonded,
             } => OwnedEvent::LinkKeyNotification {
                 addr,
                 key,
                 key_type,
+                bonded,
             },
             Self::LinkKeyRejected {
                 handle,
