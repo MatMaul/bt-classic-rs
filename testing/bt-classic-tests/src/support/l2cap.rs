@@ -5,7 +5,8 @@
 //! [`bt_classic_core::L2capAction::apply`] directly. This module keeps the
 //! mapping in one place for both harnesses.
 
-use bt_classic_core::{DefaultHost, Instant, L2capAction, Psm};
+use bt_classic_core::{DefaultHost, L2capAction, Psm};
+use bt_core::Instant;
 
 use super::pending::PendingL2cap;
 

@@ -12,10 +12,9 @@ repository.workspace = true
 documentation = "https://docs.rs/bt-classic-core"
 
 [dependencies]
-heapless = { workspace = true }
+bt-core = { workspace = true }
 defmt = { workspace = true, optional = true }
 derive_more = { workspace = true, features = ["debug", "display", "error"] }
-log = { workspace = true, optional = true }
 
 [dev-dependencies]
 bt-classic-test-vectors = { workspace = true }
@@ -26,8 +25,8 @@ default = []
 # and `alloc::string::String`. Storage is allocated lazily on the heap, but the
 # capacity bounds and the fallible API stay unchanged. Requires a global
 # allocator in the final binary.
-alloc = []
-defmt = ["dep:defmt"]
+alloc = ["bt-core/alloc"]
+defmt = ["dep:defmt", "bt-core/defmt"]
 # Provide `Stack::queue_acl`, the low-level raw ACL send path. It stages up to
 # two raw fragments inline in the `Stack`, so leave it off for firmware that
 # only sends L2CAP data. Tests and adapters that use raw ACL enable it.
@@ -35,7 +34,7 @@ raw-acl = []
 # Compile in log records and render them through the `log` crate. With neither
 # this nor `defmt` the macros expand to nothing, so the build carries no logging
 # cost.
-log = ["dep:log"]
+log = ["bt-core/log"]
 
 [lints]
 workspace = true

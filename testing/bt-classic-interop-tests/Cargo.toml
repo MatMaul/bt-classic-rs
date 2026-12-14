@@ -6,6 +6,7 @@ rust-version.workspace = true
 publish = false
 
 [dev-dependencies]
+bt-core = { workspace = true }
 bt-classic-core = { workspace = true }
 bt-classic-a2dp = { workspace = true }
 bt-classic-rfcomm = { workspace = true }

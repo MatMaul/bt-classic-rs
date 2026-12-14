@@ -1,5 +1,6 @@
 [workspace]
 members = [
+    "bt-core",
     "bt-classic-core",
     "bt-classic-a2dp",
     "bt-classic-sbc",
@@ -36,6 +37,7 @@ unsafe_code = "deny"
 [workspace.dependencies]
 # Internal crates are declared once here so the path, version, and feature
 # wiring live in a single place. Publishable crates use `workspace = true`.
+bt-core = { version = "0.0.5", path = "bt-core" }
 bt-classic-core = { version = "0.0.5", path = "bt-classic-core" }
 bt-classic-sbc = { version = "0.0.5", path = "bt-classic-sbc" }
 bt-classic-rfcomm = { version = "0.0.5", path = "bt-classic-rfcomm" }

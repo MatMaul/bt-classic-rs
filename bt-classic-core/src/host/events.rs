@@ -1,5 +1,5 @@
 use super::*;
-use crate::{debug, error};
+use bt_core::{debug, error};
 
 impl<
     const MAX_CONNECTIONS: usize,
@@ -233,7 +233,7 @@ impl<
                         let now = self.now;
                         let sdp_effects = match self.l2cap.rx_data(cid) {
                             Some(data) => self.sdp.client_receive(handle, cid, data, now),
-                            None => crate::collections::Vec::new(),
+                            None => bt_core::collections::Vec::new(),
                         };
                         self.l2cap.mark_rx_consumed(cid);
                         self.push_sdp_effects(sdp_effects);
@@ -381,7 +381,7 @@ impl<
 
     pub(super) fn push_sdp_effects(
         &mut self,
-        effects: crate::collections::Vec<ClientEvent, SDP_EFFECTS>,
+        effects: bt_core::collections::Vec<ClientEvent, SDP_EFFECTS>,
     ) {
         for effect in effects {
             match effect {

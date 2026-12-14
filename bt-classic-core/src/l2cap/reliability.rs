@@ -8,11 +8,11 @@
 //! SDU buffers themselves live in [`super::state::Channel`] so that Basic and
 //! segmented channels share the same per-channel storage.
 
-use crate::collections::Vec;
+use bt_core::collections::Vec;
 
-use super::frame::{self, Control, MAX_SEQ, Sar, Supervisory};
 use super::{ErtmParams, ReliabilityCounters, SegmentedParams};
-use crate::time::{Duration, Instant};
+use super::{frame, frame::Control, frame::MAX_SEQ, frame::Sar, frame::Supervisory};
+use bt_core::time::{Duration, Instant};
 
 /// The width of the ERTM sequence space.
 const SEQ_MODULUS: u8 = 64;
@@ -459,12 +459,12 @@ impl SegmentedChannel {
     ///
     /// `len` is the SDU length. The caller has already validated that the SDU
     /// fits in the channel buffer.
-    pub(crate) fn start_sdu(&mut self, len: usize) -> Result<(), crate::error::Error> {
+    pub(crate) fn start_sdu(&mut self, len: usize) -> Result<(), bt_core::error::Error> {
         if len > usize::from(u16::MAX) {
-            return Err(crate::error::Error::InvalidParameter);
+            return Err(bt_core::error::Error::InvalidParameter);
         }
         let seg_count =
-            segment_count(len, self.remote_mps).ok_or(crate::error::Error::InvalidParameter)?;
+            segment_count(len, self.remote_mps).ok_or(bt_core::error::Error::InvalidParameter)?;
         self.seg_count = seg_count;
         self.seg_base = 0;
         self.base_seq = self.next_seq;
@@ -2023,7 +2023,7 @@ fn write_info(frame: &TxFrame, sdu: &[u8], info_offset: usize, out: &mut [u8]) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::l2cap::{DEFAULT_MTU, ERTM_INFINITE_MAX_TRANSMIT};
+    use crate::{l2cap::DEFAULT_MTU, l2cap::ERTM_INFINITE_MAX_TRANSMIT};
 
     #[test]
     fn segmentation_matches_the_codec_iterator() {

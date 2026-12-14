@@ -20,7 +20,7 @@
 //! [`bt_classic_core::L2capAction`] values that the application applies to the
 //! core; a HID profile has no operations beyond SDP and L2CAP. Actions must be
 //! delivered before polling again, and operations that return
-//! [`bt_classic_core::Error::WouldBlock`] should be retried with
+//! [`bt_core::Error::WouldBlock`] should be retried with
 //! [`bt_classic_core::PendingActions`].
 //!
 //! The profile never parses report descriptors for the application. The host

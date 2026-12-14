@@ -5,15 +5,18 @@ mod support;
 use std::collections::BTreeSet;
 
 use bt_classic_core::{
-    AclHeader, AclPacket, AuthenticationRequirements, BdAddr, BroadcastFlag, ClassOfDevice,
-    CodingFormat, Command, ConnHandle, Error, FlowControlEnable, InquiryMode, IoCapabilities,
-    LinkKey, OobDataPresent, Passkey, PbFlag, PinCode, Reason, RetransmissionEffort, Role,
-    ScanActivity, ScanEnable, ScanType, ScoLinkType, ScoParams, ScoPcmIntParams, VoiceSetting,
-    hci::{self, HciEvent},
+    CodingFormat, Command, FlowControlEnable, InquiryMode, RetransmissionEffort, ScanActivity,
+    ScanEnable, ScanType, ScoLinkType, ScoParams, ScoPcmIntParams, VoiceSetting, hci,
+    hci::HciEvent,
 };
 use bt_classic_test_vectors::{
     AclOutcome, BcName, EventExpect, EventOutcome, HciEventVector, InquiryRecordExpect, PbName,
     load,
+};
+use bt_core::{
+    AclHeader, AclPacket, AuthenticationRequirements, BdAddr, BroadcastFlag, ClassOfDevice,
+    ConnHandle, Error, IoCapabilities, LinkKey, OobDataPresent, Passkey, PbFlag, PinCode, Reason,
+    Role,
 };
 
 fn scan_enable(value: u8) -> ScanEnable {

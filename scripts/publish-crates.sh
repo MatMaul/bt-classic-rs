@@ -12,8 +12,9 @@
 #
 # Note on `--dry-run`: a dry run of a dependent crate still resolves its
 # `bt-classic-*` dependencies from crates.io, so it only passes for crates whose
-# siblings are already published. Use it to preflight `bt-classic-core` and
-# `bt-classic-sbc`, or after the earlier crates of a release are live.
+# siblings are already published. Use it to preflight `bt-core`,
+# `bt-classic-core`, and `bt-classic-sbc`, or after the earlier crates of a
+# release are live.
 #
 # The script is resumable: versions that already exist on crates.io are skipped,
 # so a partial release can be finished by running it again.
@@ -25,6 +26,7 @@ cd "$(dirname "${BASH_SOURCE[0]}")/.."
 # Topological order: every crate appears after the bt-classic crates it depends
 # on. `bt-classic-embassy` also pulls in the external `bt-hci` crates.
 crates=(
+  bt-core
   bt-classic-core
   bt-classic-sbc
   bt-classic-rfcomm

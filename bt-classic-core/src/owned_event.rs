@@ -10,17 +10,20 @@
 
 use alloc::{string::String, vec::Vec};
 
-use crate::addr::{BdAddr, ClassOfDevice, ConnHandle, LinkKey, LinkKeyType, Role};
 use crate::event::Event;
-use crate::gap::{
-    AssociationModel, DeviceInfo, Eir, SecurityRequestKind, SecurityRequirements, SecurityState,
-};
-use crate::hci::{EncryptionEnabled, Status};
-use crate::host::{ConfigKind, InitStage};
-use crate::l2cap::{ChannelDirection, ChannelId};
+use crate::hci::EncryptionEnabled;
 use crate::sco::ScoLinkType;
-use crate::sdp::{AttributeList, SdpError};
-use crate::time::Instant;
+use crate::{
+    gap::AssociationModel, gap::DeviceInfo, gap::SecurityRequestKind, gap::SecurityRequirements,
+    gap::SecurityState,
+};
+use crate::{host::ConfigKind, host::InitStage};
+use crate::{l2cap::ChannelDirection, l2cap::ChannelId};
+use crate::{sdp::AttributeList, sdp::SdpError};
+use bt_core::Eir;
+use bt_core::addr::{BdAddr, ClassOfDevice, ConnHandle, LinkKey, LinkKeyType, Role};
+use bt_core::hci::Status;
+use bt_core::time::Instant;
 
 /// An owned snapshot of a [`DeviceInfo`].
 #[derive(Clone, Debug, PartialEq, Eq)]

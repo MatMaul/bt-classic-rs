@@ -1,9 +1,7 @@
 //! AVRCP Target (TG) facade.
 
-use bt_classic_core::{
-    ConnHandle, Error as CoreError, Event, HostOps, Instant, L2capAction, Listening, OwnerId, Psm,
-    Registrar, Timeline,
-};
+use bt_classic_core::{Event, HostOps, L2capAction, Listening, OwnerId, Psm, Registrar, Timeline};
+use bt_core::{ConnHandle, Error as CoreError, Instant};
 
 use crate::error::Error;
 use crate::pdu::{NotificationEvent, NotificationValue, PlayStatus};

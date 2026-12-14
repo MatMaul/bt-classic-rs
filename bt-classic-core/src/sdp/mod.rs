@@ -24,7 +24,8 @@
 //! use bt_classic_core::{
 //!     HostConfig, SdpConfig, Service, ServiceRecord, sdp_services,
 //! };
-//! use bt_classic_core::sdp::{Attribute, SERVICE_CLASS_ID_LIST, Value, well_known};
+//! use bt_core::well_known;
+//! use bt_classic_core::{sdp::Attribute, sdp::SERVICE_CLASS_ID_LIST, sdp::Value};
 //!
 //! static CLASSES: &[Value<'static>] = &[Value::Uuid(well_known::SERIAL_PORT)];
 //! static ATTRIBUTES: &[Attribute] = &[Attribute::new(
@@ -115,7 +116,6 @@ mod record;
 pub mod server;
 mod service;
 mod state;
-mod uuid;
 
 use crate::l2cap::ChannelId;
 
@@ -148,7 +148,6 @@ pub use server::{
 };
 pub use service::{Service, ServiceSet};
 pub use state::SdpConfig;
-pub use uuid::{BLUETOOTH_BASE_UUID, Uuid, well_known};
 
 /// The L2CAP PSM used by OBEX, including BIP and AVRCP cover art.
 pub const OBEX_PSM: u16 = 0x1001;
@@ -184,7 +183,8 @@ pub const PAN_HANDLE_RANGE: (u32, u32) = (0x000a_0000, 0x000a_00ff);
 ///
 /// ```
 /// use bt_classic_core::{Service, ServiceRecord, ServiceSet, sdp_services};
-/// use bt_classic_core::sdp::{Attribute, SERVICE_CLASS_ID_LIST, Value, well_known};
+/// use bt_core::{well_known};
+/// use bt_classic_core::{sdp::Attribute, sdp::SERVICE_CLASS_ID_LIST, sdp::Value};
 ///
 /// static CLASSES: &[Value<'static>] = &[Value::Uuid(well_known::SERIAL_PORT)];
 /// static ATTRIBUTES: &[Attribute] = &[Attribute::new(
@@ -230,8 +230,9 @@ macro_rules! sdp_services_from_records {
 /// [`sdp::Discovery::new`](crate::sdp::Discovery::new):
 ///
 /// ```
-/// use bt_classic_core::sdp::{ADDITIONAL_PROTOCOL_DESCRIPTOR_LIST, AttributeRange, Discovery};
-/// use bt_classic_core::{Uuid, sdp_discovery_attributes};
+/// use bt_classic_core::{sdp::ADDITIONAL_PROTOCOL_DESCRIPTOR_LIST, sdp::AttributeRange, sdp::Discovery};
+/// use bt_core::{Uuid};
+/// use bt_classic_core::{sdp_discovery_attributes};
 ///
 /// static ATTRIBUTES: &[AttributeRange] = sdp_discovery_attributes![
 ///     AttributeRange::single(ADDITIONAL_PROTOCOL_DESCRIPTOR_LIST),
@@ -262,10 +263,11 @@ macro_rules! sdp_discovery_attributes {
 /// [`crate::sdp_services_from_records!`] or [`crate::sdp_services!`]:
 ///
 /// ```
+/// use bt_core::{Uuid, well_known};
 /// use bt_classic_core::{
-///     Service, ServiceRecord, Uuid, sdp_record_value, sdp_services, sdp_services_from_records,
+///     Service, ServiceRecord, sdp_record_value, sdp_services, sdp_services_from_records,
 /// };
-/// use bt_classic_core::sdp::{well_known, Value};
+/// use bt_classic_core::sdp::Value;
 ///
 /// static RECORD: ServiceRecord = sdp_record_value! {
 ///     handle: 0x0006_0001,
@@ -308,8 +310,10 @@ macro_rules! sdp_record_value {
 /// resulting record at compile time, so an out-of-order list fails to build.
 ///
 /// ```
-/// use bt_classic_core::{ServiceRecord, Uuid, sdp_record};
-/// use bt_classic_core::sdp::{well_known, Value};
+/// use bt_core::{Uuid};
+/// use bt_classic_core::{ServiceRecord, sdp_record};
+/// use bt_core::{well_known};
+/// use bt_classic_core::{sdp::Value};
 ///
 /// static RECORD: &[ServiceRecord; 1] = sdp_record! {
 ///     handle: 0x0006_0001,
@@ -407,7 +411,7 @@ macro_rules! __sdp_record_build {
             $crate::sdp::Value::Sequence(PROFILE),
         ];
         const BROWSE: &[$crate::sdp::Value<'static>] = &[
-            $crate::sdp::Value::Uuid($crate::sdp::well_known::PUBLIC_BROWSE_GROUP),
+            $crate::sdp::Value::Uuid($crate::__private::well_known::PUBLIC_BROWSE_GROUP),
         ];
         const LANGUAGE_BASE: &[$crate::sdp::Value<'static>] = &[
             $crate::sdp::Value::Uint16($crate::sdp::LANGUAGE_ENGLISH),
@@ -493,11 +497,11 @@ macro_rules! sdp_obex_record {
             classes: [$($class),*],
             protocols: [
                 [
-                    $crate::sdp::Value::Uuid($crate::sdp::well_known::L2CAP),
+                    $crate::sdp::Value::Uuid($crate::__private::well_known::L2CAP),
                     $crate::sdp::Value::Uint16($psm),
                 ],
                 [
-                    $crate::sdp::Value::Uuid($crate::sdp::well_known::OBEX),
+                    $crate::sdp::Value::Uuid($crate::__private::well_known::OBEX),
                     $crate::sdp::Value::Uint16($obex_version),
                 ],
             ],
@@ -526,15 +530,15 @@ macro_rules! sdp_obex_record {
             classes: [$($class),*],
             protocols: [
                 [
-                    $crate::sdp::Value::Uuid($crate::sdp::well_known::L2CAP),
+                    $crate::sdp::Value::Uuid($crate::__private::well_known::L2CAP),
                     $crate::sdp::Value::Uint16($crate::sdp::RFCOMM_PSM),
                 ],
                 [
-                    $crate::sdp::Value::Uuid($crate::sdp::well_known::RFCOMM),
+                    $crate::sdp::Value::Uuid($crate::__private::well_known::RFCOMM),
                     $crate::sdp::Value::Uint(($channel) as u64),
                 ],
                 [
-                    $crate::sdp::Value::Uuid($crate::sdp::well_known::OBEX),
+                    $crate::sdp::Value::Uuid($crate::__private::well_known::OBEX),
                     $crate::sdp::Value::Uint16($obex_version),
                 ],
             ],
@@ -559,11 +563,11 @@ macro_rules! sdp_obex_record {
             classes: [$($class),*],
             protocols: [
                 [
-                    $crate::sdp::Value::Uuid($crate::sdp::well_known::L2CAP),
+                    $crate::sdp::Value::Uuid($crate::__private::well_known::L2CAP),
                     $crate::sdp::Value::Uint16($psm),
                 ],
                 [
-                    $crate::sdp::Value::Uuid($crate::sdp::well_known::OBEX),
+                    $crate::sdp::Value::Uuid($crate::__private::well_known::OBEX),
                     $crate::sdp::Value::Uint16($obex_version),
                 ],
             ],
@@ -572,15 +576,15 @@ macro_rules! sdp_obex_record {
             additional: [
                 [
                     [
-                        $crate::sdp::Value::Uuid($crate::sdp::well_known::L2CAP),
+                        $crate::sdp::Value::Uuid($crate::__private::well_known::L2CAP),
                         $crate::sdp::Value::Uint16($crate::sdp::RFCOMM_PSM),
                     ],
                     [
-                        $crate::sdp::Value::Uuid($crate::sdp::well_known::RFCOMM),
+                        $crate::sdp::Value::Uuid($crate::__private::well_known::RFCOMM),
                         $crate::sdp::Value::Uint(($channel) as u64),
                     ],
                     [
-                        $crate::sdp::Value::Uuid($crate::sdp::well_known::OBEX),
+                        $crate::sdp::Value::Uuid($crate::__private::well_known::OBEX),
                         $crate::sdp::Value::Uint16($obex_version),
                     ],
                 ],
@@ -622,6 +626,7 @@ pub(crate) use state::SdpState;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bt_core::{Uuid, well_known};
 
     static SIMPLE: &[ServiceRecord; 1] = sdp_record! {
         handle: 0x0006_0001,

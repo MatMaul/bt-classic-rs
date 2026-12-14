@@ -2,10 +2,8 @@
 //! simulated ACL link.
 #![allow(dead_code)]
 
-use bt_classic_core::{
-    BdAddr, ClassOfDevice, ConnHandle, DefaultHost, HostConfig, Instant, PbFlag, Role, ScanEnable,
-    ScoLinkType, ScoParams, Status, VoiceSetting, hci::codes::op,
-};
+use bt_classic_core::{DefaultHost, HostConfig, ScanEnable, ScoLinkType, ScoParams, VoiceSetting};
+use bt_core::{BdAddr, ClassOfDevice, ConnHandle, Instant, PbFlag, Role, Status, hci::codes::op};
 
 use super::fake_controller::FakeController;
 

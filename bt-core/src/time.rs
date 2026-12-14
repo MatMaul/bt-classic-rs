@@ -121,12 +121,12 @@ impl Duration {
 /// [`Instant::reached`].
 ///
 /// ```
-/// use bt_classic_core::{Instant, Duration};
+/// use bt_core::{Instant, Duration};
 ///
 /// let a = Instant::from_micros(10);
 /// let b = a.wrapping_add(Duration::from_micros(5));
-/// assert_eq!(bt_classic_core::earliest([Some(b), None, Some(a)]), Some(a));
-/// assert_eq!(bt_classic_core::earliest([None, None]), None);
+/// assert_eq!(bt_core::earliest([Some(b), None, Some(a)]), Some(a));
+/// assert_eq!(bt_core::earliest([None, None]), None);
 /// ```
 pub fn earliest(deadlines: impl IntoIterator<Item = Option<Instant>>) -> Option<Instant> {
     deadlines.into_iter().flatten().reduce(|current, deadline| {

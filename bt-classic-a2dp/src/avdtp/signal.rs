@@ -19,7 +19,7 @@
 //! codec never interprets the data bytes, so media-codec knowledge stays in the
 //! profile layer.
 
-use bt_classic_core::wire::{Reader, Writer};
+use bt_core::wire::{Reader, Writer};
 
 /// The L2CAP PSM reserved for AVDTP signaling and media transport.
 pub const AVDTP_PSM: u16 = 0x0019;
@@ -1103,7 +1103,7 @@ mod tests {
             encode_capability(&mut buffer[first..], category::MEDIA_CODEC, &[0x3f, 0x00]).unwrap();
         let total = first + second;
         validate_capabilities(&buffer[..total]).unwrap();
-        let parsed: bt_classic_core::collections::Vec<_, 4> = capabilities(&buffer[..total])
+        let parsed: bt_core::collections::Vec<_, 4> = capabilities(&buffer[..total])
             .map(|capability| capability.unwrap())
             .collect();
         assert_eq!(parsed.len(), 2);

@@ -1,7 +1,8 @@
 //! Public SPP configuration, state, and events.
 
-use bt_classic_core::{ConnHandle, SecurityRequirements, Status};
+use bt_classic_core::SecurityRequirements;
 use bt_classic_rfcomm::{RfcommConfig, ServerChannel};
+use bt_core::{ConnHandle, Status};
 
 use crate::error::Error;
 

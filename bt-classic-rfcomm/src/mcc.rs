@@ -5,7 +5,7 @@
 //! command-specific value. The helpers in this module code and decode those
 //! values; [`crate::session`] owns the state machine that consumes them.
 
-use bt_classic_core::wire::{Reader, Writer};
+use bt_core::wire::{Reader, Writer};
 
 use crate::error::FrameError;
 use crate::frame;

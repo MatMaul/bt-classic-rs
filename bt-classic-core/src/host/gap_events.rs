@@ -1,5 +1,5 @@
 use super::*;
-use crate::{debug, info, warn};
+use bt_core::{debug, info, warn};
 
 impl<
     const MAX_CONNECTIONS: usize,
@@ -775,7 +775,7 @@ mod tests {
         );
         host.handle_hci_event(
             Instant::ZERO,
-            crate::hci::codes::event_code::COMMAND_STATUS,
+            bt_core::hci::codes::event_code::COMMAND_STATUS,
             &command_status(command.opcode(), Status::SUCCESS),
         )
         .unwrap();
@@ -796,7 +796,7 @@ mod tests {
         params[5..].copy_from_slice(&features);
         host.handle_hci_event(
             Instant::ZERO,
-            crate::hci::codes::event_code::READ_REMOTE_EXTENDED_FEATURES_COMPLETE,
+            bt_core::hci::codes::event_code::READ_REMOTE_EXTENDED_FEATURES_COMPLETE,
             &params,
         )
         .unwrap();
@@ -819,7 +819,7 @@ mod tests {
         params[6] = 0x02;
         host.handle_hci_event(
             Instant::ZERO,
-            crate::hci::codes::event_code::PAGE_SCAN_REPETITION_MODE_CHANGE,
+            bt_core::hci::codes::event_code::PAGE_SCAN_REPETITION_MODE_CHANGE,
             &params,
         )
         .unwrap();
@@ -837,7 +837,7 @@ mod tests {
         params[6] = 0x02;
         host.handle_hci_event(
             Instant::ZERO,
-            crate::hci::codes::event_code::PAGE_SCAN_REPETITION_MODE_CHANGE,
+            bt_core::hci::codes::event_code::PAGE_SCAN_REPETITION_MODE_CHANGE,
             &params,
         )
         .unwrap();
@@ -899,7 +899,7 @@ mod tests {
         assert!(matches!(reject, Command::RejectConnectionRequest { .. }));
         host.handle_hci_event(
             Instant::ZERO,
-            crate::hci::codes::event_code::COMMAND_STATUS,
+            bt_core::hci::codes::event_code::COMMAND_STATUS,
             &command_status(reject.opcode(), Status::SUCCESS),
         )
         .unwrap();
@@ -1005,10 +1005,10 @@ mod tests {
         let command = host
             .poll_command()
             .expect("queued create-connection command");
-        assert_eq!(command.opcode(), crate::hci::codes::op::CREATE_CONNECTION);
+        assert_eq!(command.opcode(), bt_core::hci::codes::op::CREATE_CONNECTION);
         host.handle_hci_event(
             Instant::ZERO,
-            crate::hci::codes::event_code::COMMAND_STATUS,
+            bt_core::hci::codes::event_code::COMMAND_STATUS,
             &command_status(command.opcode(), Status::SUCCESS),
         )
         .unwrap();
@@ -1039,7 +1039,7 @@ mod tests {
         ));
         host.handle_hci_event(
             Instant::ZERO,
-            crate::hci::codes::event_code::COMMAND_STATUS,
+            bt_core::hci::codes::event_code::COMMAND_STATUS,
             &command_status(command.opcode(), Status::SUCCESS),
         )
         .unwrap();
@@ -1050,7 +1050,7 @@ mod tests {
         params[3..].copy_from_slice(&features);
         host.handle_hci_event(
             Instant::ZERO,
-            crate::hci::codes::event_code::READ_REMOTE_SUPPORTED_FEATURES_COMPLETE,
+            bt_core::hci::codes::event_code::READ_REMOTE_SUPPORTED_FEATURES_COMPLETE,
             &params,
         )
         .unwrap();

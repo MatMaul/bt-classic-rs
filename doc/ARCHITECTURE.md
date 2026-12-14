@@ -139,11 +139,15 @@ The crate list and one-line descriptions are in the
 [README](../README.md#bt-classic-rs); workspace membership is the root
 `Cargo.toml`. The layout enforces one dependency direction:
 
-- `bt-classic-core` depends on no profile crate.
-- Profile crates depend on the core and, where appropriate, on the shared
-  lower-level crates: `bt-classic-rfcomm`, `bt-classic-sbc`, and
-  `bt-classic-obex`. A profile never depends on another profile's protocol
-  logic.
+- `bt-classic-core` depends on `bt-core` and on no profile crate. `bt-core` is
+  the transport-agnostic substrate (wire cursors, bounded collections, time and
+  error types, logging plumbing, HCI value types, UUID values, and the
+  EIR/advertising codec); it depends on no profile crate and not on `bt-hci`,
+  and it never depends back on `bt-classic-core`.
+- Profile crates depend on the core and, where they use the substrate
+  directly, on `bt-core`. They may also depend on the shared lower-level
+  crates: `bt-classic-rfcomm`, `bt-classic-sbc`, and `bt-classic-obex`. A
+  profile never depends on another profile's protocol logic.
 - `bt-classic-hfp` uses `bt-classic-rfcomm` and `bt-classic-sbc`;
   `bt-classic-hsp`, `bt-classic-spp`, `bt-classic-obex`, `bt-classic-pbap`, and
   `bt-classic-map` use `bt-classic-rfcomm`; `bt-classic-avrcp` uses

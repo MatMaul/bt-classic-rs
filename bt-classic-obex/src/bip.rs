@@ -7,10 +7,10 @@
 //! typed BIP helpers on top of the generic [`crate::ObexSession`].
 
 use bt_classic_core::{
-    ConnHandle, CoreEventHandler, Event, HostOps, Instant, L2capAction, L2capEvent, LinkEvent,
-    Listening, OwnerId, Registrar, SdpEvent, SecurityRequirements, Status, Timeline, Uuid,
-    sdp::{SDP_PSM, well_known},
+    CoreEventHandler, Event, HostOps, L2capAction, L2capEvent, LinkEvent, Listening, OwnerId,
+    Registrar, SdpEvent, SecurityRequirements, Timeline, sdp::SDP_PSM,
 };
+use bt_core::{ConnHandle, Instant, Status, Uuid, well_known};
 
 pub use crate::sdp;
 
@@ -414,7 +414,7 @@ impl<
     /// Fetches image properties.
     pub fn get_image_properties(
         &mut self,
-        now: bt_classic_core::Instant,
+        now: bt_core::Instant,
         handle: ImageHandle,
     ) -> Result<(), Error> {
         self.transport.get(
@@ -431,7 +431,7 @@ impl<
     /// Fetches an image.
     pub fn get_image(
         &mut self,
-        now: bt_classic_core::Instant,
+        now: bt_core::Instant,
         handle: ImageHandle,
         descriptor: Option<&[u8]>,
     ) -> Result<(), Error> {
@@ -449,7 +449,7 @@ impl<
     /// Fetches a linked thumbnail.
     pub fn get_linked_thumbnail(
         &mut self,
-        now: bt_classic_core::Instant,
+        now: bt_core::Instant,
         handle: ImageHandle,
     ) -> Result<(), Error> {
         self.transport.get(
@@ -805,19 +805,19 @@ impl<
     }
 
     /// Accepts inbound OBEX channels.
-    pub fn listen(&mut self, now: bt_classic_core::Instant) -> Result<(), Error> {
+    pub fn listen(&mut self, now: bt_core::Instant) -> Result<(), Error> {
         self.transport.listen(&mut self.core, now)
     }
 
     /// Closes the connection.
-    pub fn disconnect(&mut self, now: bt_classic_core::Instant) -> Result<(), Error> {
+    pub fn disconnect(&mut self, now: bt_core::Instant) -> Result<(), Error> {
         self.transport.disconnect(&mut self.core, now)
     }
 
     /// Answers an image-properties request.
     pub fn respond_properties(
         &mut self,
-        now: bt_classic_core::Instant,
+        now: bt_core::Instant,
         code: ResponseCode,
         length: u32,
         body: &[u8],
@@ -837,7 +837,7 @@ impl<
     /// Answers an image or thumbnail request.
     pub fn respond_image(
         &mut self,
-        now: bt_classic_core::Instant,
+        now: bt_core::Instant,
         object: BipObjectType,
         length: u32,
         body: &[u8],
@@ -861,7 +861,7 @@ impl<
     /// Answers with an error and no object.
     pub fn respond_error(
         &mut self,
-        now: bt_classic_core::Instant,
+        now: bt_core::Instant,
         code: ResponseCode,
     ) -> Result<(), Error> {
         self.transport.respond_error(&mut self.core, now, code)
@@ -973,19 +973,19 @@ impl<
     /// Handles a normalised core event.
     pub fn handle_core_event(
         &mut self,
-        now: bt_classic_core::Instant,
+        now: bt_core::Instant,
         event: &Event<'_>,
     ) -> Result<(), Error> {
         self.transport.handle_core_event(&mut self.core, now, event)
     }
 
     /// Advances time-based state.
-    pub fn handle_timeout(&mut self, now: bt_classic_core::Instant) {
+    pub fn handle_timeout(&mut self, now: bt_core::Instant) {
         self.transport.handle_timeout(&mut self.core, now)
     }
 
     /// Returns the next timer deadline.
-    pub fn next_deadline(&self) -> Option<bt_classic_core::Instant> {
+    pub fn next_deadline(&self) -> Option<bt_core::Instant> {
         self.core.next_deadline()
     }
 

@@ -1,7 +1,8 @@
 //! HFP action application and event mapping.
 
-use bt_classic_core::{DefaultHost, Instant};
+use bt_classic_core::DefaultHost;
 use bt_classic_hfp::HfpAction;
+use bt_core::Instant;
 
 use crate::support::{
     l2cap,

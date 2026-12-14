@@ -1,5 +1,5 @@
 use super::*;
-use crate::{debug, error, info, warn};
+use bt_core::{debug, error, info, warn};
 
 impl<
     const MAX_CONNECTIONS: usize,

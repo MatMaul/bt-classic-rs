@@ -1,14 +1,15 @@
 //! Bounded GAP state: inquiry/connection procedures, the connection table, and
 //! the device cache.
 
-use crate::collections::Vec;
+use bt_core::collections::Vec;
 
-use crate::addr::{AuthenticationRequirements, BdAddr, ClassOfDevice, ConnHandle, Role};
-use crate::gap::{
-    ConnectionInfo, DEVICE_NAME_MAX, DeviceInfo, Eir, MAX_EIR_LEN, RemoteFeatures, RemoteVersion,
-    SecurityState,
+use crate::{
+    gap::ConnectionInfo, gap::DEVICE_NAME_MAX, gap::DeviceInfo, gap::RemoteFeatures,
+    gap::RemoteVersion, gap::SecurityState,
 };
-use crate::time::Instant;
+use bt_core::addr::{AuthenticationRequirements, BdAddr, ClassOfDevice, ConnHandle, Role};
+use bt_core::time::Instant;
+use bt_core::{Eir, MAX_EIR_LEN};
 
 /// Default maximum number of cached devices.
 ///
@@ -647,7 +648,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_DEVICES: usize>
     /// Returns the earliest deadline for a security procedure or a pending
     /// controller prompt.
     pub fn security_deadline(&self) -> Option<Instant> {
-        crate::earliest(
+        bt_core::earliest(
             self.connections
                 .iter()
                 .flatten()

@@ -16,7 +16,7 @@
 
 use core::fmt;
 
-use bt_classic_core::wire::Reader;
+use bt_core::wire::Reader;
 
 use crate::error::Error;
 

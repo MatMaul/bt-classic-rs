@@ -24,11 +24,9 @@ use std::thread;
 use std::time::{Duration as StdDuration, Instant as StdInstant};
 
 use bt_classic_a2dp::Error as A2dpError;
-use bt_classic_core::{
-    BdAddr, ChannelId, ConnHandle, DefaultHost, Event as CoreEvent, Instant, L2capAction, PbFlag,
-    SecurityManager,
-};
+use bt_classic_core::{ChannelId, DefaultHost, Event as CoreEvent, L2capAction, SecurityManager};
 use bt_classic_tests::support::{a2dp as shared_a2dp, pending::PendingL2cap, record::CoreRecord};
+use bt_core::{BdAddr, ConnHandle, Instant, PbFlag};
 
 use super::h4::{H4Packet, H4Reader, H4Writer};
 
@@ -941,7 +939,7 @@ impl HciLink {
         handle: ConnHandle,
         pb: PbFlag,
         data: &[u8],
-    ) -> Result<(), bt_classic_core::Error> {
+    ) -> Result<(), bt_core::Error> {
         self.stack.handle_acl_data(now, handle, pb, data)
     }
 
@@ -951,7 +949,7 @@ impl HciLink {
         now: Instant,
         code: u8,
         params: &[u8],
-    ) -> Result<(), bt_classic_core::Error> {
+    ) -> Result<(), bt_core::Error> {
         self.stack.handle_hci_event(now, code, params)
     }
 

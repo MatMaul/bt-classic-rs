@@ -1,6 +1,7 @@
 //! The HSP Audio Gateway facade.
 
-use bt_classic_core::{BdAddr, Error as CoreError, HostOps, Instant, OwnerId};
+use bt_classic_core::{HostOps, OwnerId};
+use bt_core::{BdAddr, Error as CoreError, Instant};
 
 use super::session::{Engine, Rfcomm};
 use super::{DEFAULT_MAX_EVENTS, DEFAULT_SCO_PACKET, HspConfig, HspRole};

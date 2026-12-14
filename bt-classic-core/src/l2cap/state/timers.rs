@@ -495,7 +495,7 @@ mod tests {
         while conn
             .signal_tx
             .push_back(SignalPdu {
-                data: crate::collections::Vec::new(),
+                data: bt_core::collections::Vec::new(),
                 channel: None,
             })
             .is_ok()

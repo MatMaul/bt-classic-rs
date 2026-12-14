@@ -5,12 +5,10 @@
 //! `SupportedFeatures` attribute. The records use the PBAP record-handle range
 //! so they compose with the other profiles.
 
-use bt_classic_core::{
-    AttributeList, Uuid,
-    sdp::{RecordView, well_known},
-};
+use bt_classic_core::{AttributeList, sdp::RecordView};
 use bt_classic_obex::sdp::{Bearer, BearerInfo, BearerPreference};
 use bt_classic_rfcomm::ServerChannel;
+use bt_core::{Uuid, well_known};
 
 pub use crate::profile::{
     GOEP_L2CAP_PSM_ATTRIBUTE, OBEX_VERSION, PBAP, PCE, PROFILE_VERSION, PSE,
@@ -20,11 +18,13 @@ pub use crate::profile::{
 use crate::Error;
 pub use crate::profile::PSM;
 
-pub use bt_classic_core::sdp::{
-    ADDITIONAL_PROTOCOL_DESCRIPTOR_LIST, Attribute, BLUETOOTH_PROFILE_DESCRIPTOR_LIST,
-    BROWSE_GROUP_LIST, PROTOCOL_DESCRIPTOR_LIST, SERVICE_CLASS_ID_LIST, SERVICE_RECORD_HANDLE,
-    Service, ServiceRecord, Value, well_known as sdp_well_known,
+pub use bt_classic_core::{
+    sdp::ADDITIONAL_PROTOCOL_DESCRIPTOR_LIST, sdp::Attribute,
+    sdp::BLUETOOTH_PROFILE_DESCRIPTOR_LIST, sdp::BROWSE_GROUP_LIST, sdp::PROTOCOL_DESCRIPTOR_LIST,
+    sdp::SERVICE_CLASS_ID_LIST, sdp::SERVICE_RECORD_HANDLE, sdp::Service, sdp::ServiceRecord,
+    sdp::Value,
 };
+pub use bt_core::well_known as sdp_well_known;
 
 /// The default feature set advertised by the PSE record.
 pub const DEFAULT_FEATURES: SupportedFeatures = SupportedFeatures::ALL;
@@ -254,8 +254,8 @@ pub const fn service_uuid() -> Uuid {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bt_classic_core::Uuid;
     use bt_classic_core::sdp::server;
+    use bt_core::Uuid;
 
     #[test]
     fn pse_record_is_valid_and_advertises_pbap() {
@@ -373,7 +373,8 @@ mod tests {
 
     #[test]
     fn failed_discovery_releases_the_sdp_channel() {
-        use bt_classic_core::{ConnHandle, L2capAction};
+        use bt_classic_core::L2capAction;
+        use bt_core::ConnHandle;
 
         let handle = ConnHandle::new(0x0001).unwrap();
         let mut discovery = discovery(512);

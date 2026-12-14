@@ -1,10 +1,9 @@
 //! PBAP constants and the public profile types shared by the client and server.
 
-use bt_classic_core::{
-    ConnHandle, L2capChannelParams, Psm, SecurityRequirements, Status, Uuid, well_known,
-};
+use bt_classic_core::{L2capChannelParams, Psm, SecurityRequirements};
 use bt_classic_obex::{ObexOperation, ResponseCode};
 use bt_classic_rfcomm::ServerChannel;
+use bt_core::{ConnHandle, Status, Uuid, well_known};
 
 use crate::params::ApplicationParameters;
 

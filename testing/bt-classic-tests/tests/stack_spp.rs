@@ -5,8 +5,8 @@
 mod support;
 
 use bt_classic_core::{
-    Duration, EncryptionEnabled, Event, HostConfig, Instant, Role, SdpConfig, SecurityRequirements,
-    SecurityState, ServiceRecord, ServiceSet, Status, sdp_services_from_records,
+    EncryptionEnabled, Event, HostConfig, SdpConfig, SecurityRequirements, SecurityState,
+    ServiceRecord, ServiceSet, sdp_services_from_records,
 };
 use bt_classic_rfcomm::{RfcommConfig, ServerChannel};
 use bt_classic_spp::{DefaultSpp, Error as SppError, SppConfig, SppEvent, SppState, spp_record};
@@ -15,6 +15,7 @@ use bt_classic_tests::support::{
     record::{CoreRecord, drain_core},
     spp as shared_spp,
 };
+use bt_core::{Duration, Instant, Role, Status};
 use support::stack::{PEER_A, PEER_B, Pair};
 
 const SERVER_CHANNEL: u8 = 3;

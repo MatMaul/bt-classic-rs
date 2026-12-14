@@ -1,14 +1,15 @@
 //! The role-neutral HFP state machine shared by both facades.
 
-use bt_classic_core::{debug, info, warn};
+use bt_core::{debug, info, warn};
 
-use bt_classic_core::collections::Deque;
 use bt_classic_core::{
-    BdAddr, ChannelDirection, ConnHandle, Duration, EscoParams, Event, Instant, L2capAction,
-    L2capEvent, LinkEvent, Reason, ScoLinkType, ScoParams, SecurityState, Status, sdp::SDP_PSM,
+    ChannelDirection, EscoParams, Event, L2capAction, L2capEvent, LinkEvent, ScoLinkType,
+    ScoParams, SecurityState, sdp::SDP_PSM,
 };
 use bt_classic_rfcomm::{MAX_DATA_EVENT, RfcommEvent, RfcommSession, ServerChannel};
 use bt_classic_sbc::msbc::{MSBC_PACKET_LEN, MSBC_PCM_SAMPLES, MsbcDecoder, MsbcEncoder};
+use bt_core::collections::Deque;
+use bt_core::{BdAddr, ConnHandle, Duration, Instant, Reason, Status};
 
 use super::at::{
     AtCommand, AtParser, IndicatorLayout, IndicatorValues, LineBuilder, PhoneNumber, push_line,
@@ -20,8 +21,8 @@ use super::{
     HfpRole, HfpState, Indicators,
 };
 use crate::error::Error;
-use bt_classic_core::collections::ByteQueue;
-use bt_classic_core::pcm::{PcmBuffers, PcmRing};
+use bt_classic_core::{pcm::PcmBuffers, pcm::PcmRing};
+use bt_core::collections::ByteQueue;
 
 /// The shared RFCOMM session type owned by the standalone HFP facades.
 ///

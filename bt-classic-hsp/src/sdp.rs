@@ -7,17 +7,19 @@
 //! channel and the `RemoteAudioVolumeControl` attribute (`0x0302`).
 
 use bt_classic_core::{
-    AttributeList, Event, L2capEvent, SdpEvent, Uuid,
-    sdp::{Discovery as CoreDiscovery, DiscoveryError, RecordView, well_known},
+    AttributeList, Event, L2capEvent, SdpEvent, sdp::Discovery as CoreDiscovery,
+    sdp::DiscoveryError, sdp::RecordView,
 };
+use bt_core::{Uuid, well_known};
 
-pub use bt_classic_core::sdp::{
-    Attribute, BLUETOOTH_PROFILE_DESCRIPTOR_LIST, BROWSE_GROUP_LIST, PROTOCOL_DESCRIPTOR_LIST,
-    SERVICE_CLASS_ID_LIST, SERVICE_NAME, SERVICE_RECORD_HANDLE, Service, ServiceRecord, Value,
-    well_known as sdp_well_known,
+pub use bt_classic_core::{
+    sdp::Attribute, sdp::BLUETOOTH_PROFILE_DESCRIPTOR_LIST, sdp::BROWSE_GROUP_LIST,
+    sdp::PROTOCOL_DESCRIPTOR_LIST, sdp::SERVICE_CLASS_ID_LIST, sdp::SERVICE_NAME,
+    sdp::SERVICE_RECORD_HANDLE, sdp::Service, sdp::ServiceRecord, sdp::Value,
 };
 pub use bt_classic_rfcomm::ServerChannel;
 pub use bt_classic_rfcomm::sdp::{l2cap_protocol, rfcomm_protocol};
+pub use bt_core::well_known as sdp_well_known;
 
 use super::HspRole;
 use crate::error::Error;
@@ -290,7 +292,7 @@ pub(crate) fn handle_input(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bt_classic_core::sdp::{Attribute, ServiceRecord, Value};
+    use bt_classic_core::{sdp::Attribute, sdp::ServiceRecord, sdp::Value};
     use bt_classic_rfcomm::sdp::server_channel_from_protocols;
 
     #[test]

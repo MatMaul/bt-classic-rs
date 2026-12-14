@@ -97,6 +97,7 @@ jobs:
       - name: defmt without log
         run: >
           cargo check --locked --no-default-features --features defmt
+          -p bt-core
           -p bt-classic-core
           -p bt-classic-sbc
           -p bt-classic-rfcomm
@@ -111,6 +112,7 @@ jobs:
       - name: alloc without a logging backend
         run: >
           cargo check --locked --no-default-features --features alloc
+          -p bt-core
           -p bt-classic-core
           -p bt-classic-rfcomm
           -p bt-classic-spp
@@ -144,6 +146,7 @@ jobs:
         run: >
           cargo build --locked --target ${{ matrix.target }}
           --no-default-features
+          -p bt-core
           -p bt-classic-core
           -p bt-classic-sbc
           -p bt-classic-rfcomm
@@ -159,6 +162,7 @@ jobs:
         run: >
           cargo build --locked --target ${{ matrix.target }}
           --no-default-features --features alloc
+          -p bt-core
           -p bt-classic-core
           -p bt-classic-rfcomm
           -p bt-classic-spp

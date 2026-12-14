@@ -1,8 +1,9 @@
 //! Golden RTP and A2DP SDP vectors.
 
 use bt_classic_a2dp::{rtp, sdp};
-use bt_classic_core::{Uuid, Value, sdp::PROTOCOL_DESCRIPTOR_LIST, well_known};
+use bt_classic_core::{Value, sdp::PROTOCOL_DESCRIPTOR_LIST};
 use bt_classic_test_vectors::{A2dpRole, RtpDecodeOutcome, load};
+use bt_core::{Uuid, well_known};
 
 #[test]
 fn rtp_header_vectors() {

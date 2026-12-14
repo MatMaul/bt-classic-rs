@@ -30,17 +30,18 @@ cargo login            # token from https://crates.io/settings/tokens
 scripts/publish-crates.sh
 ```
 
-The script publishes `bt-classic-core` first, waits for the version to appear
-on crates.io, then continues in dependency order: the low-level codecs and
-RFCOMM, the profile crates, `bt-classic-stack`, `bt-classic-embassy`, and
-finally the `bt-classic` entry-point facade. It is resumable: versions already
-on crates.io are skipped.
+The script publishes `bt-core` first, then `bt-classic-core`, waits for the
+version to appear on crates.io, then continues in dependency order: the low-level
+codecs and RFCOMM, the profile crates, `bt-classic-stack`, `bt-classic-embassy`,
+and finally the `bt-classic` entry-point facade. It is resumable: versions
+already on crates.io are skipped.
 `--dry-run` preflights the packaging and build steps, but only passes once a
 crate's siblings are published; `--no-verify` skips the build check for speed.
 
 A first release can be preflighted with:
 
 ```sh
+cargo publish -p bt-core --dry-run
 cargo publish -p bt-classic-core --dry-run
 cargo publish -p bt-classic-sbc --dry-run
 ```

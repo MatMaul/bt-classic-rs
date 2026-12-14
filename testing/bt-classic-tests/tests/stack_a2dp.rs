@@ -4,8 +4,7 @@ mod support;
 
 use bt_classic_a2dp::{A2dpEvent, A2dpSink, A2dpSource, SinkConfig, SourceConfig, rtp, sdp};
 use bt_classic_core::{
-    AttributeRange, ChannelDirection, Duration, Event, HostConfig, L2capMode, Role, Status,
-    sdp_services,
+    AttributeRange, ChannelDirection, Event, HostConfig, L2capMode, sdp_services,
 };
 use bt_classic_sbc::{BitpoolPolicy, Capabilities, Encoder, MAX_FRAME_LEN, Preferences};
 use bt_classic_tests::support::{
@@ -14,6 +13,7 @@ use bt_classic_tests::support::{
     pending::PendingL2cap,
     record::drain_core,
 };
+use bt_core::{Duration, Role, Status};
 use support::stack::Pair;
 
 struct Harness {
@@ -640,7 +640,7 @@ fn inbound_sdp_query_during_discovery_does_not_corrupt_source() {
         .b
         .sdp_search_attributes(
             handle,
-            &[bt_classic_core::sdp::well_known::A2DP_SOURCE],
+            &[bt_core::well_known::A2DP_SOURCE],
             &[AttributeRange::single(
                 bt_classic_core::sdp::SERVICE_CLASS_ID_LIST,
             )],

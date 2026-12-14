@@ -1,15 +1,16 @@
 //! The A2DP sink facade: AVDTP setup, RTP reception, SBC decoding, and PCM
 //! output buffering.
 
-use bt_classic_core::{debug, info, warn};
+use bt_core::{debug, info, warn};
 
-use bt_classic_core::collections::Deque;
 use bt_classic_core::pcm::PcmRing;
 use bt_classic_core::{
-    BdAddr, ChannelId, ConnHandle, CoreEventHandler, Duration, Error as CoreError, Event, HostOps,
-    Instant, L2capAction, L2capEvent, LinkEvent, OwnerId, Psm, Registrar, Timeline,
+    ChannelId, CoreEventHandler, Event, HostOps, L2capAction, L2capEvent, LinkEvent, OwnerId, Psm,
+    Registrar, Timeline,
 };
 use bt_classic_sbc::{Decoder, Preferences};
+use bt_core::collections::Deque;
+use bt_core::{BdAddr, ConnHandle, Duration, Error as CoreError, Instant};
 
 use crate::START_RETRY;
 use crate::avdtp::{self, MediaType, SepType, Session, SessionConfig};
@@ -447,10 +448,9 @@ impl<'a> A2dpSink<'a> {
             // Not `self.now`: that is the last instant the facade saw, which the
             // runner has already passed, so the deadline would be due on every
             // pass while the stream cannot start yet, spinning the runner.
-            deadline =
-                bt_classic_core::earliest([deadline, Some(self.now.wrapping_add(START_RETRY))]);
+            deadline = bt_core::earliest([deadline, Some(self.now.wrapping_add(START_RETRY))]);
         }
-        bt_classic_core::earliest([deadline, self.delay_due])
+        bt_core::earliest([deadline, self.delay_due])
     }
 
     /// Expires timers and retries deferred operations.
@@ -1430,7 +1430,7 @@ mod tests {
             &Event::AuthenticationComplete {
                 handle: Some(handle),
                 addr: BdAddr::NULL,
-                status: bt_classic_core::Status::SUCCESS,
+                status: bt_core::Status::SUCCESS,
                 security: SecurityState {
                     authenticated: true,
                     ..SecurityState::NONE

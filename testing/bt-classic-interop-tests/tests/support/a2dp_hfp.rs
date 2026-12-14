@@ -15,7 +15,7 @@ use std::time::{Duration as StdDuration, Instant as StdInstant};
 
 use bt_classic_a2dp::{A2dpEvent, A2dpSource, SourceConfig, SourceState};
 use bt_classic_core::{
-    DefaultHost, Event as CoreEvent, HostConfig, Instant, SdpConfig, ServiceRecord, ServiceSet,
+    DefaultHost, Event as CoreEvent, HostConfig, SdpConfig, ServiceRecord, ServiceSet,
     sdp_services_from_records,
 };
 use bt_classic_hfp::ServerChannel;
@@ -27,6 +27,7 @@ use bt_classic_tests::support::{
     a2dp as shared_a2dp, hfp as shared_hfp, pcm as shared_pcm, pending::PendingSco,
     record::CoreRecord,
 };
+use bt_core::Instant;
 
 use super::a2dp;
 use super::hfp::{
@@ -131,14 +132,14 @@ impl HfpEndpoint {
         &self,
         stack: &mut impl bt_classic_core::HostOps,
         owner: bt_classic_core::OwnerId,
-    ) -> Result<(), bt_classic_core::Error> {
+    ) -> Result<(), bt_core::Error> {
         match self {
             Self::Agent(agent) => agent.register_psms(stack, owner),
             Self::HandsFree(hands_free) => hands_free.register_psms(stack, owner),
         }
     }
 
-    fn connect(&mut self, now: Instant, addr: bt_classic_core::BdAddr) -> Result<(), HfpError> {
+    fn connect(&mut self, now: Instant, addr: bt_core::BdAddr) -> Result<(), HfpError> {
         match self {
             Self::Agent(agent) => agent.connect(now, addr),
             Self::HandsFree(hands_free) => hands_free.connect(now, addr),
@@ -377,7 +378,7 @@ impl A2dpHfpHarness {
                 &CoreEvent::Connected {
                     handle,
                     addr: PEER_ADDR,
-                    role: bt_classic_core::Role::Central,
+                    role: bt_core::Role::Central,
                 },
             )
             .map_err(|error| format!("deliver connected event to the source: {error:?}"))?;
@@ -389,7 +390,7 @@ impl A2dpHfpHarness {
             &CoreEvent::Connected {
                 handle,
                 addr: PEER_ADDR,
-                role: bt_classic_core::Role::Central,
+                role: bt_core::Role::Central,
             },
         )
         .map_err(|error| format!("deliver connected event to the HFP endpoint: {error:?}"))?;

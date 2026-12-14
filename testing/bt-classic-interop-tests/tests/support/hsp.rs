@@ -13,9 +13,7 @@
 
 use std::ops::{Deref, DerefMut};
 
-use bt_classic_core::{
-    BdAddr, HostConfig, Instant, ScanEnable, SdpConfig, ServiceSet, sdp_services_from_records,
-};
+use bt_classic_core::{HostConfig, ScanEnable, SdpConfig, ServiceSet, sdp_services_from_records};
 use bt_classic_hsp::Error as HspError;
 use bt_classic_hsp::ServerChannel;
 use bt_classic_hsp::{
@@ -25,6 +23,7 @@ use bt_classic_hsp::{
 use bt_classic_tests::support::{
     hsp as shared_hsp, pcm as shared_pcm, pending::PendingSco, record::CoreRecord,
 };
+use bt_core::{BdAddr, Instant};
 
 pub use super::audio::{AUDIO_BYTES, AUDIO_PACKETS, AUDIO_SAMPLES_PER_PACKET, audio_payload};
 use super::interop::{HciLink, PEER_ADDR, PeerOutcome, PeerRole, PeerScenario, PeerTuning};

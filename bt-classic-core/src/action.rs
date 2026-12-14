@@ -11,9 +11,10 @@
 
 use crate::ops::authorize_l2cap;
 use crate::{
-    AttributeRange, ChannelId, ConnHandle, ConnectionResult, Error, HostOps, Instant,
-    L2capChannelParams, OwnerId, PendingActions, Uuid,
+    AttributeRange, ChannelId, ConnectionResult, HostOps, L2capChannelParams, OwnerId,
+    PendingActions,
 };
+use bt_core::{ConnHandle, Error, Instant, Uuid};
 
 /// An SDP or L2CAP operation an application applies to a [`HostOps`] stack.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

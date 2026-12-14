@@ -4,8 +4,8 @@
 //! chains. Expected fields are stored in the corpus rather than hard-coded in
 //! this test, so source updates are reviewed as data changes.
 
-use bt_classic_core::{ClassOfDevice, Eir};
 use bt_classic_test_vectors::load;
+use bt_core::{ClassOfDevice, Eir};
 
 #[test]
 fn eir_vectors_match_reference_decoding() {

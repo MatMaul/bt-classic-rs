@@ -17,8 +17,7 @@ use bt_classic_a2dp::{
     sdp as a2dp_sdp,
 };
 use bt_classic_core::{
-    ConnHandle, Duration, Event, PsmPolicy, Role, ScoLinkType, ServiceRecord, ServiceSet, Status,
-    sdp_services_from_records,
+    Event, PsmPolicy, ScoLinkType, ServiceRecord, ServiceSet, sdp_services_from_records,
 };
 use bt_classic_hfp::{CallState, HfpAudioGateway, HfpConfig, HfpEvent, HfpFacade, HfpHandsFree};
 use bt_classic_tests::support::{
@@ -26,6 +25,7 @@ use bt_classic_tests::support::{
     pending::{PendingL2cap, PendingSco},
     record::drain_core,
 };
+use bt_core::{ConnHandle, Duration, Role, Status};
 use support::stack::{PEER_A, PEER_B, Pair, service_sco_commands};
 
 const RFCOMM_PSM: u16 = 0x0003;

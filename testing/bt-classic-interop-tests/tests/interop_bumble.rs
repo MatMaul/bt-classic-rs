@@ -89,7 +89,8 @@ use std::os::unix::net::UnixStream;
 use std::time::{Duration as StdDuration, Instant as StdInstant};
 
 use bt_classic_a2dp::SourceConfig;
-use bt_classic_core::{ConnHandle, Event as CoreEvent, HostConfig, Reason};
+use bt_classic_core::{Event as CoreEvent, HostConfig};
+use bt_core::{ConnHandle, Reason};
 
 use support::a2dp::{PACKETS, SourceHarness};
 use support::avrcp::AvrcpCapabilities;

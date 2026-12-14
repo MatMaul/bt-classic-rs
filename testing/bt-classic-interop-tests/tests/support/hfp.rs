@@ -16,9 +16,7 @@
 use std::ops::{Deref, DerefMut};
 use std::time::Duration as StdDuration;
 
-use bt_classic_core::{
-    BdAddr, HostConfig, Instant, ScanEnable, SdpConfig, ServiceSet, sdp_services_from_records,
-};
+use bt_classic_core::{HostConfig, ScanEnable, SdpConfig, ServiceSet, sdp_services_from_records};
 use bt_classic_hfp::ServerChannel;
 use bt_classic_hfp::{AudioCodec, CallState, Error as HfpError, PhoneNumber};
 use bt_classic_hfp::{
@@ -28,6 +26,7 @@ use bt_classic_hfp::{
 use bt_classic_tests::support::{
     hfp as shared_hfp, pcm as shared_pcm, pending::PendingSco, record::CoreRecord,
 };
+use bt_core::{BdAddr, Instant};
 
 pub use super::audio::{
     AUDIO_BYTES, AUDIO_PACKETS, AUDIO_SAMPLES_PER_PACKET, MSBC_AUDIO_SAMPLES,

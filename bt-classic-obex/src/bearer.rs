@@ -12,8 +12,9 @@
 //!
 //! Methods that do not apply to a bearer default to a no-op or `None`.
 
-use bt_classic_core::{ChannelId, ConnHandle, Event, HostOps, Instant, OwnerId};
+use bt_classic_core::{ChannelId, Event, HostOps, OwnerId};
 use bt_classic_rfcomm::{RfcommEvent, ServerChannel};
+use bt_core::{ConnHandle, Instant};
 
 use crate::action::ObexAction;
 use crate::error::Error;
@@ -33,7 +34,7 @@ pub trait ObexBearer {
         &self,
         stack: &mut S,
         owner: OwnerId,
-    ) -> Result<(), bt_classic_core::Error> {
+    ) -> Result<(), bt_core::Error> {
         let _ = (stack, owner);
         Ok(())
     }
@@ -161,7 +162,7 @@ impl<
         &self,
         stack: &mut S,
         owner: OwnerId,
-    ) -> Result<(), bt_classic_core::Error> {
+    ) -> Result<(), bt_core::Error> {
         ObexL2capTransport::register_psms(self, stack, owner)
     }
 
@@ -434,7 +435,7 @@ impl<
         &self,
         stack: &mut S,
         owner: OwnerId,
-    ) -> Result<(), bt_classic_core::Error> {
+    ) -> Result<(), bt_core::Error> {
         ObexL2capTransport::register_psms(&self.l2cap, stack, owner)
     }
 

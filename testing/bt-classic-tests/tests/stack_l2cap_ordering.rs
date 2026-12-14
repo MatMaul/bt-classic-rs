@@ -12,9 +12,10 @@ mod support;
 use std::collections::VecDeque;
 
 use bt_classic_core::{
-    ChannelId, ChannelState, ConnHandle, DefaultHost, ErtmParams, Event, Instant,
-    L2capChannelParams, L2capMode, PbFlag, PsmPolicy, SegmentedParams,
+    ChannelId, ChannelState, DefaultHost, ErtmParams, Event, L2capChannelParams, L2capMode,
+    PsmPolicy, SegmentedParams,
 };
+use bt_core::{ConnHandle, Instant, PbFlag};
 use support::{
     fake_controller::FakeController,
     stack::{PEER_A, Pair, establish_link, initialized, l2cap_pdu, poll_pdu, signal_command},

@@ -15,8 +15,9 @@ bt-classic-core = { version = "0.0", features = ["alloc"] }
 bt-classic-a2dp = { version = "0.0", features = ["alloc"] }
 ```
 
-Each profile crate forwards `alloc` to its dependencies, and the default build
-keeps every buffer inline except the caller-provided PCM rings.
+Each profile crate forwards `alloc` to its dependencies, `bt-classic-core`
+forwards it to `bt-core`, and the default build keeps every buffer inline except
+the caller-provided PCM rings.
 
 ## Core (`DefaultHost` = 37,320 B, 36.4 KiB)
 

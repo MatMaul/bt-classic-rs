@@ -10,7 +10,8 @@
 //! caller can mutably borrow the session, the router, and the facades while it
 //! handles one event.
 
-use bt_classic_core::{ConnHandle, Event, Instant, Status};
+use bt_classic_core::Event;
+use bt_core::{ConnHandle, Instant, Status};
 
 use crate::Error;
 use crate::frame::ServerChannel;

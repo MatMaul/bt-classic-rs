@@ -48,12 +48,12 @@
 extern crate std;
 
 use bt_classic_core::{
-    ConnHandle, Error as CoreError, Event, HostOps, Instant, L2capAction, Listening, OwnerId,
-    PendingActions, ProfileAction, Reason, Registrar, RetransmissionEffort, ScoParams,
-    SecurityRequirements, Status, Timeline,
+    Event, HostOps, L2capAction, Listening, OwnerId, PendingActions, ProfileAction, Registrar,
+    RetransmissionEffort, ScoParams, SecurityRequirements, Timeline,
 };
 pub use bt_classic_rfcomm::ServerChannel;
 use bt_classic_rfcomm::{RfcommConfig, RfcommSession};
+use bt_core::{ConnHandle, Error as CoreError, Instant, Reason, Status};
 
 mod at;
 mod audio_gateway;

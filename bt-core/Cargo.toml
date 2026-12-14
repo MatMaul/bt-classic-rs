@@ -1,0 +1,37 @@
+[package]
+name = "bt-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "Transport-agnostic, sans-IO Bluetooth host substrate"
+license.workspace = true
+keywords = ["bluetooth", "sans-io", "no-std"]
+categories = ["embedded", "network-programming", "no-std"]
+readme = "README.md"
+repository.workspace = true
+documentation = "https://docs.rs/bt-core"
+
+[dependencies]
+heapless = { workspace = true }
+defmt = { workspace = true, optional = true }
+derive_more = { workspace = true, features = ["debug", "display", "error"] }
+log = { workspace = true, optional = true }
+
+[features]
+default = []
+# Back bounded collections with `alloc::vec::Vec`, `alloc::collections::VecDeque`,
+# and `alloc::string::String`. Storage is allocated lazily on the heap, but the
+# capacity bounds and the fallible API stay unchanged. Requires a global
+# allocator in the final binary.
+alloc = []
+defmt = ["dep:defmt"]
+# Compile in log records and render them through the `log` crate. With neither
+# this nor `defmt` the macros expand to nothing, so the build carries no logging
+# cost.
+log = ["dep:log"]
+
+[lints]
+workspace = true
+
+[package.metadata.docs.rs]
+all-features = true

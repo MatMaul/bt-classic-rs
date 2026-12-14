@@ -35,11 +35,11 @@ the HCI packets). The backend receives the level, so a `log` or `defmt` logger
 can filter or format by severity; the bundled host loggers print the rendered
 line.
 
-Call sites use the level macros from `bt_classic_core::log`, imported directly
-like the `log` crate's macros:
+Call sites use the level macros from `bt_core`, imported directly like the
+`log` crate's macros:
 
 ```rust
-use bt_classic_core::{debug, info, warn};
+use bt_core::{debug, info, warn};
 
 info!("l2cap", "channel opened", u16("cid", cid), bool("auto_accept", auto_accept));
 warn!("rfcomm", "frame rejected", text("bad frame check sequence"));
@@ -77,8 +77,8 @@ selected like any other module.
 ## Known pitfalls
 
 - **Logging is compile-time gated:** the level macros (`error!`, `warn!`,
-  `info!`, `debug!`, `trace!`) and their shared `log_at!` expansion are always
-  defined, but without the `log` or `defmt` feature they expand to an empty
+  `info!`, `debug!`, `trace!`) and their shared `log_at!` expansion are defined
+  in `bt-core`, but without the `log` or `defmt` feature they expand to an empty
   block, so call sites stay unconditional and a build without it contains no log
   code (arguments are not evaluated). Two cfg-selected
   definitions provide that: `#[cfg]` inside a single `macro_rules!` body would
@@ -87,7 +87,7 @@ selected like any other module.
   renders through the `log` crate, `defmt` through defmt, and `log` wins when
   both are on (which is what `--all-features` does).
 - **Log call-site shape:** import the level macros directly
-  (`use bt_classic_core::{debug, info, warn};` or `use crate::{debug, info,
+  (`use bt_core::{debug, info, warn};` or `use crate::{debug, info,
   warn};` inside the core) and call them as `info!("l2cap", "channel opened",
   u16("cid", cid), bool("auto_accept", auto_accept))`. The macro renders
   `layer: what`; the remaining arguments are `Line` method calls

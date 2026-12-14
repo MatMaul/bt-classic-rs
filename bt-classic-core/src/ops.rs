@@ -24,9 +24,10 @@
 
 use crate::action::ActionSource;
 use crate::{
-    AttributeRange, ChannelId, ConnHandle, ConnectionResult, Error, Event, Host, Instant,
-    L2capChannelParams, OwnerId, Psm, PsmPolicy, Reason, RoutedEvent, ScoParams, Uuid,
+    AttributeRange, ChannelId, ConnectionResult, Event, Host, L2capChannelParams, OwnerId, Psm,
+    PsmPolicy, RoutedEvent, ScoParams,
 };
+use bt_core::{ConnHandle, Error, Instant, Reason, Uuid};
 
 /// A profile facade that consumes core events.
 ///
@@ -446,7 +447,8 @@ impl<T: Profile + Listening> ListeningProfile for T {}
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{ChannelId, ConnHandle, Event, OwnerId, RoutedEvent};
+    use crate::{ChannelId, Event, OwnerId, RoutedEvent};
+    use bt_core::ConnHandle;
 
     struct Recorder {
         seen: u32,

@@ -11,11 +11,10 @@
 //! [`crate::MapServer`], and the MNS client/server facades in
 //! [`crate::MapNotificationClient`] and [`crate::MapNotificationServer`].
 
-use bt_classic_core::{
-    ConnHandle, L2capChannelParams, Psm, SecurityRequirements, Status, Uuid, well_known,
-};
+use bt_classic_core::{L2capChannelParams, Psm, SecurityRequirements};
 use bt_classic_obex::{Bytes, ObexOperation, ResponseCode};
 use bt_classic_rfcomm::ServerChannel;
+use bt_core::{ConnHandle, Status, Uuid, well_known};
 
 use crate::params::ApplicationParameters;
 

@@ -1,15 +1,15 @@
 //! Typed HCI commands and their wire encoding.
 
-use crate::collections::String;
+use bt_core::collections::String;
 
-use crate::addr::{
+use crate::{sco::RetransmissionEffort, sco::ScoParams, sco::VoiceSetting};
+use bt_core::addr::{
     AuthenticationRequirements, BdAddr, ClassOfDevice, ConnHandle, IoCapabilities, LinkKey,
     OobDataPresent, Passkey, PinCode, Role,
 };
-use crate::error::Error;
-use crate::hci::codes::{self, Reason};
-use crate::sco::{RetransmissionEffort, ScoParams, VoiceSetting};
-use crate::wire::Writer;
+use bt_core::error::Error;
+use bt_core::hci::codes::{self, Reason};
+use bt_core::wire::Writer;
 
 /// Scan enable modes for the `Write Scan Enable` command.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -1045,7 +1045,7 @@ impl HciWriter for Writer<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::sco::{DataPath, EscoParams};
+    use crate::{sco::DataPath, sco::EscoParams};
 
     fn encoded<'a>(command: &Command, buffer: &'a mut [u8]) -> &'a [u8] {
         let len = command.encode(buffer).unwrap();

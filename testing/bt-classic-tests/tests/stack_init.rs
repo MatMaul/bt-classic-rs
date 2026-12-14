@@ -1,9 +1,8 @@
 mod support;
 
-use bt_classic_core::{
-    BdAddr, ConnHandle, DefaultHost, Error, Event, Host, HostConfig, Instant, PbFlag, ScanActivity,
-    ScanType, Status,
-    hci::codes::{event_code, op},
+use bt_classic_core::{DefaultHost, Event, Host, HostConfig, ScanActivity, ScanType};
+use bt_core::{
+    BdAddr, ConnHandle, Error, Instant, PbFlag, Status, hci::codes::event_code, hci::codes::op,
 };
 use support::fake_controller::FakeController;
 

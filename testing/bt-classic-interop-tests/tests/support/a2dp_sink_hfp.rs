@@ -18,7 +18,7 @@ use std::time::{Duration as StdDuration, Instant as StdInstant};
 
 use bt_classic_a2dp::{A2dpEvent, A2dpSink, SinkConfig, SinkState};
 use bt_classic_core::{
-    DefaultHost, Event as CoreEvent, HostConfig, Instant, SdpConfig, ServiceRecord, ServiceSet,
+    DefaultHost, Event as CoreEvent, HostConfig, SdpConfig, ServiceRecord, ServiceSet,
     sdp_services_from_records,
 };
 use bt_classic_hfp::CallState;
@@ -28,6 +28,7 @@ use bt_classic_tests::support::{
     a2dp as shared_a2dp, hfp as shared_hfp, pcm as shared_pcm, pending::PendingSco,
     record::CoreRecord,
 };
+use bt_core::Instant;
 
 use super::a2dp::{event_count, wait_initialized};
 use super::hfp::{

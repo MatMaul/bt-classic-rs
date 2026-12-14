@@ -221,7 +221,7 @@ forward-looking plan is in [`PLAN.md`](../PLAN.md).
   extra operations (HFP/HSP SCO) add their own enum around it. `bt-classic-core`
   also provides the bounded `PendingActions` bundle (`PendingL2cap`,
   `PendingSco`, and `PendingSdp`) for operations returning `WouldBlock`.
-- Opt-in heap storage: `bt_classic_core::collections` re-exports `heapless` in
+- Opt-in heap storage: `bt_core::collections` re-exports `heapless` in
   the default build and switches to lazily heap-backed bounded wrappers over
   `alloc::vec::Vec`, `alloc::collections::VecDeque`, and `alloc::string::String`
   with the `alloc` feature. Capacity `N` stays a hard bound, so protocol limits,
@@ -232,7 +232,7 @@ forward-looking plan is in [`PLAN.md`](../PLAN.md).
   capacities (16 connections, 64 L2CAP channels, 128 events) while keeping the
   ACL/L2CAP/SCO payload bounds. See [Memory](MEMORY.md) for the measured
   footprints.
-- Opt-in logging: `bt-classic-core::log` renders bounded single-line records
+- Opt-in logging: `bt_core::log` renders bounded single-line records
   and provides the `error!`, `warn!`, `info!`, `debug!`, and `trace!` macros.
   Packet byte dumps are emitted once, at the HCI boundary; the core and every
   profile log layer decisions instead. The records are enabled by the `log`

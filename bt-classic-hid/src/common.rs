@@ -1,12 +1,11 @@
 //! Queue items shared by the host and device facades.
 
-use bt_classic_core::warn;
+use bt_core::warn;
 
-use bt_classic_core::collections::Vec;
+use bt_core::collections::Vec;
 
-use bt_classic_core::{
-    ChannelId, ConnHandle, ConnectionResult, L2capChannelParams, SecurityRequirements, Status,
-};
+use bt_classic_core::{ChannelId, ConnectionResult, L2capChannelParams, SecurityRequirements};
+use bt_core::{ConnHandle, Status};
 
 use crate::error::Error;
 use crate::hidp::{HandshakeStatus, Protocol, ReportType};

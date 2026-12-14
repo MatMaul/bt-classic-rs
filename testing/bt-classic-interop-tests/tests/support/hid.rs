@@ -17,14 +17,15 @@ use std::thread;
 use std::time::{Duration as StdDuration, Instant as StdInstant};
 
 use bt_classic_core::{
-    ConnHandle, DefaultHost, Event as CoreEvent, HostConfig, Instant, PendingSdp, ScanEnable,
-    SdpConfig, SecurityRequirements, Status, sdp_services,
+    DefaultHost, Event as CoreEvent, HostConfig, PendingSdp, ScanEnable, SdpConfig,
+    SecurityRequirements, sdp_services,
 };
 use bt_classic_hid::{
     DefaultHidDevice, DefaultHidHost, HandshakeStatus, HidAction, HidDeviceConfig, HidEvent,
     HidHostConfig, HidReportRequest, Protocol, ReportType, sdp::KEYBOARD_SERVICE,
 };
 use bt_classic_tests::support::{hid as shared_hid, record::CoreRecord};
+use bt_core::{ConnHandle, Instant, Status};
 
 use super::interop::{
     Clock, HciLink, Peer, PeerOptions, PeerOutcome, PeerRole, PeerScenario, PeerTuning,

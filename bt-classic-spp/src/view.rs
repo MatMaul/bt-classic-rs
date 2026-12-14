@@ -5,8 +5,8 @@
 //! caller's session so control and data methods can be called without passing
 //! the foreground session on every call.
 
-use bt_classic_core::{BdAddr, Instant};
 use bt_classic_rfcomm::{RfcommSession, ServerChannel};
+use bt_core::{BdAddr, Instant};
 
 use crate::error::Error;
 use crate::profile::{SppEvent, SppState};

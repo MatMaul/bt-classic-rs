@@ -28,7 +28,7 @@
 //!
 //!     fn handle_event(
 //!         &mut self,
-//!         _now: bt_classic_core::Instant,
+//!         _now: bt_core::Instant,
 //!         _event: bt_classic_core::RoutedEvent<'_>,
 //!     ) {
 //!     }

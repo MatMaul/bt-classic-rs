@@ -15,7 +15,7 @@
 //! reports as [`Message::Unsupported`]; applications that need it should bound
 //! their reports to the negotiated MTU.
 
-use bt_classic_core::wire::{Reader, Writer};
+use bt_core::wire::{Reader, Writer};
 
 use crate::error::Error;
 

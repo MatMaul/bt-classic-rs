@@ -4,26 +4,30 @@
 //! PSM registry, and per-connection signaling and reassembly state. All buffers
 //! are fixed-size; no allocation is required.
 
-use crate::{debug, info, warn};
+use bt_core::{debug, info, warn};
 
-use crate::collections::{Deque, Vec};
+use bt_core::collections::{Deque, Vec};
 
-use super::reliability::{self, RxResult, SegmentedChannel, TimeoutOutcome, TxFrame};
-use super::signal::{
-    self, Command, CommandIter, MAX_CONFIG_OPTIONS, MAX_PDU, code, config_result,
-    extended_features, info_result, info_type, option,
-};
 use super::{
     ChannelDirection, ChannelId, ChannelInfo, ChannelState, ConnectionResult, DEFAULT_MTU,
     ErtmParams, L2capChannelParams, L2capMode, L2capModeMask, MIN_DYNAMIC_CID, MIN_MTU, OwnerId,
     Psm, PsmPolicy, RX_OVERRUN_LIMIT, ReliabilityCounters, SIGNALING_CID, SegmentedParams,
 };
-use crate::addr::ConnHandle;
-use crate::error::Error;
-use crate::gap::{SecurityRequirements, SecurityState};
-use crate::hci::{PbFlag, Status};
-use crate::time::{Duration, Instant};
-use crate::wire::Reader;
+use super::{
+    reliability, reliability::RxResult, reliability::SegmentedChannel, reliability::TimeoutOutcome,
+    reliability::TxFrame,
+};
+use super::{
+    signal, signal::Command, signal::CommandIter, signal::MAX_CONFIG_OPTIONS, signal::MAX_PDU,
+    signal::code, signal::config_result, signal::extended_features, signal::info_result,
+    signal::info_type, signal::option,
+};
+use crate::{gap::SecurityRequirements, gap::SecurityState};
+use bt_core::addr::ConnHandle;
+use bt_core::error::Error;
+use bt_core::time::{Duration, Instant};
+use bt_core::wire::Reader;
+use bt_core::{hci::PbFlag, hci::Status};
 
 mod api;
 mod configuration;

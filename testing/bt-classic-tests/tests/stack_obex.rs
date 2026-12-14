@@ -8,8 +8,8 @@
 mod support;
 
 use bt_classic_core::{
-    ConnHandle, EncryptionEnabled, Event as CoreEvent, HostConfig, Instant, PsmPolicy, Role,
-    SdpConfig, SecurityLevel, SecurityRequirements, Status, sdp_services,
+    EncryptionEnabled, Event as CoreEvent, HostConfig, PsmPolicy, SdpConfig, SecurityLevel,
+    SecurityRequirements, sdp_services,
 };
 use bt_classic_obex::{
     BipClient, BipClientConfig, BipClientEvent, BipObjectType, BipRequest, BipServer,
@@ -17,6 +17,7 @@ use bt_classic_obex::{
     ObexOperation, ResponseCode,
     sdp::{self, IMAGING_RESPONDER_SERVICE},
 };
+use bt_core::{ConnHandle, Instant, Role, Status};
 use support::action_queue::ActionQueue;
 use support::stack::{PEER_A, PEER_B, Pair};
 

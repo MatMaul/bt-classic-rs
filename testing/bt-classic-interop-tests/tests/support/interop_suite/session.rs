@@ -3,8 +3,9 @@
 use std::time::{Duration as StdDuration, Instant as StdInstant};
 
 use bt_classic_a2dp::{A2dpEvent, A2dpSink, A2dpSource, SinkConfig, SourceConfig};
-use bt_classic_core::{ConnHandle, Event as CoreEvent, Instant, Role};
+use bt_classic_core::Event as CoreEvent;
 use bt_classic_tests::support::pcm::pcm_ring_i16;
+use bt_core::{ConnHandle, Instant, Role};
 
 use super::super::a2dp::{
     InteropSession, fill_pcm, page_peer, pump_sink_recording, pump_source, send_media,

@@ -14,7 +14,8 @@ use core::iter::FusedIterator;
 use crate::addr::ClassOfDevice;
 use crate::error::Error;
 
-use super::MAX_EIR_LEN;
+/// Maximum length of an Extended Inquiry Response, in octets.
+pub const MAX_EIR_LEN: usize = 240;
 
 /// EIR data type: flags.
 pub const EIR_FLAGS: u8 = 0x01;
@@ -50,7 +51,7 @@ pub const EIR_MANUFACTURER_DATA: u8 = 0xff;
 /// return [`Error::BufferTooSmall`] rather than truncating. The EIR wire format
 /// allows at most 240 octets of records.
 ///
-/// [`HostConfig`]: crate::HostConfig
+/// `HostConfig` is provided by the BR/EDR host core.
 #[derive(Clone, Copy, PartialEq, Eq, derive_more::Debug)]
 #[debug(
     "EirAdvertisement {{ fec_required: {}, data: {:?} }}",
@@ -179,7 +180,7 @@ impl EirAdvertisement {
 
     /// Appends a 128-bit service UUID list in EIR wire order (little-endian).
     ///
-    /// Use [`crate::sdp::Uuid::to_le_128`] to convert a canonical UUID.
+    /// Use [`crate::uuid::Uuid::to_le_128`] to convert a canonical UUID.
     pub fn add_service_uuids128(
         &mut self,
         complete: bool,
@@ -224,7 +225,7 @@ impl EirAdvertisement {
     /// - An empty name produces a zero-length complete-name record when it fits.
     /// - When no room is left for a name record, no name is sent (§8 rule 1b/2a).
     ///
-    /// [`HostConfig::local_name`]: crate::HostConfig::local_name
+    /// `HostConfig::local_name` is provided by the BR/EDR host core.
     #[must_use]
     pub fn with_local_name(&self, name: &str) -> Self {
         let mut result = Self {

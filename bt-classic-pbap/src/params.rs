@@ -5,8 +5,8 @@
 //! one-octet length, and the value. This module provides a fixed-size typed
 //! representation, a writer, and a bounded parser. Unknown tags are ignored.
 
-use bt_classic_core::wire::{Reader, Writer};
 use bt_classic_obex::{Bytes, MAX_APPLICATION_PARAMETERS};
+use bt_core::wire::{Reader, Writer};
 
 use crate::profile::{
     Order, PropertyMask, SearchProperty, SupportedFeatures, VCardFormat, VCardSelectorOperator,

@@ -4,9 +4,8 @@
 //! values and emit [`bt_classic_core::L2capAction`] values that the application
 //! applies to the core `Host`.
 
-use bt_classic_core::{
-    ConnHandle, DEFAULT_MTU, Duration, L2capChannelParams, PsmPolicy, SecurityRequirements, Status,
-};
+use bt_classic_core::{DEFAULT_MTU, L2capChannelParams, PsmPolicy, SecurityRequirements};
+use bt_core::{ConnHandle, Duration, Status};
 
 use crate::error::Error;
 use crate::pdu::{AvrcpStatus, NotificationEvent, PlayStatus};
@@ -535,7 +534,7 @@ mod tests {
         };
         let event = Event::AuthenticationComplete {
             handle: Some(handle),
-            addr: bt_classic_core::BdAddr::NULL,
+            addr: bt_core::BdAddr::NULL,
             status: Status::SUCCESS,
             security,
         };

@@ -12,7 +12,8 @@
 //! same [`crate::Profile`] lifecycle.
 
 use crate::action::drive_for;
-use crate::{ActionProfile, Error, HostOps, Instant, OwnerId, PendingActions, Registrar, Timeline};
+use crate::{ActionProfile, HostOps, OwnerId, PendingActions, Registrar, Timeline};
+use bt_core::{Error, Instant};
 
 /// A reusable driver for the uniform profile lifecycle.
 #[derive(Debug, Default)]

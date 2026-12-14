@@ -18,9 +18,9 @@ use std::thread;
 use std::time::{Duration as StdDuration, Instant as StdInstant};
 
 use bt_classic_core::{
-    ChannelId, DEFAULT_MTU, DefaultHost, Duration as CoreDuration, ErtmParams, Event as CoreEvent,
-    HostConfig, Instant, L2capAction, L2capChannelParams, Psm, PsmPolicy, ScanEnable, SdpConfig,
-    SecurityRequirements, SegmentedParams, Service, ServiceRecord, Status, sdp_services,
+    ChannelId, DEFAULT_MTU, DefaultHost, ErtmParams, Event as CoreEvent, HostConfig, L2capAction,
+    L2capChannelParams, Psm, PsmPolicy, ScanEnable, SdpConfig, SecurityRequirements,
+    SegmentedParams, Service, ServiceRecord, sdp_services,
 };
 use bt_classic_map::{
     ApplicationParameters, ClientEvent, DefaultMapClient, DefaultMapNotificationRfcommServer,
@@ -35,6 +35,7 @@ use bt_classic_obex::{
 };
 use bt_classic_rfcomm::{PSM as RFCOMM_PSM, RfcommConfig, RfcommSession, ServerChannel};
 use bt_classic_tests::support::{l2cap as shared_l2cap, rfcomm as shared_rfcomm};
+use bt_core::{Duration as CoreDuration, Instant, Status};
 
 use super::interop::{
     Clock, HciLink, PEER_ADDR, Peer, PeerOptions, PeerOutcome, PeerRole, PeerScenario, PeerTuning,
@@ -263,7 +264,7 @@ pub struct MapClientHarness {
     message_listing: Vec<u8>,
     message: Vec<u8>,
     last_complete: Option<(Option<ObjectType>, ResponseCode)>,
-    handle: Option<bt_classic_core::ConnHandle>,
+    handle: Option<bt_core::ConnHandle>,
     connected: bool,
     disconnected: bool,
 }
@@ -1294,7 +1295,7 @@ pub struct MapNotificationHarness {
     clock: Clock,
     server: DefaultMapNotificationRfcommServer,
     rfcomm: Rfcomm,
-    handle: Option<bt_classic_core::ConnHandle>,
+    handle: Option<bt_core::ConnHandle>,
     events: Vec<NotificationEventRecord>,
     requests: Vec<MapRequest>,
     body: Vec<u8>,

@@ -5,13 +5,14 @@
 //! declarative value and compares the result with the committed bytes.
 
 use bt_classic_core::{
-    AttributeRange, Element, ElementType, SdpError, Uuid, Value,
-    sdp::pdu::{self, AttributeList, Request, Response},
+    AttributeRange, Element, ElementType, SdpError, Value, sdp::pdu, sdp::pdu::AttributeList,
+    sdp::pdu::Request, sdp::pdu::Response,
 };
 use bt_classic_test_vectors::{
     SdpAttributeExpect, SdpRequestExpect, SdpResponseExpect, SdpUuid, SdpValue, load,
     sdp_error_code,
 };
+use bt_core::Uuid;
 
 /// Converts a corpus value into an owned `Value` tree. Test-only leakage keeps
 /// the declarative tree borrowed for the duration of the process.

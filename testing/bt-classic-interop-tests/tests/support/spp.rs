@@ -15,12 +15,13 @@ use std::os::unix::net::UnixStream;
 use std::time::{Duration as StdDuration, Instant as StdInstant};
 
 use bt_classic_core::{
-    ConnHandle, DefaultHost, Duration, Event as CoreEvent, HostConfig, Instant, L2capChannelParams,
-    PsmPolicy, ScanEnable, SdpConfig, ServiceRecord, ServiceSet, Status, sdp_services_from_records,
+    DefaultHost, Event as CoreEvent, HostConfig, L2capChannelParams, PsmPolicy, ScanEnable,
+    SdpConfig, ServiceRecord, ServiceSet, sdp_services_from_records,
 };
 use bt_classic_rfcomm::{PSM, ServerChannel};
 use bt_classic_spp::{DefaultSpp, Error as SppError, SppConfig, SppEvent, spp_record};
 use bt_classic_tests::support::{record::CoreRecord, spp as shared_spp};
+use bt_core::{ConnHandle, Duration, Instant, Status};
 
 use super::interop::{
     Clock, HciLink, PEER_ADDR, Peer, PeerOptions, PeerOutcome, PeerRole, PeerScenario,

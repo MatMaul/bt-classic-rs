@@ -6,9 +6,8 @@
 
 use std::collections::VecDeque;
 
-use bt_classic_core::{
-    ChannelId, ConnHandle, DefaultHost, Error, Instant, L2capChannelParams, Psm,
-};
+use bt_classic_core::{ChannelId, DefaultHost, L2capChannelParams, Psm};
+use bt_core::{ConnHandle, Error, Instant};
 
 /// Deferred L2CAP connections, sends, and disconnects.
 #[derive(Debug, Default)]

@@ -6,15 +6,16 @@
 //! const generics: the number of links, one report, one report descriptor, and
 //! the queued actions, events, and outgoing messages.
 
-use bt_classic_core::{debug, info, warn};
+use bt_core::{debug, info, warn};
 
-use bt_classic_core::collections::{Deque, Vec};
+use bt_core::collections::{Deque, Vec};
 
 use bt_classic_core::{
-    BdAddr, ChannelDirection, ChannelId, ConnHandle, ConnectionResult, CoreEventHandler,
-    Error as CoreError, Event, HostOps, Instant, L2capAction, L2capEvent, LinkEvent, OwnerId, Psm,
-    Registrar, SdpEvent, SecurityState, Status, Timeline, sdp::SDP_PSM,
+    ChannelDirection, ChannelId, ConnectionResult, CoreEventHandler, Event, HostOps, L2capAction,
+    L2capEvent, LinkEvent, OwnerId, Psm, Registrar, SdpEvent, SecurityState, Timeline,
+    sdp::SDP_PSM,
 };
+use bt_core::{BdAddr, ConnHandle, Error as CoreError, Instant, Status};
 
 use crate::common::{OutMessage, QueuedAction, QueuedEvent};
 use crate::error::Error;
@@ -127,7 +128,7 @@ impl<const DESCRIPTOR: usize> HostLink<DESCRIPTOR> {
         self.report_ids && self.protocol == Protocol::Report
     }
 
-    fn set_deadline(&mut self, now: Instant, timeout: bt_classic_core::Duration) {
+    fn set_deadline(&mut self, now: Instant, timeout: bt_core::Duration) {
         self.deadline = Some(now.wrapping_add(timeout));
     }
 }
@@ -1587,12 +1588,10 @@ mod tests {
     use super::*;
     use crate::sdp::{HIDP_UUID, HUMAN_INTERFACE_DEVICE};
     use bt_classic_core::{
-        AttributeList, Role, SecurityRequirements,
-        sdp::{
-            ADDITIONAL_PROTOCOL_DESCRIPTOR_LIST, PROTOCOL_DESCRIPTOR_LIST, SERVICE_CLASS_ID_LIST,
-            Value, well_known,
-        },
+        AttributeList, SecurityRequirements, sdp::ADDITIONAL_PROTOCOL_DESCRIPTOR_LIST,
+        sdp::PROTOCOL_DESCRIPTOR_LIST, sdp::SERVICE_CLASS_ID_LIST, sdp::Value,
     };
+    use bt_core::{Role, well_known};
 
     fn push_attribute(buffer: &mut [u8], mut len: usize, id: u16, value: Value<'_>) -> usize {
         buffer[len] = 0x09;

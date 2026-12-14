@@ -7,8 +7,8 @@
 //! shared `RfcommSession` and applies the RFCOMM actions this facade emits.
 
 use bt_classic_core::{
-    ConnHandle, CoreEventHandler, Event, HostOps, Instant, L2capEvent, LinkEvent, OwnerId,
-    Registrar, SdpEvent, Timeline, sdp::SDP_PSM,
+    CoreEventHandler, Event, HostOps, L2capEvent, LinkEvent, OwnerId, Registrar, SdpEvent,
+    Timeline, sdp::SDP_PSM,
 };
 use bt_classic_obex::sdp::{Bearer, BearerPreference};
 use bt_classic_obex::{
@@ -16,6 +16,7 @@ use bt_classic_obex::{
     ObexRfcommTransport, ObexRole, ObexSession,
 };
 use bt_classic_rfcomm::{RfcommEvent, ServerChannel};
+use bt_core::{ConnHandle, Instant};
 
 use crate::params::ApplicationParameters;
 use crate::profile::{
@@ -187,7 +188,7 @@ impl<
         &self,
         stack: &mut impl bt_classic_core::HostOps,
         owner: OwnerId,
-    ) -> Result<(), bt_classic_core::Error> {
+    ) -> Result<(), bt_core::Error> {
         self.l2cap.register_psms(stack, owner)
     }
 

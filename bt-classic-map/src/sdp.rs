@@ -5,9 +5,10 @@
 //! and supported-feature attributes. The records use the MAP record-handle
 //! range so they compose with the other profiles.
 
-use bt_classic_core::{AttributeList, Uuid, sdp::RecordView};
+use bt_classic_core::{AttributeList, sdp::RecordView};
 use bt_classic_obex::sdp::{Bearer, BearerInfo, BearerPreference};
 use bt_classic_rfcomm::ServerChannel;
+use bt_core::Uuid;
 
 pub use crate::profile::{
     GOEP_L2CAP_PSM_ATTRIBUTE, MAP, MAS, MAS_INSTANCE_ID_ATTRIBUTE, MNS, OBEX_VERSION,
@@ -18,11 +19,13 @@ pub use crate::profile::{
 use crate::Error;
 pub use crate::profile::PSM;
 
-pub use bt_classic_core::sdp::{
-    ADDITIONAL_PROTOCOL_DESCRIPTOR_LIST, Attribute, BLUETOOTH_PROFILE_DESCRIPTOR_LIST,
-    BROWSE_GROUP_LIST, PROTOCOL_DESCRIPTOR_LIST, SERVICE_CLASS_ID_LIST, SERVICE_RECORD_HANDLE,
-    Service, ServiceRecord, Value, well_known as sdp_well_known,
+pub use bt_classic_core::{
+    sdp::ADDITIONAL_PROTOCOL_DESCRIPTOR_LIST, sdp::Attribute,
+    sdp::BLUETOOTH_PROFILE_DESCRIPTOR_LIST, sdp::BROWSE_GROUP_LIST, sdp::PROTOCOL_DESCRIPTOR_LIST,
+    sdp::SERVICE_CLASS_ID_LIST, sdp::SERVICE_RECORD_HANDLE, sdp::Service, sdp::ServiceRecord,
+    sdp::Value,
 };
+pub use bt_core::well_known as sdp_well_known;
 
 /// The default feature set advertised by a MAP service record.
 pub const DEFAULT_FEATURES: SupportedFeatures = SupportedFeatures::MANDATORY;
@@ -327,7 +330,7 @@ pub const fn notification_service_uuid() -> Uuid {
 mod tests {
     use super::*;
     use bt_classic_core::sdp::server;
-    use bt_classic_core::{ConnHandle, Uuid};
+    use bt_core::{ConnHandle, Uuid};
 
     fn parse(record: &ServiceRecord, preference: BearerPreference) -> Result<RecordInfo, Error> {
         let mut encoded = [0u8; 512];

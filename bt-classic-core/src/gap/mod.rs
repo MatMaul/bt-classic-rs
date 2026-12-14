@@ -6,19 +6,10 @@
 //! [`crate::Host`].
 
 mod config;
-mod eir;
 mod security;
 pub(crate) mod state;
 
-pub use crate::addr::AuthenticationRequirements;
-pub use crate::hci::ScanEnable;
 pub use config::{PairingAuthorization, SecurityConfig};
-pub use eir::{
-    EIR_CLASS_OF_DEVICE, EIR_FLAGS, EIR_MANUFACTURER_DATA, EIR_NAME_COMPLETE, EIR_NAME_SHORT,
-    EIR_SERVICE_DATA, EIR_TX_POWER, EIR_UUID16_COMPLETE, EIR_UUID16_INCOMPLETE,
-    EIR_UUID32_COMPLETE, EIR_UUID32_INCOMPLETE, EIR_UUID128_COMPLETE, EIR_UUID128_INCOMPLETE, Eir,
-    EirAdvertisement, EirRecord, EirRecords, NameKind, Uuids16, Uuids32, Uuids128,
-};
 pub use security::{
     AssociationModel, MAX_OOB_DATA, MIN_ENCRYPTION_KEY_SIZE, OobData, PeerOobData,
     STRONG_ENCRYPTION_KEY_SIZE, SecurityLevel, SecurityRequirements, SecurityState,
@@ -26,9 +17,10 @@ pub use security::{
 };
 pub use state::SecurityRequestKind;
 
-use crate::addr::{BdAddr, ClassOfDevice, ConnHandle, Role};
-use crate::error::Error;
-use crate::time::{Duration, Instant};
+use bt_core::Eir;
+use bt_core::addr::{BdAddr, ClassOfDevice, ConnHandle, Role};
+use bt_core::error::Error;
+use bt_core::time::{Duration, Instant};
 
 /// Maximum length of a cached device name, in octets.
 ///
@@ -37,9 +29,6 @@ use crate::time::{Duration, Instant};
 /// name should request it explicitly and use the `RemoteName` event's raw
 /// bytes.
 pub const DEVICE_NAME_MAX: usize = 64;
-
-/// Maximum length of cached EIR data, in octets.
-pub const MAX_EIR_LEN: usize = 240;
 
 // `Create Connection` / `Change Connection Packet Type` packet-type bits
 // (Vol 4 Part E §7.1.5). DM1 is always allowed regardless of its bit, but the

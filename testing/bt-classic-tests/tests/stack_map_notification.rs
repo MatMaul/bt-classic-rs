@@ -6,14 +6,14 @@
 mod support;
 
 use bt_classic_core::{
-    Event as CoreEvent, HostConfig, Instant, PsmPolicy, Role, SdpConfig, SecurityRequirements,
-    Status, sdp_services,
+    Event as CoreEvent, HostConfig, PsmPolicy, SdpConfig, SecurityRequirements, sdp_services,
 };
 use bt_classic_map::{
     EventReport, EventType, MapConfig, MapNotificationClient, MapNotificationL2capServer,
     MapRequest, NotificationClientEvent, NotificationServerEvent, ObjectType, sdp::MNS_SERVICE,
 };
 use bt_classic_obex::{ObexAction, ObexConfig, ResponseCode, RfcommObexAction};
+use bt_core::{Instant, Role, Status};
 use support::action_queue::ActionQueue;
 use support::stack::{PEER_A, PEER_B, Pair};
 

@@ -6,9 +6,10 @@
 //! mapping functions in the sibling modules.
 
 use bt_classic_core::{
-    AttributeList, BdAddr, ChannelDirection, ChannelId, ConnHandle, DefaultHost,
-    Event as CoreEvent, Role, ScoLinkType, SdpError, SecurityRequirements, Status,
+    AttributeList, ChannelDirection, ChannelId, DefaultHost, Event as CoreEvent, ScoLinkType,
+    SdpError, SecurityRequirements,
 };
+use bt_core::{BdAddr, ConnHandle, Role, Status};
 
 /// An owned, transport-independent core event.
 #[derive(Clone, Debug)]

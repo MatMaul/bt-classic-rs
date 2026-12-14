@@ -10,10 +10,10 @@
 mod support;
 
 use bt_classic_core::{
-    ChannelId, ChannelState, DefaultHost, Duration, ErtmParams, Event, L2capChannelParams,
-    L2capMode, PbFlag, PsmPolicy, ReliabilityCounters, SIGNALING_CID, SegmentedParams, Status,
-    hci::codes::event_code,
+    ChannelId, ChannelState, DefaultHost, ErtmParams, Event, L2capChannelParams, L2capMode,
+    PsmPolicy, ReliabilityCounters, SIGNALING_CID, SegmentedParams,
 };
+use bt_core::{Duration, PbFlag, Status, hci::codes::event_code};
 use support::{
     ertm,
     stack::{Pair, l2cap_pdu, signal_command},
@@ -159,7 +159,7 @@ fn establish_pair_with_mtu(
     (pair, cid_a, cid_b)
 }
 
-type Packet = (bt_classic_core::ConnHandle, PbFlag, Vec<u8>);
+type Packet = (bt_core::ConnHandle, PbFlag, Vec<u8>);
 
 /// Polls every PDU the stack currently wants to send.
 fn poll_all(pair: &mut Pair, from_a: bool) -> Vec<Packet> {
@@ -1051,13 +1051,9 @@ fn truncated_pdu_rolls_back_reassembly() {
     // `Complete` to exercise the unfragmented truncation check.
     let truncated = &cont.2[..cont.2.len() - 10];
     assert_eq!(
-        pair.b.handle_acl_data(
-            pair.now,
-            cont.0,
-            bt_classic_core::PbFlag::Complete,
-            truncated
-        ),
-        Err(bt_classic_core::Error::Malformed)
+        pair.b
+            .handle_acl_data(pair.now, cont.0, bt_core::PbFlag::Complete, truncated),
+        Err(bt_core::Error::Malformed)
     );
 
     // The retransmitted Continue must start from the state after Start, not
@@ -1528,7 +1524,7 @@ fn sequence_numbers_wrap_after_sixty_four_frames() {
         loop {
             match pair.a.l2cap_send(cid_a, &payload) {
                 Ok(()) => break,
-                Err(bt_classic_core::Error::WouldBlock) => {
+                Err(bt_core::Error::WouldBlock) => {
                     pair.pump();
                     attempts += 1;
                     assert!(attempts < 16, "transmit buffer never freed");
@@ -1628,7 +1624,7 @@ fn sdu_size_boundaries_are_handled() {
 
     assert_eq!(
         pair.a.l2cap_send(cid_a, &vec![0u8; 673]),
-        Err(bt_classic_core::Error::BufferTooSmall),
+        Err(bt_core::Error::BufferTooSmall),
         "an SDU larger than the MTU was accepted"
     );
 

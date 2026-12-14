@@ -9,9 +9,8 @@
 mod support;
 
 use bt_classic_core::{
-    ConnHandle, EncryptionEnabled, Event, HostConfig, Instant, L2capAction, Role, SdpConfig,
-    SecurityRequirements, SecurityState, ServiceRecord, ServiceSet, Status, sdp_services,
-    sdp_services_from_records,
+    EncryptionEnabled, Event, HostConfig, L2capAction, SdpConfig, SecurityRequirements,
+    SecurityState, ServiceRecord, ServiceSet, sdp_services, sdp_services_from_records,
 };
 use bt_classic_hid::sdp::{KEYBOARD_SERVICE, MOUSE_SERVICE};
 use bt_classic_hid::{
@@ -19,6 +18,7 @@ use bt_classic_hid::{
     HidHostConfig, HidReportRequest, HidState, INTERRUPT_PSM, KEYBOARD_RECORD, MOUSE_RECORD,
     Protocol, ReportType,
 };
+use bt_core::{ConnHandle, Instant, Role, Status};
 use support::action_queue::ActionQueue;
 use support::stack::{PEER_A, PEER_B, Pair};
 
@@ -699,7 +699,7 @@ fn psms_and_service_uuid_are_advertised() {
     assert_eq!(INTERRUPT_PSM, 0x0013);
     assert_eq!(
         bt_classic_hid::HID_SERVICE_UUID,
-        bt_classic_core::well_known::HUMAN_INTERFACE_DEVICE
+        bt_core::well_known::HUMAN_INTERFACE_DEVICE
     );
     assert_eq!(
         KEYBOARD_RECORD[0].handle,

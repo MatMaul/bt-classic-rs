@@ -10,18 +10,20 @@
 //! Target (`0x110C`).
 
 use bt_classic_core::{
-    AttributeList, Event, L2capEvent, SdpEvent, Uuid,
-    sdp::{Discovery as CoreDiscovery, DiscoveryError, RecordView, protocol_psm, well_known},
+    AttributeList, Event, L2capEvent, SdpEvent, sdp::Discovery as CoreDiscovery,
+    sdp::DiscoveryError, sdp::RecordView, sdp::protocol_psm,
 };
+use bt_core::{Uuid, well_known};
 
 use crate::error::Error;
 
-pub use bt_classic_core::sdp::{
-    ADDITIONAL_PROTOCOL_DESCRIPTOR_LIST, Attribute, BLUETOOTH_PROFILE_DESCRIPTOR_LIST,
-    BROWSE_GROUP_LIST, PROTOCOL_DESCRIPTOR_LIST, SERVICE_CLASS_ID_LIST, SERVICE_NAME,
-    SERVICE_RECORD_HANDLE, SUPPORTED_FEATURES, Service, ServiceRecord, Value,
-    well_known as sdp_well_known,
+pub use bt_classic_core::{
+    sdp::ADDITIONAL_PROTOCOL_DESCRIPTOR_LIST, sdp::Attribute,
+    sdp::BLUETOOTH_PROFILE_DESCRIPTOR_LIST, sdp::BROWSE_GROUP_LIST, sdp::PROTOCOL_DESCRIPTOR_LIST,
+    sdp::SERVICE_CLASS_ID_LIST, sdp::SERVICE_NAME, sdp::SERVICE_RECORD_HANDLE,
+    sdp::SUPPORTED_FEATURES, sdp::Service, sdp::ServiceRecord, sdp::Value,
 };
+pub use bt_core::well_known as sdp_well_known;
 
 /// The AVRCP profile UUID.
 pub const AVRCP_PROFILE: Uuid = well_known::AVRCP;
@@ -507,7 +509,7 @@ pub(crate) fn handle_input(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bt_classic_core::ConnHandle;
+    use bt_core::ConnHandle;
 
     const HANDLE: ConnHandle = ConnHandle::new(0x0001).unwrap();
 

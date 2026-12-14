@@ -1,11 +1,12 @@
 //! A2DP action application, event mapping, and shared test configuration.
 
 use bt_classic_a2dp::SinkConfig;
-use bt_classic_core::{DefaultHost, ErtmParams, Instant, L2capAction, L2capModeMask, PsmPolicy};
+use bt_classic_core::{DefaultHost, ErtmParams, L2capAction, L2capModeMask, PsmPolicy};
 use bt_classic_sbc::{
     AllocationMethod, BitpoolPolicy, Blocks, Capabilities, ChannelMode, Config as SbcConfig,
     Preferences, SamplingFrequency, Subbands,
 };
+use bt_core::Instant;
 
 use crate::support::{l2cap, pending::PendingL2cap, record::CoreRecord};
 

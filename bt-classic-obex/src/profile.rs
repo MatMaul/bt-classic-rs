@@ -1,6 +1,7 @@
 //! Public OBEX session configuration, actions, and events.
 
-use bt_classic_core::{ConnHandle, SecurityRequirements, Status};
+use bt_classic_core::SecurityRequirements;
+use bt_core::{ConnHandle, Status};
 
 use crate::error::Error;
 use crate::header::Bytes;
@@ -291,7 +292,7 @@ pub struct ObexConfig {
     /// Maximum OBEX packet size advertised and generated.
     pub max_packet: u16,
     /// Time to wait for an OBEX response.
-    pub response_timeout: bt_classic_core::Duration,
+    pub response_timeout: bt_core::Duration,
 }
 
 impl ObexConfig {
@@ -300,7 +301,7 @@ impl ObexConfig {
         target: None,
         srm: true,
         max_packet: 512,
-        response_timeout: bt_classic_core::Duration::from_secs(20),
+        response_timeout: bt_core::Duration::from_secs(20),
     };
 }
 

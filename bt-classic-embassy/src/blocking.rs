@@ -7,9 +7,10 @@
 //! the runner so it is retried on the next call; the host is never polled for
 //! a second packet while one is still undelivered.
 
-use bt_classic_core::{debug, info};
+use bt_core::{debug, info};
 
-use bt_classic_core::{Command, ConnHandle, Instant, PbFlag};
+use bt_classic_core::Command;
+use bt_core::{ConnHandle, Instant, PbFlag};
 use bt_hci::ControllerToHostPacket;
 use bt_hci::transport::blocking::Transport as BlockingTransport;
 use bt_hci_transport::blocking::TryError;
@@ -220,7 +221,7 @@ where
             Err(TryError::Error(error)) => return Err(Error::Transport(error)),
         }
 
-        let deadline = bt_classic_core::earliest([host.next_deadline(), app.next_deadline()]);
+        let deadline = bt_core::earliest([host.next_deadline(), app.next_deadline()]);
         if let Some(deadline) = deadline
             && Instant::reached(now, deadline)
         {

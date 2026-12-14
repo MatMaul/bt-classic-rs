@@ -5,12 +5,12 @@
 //! (CVSD in the controller, mSBC in the host) and PCM pacing belong to the
 //! profile crates.
 
-use crate::collections::{Deque, Vec};
+use bt_core::collections::{Deque, Vec};
 
-use crate::addr::{BdAddr, ConnHandle};
-use crate::error::Error;
 use crate::hci::ScoHeader;
-use crate::time::Instant;
+use bt_core::addr::{BdAddr, ConnHandle};
+use bt_core::error::Error;
+use bt_core::time::Instant;
 
 /// The HCI link type value for an SCO link.
 pub const SCO_LINK_TYPE: u8 = 0x00;

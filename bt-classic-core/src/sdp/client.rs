@@ -1,12 +1,12 @@
 //! SDP client transaction types.
 
-use crate::collections::Vec;
+use bt_core::collections::Vec;
 
-use crate::addr::ConnHandle;
+use bt_core::addr::ConnHandle;
 
-use super::Uuid;
 use super::error::SdpError;
-use super::pdu::{MAX_CONTINUATION_STATE, MAX_SERVICE_UUIDS};
+use super::{pdu::MAX_CONTINUATION_STATE, pdu::MAX_SERVICE_UUIDS};
+use bt_core::Uuid;
 
 /// Maximum number of immediate client effects returned by one ingress call.
 ///

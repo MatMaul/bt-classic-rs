@@ -14,13 +14,13 @@ use std::os::unix::net::UnixStream;
 use std::time::{Duration as StdDuration, Instant as StdInstant};
 
 use bt_classic_core::{
-    ConnHandle, DefaultHost, Duration, Event as CoreEvent, HostConfig, Instant, L2capChannelParams,
-    PsmPolicy, ScanEnable,
+    DefaultHost, Event as CoreEvent, HostConfig, L2capChannelParams, PsmPolicy, ScanEnable,
 };
 use bt_classic_rfcomm::{
     Error as RfcommError, PSM, RfcommConfig, RfcommEvent, RfcommSession, ServerChannel,
 };
 use bt_classic_tests::support::{record::CoreRecord, rfcomm as shared_rfcomm};
+use bt_core::{ConnHandle, Duration, Instant};
 
 use super::interop::{
     Clock, HciLink, PEER_ADDR, Peer, PeerOptions, PeerOutcome, PeerRole, PeerScenario, PeerTuning,
@@ -67,7 +67,7 @@ pub enum RfcommTestEvent {
     Incoming(u8),
     Opened(u8),
     Data(u8, Vec<u8>),
-    Closed(u8, bt_classic_core::Status),
+    Closed(u8, bt_core::Status),
     Credit(u8, u8),
 }
 

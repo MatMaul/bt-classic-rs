@@ -1,6 +1,6 @@
 use super::*;
 use crate::hci::ScoHeader;
-use crate::{debug, error, trace, warn};
+use bt_core::{debug, error, trace, warn};
 
 impl<
     const MAX_CONNECTIONS: usize,

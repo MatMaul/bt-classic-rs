@@ -1,9 +1,7 @@
 mod support;
 
-use bt_classic_core::{
-    Command, DefaultHost, Error, Event, HostConfig, Instant, Status,
-    hci::codes::{event_code, op},
-};
+use bt_classic_core::{Command, DefaultHost, Event, HostConfig};
+use bt_core::{Error, Instant, Status, hci::codes::event_code, hci::codes::op};
 use support::{fake_controller::FakeController, stack::establish_link};
 
 #[test]
@@ -149,8 +147,8 @@ fn retry_init_drops_links_the_reset_forgot() {
         .run_until_ready(&mut stack, now)
         .expect("initialization should succeed");
 
-    let handle = bt_classic_core::ConnHandle::new(0x0001).unwrap();
-    let peer = bt_classic_core::BdAddr::new([0x11, 0x22, 0x33, 0x44, 0x55, 0x66]);
+    let handle = bt_core::ConnHandle::new(0x0001).unwrap();
+    let peer = bt_core::BdAddr::new([0x11, 0x22, 0x33, 0x44, 0x55, 0x66]);
     establish_link(&mut stack, &controller, now, handle, peer);
     assert!(stack.connection(handle).is_some());
 

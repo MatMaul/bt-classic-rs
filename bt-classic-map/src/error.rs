@@ -8,7 +8,7 @@
 pub enum Error {
     /// The core rejected the request or reported a protocol error.
     #[display("core error: {_0}")]
-    Core(bt_classic_core::Error),
+    Core(bt_core::Error),
     /// An SDP transaction failed.
     #[display("sdp error: {_0}")]
     Sdp(bt_classic_core::SdpError),
@@ -57,7 +57,7 @@ impl From<bt_classic_core::sdp::DiscoveryError> for Error {
 impl Error {
     /// Returns whether the same operation may succeed if retried later.
     ///
-    /// A [`bt_classic_core::Error::WouldBlock`] wrapped in [`Self::Core`], or a
+    /// A [`bt_core::Error::WouldBlock`] wrapped in [`Self::Core`], or a
     /// [`bt_classic_obex::Error::WouldBlock`] wrapped in [`Self::Obex`], means
     /// the caller must first drain queued output. [`bt_classic_core::PendingActions`]
     /// retries these automatically.

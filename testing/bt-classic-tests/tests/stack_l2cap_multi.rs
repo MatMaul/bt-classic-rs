@@ -8,9 +8,10 @@
 mod support;
 
 use bt_classic_core::{
-    ChannelId, ChannelState, DefaultHost, Duration, ErtmParams, Event, L2capChannelParams,
-    L2capMode, L2capModeMask, PbFlag, PsmPolicy, SegmentedParams, Status,
+    ChannelId, ChannelState, DefaultHost, ErtmParams, Event, L2capChannelParams, L2capMode,
+    L2capModeMask, PsmPolicy, SegmentedParams,
 };
+use bt_core::{Duration, PbFlag, Status};
 use support::stack::Pair;
 
 /// A single PSM shared by every channel, as AVDTP does for signaling and media.
@@ -620,7 +621,7 @@ fn channel_table_exhaustion_is_deterministic() {
             pair.handle,
             bt_classic_core::Psm::new(PSM).unwrap()
         ),
-        Err(bt_classic_core::Error::NoResources)
+        Err(bt_core::Error::NoResources)
     );
     assert_eq!(pair.a.l2cap_channels().count(), capacity);
     for (cid_a, _) in &channels {

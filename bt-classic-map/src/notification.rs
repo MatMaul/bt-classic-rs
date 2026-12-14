@@ -10,8 +10,8 @@
 //! or connects to the peer MNS and sends event reports.
 
 use bt_classic_core::{
-    ConnHandle, CoreEventHandler, Event, HostOps, Instant, L2capEvent, LinkEvent, Listening,
-    OwnerId, Registrar, SdpEvent, Timeline, sdp::SDP_PSM,
+    CoreEventHandler, Event, HostOps, L2capEvent, LinkEvent, Listening, OwnerId, Registrar,
+    SdpEvent, Timeline, sdp::SDP_PSM,
 };
 use bt_classic_obex::sdp::{Bearer, BearerPreference};
 use bt_classic_obex::{
@@ -20,6 +20,7 @@ use bt_classic_obex::{
     ResponseCode, ResponseSpec,
 };
 use bt_classic_rfcomm::{RfcommEvent, ServerChannel};
+use bt_core::{ConnHandle, Instant};
 
 use crate::Error;
 use crate::params::ApplicationParameters;
@@ -56,7 +57,7 @@ pub enum NotificationClientEvent<'a> {
         /// ACL connection handle.
         handle: ConnHandle,
         /// HCI disconnect reason.
-        reason: bt_classic_core::Status,
+        reason: bt_core::Status,
     },
     /// The link does not satisfy the configured security policy.
     SecurityRequired {
@@ -117,7 +118,7 @@ pub enum NotificationServerEvent<'a> {
         /// ACL connection handle.
         handle: ConnHandle,
         /// HCI disconnect reason.
-        reason: bt_classic_core::Status,
+        reason: bt_core::Status,
     },
     /// The link does not satisfy the configured security policy.
     SecurityRequired {
@@ -269,7 +270,7 @@ impl<
         &self,
         stack: &mut impl bt_classic_core::HostOps,
         owner: OwnerId,
-    ) -> Result<(), bt_classic_core::Error> {
+    ) -> Result<(), bt_core::Error> {
         self.l2cap.register_psms(stack, owner)
     }
 
@@ -782,7 +783,7 @@ impl<B: ObexBearer> MapNotificationBearerServer<B> {
         &self,
         stack: &mut impl bt_classic_core::HostOps,
         owner: OwnerId,
-    ) -> Result<(), bt_classic_core::Error> {
+    ) -> Result<(), bt_core::Error> {
         self.bearer.register_psms(stack, owner)
     }
 

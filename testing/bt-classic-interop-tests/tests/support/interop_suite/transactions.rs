@@ -3,12 +3,13 @@
 use std::time::{Duration as StdDuration, Instant as StdInstant};
 
 use bt_classic_a2dp::avdtp::{self, MediaType, SepType, Session, SessionConfig, StreamState};
-use bt_classic_core::{Event as CoreEvent, Instant, L2capAction};
+use bt_classic_core::{Event as CoreEvent, L2capAction};
 use bt_classic_sbc::{
     AllocationMethod, Blocks, Capabilities, ChannelMode, Config as SbcConfig, SamplingFrequency,
     Subbands,
 };
 use bt_classic_tests::support::{avdtp as shared_avdtp, record::CoreRecord};
+use bt_core::Instant;
 
 use super::super::a2dp::{InteropSession, SessionOptions, event_count};
 use super::super::interop::{Clock, HciLink, PeerRole, PeerScenario};

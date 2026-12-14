@@ -5,13 +5,12 @@
 //! record also carries the network access attributes. Records use the PAN
 //! record-handle range so they compose with the other profile crates.
 
-use bt_classic_core::{
-    AttributeList, Uuid,
-    sdp::{ADDITIONAL_PROTOCOL_DESCRIPTOR_LIST, RecordView},
-};
+use bt_classic_core::{AttributeList, sdp::ADDITIONAL_PROTOCOL_DESCRIPTOR_LIST, sdp::RecordView};
+use bt_core::Uuid;
 
 // Re-exported for `pan_record!` and for applications that build records by hand.
-pub use bt_classic_core::sdp::{Service, ServiceRecord, Value, well_known};
+pub use bt_classic_core::{sdp::Service, sdp::ServiceRecord, sdp::Value};
+pub use bt_core::well_known;
 
 use crate::bnep::PanRole;
 use crate::error::Error;
@@ -259,7 +258,7 @@ pub(crate) const fn discovery() -> Discovery {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bt_classic_core::sdp::{AttributeList, server};
+    use bt_classic_core::{sdp::AttributeList, sdp::server};
 
     #[test]
     fn default_records_are_valid_and_advertise_bnep() {

@@ -6,15 +6,15 @@
 //! GET_REPORT is surfaced as [`crate::HidEvent::ReportRequest`]; the
 //! application answers with [`HidDevice::respond_report`].
 
-use bt_classic_core::{debug, info, warn};
+use bt_core::{debug, info, warn};
 
-use bt_classic_core::collections::{Deque, Vec};
+use bt_core::collections::{Deque, Vec};
 
 use bt_classic_core::{
-    BdAddr, ChannelDirection, ChannelId, ConnHandle, ConnectionResult, CoreEventHandler,
-    Error as CoreError, Event, HostOps, Instant, L2capAction, L2capEvent, LinkEvent, OwnerId, Psm,
-    Registrar, SecurityState, Status, Timeline,
+    ChannelDirection, ChannelId, ConnectionResult, CoreEventHandler, Event, HostOps, L2capAction,
+    L2capEvent, LinkEvent, OwnerId, Psm, Registrar, SecurityState, Timeline,
 };
+use bt_core::{BdAddr, ConnHandle, Error as CoreError, Instant, Status};
 
 use crate::common::{OutMessage, QueuedAction, QueuedEvent};
 use crate::error::Error;

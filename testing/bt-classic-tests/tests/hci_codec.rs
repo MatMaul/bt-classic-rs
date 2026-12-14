@@ -1,10 +1,6 @@
-use bt_classic_core::{
-    AclPacket, BdAddr, BroadcastFlag, Command, PbFlag, ScanEnable, Status,
-    hci::{
-        HciEvent,
-        codes::{event_code, op},
-        event,
-    },
+use bt_classic_core::{Command, ScanEnable, hci::HciEvent, hci::event};
+use bt_core::{
+    AclPacket, BdAddr, BroadcastFlag, PbFlag, Status, hci::codes::event_code, hci::codes::op,
 };
 
 #[test]

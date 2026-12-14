@@ -6,7 +6,8 @@
 //! applications that let the stack choose a free channel, and a parser for the
 //! corresponding peer attribute.
 
-use bt_classic_core::sdp::{Element, ServiceRecord, Value, well_known};
+use bt_classic_core::{sdp::Element, sdp::ServiceRecord, sdp::Value};
+use bt_core::well_known;
 
 use crate::error::Error;
 use crate::frame::{self, ServerChannel};
@@ -15,7 +16,7 @@ use crate::frame::{self, ServerChannel};
 pub const PROTOCOL_DESCRIPTOR_LIST: u16 = bt_classic_core::sdp::PROTOCOL_DESCRIPTOR_LIST;
 
 /// The Serial Port Profile service class UUID.
-pub const SERIAL_PORT: bt_classic_core::sdp::Uuid = well_known::SERIAL_PORT;
+pub const SERIAL_PORT: bt_core::Uuid = well_known::SERIAL_PORT;
 
 /// A `ProtocolDescriptorList` entries for L2CAP/RFCOMM.
 ///

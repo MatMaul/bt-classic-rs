@@ -378,8 +378,9 @@ mod tests {
     #[cfg(feature = "spp")]
     #[test]
     fn services_must_advertise_the_planned_bearers() {
-        use bt_classic_core::sdp::{Attribute, ServiceRecord, Value, well_known};
         use bt_classic_core::{Service, ServiceSet};
+        use bt_classic_core::{sdp::Attribute, sdp::ServiceRecord, sdp::Value};
+        use bt_core::well_known;
 
         static CLASSES: &[Value<'static>] = &[Value::Uuid(well_known::SERIAL_PORT)];
         static L2CAP: &[Value<'static>] = &[Value::Uuid(well_known::L2CAP), Value::Uint16(0x0003)];

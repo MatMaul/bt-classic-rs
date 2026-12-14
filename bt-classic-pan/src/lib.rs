@@ -18,7 +18,7 @@
 //! headers. The facade returns [`bt_classic_core::L2capAction`] values that the
 //! application applies to the core; PAN has no operations beyond SDP and
 //! L2CAP. Actions must be delivered before polling again, and operations that
-//! return [`bt_classic_core::Error::WouldBlock`] should be retried with
+//! return [`bt_core::Error::WouldBlock`] should be retried with
 //! [`bt_classic_core::PendingActions`].
 //!
 //! A PAN user calls [`Pan::connect`] and the peer's NAP or GN service is

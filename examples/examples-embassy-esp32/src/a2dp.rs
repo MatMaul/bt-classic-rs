@@ -14,10 +14,8 @@ use bt_classic_a2dp::codec::{
 };
 use bt_classic_a2dp::{A2dpEvent, A2dpSource, SourceConfig, SourceState};
 use bt_classic_core::pcm::PcmRing;
-use bt_classic_core::{
-    BdAddr, ChannelId, ConnHandle, CoreEventHandler, Duration, Error as CoreError, Event, HostOps,
-    Instant, OwnerId, PendingActions, Registrar, Timeline, assign_owner,
-};
+use bt_core::{BdAddr, ConnHandle, Duration, Error as CoreError, Instant};
+use bt_classic_core::{ChannelId, CoreEventHandler, Event, HostOps, OwnerId, PendingActions, Registrar, Timeline, assign_owner};
 use defmt::{debug, info, warn};
 use static_cell::StaticCell;
 
@@ -269,7 +267,7 @@ impl A2dpTone {
 
     /// Returns the next facade or retry deadline.
     pub fn next_deadline(&self) -> Option<Instant> {
-        bt_classic_core::earliest([self.source.next_deadline(), self.retry_at, self.initiate_at])
+        bt_core::earliest([self.source.next_deadline(), self.retry_at, self.initiate_at])
     }
 
     /// Expires the facade's timers.

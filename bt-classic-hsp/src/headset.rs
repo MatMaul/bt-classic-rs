@@ -1,6 +1,6 @@
 //! The HSP Headset facade.
 
-use bt_classic_core::{BdAddr, Instant};
+use bt_core::{BdAddr, Instant};
 
 use super::session::{Engine, Rfcomm};
 use super::{DEFAULT_MAX_EVENTS, DEFAULT_SCO_PACKET, HspConfig, HspRole};

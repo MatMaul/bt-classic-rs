@@ -1,20 +1,21 @@
 //! The role-neutral HSP state machine shared by both facades.
 
-use bt_classic_core::{debug, info, warn};
+use bt_core::{debug, info, warn};
 
-use bt_classic_core::collections::Deque;
 use bt_classic_core::{
-    BdAddr, ChannelDirection, ConnHandle, Duration, EscoParams, Event, Instant, L2capAction,
-    L2capEvent, LinkEvent, Reason, ScoLinkType, ScoParams, SecurityState, Status, sdp::SDP_PSM,
+    ChannelDirection, EscoParams, Event, L2capAction, L2capEvent, LinkEvent, ScoLinkType,
+    ScoParams, SecurityState, sdp::SDP_PSM,
 };
 use bt_classic_rfcomm::{MAX_DATA_EVENT, RfcommEvent, RfcommSession, ServerChannel};
+use bt_core::collections::Deque;
+use bt_core::{BdAddr, ConnHandle, Duration, Instant, Reason, Status};
 
 use super::at::{AtCommand, AtParser};
 use super::sdp::{self, Discovery, SdpAction, discovery};
 use super::{AT_TX_CAPACITY, CONTROL_ACTIONS, HspAction, HspConfig, HspEvent, HspRole, HspState};
 use crate::error::Error;
-use bt_classic_core::collections::ByteQueue;
-use bt_classic_core::pcm::{PcmBuffers, PcmRing};
+use bt_classic_core::{pcm::PcmBuffers, pcm::PcmRing};
+use bt_core::collections::ByteQueue;
 
 pub(crate) use crate::Rfcomm;
 

@@ -4,15 +4,15 @@
 //! [`crate::HostConfig`]. The set is validated when the stack is created.
 //! Requests are processed synchronously into the caller's bounded buffer.
 
-use crate::collections::Vec;
+use bt_core::collections::Vec;
 
-use crate::addr::ConnHandle;
+use bt_core::addr::ConnHandle;
 
-use super::Uuid;
 use super::element::Value;
 use super::error::SdpError;
-use super::pdu::{self, AttributeRangeList, HEADER_LEN, MAX_SERVICE_UUIDS};
 use super::service::Service;
+use super::{pdu, pdu::AttributeRangeList, pdu::HEADER_LEN, pdu::MAX_SERVICE_UUIDS};
+use bt_core::Uuid;
 
 /// The L2CAP PSM used by SDP.
 pub const SDP_PSM: u16 = 0x0001;
@@ -1757,7 +1757,7 @@ mod tests {
     fn attribute_response_streams_an_oversized_value() {
         // A single attribute value larger than MaximumAttributeByteCount must be
         // split across continuation PDUs instead of failing with 0x0006.
-        use crate::sdp::element::{ElementType, header};
+        use crate::{sdp::element::ElementType, sdp::element::header};
 
         let ranges = [AttributeRange::range(0x0000, 0xffff).unwrap()];
         let mut request = [0u8; 128];
@@ -1834,7 +1834,7 @@ mod tests {
 
     #[test]
     fn search_attribute_response_streams_an_oversized_value() {
-        use crate::sdp::element::{Element, ElementType, header};
+        use crate::{sdp::element::Element, sdp::element::ElementType, sdp::element::header};
 
         let pattern = [Uuid::Uuid16(0x1101)];
         let ranges = [
@@ -1955,7 +1955,7 @@ mod tests {
         // A whole record does not fit in a 64-byte L2CAP PDU, so the server
         // must spread it over continuation responses. Zephyr's SDP client uses
         // exactly this MTU.
-        use crate::sdp::element::{Element, ElementType};
+        use crate::{sdp::element::Element, sdp::element::ElementType};
 
         let pattern = [Uuid::Uuid16(0x1101)];
         let ranges = [AttributeRange::range(0x0000, 0xffff).unwrap()];

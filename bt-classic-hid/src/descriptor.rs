@@ -9,7 +9,7 @@
 //! items (`0xFE`) are not used by HID report descriptors and are reported as
 //! [`Error::Unsupported`].
 
-use bt_classic_core::wire::Reader;
+use bt_core::wire::Reader;
 
 use crate::error::Error;
 

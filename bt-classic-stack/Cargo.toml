@@ -12,6 +12,7 @@ repository.workspace = true
 documentation = "https://docs.rs/bt-classic-stack"
 
 [dependencies]
+bt-core = { workspace = true }
 bt-classic-core = { workspace = true }
 bt-classic-rfcomm = { workspace = true }
 bt-classic-a2dp = { workspace = true, optional = true }

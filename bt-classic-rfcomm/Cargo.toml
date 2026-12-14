@@ -12,6 +12,7 @@ repository.workspace = true
 documentation = "https://docs.rs/bt-classic-rfcomm"
 
 [dependencies]
+bt-core = { workspace = true }
 bt-classic-core = { workspace = true }
 defmt = { workspace = true, optional = true }
 derive_more = { workspace = true, features = ["display", "from", "error"] }

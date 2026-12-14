@@ -7,8 +7,8 @@ use bt_classic_a2dp::avdtp::{
     Event, MediaType, ProtocolError, SepType, Session, SessionConfig, SignalId, StreamState,
 };
 use bt_classic_core::{
-    BdAddr, ChannelId, ConnectionResult, EncryptionEnabled, Event as CoreEvent, L2capAction,
-    SecurityRequirements, SecurityState, Status,
+    ChannelId, ConnectionResult, EncryptionEnabled, Event as CoreEvent, L2capAction,
+    SecurityRequirements, SecurityState,
 };
 use bt_classic_tests::support::{
     a2dp::{PSM, policy},
@@ -16,6 +16,7 @@ use bt_classic_tests::support::{
     pending::PendingL2cap,
     record::drain_core,
 };
+use bt_core::{BdAddr, Status};
 
 use support::stack::Pair;
 
@@ -519,7 +520,7 @@ fn wrong_transaction_label_is_reported() {
 #[test]
 fn response_timeout_is_reported() {
     let config = SessionConfig {
-        response_timeout: bt_classic_core::Duration::from_millis(10),
+        response_timeout: bt_core::Duration::from_millis(10),
         ..SessionConfig::default()
     };
     let mut pair = Pair::new(1024);

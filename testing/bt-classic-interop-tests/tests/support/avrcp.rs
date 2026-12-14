@@ -28,13 +28,14 @@ use bt_classic_avrcp::{
     PlayStatus, TargetConfig, avrcp_target_record, avrcp_target_record_with_cover_art,
 };
 use bt_classic_core::{
-    BdAddr, ConnHandle, DEFAULT_MTU, DefaultHost, ErtmParams, Event as CoreEvent, HostConfig,
-    Instant, L2capAction, L2capChannelParams, L2capModeMask, OBEX_PSM, PsmPolicy, SdpConfig,
-    SegmentedParams, ServiceRecord, ServiceSet, sdp_services_from_records,
+    DEFAULT_MTU, DefaultHost, ErtmParams, Event as CoreEvent, HostConfig, L2capAction,
+    L2capChannelParams, L2capModeMask, OBEX_PSM, PsmPolicy, SdpConfig, SegmentedParams,
+    ServiceRecord, ServiceSet, sdp_services_from_records,
 };
 use bt_classic_obex::bip_imaging_responder_record;
 use bt_classic_tests::support::avrcp::{Seen, seen, seen_cover_art};
 use bt_classic_tests::support::{avrcp as shared_avrcp, pending::PendingL2cap, record::CoreRecord};
+use bt_core::{BdAddr, ConnHandle, Instant};
 
 use super::interop::{
     Clock, HciLink, PEER_ADDR, Peer, PeerOptions, PeerOutcome, PeerRole, PeerScenario,

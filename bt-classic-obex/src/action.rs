@@ -6,15 +6,14 @@
 //! actions to a stack and RFCOMM actions to the `RfcommSession` they share with
 //! SPP, HFP, and any other RFCOMM profile.
 //!
-//! RFCOMM `Send` returns [`bt_classic_core::Error::WouldBlock`] when the DLC
+//! RFCOMM `Send` returns [`bt_core::Error::WouldBlock`] when the DLC
 //! cannot accept the packet yet. The adapter keeps the packet queued; the
 //! application must call its `send_complete` method with the result before
 //! polling the adapter again.
 
-use bt_classic_core::{
-    ConnHandle, Error as CoreError, HostOps, Instant, L2capAction, OwnerId, PendingActions,
-};
+use bt_classic_core::{HostOps, L2capAction, OwnerId, PendingActions};
 use bt_classic_rfcomm::{RfcommSession, ServerChannel};
+use bt_core::{ConnHandle, Error as CoreError, Instant};
 
 use crate::error::Error;
 

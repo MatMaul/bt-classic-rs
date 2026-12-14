@@ -18,15 +18,15 @@ use std::thread;
 use std::time::{Duration as StdDuration, Instant as StdInstant};
 
 use bt_classic_core::{
-    BdAddr, ConnHandle, DefaultHost, Error as CoreError, Event as CoreEvent, HostConfig, Instant,
-    L2capAction, OwnerId, PendingSdp, ScanEnable, SdpConfig, SecurityRequirements, Status,
-    sdp_services,
+    DefaultHost, Event as CoreEvent, HostConfig, L2capAction, OwnerId, PendingSdp, ScanEnable,
+    SdpConfig, SecurityRequirements, sdp_services,
 };
 use bt_classic_pan::{
     EthernetFrame, FilterResponse, MacAddr, MulticastRange, NET_PROTOCOL_ARP, NET_PROTOCOL_IPV4,
     NetTypeRange, Pan, PanConfig, PanEvent, PanRole, SetupResponse,
     sdp::{GN_SERVICE, NAP_SERVICE},
 };
+use bt_core::{BdAddr, ConnHandle, Error as CoreError, Instant, Status};
 
 use super::interop::{
     Clock, HciLink, PEER_ADDR, Peer, PeerOptions, PeerOutcome, PeerRole, PeerScenario, PeerTuning,

@@ -1,15 +1,16 @@
 //! The A2DP source facade: SDP discovery, AVDTP setup, SBC encoding, and RTP
 //! packetization.
 
-use bt_classic_core::{debug, info, warn};
+use bt_core::{debug, info, warn};
 
-use bt_classic_core::collections::Deque;
 use bt_classic_core::pcm::PcmRing;
 use bt_classic_core::{
-    BdAddr, ConnHandle, CoreEventHandler, Duration, Error as CoreError, Event, HostOps, Instant,
-    L2capAction, L2capEvent, LinkEvent, OwnerId, Psm, Registrar, Timeline, sdp::well_known,
+    CoreEventHandler, Event, HostOps, L2capAction, L2capEvent, LinkEvent, OwnerId, Psm, Registrar,
+    Timeline,
 };
 use bt_classic_sbc::{Encoder, Preferences};
+use bt_core::collections::Deque;
+use bt_core::{BdAddr, ConnHandle, Duration, Error as CoreError, Instant, well_known};
 
 use crate::START_RETRY;
 use crate::avdtp::{self, MediaType, SepType, Session, SessionConfig};
@@ -1152,7 +1153,7 @@ mod tests {
                 &Event::AuthenticationComplete {
                     handle: Some(handle),
                     addr: BdAddr::NULL,
-                    status: bt_classic_core::Status::SUCCESS,
+                    status: bt_core::Status::SUCCESS,
                     security: SecurityState {
                         authenticated: true,
                         ..SecurityState::NONE

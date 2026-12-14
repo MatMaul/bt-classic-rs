@@ -12,11 +12,10 @@ use std::os::unix::net::UnixStream;
 use std::thread;
 use std::time::{Duration as StdDuration, Instant as StdInstant};
 
-use bt_classic_core::{
-    ConnHandle, DefaultHost, Event as CoreEvent, HostConfig, Instant, PsmPolicy,
-};
+use bt_classic_core::{DefaultHost, Event as CoreEvent, HostConfig, PsmPolicy};
 use bt_classic_rfcomm::PSM;
 use bt_classic_tests::support::{pending::PendingSco, record::CoreRecord};
+use bt_core::{ConnHandle, Instant};
 
 use super::interop::{
     Clock, HciLink, Peer, PeerOptions, PeerOutcome, PeerRole, PeerScenario, PeerTuning,

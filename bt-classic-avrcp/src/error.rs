@@ -12,7 +12,7 @@ use crate::pdu::PduError;
 pub enum Error {
     /// The core rejected the request or reported a protocol error.
     #[display("core error: {_0}")]
-    Core(bt_classic_core::Error),
+    Core(bt_core::Error),
     /// An AVCTP frame or reassembly was malformed.
     #[display("avctp error: {_0}")]
     Avctp(AvctpError),
@@ -59,7 +59,7 @@ impl From<bt_classic_core::sdp::DiscoveryError> for Error {
         match error {
             bt_classic_core::sdp::DiscoveryError::NotFound => Self::NotFound,
             bt_classic_core::sdp::DiscoveryError::Malformed => {
-                Self::Core(bt_classic_core::Error::Malformed)
+                Self::Core(bt_core::Error::Malformed)
             }
             bt_classic_core::sdp::DiscoveryError::Sdp(error) => Self::Sdp(error),
             bt_classic_core::sdp::DiscoveryError::UnexpectedState => Self::UnexpectedState,
@@ -71,7 +71,7 @@ impl From<bt_classic_core::sdp::DiscoveryError> for Error {
 impl Error {
     /// Returns whether the same operation may succeed if retried later.
     ///
-    /// A [`Self::WouldBlock`] error, or a core [`bt_classic_core::Error::WouldBlock`]
+    /// A [`Self::WouldBlock`] error, or a core [`bt_core::Error::WouldBlock`]
     /// wrapped in [`Self::Core`], means the caller must first drain queued
     /// output. [`bt_classic_core::PendingActions`] retries these automatically.
     #[must_use]

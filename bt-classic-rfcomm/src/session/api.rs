@@ -56,7 +56,7 @@ impl<
         &self,
         stack: &mut impl bt_classic_core::HostOps,
         owner: bt_classic_core::OwnerId,
-    ) -> Result<(), bt_classic_core::Error> {
+    ) -> Result<(), bt_core::Error> {
         stack.register_psm_for(
             bt_classic_core::Psm::RFCOMM,
             owner,

@@ -1,8 +1,8 @@
 //! HCI Synchronous Data packet header helpers.
 
-use crate::addr::ConnHandle;
-use crate::error::Error;
-use crate::wire::Writer;
+use bt_core::addr::ConnHandle;
+use bt_core::error::Error;
+use bt_core::wire::Writer;
 
 /// The `Packet_Status_Flag` of an HCI Synchronous Data packet.
 ///

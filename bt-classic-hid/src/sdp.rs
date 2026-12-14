@@ -10,9 +10,9 @@
 //! profile crates.
 
 use bt_classic_core::{
-    AttributeList, Uuid,
-    sdp::{ADDITIONAL_PROTOCOL_DESCRIPTOR_LIST, RecordView, protocol_psm, well_known},
+    AttributeList, sdp::ADDITIONAL_PROTOCOL_DESCRIPTOR_LIST, sdp::RecordView, sdp::protocol_psm,
 };
+use bt_core::{Uuid, well_known};
 
 use crate::descriptor::{self as hid_descriptor, REPORT_DESCRIPTOR_TYPE};
 use crate::error::Error;
@@ -21,10 +21,11 @@ pub use crate::hidp::{CONTROL_PSM, HIDP_PROTOCOL, INTERRUPT_PSM};
 
 /// The HIDP protocol UUID advertised in a HID service record.
 pub const HIDP_UUID: Uuid = well_known::HIDP;
-pub use bt_classic_core::sdp::{
-    Attribute, BROWSE_GROUP_LIST, SERVICE_NAME, SERVICE_RECORD_HANDLE, Service, ServiceRecord,
-    Value, well_known as sdp_well_known,
+pub use bt_classic_core::{
+    sdp::Attribute, sdp::BROWSE_GROUP_LIST, sdp::SERVICE_NAME, sdp::SERVICE_RECORD_HANDLE,
+    sdp::Service, sdp::ServiceRecord, sdp::Value,
 };
+pub use bt_core::well_known as sdp_well_known;
 
 /// The Human Interface Device service class and profile UUID.
 pub const HUMAN_INTERFACE_DEVICE: Uuid = well_known::HUMAN_INTERFACE_DEVICE;
@@ -421,8 +422,8 @@ pub(crate) const fn discovery() -> Discovery {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bt_classic_core::sdp::{PROTOCOL_DESCRIPTOR_LIST, SERVICE_CLASS_ID_LIST};
-    use bt_classic_core::sdp::{Value, server};
+    use bt_classic_core::{sdp::PROTOCOL_DESCRIPTOR_LIST, sdp::SERVICE_CLASS_ID_LIST};
+    use bt_classic_core::{sdp::Value, sdp::server};
 
     #[test]
     fn records_are_valid_and_advertise_both_channels() {

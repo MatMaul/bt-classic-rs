@@ -17,7 +17,7 @@
 
 use core::num::NonZeroU8;
 
-use bt_classic_core::wire::{Reader, Writer};
+use bt_core::wire::{Reader, Writer};
 
 use crate::error::FrameError;
 

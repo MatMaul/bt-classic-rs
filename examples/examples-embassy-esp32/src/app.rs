@@ -24,17 +24,9 @@ use bt_classic_avrcp::{
     AvrcpConfig, AvrcpEvent, ControlOnlyAvrcpTarget, NotificationEvent, NotificationValue,
     PlayStatus,
 };
-use bt_classic_core::sdp::{
-    BROWSE_GROUP_LIST, ENCODING_UTF8, LANGUAGE_BASE_ATTRIBUTE_ID_LIST, LANGUAGE_ENGLISH,
-    SERVICE_CLASS_ID_LIST, SERVICE_NAME, SERVICE_RECORD_HANDLE,
-};
-use bt_classic_core::{
-    Attribute, AuthenticationRequirements, BdAddr, ClassOfDevice, ConnHandle, DeviceInfo, Duration,
-    EirAdvertisement, Event, Host, HostConfig, InquiryMode, InquiryParams, Instant, IoCapabilities,
-    LinkKey, OwnerId, PairingAuthorization, PendingActions, PinCode, Reason, Role, RoutedEvent,
-    RoutedHandler, ScanEnable, SdpConfig, SecurityConfig, SecurityManager, ServiceRecord,
-    ServiceSet, Status, StoredLinkKey, Value, dispatch, sdp_services_from_records, well_known,
-};
+use bt_classic_core::{sdp::BROWSE_GROUP_LIST, sdp::ENCODING_UTF8, sdp::LANGUAGE_BASE_ATTRIBUTE_ID_LIST, sdp::LANGUAGE_ENGLISH, sdp::SERVICE_CLASS_ID_LIST, sdp::SERVICE_NAME, sdp::SERVICE_RECORD_HANDLE};
+use bt_core::{AuthenticationRequirements, BdAddr, ClassOfDevice, ConnHandle, Duration, EirAdvertisement, Instant, IoCapabilities, LinkKey, PinCode, Reason, Role, Status, well_known};
+use bt_classic_core::{Attribute, DeviceInfo, Event, Host, HostConfig, InquiryMode, InquiryParams, OwnerId, PairingAuthorization, PendingActions, RoutedEvent, RoutedHandler, ScanEnable, SdpConfig, SecurityConfig, SecurityManager, ServiceRecord, ServiceSet, StoredLinkKey, Value, dispatch, sdp_services_from_records};
 use bt_classic_embassy::Application;
 use defmt::{debug, info, warn};
 
@@ -490,7 +482,7 @@ impl App {
                 }
             }
             // The request expired before it could be answered.
-            Err(bt_classic_core::Error::NotFound) => {}
+            Err(bt_core::Error::NotFound) => {}
             Err(error) => warn!(
                 "answering the link request from {} failed: {}",
                 defmt::Display2Format(&addr),
@@ -518,7 +510,7 @@ impl App {
                     info!("paging {} to pair", defmt::Display2Format(&target));
                     self.connecting = true;
                 }
-                Err(bt_classic_core::Error::WouldBlock) => {
+                Err(bt_core::Error::WouldBlock) => {
                     // A connection attempt is already tracked by the stack.
                     self.connecting = true;
                 }
@@ -536,7 +528,7 @@ impl App {
                     info!("inquiry started: looking for an Audio/Video peer to pair with");
                     self.inquiry_active = true;
                 }
-                Err(bt_classic_core::Error::WouldBlock) => {
+                Err(bt_core::Error::WouldBlock) => {
                     self.inquiry_active = true;
                 }
                 Err(error) => {
@@ -905,7 +897,7 @@ impl Application for App {
             } else {
                 self.next_attempt
             };
-        bt_classic_core::earliest([
+        bt_core::earliest([
             link,
             self.stream.next_deadline(),
             self.avrcp.next_deadline(),
@@ -917,7 +909,7 @@ impl Application for App {
         self.avrcp.handle_timeout(now);
     }
 
-    fn handle_core_error(&mut self, error: bt_classic_core::Error) {
+    fn handle_core_error(&mut self, error: bt_core::Error) {
         warn!("controller packet rejected: {}", error);
     }
 
@@ -925,7 +917,7 @@ impl Application for App {
         &mut self,
         now: Instant,
         stack: &mut Self::Host,
-    ) -> Result<(), bt_classic_core::Error> {
+    ) -> Result<(), bt_core::Error> {
         // Answer controller security prompts (IO capability, confirmation,
         // link key, PIN) and drive authentication/encryption. This must run on
         // every pass, including while connecting.

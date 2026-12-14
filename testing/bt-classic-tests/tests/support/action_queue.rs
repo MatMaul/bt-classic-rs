@@ -8,9 +8,8 @@
 
 use std::collections::VecDeque;
 
-use bt_classic_core::{
-    ChannelId, ConnHandle, DefaultHost, Error, Instant, L2capAction, L2capChannelParams, Psm,
-};
+use bt_classic_core::{ChannelId, DefaultHost, L2capAction, L2capChannelParams, Psm};
+use bt_core::{ConnHandle, Error, Instant};
 
 /// Deferred L2CAP sends and connect attempts for one side of a harness.
 #[derive(Default)]

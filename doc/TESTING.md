@@ -92,7 +92,7 @@ cancel superseded pull-request runs. Most jobs pass `--locked`, so a stale
 - **`no_std`** (matrix: `riscv32imac-unknown-none-elf` and
   `thumbv7em-none-eabihf`)
   - `cargo build --target <target> --no-default-features` for
-    `bt-classic-core`, `bt-classic-sbc`, `bt-classic-rfcomm`,
+    `bt-core`, `bt-classic-core`, `bt-classic-sbc`, `bt-classic-rfcomm`,
     `bt-classic-a2dp`, `bt-classic-spp`, `bt-classic-hfp`, `bt-classic-hsp`,
     `bt-classic-avrcp`,
     `bt-classic-obex`, `bt-classic-pbap`, `bt-classic-map`, `bt-classic-hid`, and
@@ -200,6 +200,8 @@ Builds:
 
 ```sh
 cargo build -p examples-embassy-linux --examples
+cargo build -p bt-core --target riscv32imac-unknown-none-elf --no-default-features
+cargo build -p bt-core --target riscv32imac-unknown-none-elf --no-default-features --features alloc
 cargo build -p bt-classic-core --target riscv32imac-unknown-none-elf --no-default-features
 cargo build -p bt-classic-core --target riscv32imac-unknown-none-elf --no-default-features --features alloc
 cargo build -p bt-classic-hfp --target riscv32imac-unknown-none-elf --no-default-features

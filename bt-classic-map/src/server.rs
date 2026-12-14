@@ -10,9 +10,7 @@
 //! [`MapRfcommServer`], or [`MapServer`]. The single-bearer aliases hold only
 //! one transport, so use them when the peer's bearer is known.
 
-use bt_classic_core::{
-    ConnHandle, CoreEventHandler, Event, HostOps, Instant, Listening, OwnerId, Registrar, Timeline,
-};
+use bt_classic_core::{CoreEventHandler, Event, HostOps, Listening, OwnerId, Registrar, Timeline};
 use bt_classic_obex::sdp::Bearer;
 use bt_classic_obex::{
     DualBearer, ObexAction, ObexBearer, ObexEvent, ObexL2capConfig, ObexL2capTransport,
@@ -20,6 +18,7 @@ use bt_classic_obex::{
     ResponseCode, ResponseSpec,
 };
 use bt_classic_rfcomm::{RfcommEvent, ServerChannel};
+use bt_core::{ConnHandle, Instant};
 
 use crate::Error;
 use crate::params::ApplicationParameters;
@@ -171,7 +170,7 @@ impl<B: ObexBearer> MapBearerServer<B> {
         &self,
         stack: &mut impl bt_classic_core::HostOps,
         owner: OwnerId,
-    ) -> Result<(), bt_classic_core::Error> {
+    ) -> Result<(), bt_core::Error> {
         self.bearer.register_psms(stack, owner)
     }
 

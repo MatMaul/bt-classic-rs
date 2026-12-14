@@ -1,8 +1,9 @@
 //! The session-less HFP core used by composed applications.
 
+use bt_classic_core::Event;
 use bt_classic_core::pcm::PcmBuffers;
-use bt_classic_core::{BdAddr, ConnHandle, Event, Instant};
 use bt_classic_rfcomm::{RfcommEvent, RfcommSession, ServerChannel};
+use bt_core::{BdAddr, ConnHandle, Instant};
 
 use crate::at::PhoneNumber;
 use crate::session::Engine;

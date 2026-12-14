@@ -4,13 +4,12 @@
 
 mod support;
 
-use bt_classic_core::{
-    Event, HostConfig, Instant, Role, SdpConfig, ServiceSet, Status, sdp_services,
-};
+use bt_classic_core::{Event, HostConfig, SdpConfig, ServiceSet, sdp_services};
 use bt_classic_pan::{
     EthernetFrame, FilterResponse, MacAddr, NET_PROTOCOL_ARP, NET_PROTOCOL_IPV4, NetTypeRange, Pan,
     PanConfig, PanEvent, PanRole, SetupResponse, sdp::NAP_SERVICE,
 };
+use bt_core::{Instant, Role, Status};
 use support::action_queue::ActionQueue;
 use support::stack::{PEER_A, PEER_B, Pair};
 
@@ -121,7 +120,7 @@ impl Harness {
         harness
     }
 
-    fn handle(&self) -> bt_classic_core::ConnHandle {
+    fn handle(&self) -> bt_core::ConnHandle {
         self.pair.handle
     }
 
@@ -457,7 +456,7 @@ fn compressed_frames_resolve_the_link_addresses() {
     assert_eq!(payload.as_slice(), b"compressed");
 }
 
-fn mac(addr: bt_classic_core::BdAddr) -> MacAddr {
+fn mac(addr: bt_core::BdAddr) -> MacAddr {
     let octets = addr.octets();
     MacAddr::new([
         octets[5], octets[4], octets[3], octets[2], octets[1], octets[0],

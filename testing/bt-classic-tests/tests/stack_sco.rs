@@ -3,10 +3,10 @@
 mod support;
 
 use bt_classic_core::{
-    BdAddr, ConnHandle, DefaultHost, Duration, Error, EscoParams, Event, HostConfig, Instant,
-    PacketStatusFlag, Reason, RetransmissionEffort, ScoHeader, ScoLinkType, ScoParams, Status,
-    VoiceSetting, hci::EncryptionEnabled, hci::codes::op,
+    DefaultHost, EscoParams, Event, HostConfig, PacketStatusFlag, RetransmissionEffort, ScoHeader,
+    ScoLinkType, ScoParams, VoiceSetting, hci::EncryptionEnabled,
 };
+use bt_core::{BdAddr, ConnHandle, Duration, Error, Instant, Reason, Status, hci::codes::op};
 use support::fake_controller::FakeController;
 use support::stack::{
     PEER_A, PEER_B, establish_link, initialized, initialized_with, service_sco_commands,
@@ -373,7 +373,7 @@ fn incoming_sco_request_cannot_be_accepted_on_an_aes_ccm_link() {
         &mut stack,
         now,
         PEER_A,
-        bt_classic_core::ClassOfDevice::UNSPECIFIED,
+        bt_core::ClassOfDevice::UNSPECIFIED,
         ScoLinkType::Sco.to_hci(),
     );
     assert!(matches!(
@@ -418,7 +418,7 @@ fn incoming_esco_request_can_be_accepted_on_an_aes_ccm_link() {
         &mut stack,
         now,
         PEER_A,
-        bt_classic_core::ClassOfDevice::UNSPECIFIED,
+        bt_core::ClassOfDevice::UNSPECIFIED,
         ScoLinkType::Esco.to_hci(),
     );
     assert!(matches!(
@@ -861,7 +861,7 @@ fn incoming_sco_request_can_be_accepted() {
         &mut stack,
         now,
         PEER_A,
-        bt_classic_core::ClassOfDevice::UNSPECIFIED,
+        bt_core::ClassOfDevice::UNSPECIFIED,
         0x00,
     );
 
@@ -930,7 +930,7 @@ fn enhanced_accept_rejects_inconsistent_transport_unit_sizes() {
         &mut stack,
         now,
         PEER_A,
-        bt_classic_core::ClassOfDevice::UNSPECIFIED,
+        bt_core::ClassOfDevice::UNSPECIFIED,
         ScoLinkType::Esco.to_hci(),
     );
     assert!(matches!(
@@ -963,7 +963,7 @@ fn incoming_esco_request_uses_the_enhanced_accept_layout() {
         &mut stack,
         now,
         PEER_A,
-        bt_classic_core::ClassOfDevice::UNSPECIFIED,
+        bt_core::ClassOfDevice::UNSPECIFIED,
         ScoLinkType::Esco.to_hci(),
     );
 
@@ -1008,7 +1008,7 @@ fn incoming_esco_accept_carries_zero_transport_unit_sizes() {
         &mut stack,
         now,
         PEER_A,
-        bt_classic_core::ClassOfDevice::UNSPECIFIED,
+        bt_core::ClassOfDevice::UNSPECIFIED,
         ScoLinkType::Esco.to_hci(),
     );
     assert!(matches!(
@@ -1060,7 +1060,7 @@ fn incoming_esco_request_rejects_sco_parameters() {
         &mut stack,
         now,
         PEER_A,
-        bt_classic_core::ClassOfDevice::UNSPECIFIED,
+        bt_core::ClassOfDevice::UNSPECIFIED,
         ScoLinkType::Esco.to_hci(),
     );
     while stack.poll_event().is_some() {}
@@ -1084,7 +1084,7 @@ fn incoming_esco_request_rejects_sco_packet_type() {
         &mut stack,
         now,
         PEER_A,
-        bt_classic_core::ClassOfDevice::UNSPECIFIED,
+        bt_core::ClassOfDevice::UNSPECIFIED,
         ScoLinkType::Esco.to_hci(),
     );
     while stack.poll_event().is_some() {}
@@ -1114,7 +1114,7 @@ fn incoming_sco_request_rejects_esco_parameters() {
         &mut stack,
         now,
         PEER_A,
-        bt_classic_core::ClassOfDevice::UNSPECIFIED,
+        bt_core::ClassOfDevice::UNSPECIFIED,
         0x00,
     );
     while stack.poll_event().is_some() {}
@@ -1145,7 +1145,7 @@ fn incoming_sco_request_can_be_rejected() {
         &mut stack,
         now,
         PEER_A,
-        bt_classic_core::ClassOfDevice::UNSPECIFIED,
+        bt_core::ClassOfDevice::UNSPECIFIED,
         0x00,
     );
     while stack.poll_event().is_some() {}
@@ -1174,7 +1174,7 @@ fn incoming_sco_request_is_rejected_when_disabled() {
         &mut stack,
         now,
         PEER_A,
-        bt_classic_core::ClassOfDevice::UNSPECIFIED,
+        bt_core::ClassOfDevice::UNSPECIFIED,
         0x00,
     );
 

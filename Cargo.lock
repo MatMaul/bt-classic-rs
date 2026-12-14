@@ -24,6 +24,7 @@ dependencies = [
  "bt-classic-rfcomm",
  "bt-classic-spp",
  "bt-classic-stack",
+ "bt-core",
 ]
 
 [[package]]
@@ -33,6 +34,7 @@ dependencies = [
  "bt-classic-core",
  "bt-classic-sbc",
  "bt-classic-test-vectors",
+ "bt-core",
  "defmt",
  "derive_more",
 ]
@@ -44,6 +46,7 @@ dependencies = [
  "bt-classic-core",
  "bt-classic-obex",
  "bt-classic-test-vectors",
+ "bt-core",
  "defmt",
  "derive_more",
 ]
@@ -53,10 +56,9 @@ name = "bt-classic-core"
 version = "0.0.5"
 dependencies = [
  "bt-classic-test-vectors",
+ "bt-core",
  "defmt",
  "derive_more",
- "heapless",
- "log",
 ]
 
 [[package]]
@@ -68,6 +70,7 @@ dependencies = [
  "bt-classic-obex",
  "bt-classic-rfcomm",
  "bt-classic-tests",
+ "bt-core",
  "bt-hci",
  "bt-hci-transport",
  "derive_more",
@@ -87,6 +90,7 @@ dependencies = [
  "bt-classic-rfcomm",
  "bt-classic-sbc",
  "bt-classic-test-vectors",
+ "bt-core",
  "defmt",
  "derive_more",
 ]
@@ -96,6 +100,7 @@ name = "bt-classic-hid"
 version = "0.0.5"
 dependencies = [
  "bt-classic-core",
+ "bt-core",
  "defmt",
  "derive_more",
 ]
@@ -106,6 +111,7 @@ version = "0.0.5"
 dependencies = [
  "bt-classic-core",
  "bt-classic-rfcomm",
+ "bt-core",
  "defmt",
  "derive_more",
 ]
@@ -128,6 +134,7 @@ dependencies = [
  "bt-classic-sbc",
  "bt-classic-spp",
  "bt-classic-tests",
+ "bt-core",
 ]
 
 [[package]]
@@ -137,6 +144,7 @@ dependencies = [
  "bt-classic-core",
  "bt-classic-obex",
  "bt-classic-rfcomm",
+ "bt-core",
  "defmt",
  "derive_more",
 ]
@@ -147,6 +155,7 @@ version = "0.0.5"
 dependencies = [
  "bt-classic-core",
  "bt-classic-rfcomm",
+ "bt-core",
  "defmt",
  "derive_more",
 ]
@@ -156,6 +165,7 @@ name = "bt-classic-pan"
 version = "0.0.5"
 dependencies = [
  "bt-classic-core",
+ "bt-core",
  "defmt",
  "derive_more",
 ]
@@ -167,6 +177,7 @@ dependencies = [
  "bt-classic-core",
  "bt-classic-obex",
  "bt-classic-rfcomm",
+ "bt-core",
  "defmt",
  "derive_more",
 ]
@@ -177,6 +188,7 @@ version = "0.0.5"
 dependencies = [
  "bt-classic-core",
  "bt-classic-test-vectors",
+ "bt-core",
  "defmt",
  "derive_more",
 ]
@@ -196,6 +208,7 @@ version = "0.0.5"
 dependencies = [
  "bt-classic-core",
  "bt-classic-rfcomm",
+ "bt-core",
  "defmt",
  "derive_more",
 ]
@@ -214,6 +227,7 @@ dependencies = [
  "bt-classic-pbap",
  "bt-classic-rfcomm",
  "bt-classic-spp",
+ "bt-core",
  "defmt",
  "derive_more",
 ]
@@ -245,6 +259,17 @@ dependencies = [
  "bt-classic-spp",
  "bt-classic-stack",
  "bt-classic-test-vectors",
+ "bt-core",
+ "heapless",
+ "log",
+]
+
+[[package]]
+name = "bt-core"
+version = "0.0.5"
+dependencies = [
+ "defmt",
+ "derive_more",
  "heapless",
  "log",
 ]
@@ -514,6 +539,7 @@ dependencies = [
  "bt-classic-hsp",
  "bt-classic-spp",
  "bt-classic-stack",
+ "bt-core",
  "bt-hci-linux",
  "embassy-time",
  "log",

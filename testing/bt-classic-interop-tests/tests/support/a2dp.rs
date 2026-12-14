@@ -8,9 +8,10 @@
 use std::time::{Duration as StdDuration, Instant as StdInstant};
 
 use bt_classic_a2dp::{A2dpEvent, A2dpSink, A2dpSource, SourceConfig, sdp};
-use bt_classic_core::{ConnHandle, HostConfig, Instant, Role, ScanEnable, sdp_services};
+use bt_classic_core::{HostConfig, ScanEnable, sdp_services};
 pub use bt_classic_tests::support::a2dp::{PSM as A2DP_PSM, narrow_sink_config, policy};
 use bt_classic_tests::support::pcm::pcm_ring_i16;
+use bt_core::{ConnHandle, Instant, Role};
 
 use super::interop::{
     Clock, HciLink, InteropProfile, PEER_ADDR, Peer, PeerOptions, PeerRole, PeerScenario,

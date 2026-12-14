@@ -12,14 +12,14 @@
 //! state or buffers.
 
 use bt_classic_core::{
-    ConnHandle, DEFAULT_MTU, Duration, Error as CoreError, Event, HostOps, Instant, L2capAction,
-    L2capChannelParams, LinkEvent, Listening, OwnerId, Psm, PsmPolicy, Registrar,
-    SecurityRequirements, Status, Timeline,
+    DEFAULT_MTU, Event, HostOps, L2capAction, L2capChannelParams, LinkEvent, Listening, OwnerId,
+    Psm, PsmPolicy, Registrar, SecurityRequirements, Timeline,
 };
 use bt_classic_obex::{
     BipClient, BipClientConfig, BipClientEvent, BipObjectType, BipServer, BipServerEvent,
     ImageHandle, ObexL2capConfig, ObexState, ResponseCode,
 };
+use bt_core::{ConnHandle, Duration, Error as CoreError, Instant, Status};
 
 use crate::error::Error;
 use crate::profile::{AvrcpRole, DEFAULT_SDP_MAX_BYTES};
@@ -387,7 +387,7 @@ impl<
         let transport = match role {
             AvrcpRole::Controller => Transport::Client(BipClient::new(BipClientConfig {
                 obex,
-                discovery_uuid: bt_classic_core::well_known::IMAGING_RESPONDER,
+                discovery_uuid: bt_core::well_known::IMAGING_RESPONDER,
                 sdp_max_bytes: config.sdp_max_bytes,
             })?),
             AvrcpRole::Target => Transport::Server(BipServer::new(obex)?),

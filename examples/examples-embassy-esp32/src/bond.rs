@@ -11,7 +11,7 @@
 //! number and a CRC-32; the encoding lives in [`crate::bond_record`].
 
 use alloc::vec;
-use bt_classic_core::{BdAddr, LinkKey};
+use bt_core::{BdAddr, LinkKey};
 use esp_bootloader_esp_idf::partitions::{PARTITION_TABLE_MAX_LEN, read_partition_table};
 use esp_hal::Blocking;
 use esp_hal::flash::Flash;

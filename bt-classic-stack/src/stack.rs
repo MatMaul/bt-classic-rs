@@ -11,8 +11,9 @@
 use bt_classic_core::Registrar;
 #[cfg(any(feature = "pbap-server", feature = "map-server"))]
 use bt_classic_core::{CoreEventHandler, Listening, Timeline};
-use bt_classic_core::{Event, HostOps, Instant, OwnerId, PendingActions, RoutedEvent};
+use bt_classic_core::{Event, HostOps, OwnerId, PendingActions, RoutedEvent};
 use bt_classic_rfcomm::{MuxEvent, RfcommEvent, RfcommMux, RoutedRfcommEvent, ServerChannel};
+use bt_core::Instant;
 
 #[cfg(feature = "a2dp-sink")]
 use bt_classic_a2dp::A2dpSink;
@@ -986,37 +987,37 @@ impl<
 
         #[cfg(any(feature = "a2dp-source", feature = "a2dp-sink"))]
         if let Some(a2dp) = &self.a2dp {
-            deadline = bt_classic_core::earliest([deadline, a2dp.next_deadline()]);
+            deadline = bt_core::earliest([deadline, a2dp.next_deadline()]);
         }
 
         #[cfg(any(feature = "avrcp-target", feature = "avrcp-controller"))]
         if let Some(avrcp) = &self.avrcp {
-            deadline = bt_classic_core::earliest([deadline, avrcp.next_deadline()]);
+            deadline = bt_core::earliest([deadline, avrcp.next_deadline()]);
         }
 
         #[cfg(any(feature = "hfp-ag", feature = "hfp-hf"))]
         if let Some(hfp) = &self.hfp {
-            deadline = bt_classic_core::earliest([deadline, hfp.next_deadline()]);
+            deadline = bt_core::earliest([deadline, hfp.next_deadline()]);
         }
 
         #[cfg(any(feature = "hsp-ag", feature = "hsp-hs"))]
         if let Some(hsp) = &self.hsp {
-            deadline = bt_classic_core::earliest([deadline, hsp.next_deadline()]);
+            deadline = bt_core::earliest([deadline, hsp.next_deadline()]);
         }
 
         #[cfg(feature = "spp")]
         if let Some(spp) = &self.spp {
-            deadline = bt_classic_core::earliest([deadline, spp.next_deadline()]);
+            deadline = bt_core::earliest([deadline, spp.next_deadline()]);
         }
 
         #[cfg(any(feature = "pbap-server", feature = "map-server"))]
         if let Some(obex) = &self.obex {
-            deadline = bt_classic_core::earliest([deadline, obex.next_deadline()]);
+            deadline = bt_core::earliest([deadline, obex.next_deadline()]);
         }
 
         #[cfg(feature = "map-server")]
         if let Some(mns) = &self.map_notification {
-            deadline = bt_classic_core::earliest([deadline, mns.next_deadline()]);
+            deadline = bt_core::earliest([deadline, mns.next_deadline()]);
         }
 
         deadline
@@ -1187,7 +1188,7 @@ impl<
 
     /// Returns the shared RFCOMM multiplexer's bound ACL handle, when open.
     #[must_use]
-    pub fn rfcomm_handle(&self) -> Option<bt_classic_core::ConnHandle> {
+    pub fn rfcomm_handle(&self) -> Option<bt_core::ConnHandle> {
         self.mux.handle()
     }
 
@@ -1237,7 +1238,7 @@ impl<
         &mut self,
         now: Instant,
         slot: Slot,
-        handle: bt_classic_core::ConnHandle,
+        handle: bt_core::ConnHandle,
         dlci: u8,
         server_channel: ServerChannel,
     ) -> Result<(), Error> {
@@ -1572,7 +1573,7 @@ fn note_error<E: Into<Error>>(first: &mut Option<Error>, result: Result<(), E>) 
         return;
     };
     let failure = failure.into();
-    bt_classic_core::warn!("stack", "profile event delivery failed", |line| {
+    bt_core::warn!("stack", "profile event delivery failed", |line| {
         use core::fmt::Write as _;
         let _ = core::write!(line, " {failure}");
     });

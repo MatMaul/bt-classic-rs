@@ -18,8 +18,8 @@
 //! The codec never allocates: the message reassembler and framer use
 //! caller-supplied fixed-size buffers.
 
-use bt_classic_core::collections::Vec;
-use bt_classic_core::wire::{Reader, Writer};
+use bt_core::collections::Vec;
+use bt_core::wire::{Reader, Writer};
 
 /// The L2CAP PSM used by the AVCTP control channel.
 pub const CONTROL_PSM: u16 = 0x0017;
@@ -82,8 +82,8 @@ pub enum AvctpError {
     TooManyFragments,
 }
 
-impl From<bt_classic_core::wire::Full> for AvctpError {
-    fn from(_: bt_classic_core::wire::Full) -> Self {
+impl From<bt_core::wire::Full> for AvctpError {
+    fn from(_: bt_core::wire::Full) -> Self {
         Self::BufferTooSmall
     }
 }

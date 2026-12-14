@@ -8,9 +8,13 @@
 //! Records remain static for now. A future `alloc` build can add an owned
 //! service source without changing the callers of [`ServiceSet`].
 
+use super::Value;
 use super::error::SdpError;
-use super::server::{ADDITIONAL_PROTOCOL_DESCRIPTOR_LIST, PROTOCOL_DESCRIPTOR_LIST, ServiceRecord};
-use super::{Uuid, Value, well_known};
+use super::{
+    server::ADDITIONAL_PROTOCOL_DESCRIPTOR_LIST, server::PROTOCOL_DESCRIPTOR_LIST,
+    server::ServiceRecord,
+};
+use bt_core::{Uuid, well_known};
 use core::ops::Deref;
 
 /// A local service advertised through SDP.
@@ -283,7 +287,7 @@ impl<'a> IntoIterator for &'a ServiceSet {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::sdp::{Attribute, ServiceRecord};
+    use crate::{sdp::Attribute, sdp::ServiceRecord};
 
     const CLASSES: &[Value<'static>] = &[Value::Uuid(well_known::SERIAL_PORT)];
     const L2CAP: &[Value<'static>] = &[Value::Uuid(well_known::L2CAP), Value::Uint16(0x0003)];

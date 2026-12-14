@@ -6,12 +6,12 @@
 //! [`Application::handle_event`], [`Application::handle_timeout`], and
 //! [`Application::service`], so profiles stay unchanged.
 
-use bt_classic_core::{debug, info, warn};
+use bt_core::{debug, info, warn};
 
 use bt_classic_core::{
-    AclTx, BdAddr, Command, ConnHandle, Error as CoreError, Event, Host, Instant, OwnerId, PbFlag,
-    PendingActions, Reason, RoutedEvent, ScoHeader, ScoTx,
+    AclTx, Command, Event, Host, OwnerId, PendingActions, RoutedEvent, ScoHeader, ScoTx,
 };
+use bt_core::{BdAddr, ConnHandle, Error as CoreError, Instant, PbFlag, Reason};
 use bt_hci::ControllerToHostPacket;
 use bt_hci::transport::Transport;
 use embassy_futures::select::{Either, select};
@@ -328,7 +328,8 @@ pub use bt_classic_core::{
 /// call from every profile wrapper:
 ///
 /// ```
-/// use bt_classic_core::{ActionProfile, DefaultHost, Instant};
+/// use bt_core::{Instant};
+/// use bt_classic_core::{ActionProfile, DefaultHost};
 /// use bt_classic_embassy::Actions;
 ///
 /// fn service<F: ActionProfile>(
@@ -477,13 +478,13 @@ impl Actions {
 
 /// Converts an `embassy-time` duration to the core's microsecond duration.
 #[must_use]
-pub const fn core_duration(duration: embassy_time::Duration) -> bt_classic_core::Duration {
-    bt_classic_core::Duration::from_micros(duration.as_micros())
+pub const fn core_duration(duration: embassy_time::Duration) -> bt_core::Duration {
+    bt_core::Duration::from_micros(duration.as_micros())
 }
 
 /// Converts a core duration to an `embassy-time` duration.
 #[must_use]
-pub const fn embassy_duration(duration: bt_classic_core::Duration) -> embassy_time::Duration {
+pub const fn embassy_duration(duration: bt_core::Duration) -> embassy_time::Duration {
     embassy_time::Duration::from_micros(duration.as_micros())
 }
 
@@ -813,7 +814,7 @@ where
             } else {
                 app_deadline
             };
-            let deadline = bt_classic_core::earliest([host.next_deadline(), pending_app]);
+            let deadline = bt_core::earliest([host.next_deadline(), pending_app]);
 
             // How long to wait for controller input. `None` waits indefinitely.
             let wait = match deadline {
@@ -913,7 +914,7 @@ fn wait_after_timeout(
     next_stack: Option<Instant>,
     next_app: Option<Instant>,
 ) -> NextWait {
-    match bt_classic_core::earliest([next_stack, next_app]) {
+    match bt_core::earliest([next_stack, next_app]) {
         // The timer moved forward: run another pass immediately.
         Some(next) if !Instant::reached(now, next) => NextWait::Pass,
         // Nothing is pending: wait for controller input.
@@ -935,7 +936,7 @@ fn core_now() -> Instant {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bt_classic_core::Duration;
+    use bt_core::Duration;
 
     const NOW: Instant = Instant::from_micros(1_000);
 

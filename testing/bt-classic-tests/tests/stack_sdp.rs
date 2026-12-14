@@ -1,9 +1,10 @@
 mod support;
 
 use bt_classic_core::{
-    Attribute, AttributeRange, DefaultHost, ElementType, Event, HostConfig, Instant, SdpError,
-    Service, ServiceRecord, ServiceSet, Value, sdp_services_from_records, well_known,
+    Attribute, AttributeRange, DefaultHost, ElementType, Event, HostConfig, SdpError, Service,
+    ServiceRecord, ServiceSet, Value, sdp_services_from_records,
 };
+use bt_core::{Instant, well_known};
 use support::{fake_controller::FakeController, stack::Pair};
 
 const RECORD_HANDLE: u32 = 0x0001_2345;
@@ -653,7 +654,7 @@ fn request_timeout_is_reported() {
         .unwrap();
     let deadline = pair.a.next_deadline().expect("SDP request deadline");
     pair.a
-        .handle_timeout(deadline.wrapping_add(bt_classic_core::Duration::from_micros(1)));
+        .handle_timeout(deadline.wrapping_add(bt_core::Duration::from_micros(1)));
     let events = drain(&mut pair.a);
     assert!(
         events

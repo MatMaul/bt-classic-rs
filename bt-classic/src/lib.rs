@@ -82,15 +82,19 @@ pub use bt_classic_stack as stack;
 
 /// The common core vocabulary.
 ///
-/// This prelude contains only types from [`core`]; it deliberately re-exports
-/// no profile or composed-stack items.
+/// This prelude re-exports the shared substrate from `bt_core` and the host
+/// types from [`core`]; it deliberately re-exports no profile or composed-stack
+/// items.
 pub mod prelude {
-    pub use crate::core::{
-        AuthenticationRequirements, BdAddr, ClassOfDevice, ConnHandle, Duration, Error, Event,
-        Host, HostConfig, HostOps, Instant, IoCapabilities, L2capAction, L2capEvent, LinkEvent,
-        LinkKey, LinkKeyType, MajorDeviceClass, OwnerId, PendingActions, PinCode, RoutedEvent,
-        SdpConfig, SdpEvent, SecurityLevel, SecurityManager, SecurityRequirements, Service,
-        ServiceClass, ServiceRecord, ServiceSet, Status, StoredLinkKey, Uuid, well_known,
-    };
     pub use crate::core::{DefaultHost, sdp_services, sdp_services_from_records};
+    pub use crate::core::{
+        Event, Host, HostConfig, HostOps, L2capAction, L2capEvent, LinkEvent, OwnerId,
+        PendingActions, RoutedEvent, SdpConfig, SdpEvent, SecurityLevel, SecurityManager,
+        SecurityRequirements, Service, ServiceRecord, ServiceSet, StoredLinkKey,
+    };
+    pub use bt_core::{
+        AuthenticationRequirements, BdAddr, ClassOfDevice, ConnHandle, Duration, Error, Instant,
+        IoCapabilities, LinkKey, LinkKeyType, MajorDeviceClass, PinCode, ServiceClass, Status,
+        Uuid, well_known,
+    };
 }

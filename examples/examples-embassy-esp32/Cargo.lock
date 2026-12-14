@@ -111,39 +111,43 @@ dependencies = [
 
 [[package]]
 name = "bt-classic-a2dp"
-version = "0.0.2"
+version = "0.0.5"
 dependencies = [
  "bt-classic-core",
  "bt-classic-sbc",
+ "bt-core",
  "defmt 1.2.0",
  "derive_more",
 ]
 
 [[package]]
 name = "bt-classic-avrcp"
-version = "0.0.2"
+version = "0.0.5"
 dependencies = [
  "bt-classic-core",
  "bt-classic-obex",
+ "bt-core",
  "defmt 1.2.0",
  "derive_more",
 ]
 
 [[package]]
 name = "bt-classic-core"
-version = "0.0.2"
+version = "0.0.5"
 dependencies = [
+ "bt-core",
  "defmt 1.2.0",
  "derive_more",
 ]
 
 [[package]]
 name = "bt-classic-embassy"
-version = "0.0.2"
+version = "0.0.5"
 dependencies = [
  "bt-classic-core",
  "bt-classic-obex",
  "bt-classic-rfcomm",
+ "bt-core",
  "bt-hci 0.11.0",
  "bt-hci-transport",
  "derive_more",
@@ -155,29 +159,40 @@ dependencies = [
 
 [[package]]
 name = "bt-classic-obex"
-version = "0.0.2"
+version = "0.0.5"
 dependencies = [
  "bt-classic-core",
  "bt-classic-rfcomm",
+ "bt-core",
  "defmt 1.2.0",
  "derive_more",
 ]
 
 [[package]]
 name = "bt-classic-rfcomm"
-version = "0.0.2"
+version = "0.0.5"
 dependencies = [
  "bt-classic-core",
+ "bt-core",
  "defmt 1.2.0",
  "derive_more",
 ]
 
 [[package]]
 name = "bt-classic-sbc"
-version = "0.0.2"
+version = "0.0.5"
 dependencies = [
  "defmt 1.2.0",
  "derive_more",
+]
+
+[[package]]
+name = "bt-core"
+version = "0.0.5"
+dependencies = [
+ "defmt 1.2.0",
+ "derive_more",
+ "heapless",
 ]
 
 [[package]]
@@ -1407,6 +1422,7 @@ dependencies = [
  "bt-classic-avrcp",
  "bt-classic-core",
  "bt-classic-embassy",
+ "bt-core",
  "defmt 1.2.0",
  "embassy-executor",
  "embassy-time",

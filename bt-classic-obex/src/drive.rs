@@ -5,8 +5,9 @@
 //! in order and retries deferred L2CAP/SDP operations, so an application does
 //! not have to wire the two action surfaces itself.
 
-use bt_classic_core::{HostOps, Instant, OwnerId, PendingActions};
+use bt_classic_core::{HostOps, OwnerId, PendingActions};
 use bt_classic_rfcomm::RfcommSession;
+use bt_core::Instant;
 
 use crate::action::{ObexAction, ObexActionSource, RfcommObexAction};
 use crate::error::Error;

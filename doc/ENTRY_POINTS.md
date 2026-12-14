@@ -4,12 +4,13 @@
 They are layered so an application pays only for what it uses:
 
 ```text
-bt-classic-core
-├── bt-classic-a2dp, bt-classic-avrcp, bt-classic-hfp, bt-classic-hsp,
-│   bt-classic-hid, …
-├── bt-classic-rfcomm
-└── bt-classic-stack
-    └── the shared-session profiles it composes
+bt-core
+└── bt-classic-core
+    ├── bt-classic-a2dp, bt-classic-avrcp, bt-classic-hfp, bt-classic-hsp,
+    │   bt-classic-hid, …
+    ├── bt-classic-rfcomm
+    └── bt-classic-stack
+        └── the shared-session profiles it composes
 
 bt-classic                    (facade; no composition logic)
 ├── core        = bt-classic-core          (always)
@@ -19,8 +20,8 @@ bt-classic                    (facade; no composition logic)
 ```
 
 `bt-classic` is the documented entry point. It contains no protocol or
-composition behavior; every implementation lives in `bt-classic-core`, a
-profile crate, or `bt-classic-stack`.
+composition behavior; every implementation lives in `bt-core`,
+`bt-classic-core`, a profile crate, or `bt-classic-stack`.
 
 ## Decision table
 

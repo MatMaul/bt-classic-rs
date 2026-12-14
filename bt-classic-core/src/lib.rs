@@ -8,7 +8,8 @@
 //! # Driving the host
 //!
 //! ```
-//! use bt_classic_core::{DefaultHost, Event, Instant, HostConfig};
+//! use bt_core::{Instant};
+//! use bt_classic_core::{DefaultHost, Event, HostConfig};
 //!
 //! let now = Instant::from_micros(0);
 //! let mut host = DefaultHost::new(HostConfig::default());
@@ -37,32 +38,34 @@
 //!
 //! # Layers
 //!
-//! - [`hci`] — HCI command encoding, event parsing, and ACL header helpers.
+//! The transport-agnostic substrate (wire cursors, bounded collections, time
+//! and error types, logging plumbing, HCI constants, UUID values, and the EIR
+//! codec) lives in [`bt_core`]. The modules below add the BR/EDR protocol
+//! layers on top of it.
+//!
+//! - [`hci`] — HCI command encoding and event parsing.
 //! - [`action`] — the shared SDP/L2CAP action type and its `apply` helper.
 //! - [`ops`] — the [`HostOps`] and [`Profile`] traits that let facades drive a
 //!   host generically instead of hard-coding [`DefaultHost`].
 //! - [`mod@host`] — the sans-IO state machine, command scheduler, and
 //!   queues. The crate root also exports the [`host!`] macro.
-//! - [`gap`] — GAP local configuration, discovery, EIR parsing and
-//!   construction, connection management, and link information.
+//! - [`gap`] — GAP local configuration, discovery, connection management, and
+//!   link information.
 //! - [`l2cap`] — L2CAP basic mode, ERTM and Streaming negotiation/reliability,
 //!   and multiple independent channels per PSM.
 //! - [`sco`] — SCO/eSCO synchronous audio parameters, bounded link state, and
 //!   packet buffers.
 //! - [`security`] — the application-facing link-security manager that answers
 //!   pairing prompts and drives authentication and encryption.
-//! - [`sdp`] — SDP data elements, PDUs, the static server, the client, profile
-//!   UUID constants, and the [`Service`]/[`ServiceSet`] registry with
-//!   `sdp_services!` composition.
-//! - [`wire`] — the bounded, fallible byte cursors shared by the protocol
-//!   decoders and slice encoders.
+//! - [`sdp`] — SDP data elements, PDUs, the static server, the client, and the
+//!   [`Service`]/[`ServiceSet`] registry with `sdp_services!` composition.
 //! - [`pcm`] — caller-provided PCM ring storage shared by the audio profiles.
 //! - `owned_event` — `alloc`-backed owned snapshots of application events
 //!   (available with the `alloc` feature).
 //! - `Host::queue_acl` — the low-level raw ACL send path (available with the
 //!   `raw-acl` feature).
-//! - `log` — the opt-in logging module, compiled with the `log` or `defmt`
-//!   feature (see the module documentation for the backend features).
+//! - `log` — BR/EDR application-event names. The record renderer and the level
+//!   macros live in [`bt_core::log`].
 //!
 //! The core is `no_std`, allocation-free by default, and denies `unsafe_code`.
 //!
@@ -83,11 +86,16 @@ extern crate alloc;
 #[cfg(test)]
 extern crate std;
 
+/// Hidden re-export used by the crate's `macro_rules!` expansions so they can
+/// reach the shared substrate without requiring the invoking crate to depend on
+/// `bt-core` directly.
+#[doc(hidden)]
+pub use bt_core as __private;
+
+// The level macros live in `bt-core`; call sites import them from there.
+
 pub mod action;
-pub mod addr;
-pub mod collections;
 pub mod driver;
-mod error;
 pub mod event;
 pub mod gap;
 pub mod hci;
@@ -101,34 +109,22 @@ pub mod pending;
 pub mod sco;
 pub mod sdp;
 pub mod security;
-pub mod time;
-pub mod wire;
-// The `log` module is always available; the level macros are feature-gated
-// internally so call sites stay unconditional. With `log` or `defmt` the macros
-// render records, otherwise they expand to nothing.
+// The `log` module keeps the BR/EDR application-event names; the generic record
+// renderer and level macros live in [`bt_core::log`].
 pub mod log;
-#[cfg(not(any(feature = "log", feature = "defmt")))]
-mod log_noop;
 
 pub use action::{ActionSource, L2capAction, ProfileAction, drive, drive_for};
-pub use addr::{
-    AuthenticationRequirements, BdAddr, ClassOfDevice, ConnHandle, IoCapabilities, LinkKey,
-    LinkKeyType, MajorDeviceClass, OobDataPresent, Passkey, PinCode, Role, ServiceClass,
-};
 pub use driver::Driver;
-pub use error::Error;
 pub use event::{Event, L2capEvent, LinkEvent, RoutedEvent, SdpEvent};
 pub use gap::{
-    AssociationModel, BR_EDR_ACL_PACKET_TYPES, ConnectionInfo, DeviceInfo, Eir, EirAdvertisement,
-    EirRecord, EirRecords, InquiryAccessCode, InquiryParams, MAX_OOB_DATA, NameKind, OobData,
-    PairingAuthorization, PeerOobData, RemoteFeatures, RemoteVersion, SecurityConfig,
-    SecurityLevel, SecurityRequestKind, SecurityRequirements, SecurityState, Uuids16, Uuids32,
-    Uuids128, association_model, link_key_meets_level,
+    AssociationModel, BR_EDR_ACL_PACKET_TYPES, ConnectionInfo, DeviceInfo, InquiryAccessCode,
+    InquiryParams, MAX_OOB_DATA, OobData, PairingAuthorization, PeerOobData, RemoteFeatures,
+    RemoteVersion, SecurityConfig, SecurityLevel, SecurityRequestKind, SecurityRequirements,
+    SecurityState, association_model, link_key_meets_level,
 };
 pub use hci::{
-    AclHeader, AclPacket, BroadcastFlag, Command, EncryptionEnabled, FlowControlEnable, HciEvent,
-    InquiryMode, PacketStatusFlag, PbFlag, Reason, ScanActivity, ScanEnable, ScanType, ScoHeader,
-    ScoPacket, ScoPcmIntParams, Status,
+    Command, EncryptionEnabled, FlowControlEnable, HciEvent, InquiryMode, PacketStatusFlag,
+    ScanActivity, ScanEnable, ScanType, ScoHeader, ScoPacket, ScoPcmIntParams,
 };
 #[cfg(feature = "alloc")]
 pub use host::HeapHost;
@@ -159,10 +155,9 @@ pub use sdp::{
     AttributeRange, Element, ElementIter, ElementType, HFP_HANDLE_RANGE, HID_HANDLE_RANGE,
     HSP_HANDLE_RANGE, MAP_HANDLE_RANGE, OBEX_HANDLE_RANGE, OBEX_PSM, PAN_HANDLE_RANGE,
     PBAP_HANDLE_RANGE, RFCOMM_HANDLE_RANGE, RecordView, SdpConfig, SdpError, SdpRecordError,
-    Service, ServiceRecord, ServiceSet, Uuid, Value, well_known,
+    Service, ServiceRecord, ServiceSet, Value,
 };
 pub use security::{
     MAX_STORED_LINK_KEYS, PasskeyPolicy, SecurityAction, SecurityManager, SecurityNotice,
     SecurityPolicy, SecurityStage, StoredLinkKey, UserConfirmationPolicy,
 };
-pub use time::{Duration, Instant, earliest};

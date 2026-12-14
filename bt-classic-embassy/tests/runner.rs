@@ -12,12 +12,11 @@ use std::sync::Mutex;
 use bt_classic_a2dp::{A2dpSource, SourceConfig};
 use bt_classic_core::L2capAction;
 use bt_classic_core::{
-    BdAddr, DefaultHost, Event, HostConfig, Instant, IoCapabilities, PairingAuthorization, Reason,
-    RoutedEvent, SecurityConfig,
-    hci::codes::{event_code, op},
+    DefaultHost, Event, HostConfig, PairingAuthorization, RoutedEvent, SecurityConfig,
 };
 use bt_classic_embassy::{Application, BlockingRunner, Error, HostAction, Runner};
 use bt_classic_tests::support::{a2dp as a2dp_support, record::CoreRecord};
+use bt_core::{BdAddr, Instant, IoCapabilities, Reason, hci::codes::event_code, hci::codes::op};
 use bt_hci::ReadHciError;
 use bt_hci::transport::{PacketKind, PacketToController, PacketToHost, Transport};
 use bt_hci_transport::blocking::TryError;
@@ -473,20 +472,13 @@ impl Application for ServiceDeadlineApp {
         self.clock = now;
     }
 
-    fn service(
-        &mut self,
-        _now: Instant,
-        _stack: &mut Self::Host,
-    ) -> Result<(), bt_classic_core::Error> {
+    fn service(&mut self, _now: Instant, _stack: &mut Self::Host) -> Result<(), bt_core::Error> {
         if self
             .deadline
             .is_some_and(|deadline| Instant::reached(self.clock, deadline))
         {
             self.passes = self.passes.saturating_add(1);
-            self.deadline = Some(
-                self.clock
-                    .wrapping_add(bt_classic_core::Duration::from_millis(1)),
-            );
+            self.deadline = Some(self.clock.wrapping_add(bt_core::Duration::from_millis(1)));
         }
         Ok(())
     }
@@ -527,7 +519,7 @@ fn blocking_runner_initializes_the_stack() {
     let mut steps = 0;
     while !runner.is_finished() && steps < 1000 {
         runner.step(now).expect("blocking step");
-        now = now.wrapping_add(bt_classic_core::Duration::from_micros(1_000));
+        now = now.wrapping_add(bt_core::Duration::from_micros(1_000));
         steps += 1;
     }
     assert!(runner.is_finished(), "initialization did not finish");
@@ -598,11 +590,7 @@ impl Application for A2dpApp {
         self.source.handle_timeout(now);
     }
 
-    fn service(
-        &mut self,
-        now: Instant,
-        host: &mut Self::Host,
-    ) -> Result<(), bt_classic_core::Error> {
+    fn service(&mut self, now: Instant, host: &mut Self::Host) -> Result<(), bt_core::Error> {
         if self.ready && !self.psm_registered {
             self.psm_registered = true;
             host.register_psm(
@@ -725,11 +713,7 @@ impl Application for PairingApp {
         }
     }
 
-    fn service(
-        &mut self,
-        now: Instant,
-        host: &mut Self::Host,
-    ) -> Result<(), bt_classic_core::Error> {
+    fn service(&mut self, now: Instant, host: &mut Self::Host) -> Result<(), bt_core::Error> {
         if self.ready && !self.connect_requested && host.connect(now, self.target).is_ok() {
             self.connect_requested = true;
         }
@@ -924,7 +908,7 @@ fn blocking_runner_holds_a_busy_packet_until_it_is_written() {
     let mut now = Instant::from_micros(0);
     for _ in 0..10 {
         runner.step(now).expect("step");
-        now = now.wrapping_add(bt_classic_core::Duration::from_micros(1_000));
+        now = now.wrapping_add(bt_core::Duration::from_micros(1_000));
     }
 
     // The first command (Reset) is delivered exactly once, after the busy

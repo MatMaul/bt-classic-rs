@@ -37,8 +37,8 @@ pub(crate) use state::{Effects, L2capEvent, L2capState};
 
 use core::num::NonZeroU16;
 
-use crate::addr::ConnHandle;
 use crate::gap::SecurityRequirements;
+use bt_core::addr::ConnHandle;
 
 /// A validated L2CAP Protocol/Service Multiplexer value.
 ///
@@ -153,10 +153,10 @@ impl Psm {
 }
 
 impl TryFrom<u16> for Psm {
-    type Error = crate::Error;
+    type Error = bt_core::Error;
 
     fn try_from(raw: u16) -> Result<Self, Self::Error> {
-        Self::new(raw).ok_or(crate::Error::InvalidParameter)
+        Self::new(raw).ok_or(bt_core::Error::InvalidParameter)
     }
 }
 
@@ -179,7 +179,7 @@ pub const MIN_DYNAMIC_CID: u16 = 0x0040;
 /// consumed it, further complete SDUs cannot be stored: each is discarded and
 /// reported with [`crate::Event::RxOverrun`]. Basic mode has no L2CAP flow
 /// control, so after this many consecutive overruns the channel is closed with
-/// [`crate::Status::HOST_RX_OVERRUN`], the spec-sanctioned response to an
+/// [`bt_core::Status::HOST_RX_OVERRUN`], the spec-sanctioned response to an
 /// application that does not drain its receive buffer (Vol 3 Part A §7.6). The
 /// count is reset whenever the application consumes the buffered SDU.
 pub const RX_OVERRUN_LIMIT: u8 = 8;
@@ -1160,8 +1160,8 @@ impl ConnectionResult {
     }
 
     #[must_use]
-    pub(crate) const fn status(self) -> crate::hci::Status {
-        use crate::hci::Status;
+    pub(crate) const fn status(self) -> bt_core::Status {
+        use bt_core::Status;
 
         match self {
             Self::Success | Self::Pending => Status::SUCCESS,

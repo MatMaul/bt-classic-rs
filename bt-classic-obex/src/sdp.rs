@@ -10,23 +10,23 @@
 //! HFP, AVRCP, and RFCOMM records.
 
 use bt_classic_core::{
-    AttributeList, AttributeRange, ChannelDirection, ChannelId, ConnHandle, L2capAction, Uuid,
-    sdp::{
-        Discovery as CoreDiscovery, RecordView, SdpError, protocol_psm, protocol_rfcomm_channel,
-        well_known,
-    },
+    AttributeList, AttributeRange, ChannelDirection, ChannelId, L2capAction,
+    sdp::Discovery as CoreDiscovery, sdp::RecordView, sdp::SdpError, sdp::protocol_psm,
+    sdp::protocol_rfcomm_channel,
 };
+use bt_core::{ConnHandle, Uuid, well_known};
 
 use bt_classic_rfcomm::ServerChannel;
 
 use crate::error::Error;
 
-pub use bt_classic_core::sdp::{
-    ADDITIONAL_PROTOCOL_DESCRIPTOR_LIST, Attribute, BLUETOOTH_PROFILE_DESCRIPTOR_LIST,
-    BROWSE_GROUP_LIST, GOEP_L2CAP_PSM, PROTOCOL_DESCRIPTOR_LIST, SERVICE_CLASS_ID_LIST,
-    SERVICE_NAME, SERVICE_RECORD_HANDLE, Service, ServiceRecord, Value,
-    well_known as sdp_well_known,
+pub use bt_classic_core::{
+    sdp::ADDITIONAL_PROTOCOL_DESCRIPTOR_LIST, sdp::Attribute,
+    sdp::BLUETOOTH_PROFILE_DESCRIPTOR_LIST, sdp::BROWSE_GROUP_LIST, sdp::GOEP_L2CAP_PSM,
+    sdp::PROTOCOL_DESCRIPTOR_LIST, sdp::SERVICE_CLASS_ID_LIST, sdp::SERVICE_NAME,
+    sdp::SERVICE_RECORD_HANDLE, sdp::Service, sdp::ServiceRecord, sdp::Value,
 };
+pub use bt_core::well_known as sdp_well_known;
 
 /// The L2CAP PSM used by OBEX, BIP, and AVRCP cover art.
 pub const PSM: u16 = bt_classic_core::OBEX_PSM;
@@ -466,7 +466,7 @@ mod tests {
 
     #[test]
     fn failed_discovery_releases_the_sdp_channel() {
-        use bt_classic_core::ConnHandle;
+        use bt_core::ConnHandle;
 
         let handle = ConnHandle::new(0x0001).unwrap();
         let mut discovery = ObexDiscovery::<RecordInfo>::new(

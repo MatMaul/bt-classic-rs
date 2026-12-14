@@ -60,6 +60,7 @@ bt-classic-avrcp = { path = "../../bt-classic-avrcp", features = [
   "defmt",
   "alloc",
 ] }
+bt-core = { path = "../../bt-core", features = ["defmt", "alloc"] }
 bt-classic-core = { path = "../../bt-classic-core", features = [
   "defmt",
   "alloc",

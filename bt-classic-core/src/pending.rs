@@ -14,12 +14,11 @@
 //! Applications with a custom stack configuration can apply the same retry
 //! policy directly.
 
-use crate::collections::Deque;
+use bt_core::collections::Deque;
 
 use crate::ops::authorize_l2cap;
-use crate::{
-    ChannelId, ConnHandle, Error, HostOps, Instant, L2capChannelParams, OwnerId, Reason, ScoParams,
-};
+use crate::{ChannelId, HostOps, L2capChannelParams, OwnerId, ScoParams};
+use bt_core::{ConnHandle, Error, Instant, Reason};
 
 const MAX_PENDING_CONNECTS: usize = 4;
 const MAX_PENDING_DISCONNECTS: usize = 4;
@@ -62,7 +61,7 @@ pub struct PendingL2cap {
         (
             ChannelId,
             OwnerId,
-            crate::collections::Vec<u8, MAX_PENDING_SDU>,
+            bt_core::collections::Vec<u8, MAX_PENDING_SDU>,
         ),
         MAX_PENDING_SENDS,
     >,
@@ -152,7 +151,7 @@ impl PendingL2cap {
         match stack.l2cap_send(cid, data) {
             Ok(()) | Err(Error::NotFound) => Ok(()),
             Err(Error::WouldBlock) => {
-                let mut copy = crate::collections::Vec::new();
+                let mut copy = bt_core::collections::Vec::new();
                 copy.extend_from_slice(data)
                     .map_err(|_| Error::NoResources)?;
                 self.sends
@@ -301,7 +300,7 @@ pub struct PendingSco {
     sends: Deque<
         (
             ConnHandle,
-            crate::collections::Vec<u8, MAX_PENDING_SCO_PACKET>,
+            bt_core::collections::Vec<u8, MAX_PENDING_SCO_PACKET>,
         ),
         MAX_PENDING_SCO_SENDS,
     >,
@@ -435,7 +434,7 @@ impl PendingSco {
         match stack.sco_send(handle, data) {
             Ok(()) | Err(Error::NotFound) => Ok(()),
             Err(Error::WouldBlock) => {
-                let mut copy = crate::collections::Vec::new();
+                let mut copy = bt_core::collections::Vec::new();
                 copy.extend_from_slice(data)
                     .map_err(|_| Error::NoResources)?;
                 self.sends
@@ -661,9 +660,10 @@ impl PendingActions {
 mod tests {
     use super::{PendingL2cap, PendingSco, PendingSdp};
     use crate::{
-        AttributeRange, ChannelId, ConnHandle, ConnectionResult, Error, HostOps, Instant,
-        L2capChannelParams, PsmPolicy, Reason, ScoParams, Uuid,
+        AttributeRange, ChannelId, ConnectionResult, HostOps, L2capChannelParams, PsmPolicy,
+        ScoParams,
     };
+    use bt_core::{ConnHandle, Error, Instant, Reason, Uuid};
     use std::cell::{Cell, RefCell};
 
     /// L2CAP behaviour scripted by the retry regression tests.

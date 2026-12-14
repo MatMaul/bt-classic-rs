@@ -3,9 +3,10 @@
 use std::time::{Duration as StdDuration, Instant as StdInstant};
 
 use bt_classic_core::{
-    ChannelId, ChannelState, ConnHandle, Error, ErtmParams, Event as CoreEvent, L2capChannelParams,
-    L2capMode, ReliabilityCounters, SegmentedParams, Status,
+    ChannelId, ChannelState, ErtmParams, Event as CoreEvent, L2capChannelParams, L2capMode,
+    ReliabilityCounters, SegmentedParams,
 };
+use bt_core::{ConnHandle, Error, Status};
 
 use super::super::a2dp::{InteropSession, SessionOptions, event_count};
 use super::super::interop::{

@@ -9,8 +9,8 @@ mod support;
 use bt_classic_a2dp::{A2dpSource, AVDTP_PSM, SourceConfig};
 use bt_classic_avrcp::{AvrcpConfig, AvrcpController, BROWSING_PSM, CONTROL_PSM};
 use bt_classic_core::{
-    ChannelDirection, ChannelId, ConnHandle, ConnectionResult, Event, Instant, L2capAction,
-    L2capChannelParams, PendingActions,
+    ChannelDirection, ChannelId, ConnectionResult, Event, L2capAction, L2capChannelParams,
+    PendingActions,
 };
 use bt_classic_hfp::{DefaultHfpHandsFree, HfpConfig, HfpFacade};
 use bt_classic_hid::{
@@ -22,6 +22,7 @@ use bt_classic_obex::{BipClientConfig, DefaultBipClient};
 use bt_classic_rfcomm::{DefaultRfcommSession, RfcommConfig};
 use bt_classic_spp::{DefaultSpp, SppConfig};
 use bt_classic_tests::support::pcm as shared_pcm;
+use bt_core::{ConnHandle, Instant};
 use support::{fake_controller::FakeController, stack::initialized};
 
 const MTU: u16 = 672;
@@ -249,16 +250,16 @@ fn shared_actions_treat_missing_links_and_channels_as_no_ops() {
     assert!(matches!(
         L2capAction::SdpSearch {
             handle,
-            pattern: &[bt_classic_core::Uuid::Uuid16(0x1101)],
+            pattern: &[bt_core::Uuid::Uuid16(0x1101)],
             attributes: &[bt_classic_core::AttributeRange::single(0x0000)],
             max_bytes: MTU,
         }
         .apply(&mut stack, now, &mut pending),
-        Err(bt_classic_core::Error::NotFound)
+        Err(bt_core::Error::NotFound)
     ));
     assert!(matches!(
         L2capAction::SdpContinue { handle }.apply(&mut stack, now, &mut pending),
-        Err(bt_classic_core::Error::NotFound)
+        Err(bt_core::Error::NotFound)
     ));
     assert!(pending.is_empty());
 }

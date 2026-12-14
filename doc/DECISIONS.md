@@ -34,8 +34,8 @@ bound, and the default build must not allocate.
 
 **Decision:** Use `heapless` collections and const-generic capacities with
 fallible APIs. The `alloc` feature swaps the storage behind
-`bt_classic_core::collections` for heap-backed containers, but keeps the same
-capacity `N`, error values, and overflow behavior.
+`bt_core::collections` for heap-backed containers, but keeps the same capacity
+`N`, error values, and overflow behavior.
 
 **Consequences:** `size_of` is a worst-case budget in the default build. Capacity
 exhaustion is observable (`NoResources`, `WouldBlock`, or a dropped event), and
@@ -214,7 +214,7 @@ parameters.
 **Context:** HSP and HFP both use RFCOMM, SCO, and AT command framing. A device
 that implements both must share one RFCOMM multiplexer per ACL link. The
 protocol engines are independent. The one genuinely shared helper, the bounded
-byte queue, now lives in `bt_classic_core::collections`; each profile crate
+byte queue, now lives in `bt_core::collections`; each profile crate
 keeps a private error enum and RFCOMM session alias.
 
 **Decision:** Ship `bt-classic-hfp` and `bt-classic-hsp` as separate crates.
@@ -315,9 +315,9 @@ arithmetic by hand. A general-purpose codec crate was evaluated, but it grew
 `.text` on the bare-metal target, pulls in an `unsafe`-using dependency, and
 hides endianness behind an argument whose default is host-endian.
 
-**Decision:** `bt_classic_core::wire::Reader` and `Writer` are the shared
-cursors. They keep the unconsumed input or output as a slice, return
-`Incomplete` or `Full` at the boundary, and name endianness in each accessor
+**Decision:** `bt_core::wire::Reader` and `Writer` are the shared cursors. They
+keep the unconsumed input or output as a slice, return `Incomplete` or `Full` at
+the boundary, and name endianness in each accessor
 (`le_u16`, `be_u16`). The core maps the boundary errors to `Error::Malformed`
 and `Error::BufferTooSmall`; profile crates map them to their own errors. The
 core and profile codecs use the reader for decoding, and use the writer for

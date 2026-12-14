@@ -13,7 +13,7 @@
 //! SIG company identifier, then the AVRCP PDU identifier and parameters.
 //! Passthrough and unit/subunit information use their own AV/C opcodes.
 
-use bt_classic_core::wire::{Reader, Writer};
+use bt_core::wire::{Reader, Writer};
 
 /// The Bluetooth SIG company identifier used by AVRCP vendor-dependent frames.
 pub const COMPANY_ID: u32 = 0x0000_1958;

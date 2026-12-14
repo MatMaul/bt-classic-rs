@@ -1,8 +1,7 @@
 //! Public PAN configuration, state, and events.
 
-use bt_classic_core::{
-    ConnHandle, Duration, L2capChannelParams, PsmPolicy, SecurityRequirements, Status,
-};
+use bt_classic_core::{L2capChannelParams, PsmPolicy, SecurityRequirements};
+use bt_core::{ConnHandle, Duration, Status};
 
 use crate::bnep::{self, EthernetFrame, FilterResponse, PanRole, SetupResponse};
 use crate::error::Error;

@@ -7,44 +7,52 @@
 //! `use super::*;`. Keeping the shared imports here gives those submodules one
 //! dependency list instead of repeating the same long block.
 
-use crate::collections::{Deque, String, Vec};
+use bt_core::collections::{Deque, String, Vec};
 
-use crate::addr::{
+use crate::hci::ScanEnable;
+use crate::{event::Event, event::RoutedEvent};
+use crate::{
+    gap::AssociationModel, gap::ConnectionInfo, gap::DeviceInfo, gap::InquiryParams,
+    gap::PairingAuthorization, gap::RemoteVersion, gap::SecurityConfig, gap::SecurityLevel,
+    gap::SecurityRequirements, gap::SecurityState, gap::association_model,
+    gap::link_key_meets_level, gap::state::Connection, gap::state::DEFAULT_MAX_DEVICES,
+    gap::state::GapState, gap::state::InquiryState, gap::state::LinkInfoStage,
+    gap::state::MAX_FEATURE_PAGE, gap::state::NameOrigin, gap::state::PendingConnect,
+    gap::state::PendingIncoming, gap::state::PendingPairing, gap::state::PendingRemoteName,
+    gap::state::PendingSecurityRequest, gap::state::SecurityProcedure,
+    gap::state::SecurityRequestKind,
+};
+use crate::{
+    hci::Command, hci::EncryptionEnabled, hci::FlowControlEnable, hci::InquiryMode,
+    hci::ScanActivity, hci::ScanType, hci::ScoPcmIntParams, hci::event, hci::event::HciEvent,
+    hci::event::InquiryResult,
+};
+use crate::{
+    l2cap::ChannelDirection, l2cap::ChannelId, l2cap::ChannelInfo, l2cap::ConnectionResult,
+    l2cap::DEFAULT_MTU, l2cap::Effects as L2capEffects, l2cap::L2capChannelParams,
+    l2cap::L2capEvent, l2cap::L2capState, l2cap::OwnerId, l2cap::PsmPolicy,
+    l2cap::ReliabilityCounters,
+};
+use crate::{
+    sco::ESCO_LINK_TYPE, sco::PendingScoIncoming, sco::PendingScoSetup, sco::SCO_LINK_TYPE,
+    sco::ScoInfo, sco::ScoLink, sco::ScoLinkType, sco::ScoParams, sco::ScoState, sco::ScoTx,
+    sco::VoiceSetting,
+};
+use crate::{
+    sdp::AttributeList, sdp::AttributeRange, sdp::ClientEvent, sdp::SDP_EFFECTS, sdp::SDP_PSM,
+    sdp::SdpConfig, sdp::SdpError, sdp::SdpState,
+};
+use bt_core::Uuid;
+use bt_core::addr::{
     BdAddr, ClassOfDevice, ConnHandle, IoCapabilities, LinkKey, LinkKeyType, Passkey, PinCode, Role,
 };
-use crate::error::Error;
-use crate::event::{Event, RoutedEvent};
-use crate::gap::{
-    AssociationModel, AuthenticationRequirements, ConnectionInfo, DeviceInfo, Eir,
-    EirAdvertisement, InquiryParams, MAX_EIR_LEN, NameKind, PairingAuthorization, RemoteVersion,
-    ScanEnable, SecurityConfig, SecurityLevel, SecurityRequirements, SecurityState,
-    association_model, link_key_meets_level,
-    state::{
-        Connection, DEFAULT_MAX_DEVICES, GapState, InquiryState, LinkInfoStage, MAX_FEATURE_PAGE,
-        NameOrigin, PendingConnect, PendingIncoming, PendingPairing, PendingRemoteName,
-        PendingSecurityRequest, SecurityProcedure, SecurityRequestKind,
-    },
+use bt_core::error::Error;
+use bt_core::time::{Duration, Instant};
+use bt_core::{AuthenticationRequirements, Eir, EirAdvertisement, MAX_EIR_LEN, NameKind};
+use bt_core::{
+    hci::PbFlag, hci::Reason, hci::Status, hci::codes::EVENT_MASK_DEFAULT,
+    hci::codes::EVENT_MASK_PAGE_2_DEFAULT, hci::codes::manufacturer,
 };
-use crate::hci::{
-    Command, EncryptionEnabled, FlowControlEnable, InquiryMode, PbFlag, Reason, ScanActivity,
-    ScanType, ScoPcmIntParams, Status,
-    codes::{EVENT_MASK_DEFAULT, EVENT_MASK_PAGE_2_DEFAULT, manufacturer},
-    event::{self, HciEvent, InquiryResult},
-};
-use crate::l2cap::{
-    ChannelDirection, ChannelId, ChannelInfo, ConnectionResult, DEFAULT_MTU,
-    Effects as L2capEffects, L2capChannelParams, L2capEvent, L2capState, OwnerId, PsmPolicy,
-    ReliabilityCounters,
-};
-use crate::sco::{
-    ESCO_LINK_TYPE, PendingScoIncoming, PendingScoSetup, SCO_LINK_TYPE, ScoInfo, ScoLink,
-    ScoLinkType, ScoParams, ScoState, ScoTx, VoiceSetting,
-};
-use crate::sdp::{
-    AttributeList, AttributeRange, ClientEvent, SDP_EFFECTS, SDP_PSM, SdpConfig, SdpError,
-    SdpState, Uuid,
-};
-use crate::time::{Duration, Instant};
 
 mod acl;
 mod command;
@@ -1112,7 +1120,7 @@ mod tests {
         stack.init(now);
 
         let command = stack.poll_command().unwrap();
-        assert_eq!(command.opcode(), crate::hci::codes::op::RESET);
+        assert_eq!(command.opcode(), bt_core::hci::codes::op::RESET);
         let deadline = stack.next_deadline().unwrap();
 
         stack.handle_timeout(deadline);
@@ -1139,7 +1147,7 @@ mod tests {
         stack.init(now);
 
         let command = stack.poll_command().unwrap();
-        assert_eq!(command.opcode(), crate::hci::codes::op::RESET);
+        assert_eq!(command.opcode(), bt_core::hci::codes::op::RESET);
         stack.handle_timeout(stack.next_deadline().unwrap());
         let _ = stack.poll_event().unwrap();
         assert!(!stack.is_initialized());
@@ -1151,7 +1159,7 @@ mod tests {
         // The sequence starts over from the reset, with a credit to send it.
         assert_eq!(stack.command_credits(), 1);
         let command = stack.poll_command().unwrap();
-        assert_eq!(command.opcode(), crate::hci::codes::op::RESET);
+        assert_eq!(command.opcode(), bt_core::hci::codes::op::RESET);
     }
 
     #[test]
@@ -1168,7 +1176,7 @@ mod tests {
                 Command::WritePageTimeout(0x2000),
             )
             .unwrap();
-        let opcode = crate::hci::codes::op::WRITE_PAGE_TIMEOUT;
+        let opcode = bt_core::hci::codes::op::WRITE_PAGE_TIMEOUT;
         let command = stack.poll_command().unwrap();
         assert_eq!(command.opcode(), opcode);
         assert_eq!(stack.command_credits(), 0);
@@ -1188,7 +1196,11 @@ mod tests {
         event[1..3].copy_from_slice(&opcode.to_le_bytes());
         event[3] = Status::SUCCESS.raw();
         stack
-            .handle_hci_event(now, crate::hci::codes::event_code::COMMAND_COMPLETE, &event)
+            .handle_hci_event(
+                now,
+                bt_core::hci::codes::event_code::COMMAND_COMPLETE,
+                &event,
+            )
             .unwrap();
         let mut status_event = [0u8; 4];
         status_event[0] = Status::SUCCESS.raw();
@@ -1197,7 +1209,7 @@ mod tests {
         stack
             .handle_hci_event(
                 now,
-                crate::hci::codes::event_code::COMMAND_STATUS,
+                bt_core::hci::codes::event_code::COMMAND_STATUS,
                 &status_event,
             )
             .unwrap();
@@ -1211,7 +1223,7 @@ mod tests {
         assert!(!stack.is_faulted());
         assert_eq!(stack.command_credits(), 1);
         let command = stack.poll_command().unwrap();
-        assert_eq!(command.opcode(), crate::hci::codes::op::RESET);
+        assert_eq!(command.opcode(), bt_core::hci::codes::op::RESET);
     }
 
     #[test]
@@ -1222,7 +1234,11 @@ mod tests {
         stack.init = InitState::Complete;
 
         stack
-            .handle_hci_event(now, crate::hci::codes::event_code::HARDWARE_ERROR, &[0x42])
+            .handle_hci_event(
+                now,
+                bt_core::hci::codes::event_code::HARDWARE_ERROR,
+                &[0x42],
+            )
             .unwrap();
 
         // The application is told about the failure, and the host stops
@@ -1241,7 +1257,7 @@ mod tests {
         assert!(!stack.is_faulted());
         assert_eq!(stack.command_credits(), 1);
         let command = stack.poll_command().unwrap();
-        assert_eq!(command.opcode(), crate::hci::codes::op::RESET);
+        assert_eq!(command.opcode(), bt_core::hci::codes::op::RESET);
     }
 
     #[test]
@@ -1250,7 +1266,11 @@ mod tests {
         let mut stack = test_stack();
 
         stack
-            .handle_hci_event(now, crate::hci::codes::event_code::HARDWARE_ERROR, &[0x42])
+            .handle_hci_event(
+                now,
+                bt_core::hci::codes::event_code::HARDWARE_ERROR,
+                &[0x42],
+            )
             .unwrap();
 
         // No controller session exists yet, and `init` already starts with a
@@ -1263,7 +1283,7 @@ mod tests {
 
         stack.init(now);
         let command = stack.poll_command().unwrap();
-        assert_eq!(command.opcode(), crate::hci::codes::op::RESET);
+        assert_eq!(command.opcode(), bt_core::hci::codes::op::RESET);
     }
 
     #[test]
@@ -1280,7 +1300,10 @@ mod tests {
         );
 
         let command = stack.poll_command().expect("page timeout command");
-        assert_eq!(command.opcode(), crate::hci::codes::op::WRITE_PAGE_TIMEOUT);
+        assert_eq!(
+            command.opcode(),
+            bt_core::hci::codes::op::WRITE_PAGE_TIMEOUT
+        );
         stack
             .handle_command_complete(1, command.opcode(), &[Status::SUCCESS.raw()])
             .unwrap();
@@ -1335,7 +1358,7 @@ mod tests {
         let command = stack.poll_command().expect("page scan activity command");
         assert_eq!(
             command.opcode(),
-            crate::hci::codes::op::WRITE_PAGE_SCAN_ACTIVITY
+            bt_core::hci::codes::op::WRITE_PAGE_SCAN_ACTIVITY
         );
         stack
             .handle_command_complete(1, command.opcode(), &[Status::SUCCESS.raw()])
@@ -1501,7 +1524,7 @@ mod tests {
         let command = stack.poll_command().expect("link supervision command");
         assert_eq!(
             command.opcode(),
-            crate::hci::codes::op::WRITE_LINK_SUPERVISION_TIMEOUT
+            bt_core::hci::codes::op::WRITE_LINK_SUPERVISION_TIMEOUT
         );
         assert_eq!(stack.link_supervision_timeout(handle), None);
 

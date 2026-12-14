@@ -1,5 +1,5 @@
 use super::*;
-use crate::{trace, warn};
+use bt_core::{trace, warn};
 
 impl<
     const MAX_CONNECTIONS: usize,

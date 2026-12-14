@@ -4,9 +4,9 @@
 mod support;
 
 use bt_classic_core::{
-    ConnHandle, Duration, EncryptionEnabled, Event, HostConfig, Instant, L2capAction, Listening,
-    PsmPolicy, Role, ScoLinkType, SdpConfig, SecurityRequirements, SecurityState, ServiceRecord,
-    ServiceSet, Status, sdp::well_known, sdp_services_from_records,
+    EncryptionEnabled, Event, HostConfig, L2capAction, Listening, PsmPolicy, ScoLinkType,
+    SdpConfig, SecurityRequirements, SecurityState, ServiceRecord, ServiceSet,
+    sdp_services_from_records,
 };
 use bt_classic_hsp::{
     DefaultHspHeadset, HspAction, HspAudioGateway, HspConfig, HspEvent, HspFacade, HspHeadset,
@@ -17,6 +17,7 @@ use bt_classic_tests::support::{
     pending::{PendingL2cap, PendingSco},
     record::{CoreRecord, drain_core},
 };
+use bt_core::{ConnHandle, Duration, Instant, Role, Status, well_known};
 use support::fake_controller::FakeController;
 use support::stack::{PEER_A, PEER_B, Pair, initialized_with, service_sco_commands};
 
@@ -654,7 +655,7 @@ fn security_is_required_before_discovery() {
 
 #[test]
 fn hsp_records_are_valid_for_the_stack() {
-    use bt_classic_core::sdp::{BLUETOOTH_PROFILE_DESCRIPTOR_LIST, Value};
+    use bt_classic_core::{sdp::BLUETOOTH_PROFILE_DESCRIPTOR_LIST, sdp::Value};
     use bt_classic_hsp::sdp::{HSP_PROFILE, HSP_VERSION, REMOTE_AUDIO_VOLUME_CONTROL};
 
     static RECORDS: [ServiceRecord; 2] = *bt_classic_hsp::hsp_records!(SERVER_CHANNEL);

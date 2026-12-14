@@ -9,11 +9,11 @@
 //! One PDU may contain several commands. [`CommandIter`] walks them while
 //! enforcing the signaled length exactly.
 
-use crate::collections::Vec;
-use crate::wire::Reader;
+use bt_core::collections::Vec;
+use bt_core::wire::Reader;
 
 use super::{ErtmParams, MIN_MTU, Psm, SegmentedParams};
-use crate::error::Error;
+use bt_core::error::Error;
 
 /// The signaling PDU header length.
 pub(crate) const HEADER_LEN: usize = 4;

@@ -6,8 +6,9 @@
 
 mod support;
 
-use bt_classic_core::{ConnHandle, DefaultHost, Event, Instant, L2capModeMask, PbFlag, PsmPolicy};
+use bt_classic_core::{DefaultHost, Event, L2capModeMask, PsmPolicy};
 use bt_classic_test_vectors::{L2capScenario, load};
+use bt_core::{ConnHandle, Instant, PbFlag};
 use support::{
     fake_controller::FakeController,
     stack::{PEER_A, establish_link, initialized, l2cap_pdu, poll_pdu, signal_command},
@@ -208,7 +209,7 @@ fn stack_signaling_vectors_match_the_corpus() {
         if vector.expect.malformed {
             assert_eq!(
                 result,
-                Err(bt_classic_core::Error::Malformed),
+                Err(bt_core::Error::Malformed),
                 "{}: expected a malformed PDU",
                 vector.id
             );

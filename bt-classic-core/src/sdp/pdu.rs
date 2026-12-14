@@ -1,11 +1,11 @@
 //! SDP PDU headers, requests, responses, and bounded codecs.
 
-use crate::error::Error;
-use crate::wire::Writer;
+use bt_core::error::Error;
+use bt_core::wire::Writer;
 
-use super::Uuid;
-use super::element::{Element, ElementType, MAX_ELEMENTS, Value};
 use super::error::SdpError;
+use super::{element::Element, element::ElementType, element::MAX_ELEMENTS, element::Value};
+use bt_core::Uuid;
 
 /// SDP error response PDU.
 pub const PDU_ERROR_RESPONSE: u8 = 0x01;
@@ -1527,7 +1527,7 @@ mod tests {
 
     #[test]
     fn round_trip_service_search_attribute_response() {
-        let values = [Value::Uuid(super::super::Uuid::Uuid16(0x1101))];
+        let values = [Value::Uuid(bt_core::Uuid::Uuid16(0x1101))];
         let record_a = [
             (0x0000u16, Value::Uint(0x0001_0000)),
             (0x0001u16, Value::Sequence(&values)),
@@ -1555,7 +1555,7 @@ mod tests {
                 .next()
                 .unwrap()
                 .as_uuid(),
-            Some(super::super::Uuid::Uuid16(0x1101))
+            Some(bt_core::Uuid::Uuid16(0x1101))
         );
         let second = iter.next().unwrap();
         assert_eq!(second.service_record_handle(), Some(0x0001_0001));

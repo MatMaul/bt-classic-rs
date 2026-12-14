@@ -10,7 +10,7 @@
 //! payload header. It never allocates and rejects padding, header extensions,
 //! CSRC lists, and version mismatches.
 
-use bt_classic_core::wire::{Reader, Writer};
+use bt_core::wire::{Reader, Writer};
 
 /// The RTP version carried by A2DP media packets.
 pub const VERSION: u8 = 2;

@@ -21,6 +21,7 @@ name = "hid_host"
 path = "hid_host.rs"
 
 [dependencies]
+bt-core = { workspace = true }
 bt-classic-a2dp = { workspace = true }
 bt-classic-avrcp = { workspace = true }
 bt-classic-core = { workspace = true }

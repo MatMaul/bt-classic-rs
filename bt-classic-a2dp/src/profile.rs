@@ -5,10 +5,10 @@
 //! the application applies to the core `Host`.
 
 use bt_classic_core::{
-    ChannelId, ConnHandle, Event, L2capAction, L2capEvent, OwnerId, SdpEvent, SecurityRequirements,
-    Status,
-    sdp::{Discovery as CoreDiscovery, DiscoveryAction, DiscoveryError, well_known},
+    ChannelId, Event, L2capAction, L2capEvent, OwnerId, SdpEvent, SecurityRequirements,
+    sdp::Discovery as CoreDiscovery, sdp::DiscoveryAction, sdp::DiscoveryError,
 };
+use bt_core::{ConnHandle, Status, well_known};
 
 use crate::avdtp::signal::category;
 use crate::error::Error;
@@ -78,31 +78,28 @@ pub struct MediaTx<'a> {
 impl MediaTx<'_> {
     /// Sends this packet with [`bt_classic_core::HostOps::l2cap_send`].
     ///
-    /// A busy media channel is reported as [`bt_classic_core::Error::WouldBlock`]
+    /// A busy media channel is reported as [`bt_core::Error::WouldBlock`]
     /// and the packet is dropped. Unlike [`L2capAction::Send`], it is not queued
     /// for a retry: a late media packet is worse than a lost one, and the sink
     /// conceals the gap. Convert with `L2capAction::from(media)` when the retry
     /// queue is wanted instead.
-    pub fn apply(
-        &self,
-        stack: &mut impl bt_classic_core::HostOps,
-    ) -> Result<(), bt_classic_core::Error> {
+    pub fn apply(&self, stack: &mut impl bt_classic_core::HostOps) -> Result<(), bt_core::Error> {
         self.apply_for(OwnerId::UNOWNED, stack)
     }
 
     /// Sends this packet on behalf of `owner`.
     ///
     /// The media channel must belong to `owner`; a channel owned by another
-    /// facade is rejected with [`bt_classic_core::Error::NotOwner`].
+    /// facade is rejected with [`bt_core::Error::NotOwner`].
     pub fn apply_for(
         &self,
         owner: OwnerId,
         stack: &mut impl bt_classic_core::HostOps,
-    ) -> Result<(), bt_classic_core::Error> {
+    ) -> Result<(), bt_core::Error> {
         match stack.l2cap_owner(self.cid) {
             Some(channel_owner) if channel_owner == owner => stack.l2cap_send(self.cid, self.data),
-            Some(_) => Err(bt_classic_core::Error::NotOwner),
-            None => Err(bt_classic_core::Error::NotFound),
+            Some(_) => Err(bt_core::Error::NotOwner),
+            None => Err(bt_core::Error::NotFound),
         }
     }
 }
@@ -124,7 +121,7 @@ pub enum A2dpEvent {
         /// ACL connection handle.
         handle: ConnHandle,
         /// Peer address.
-        addr: bt_classic_core::BdAddr,
+        addr: bt_core::BdAddr,
     },
     /// A codec configuration was negotiated.
     Configured {
@@ -380,7 +377,7 @@ mod tests {
         };
         let authenticated = Event::AuthenticationComplete {
             handle: Some(HANDLE),
-            addr: bt_classic_core::BdAddr::NULL,
+            addr: bt_core::BdAddr::NULL,
             status: Status::SUCCESS,
             security,
         };

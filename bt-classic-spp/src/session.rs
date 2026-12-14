@@ -16,10 +16,10 @@
 //! [`SppCore`] instead; it borrows the session on every call.
 
 use bt_classic_core::{
-    BdAddr, ConnHandle, CoreEventHandler, Event, HostOps, Instant, L2capAction, Listening, OwnerId,
-    Registrar, Timeline,
+    CoreEventHandler, Event, HostOps, L2capAction, Listening, OwnerId, Registrar, Timeline,
 };
 use bt_classic_rfcomm::{RfcommEvent, RfcommSession, ServerChannel};
+use bt_core::{BdAddr, ConnHandle, Instant};
 
 use crate::error::Error;
 use crate::profile::{SppConfig, SppEvent, SppState};
@@ -141,7 +141,7 @@ impl<
         &self,
         stack: &mut impl bt_classic_core::HostOps,
         owner: OwnerId,
-    ) -> Result<(), bt_classic_core::Error> {
+    ) -> Result<(), bt_core::Error> {
         self.rfcomm.register_psms(stack, owner)
     }
 

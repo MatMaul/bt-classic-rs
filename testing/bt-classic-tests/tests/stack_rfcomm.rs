@@ -5,9 +5,8 @@
 mod support;
 
 use bt_classic_core::{
-    Attribute, ChannelDirection, ChannelId, ConnHandle, DefaultHost, Duration, Event, HostConfig,
-    Instant, L2capChannelParams, PsmPolicy, SdpConfig, ServiceRecord, ServiceSet, Status, Value,
-    sdp::well_known, sdp_services_from_records,
+    Attribute, ChannelDirection, ChannelId, DefaultHost, Event, HostConfig, L2capChannelParams,
+    PsmPolicy, SdpConfig, ServiceRecord, ServiceSet, Value, sdp_services_from_records,
 };
 use bt_classic_rfcomm::{
     PSM, RfcommConfig, RfcommEvent, RfcommSession, ServerChannel,
@@ -16,6 +15,7 @@ use bt_classic_rfcomm::{
 use bt_classic_tests::support::{
     pending::PendingL2cap, record::drain_core, rfcomm as shared_rfcomm,
 };
+use bt_core::{ConnHandle, Duration, Instant, Status, well_known};
 use support::fake_controller::FakeController;
 use support::stack::{Pair, initialized_with};
 

@@ -4,9 +4,9 @@
 //! [`Element`], which borrows the original packet. All multi-byte values are
 //! big-endian, as required by SDP.
 
-use crate::error::Error;
+use bt_core::error::Error;
 
-use super::Uuid;
+use bt_core::Uuid;
 
 /// The maximum nesting depth accepted by the decoder.
 pub const MAX_ELEMENT_DEPTH: u8 = 8;

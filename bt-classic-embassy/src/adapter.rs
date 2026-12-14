@@ -11,9 +11,8 @@
 //! packets, whose raw header has no public accessor, the header is serialized
 //! into a small scratch buffer to recover the handle and packet-status bits.
 
-use bt_classic_core::{
-    Command, ConnHandle, Error as CoreError, Instant, PacketStatusFlag, PbFlag, ScoHeader,
-};
+use bt_classic_core::{Command, PacketStatusFlag, ScoHeader};
+use bt_core::{ConnHandle, Error as CoreError, Instant, PbFlag};
 use bt_hci::data::{AclPacketBoundary, SyncPacket};
 use bt_hci::transport::{PacketKind, PacketToController};
 use bt_hci::{ControllerToHostPacket, WriteHci};
@@ -153,7 +152,7 @@ impl RawAcl<'_> {
         // The core uses `Complete` as a host-side convenience for an
         // unfragmented PDU. `0b11` is reserved for ACL data, so it is written
         // as `FirstNonFlushable`, matching
-        // `bt_classic_core::hci::AclHeader::to_raw`.
+        // `bt_core::AclHeader::to_raw`.
         let pb = match self.pb {
             PbFlag::Complete => PbFlag::FirstNonFlushable,
             other => other,
@@ -376,19 +375,19 @@ mod tests {
         fn disconnect(
             &mut self,
             _handle: ConnHandle,
-            _reason: bt_classic_core::Reason,
+            _reason: bt_core::Reason,
         ) -> Result<(), CoreError> {
             Ok(())
         }
 
-        fn accept_pairing(&mut self, _addr: bt_classic_core::BdAddr) -> Result<(), CoreError> {
+        fn accept_pairing(&mut self, _addr: bt_core::BdAddr) -> Result<(), CoreError> {
             Ok(())
         }
 
         fn reject_pairing(
             &mut self,
-            _addr: bt_classic_core::BdAddr,
-            _reason: bt_classic_core::Reason,
+            _addr: bt_core::BdAddr,
+            _reason: bt_core::Reason,
         ) -> Result<(), CoreError> {
             Ok(())
         }

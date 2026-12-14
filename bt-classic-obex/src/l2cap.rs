@@ -6,12 +6,12 @@
 //! takes a `&mut ObexSession`. This lets one session be shared by an L2CAP and
 //! an RFCOMM transport in a dual-bearer facade.
 
-use bt_classic_core::collections::Deque;
 use bt_classic_core::{
-    BdAddr, ChannelDirection, ChannelId, ConnHandle, ConnectionResult, Event, HostOps, Instant,
-    L2capAction, L2capChannelParams, L2capEvent, LinkEvent, OwnerId, Psm, PsmPolicy,
-    SecurityRequirements, SecurityState, Status,
+    ChannelDirection, ChannelId, ConnectionResult, Event, HostOps, L2capAction, L2capChannelParams,
+    L2capEvent, LinkEvent, OwnerId, Psm, PsmPolicy, SecurityRequirements, SecurityState,
 };
+use bt_core::collections::Deque;
+use bt_core::{BdAddr, ConnHandle, Instant, Status};
 
 use crate::error::Error;
 use crate::profile::{GetRequest, ObexEvent, ObexRole, ObexState, PutRequest, ResponseSpec};
@@ -165,7 +165,7 @@ impl<
         &self,
         stack: &mut impl HostOps,
         owner: OwnerId,
-    ) -> Result<(), bt_classic_core::Error> {
+    ) -> Result<(), bt_core::Error> {
         stack.register_psm_for(self.local_psm, owner, self.config.psm_policy())
     }
 

@@ -1,10 +1,10 @@
 //! AVRCP Controller (CT) facade.
 
-use bt_classic_core::wire::Writer;
 use bt_classic_core::{
-    BdAddr, ConnHandle, CoreEventHandler, Error as CoreError, Event, HostOps, Instant, L2capAction,
-    OwnerId, Psm, Registrar, Timeline,
+    CoreEventHandler, Event, HostOps, L2capAction, OwnerId, Psm, Registrar, Timeline,
 };
+use bt_core::wire::Writer;
+use bt_core::{BdAddr, ConnHandle, Error as CoreError, Instant};
 
 use crate::error::Error;
 use crate::pdu::{

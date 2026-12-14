@@ -1,9 +1,8 @@
 //! Queue items shared by the PAN facade.
 
-use bt_classic_core::collections::Vec;
-use bt_classic_core::{
-    ChannelId, ConnHandle, ConnectionResult, L2capChannelParams, SecurityRequirements, Status,
-};
+use bt_classic_core::{ChannelId, ConnectionResult, L2capChannelParams, SecurityRequirements};
+use bt_core::collections::Vec;
+use bt_core::{ConnHandle, Status};
 
 use crate::bnep::{FilterResponse, MacAddr, PanRole, SetupResponse};
 use crate::error::Error;

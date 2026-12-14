@@ -51,7 +51,12 @@ Bluetooth Classic (BR/EDR) host stack, plus profile crates.
 
 Library crates:
 
-- [`bt-classic-core`](bt-classic-core/README.md) — HCI, GAP, L2CAP (basic + ERTM + streaming), SCO/eSCO, and SDP.
+- [`bt-core`](bt-core/README.md) — the transport-agnostic sans-IO substrate:
+  bounded wire cursors and collections, time/error types, logging plumbing, HCI
+  value types and constants, UUID values, and the EIR/advertising
+  length-type-value codec.
+- [`bt-classic-core`](bt-classic-core/README.md) — HCI, GAP, L2CAP (basic + ERTM + streaming), SCO/eSCO, and SDP. It
+depends on `bt-core`; profile crates that use shared primitives depend on both.
 - [`bt-classic-sbc`](bt-classic-sbc/README.md) — the SBC codec, AVDTP SBC capability negotiation, and mSBC.
 - [`bt-classic-a2dp`](bt-classic-a2dp/README.md) — AVDTP, RTP, SDP records, and the A2DP facades.
 - [`bt-classic-rfcomm`](bt-classic-rfcomm/README.md) — TS 07.10 framing, MCC, multiplexer/DLC state machines,
@@ -97,7 +102,7 @@ Test-only crates: `bt-classic-tests`,
 ## Non-negotiable invariants
 
 - Library crates are `#![no_std]`, deny `unsafe_code`, and do not allocate by
-  default. The opt-in `alloc` feature swaps `bt_classic_core::collections` to
+  default. The opt-in `alloc` feature swaps `bt_core::collections` to
   heap-backed `alloc` containers; the default build allocates nothing.
 - The stack is sans-IO: no I/O, no blocking, no clock reads, no async, no
   callbacks into application code.
@@ -106,7 +111,10 @@ Test-only crates: `bt-classic-tests`,
 - Untrusted input must never panic.
 - Secret material (`LinkKey`, `PinCode`, OOB data, passkeys) stays redacted in
   `Debug`/`defmt`.
-- Profile crates depend on `bt-classic-core`; the core never depends on a
+- `bt-classic-core` depends on `bt-core`, and never the reverse. `bt-core` is
+  transport-agnostic and does not depend on a profile crate or `bt-hci`.
+- Profile crates depend on `bt-classic-core` (and, where they use shared
+  primitives, on `bt-core`); the core never depends on a
   profile. `bt-classic-obex` depends on `bt-classic-rfcomm` only for its RFCOMM
   adapter; the OBEX protocol core stays transport-neutral.
 - `bt-classic-stack` may depend on the profile crates; the core and profile

@@ -10,12 +10,10 @@
 //! use SPP alone. A shared session must have routing enabled (the composed
 //! stack disables `auto_accept` and routes inbound DLCs by server channel).
 
-use bt_classic_core::collections::Deque;
-use bt_classic_core::{
-    BdAddr, ConnHandle, Error as CoreError, Event, HostOps, Instant, L2capAction, LinkEvent,
-    SecurityState, Status,
-};
+use bt_classic_core::{Event, HostOps, L2capAction, LinkEvent, SecurityState};
 use bt_classic_rfcomm::{MAX_DATA_EVENT, RfcommEvent, RfcommSession, ServerChannel, frame};
+use bt_core::collections::Deque;
+use bt_core::{BdAddr, ConnHandle, Error as CoreError, Instant, Status};
 
 use crate::error::Error;
 use crate::profile::{SppConfig, SppEvent, SppState};

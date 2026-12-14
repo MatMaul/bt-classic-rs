@@ -8,8 +8,8 @@
 mod support;
 
 use bt_classic_core::{
-    Event as CoreEvent, HostConfig, Instant, PsmPolicy, Role, SdpConfig, SecurityRequirements,
-    ServiceRecord, ServiceSet, sdp_services_from_records,
+    Event as CoreEvent, HostConfig, PsmPolicy, SdpConfig, SecurityRequirements, ServiceRecord,
+    ServiceSet, sdp_services_from_records,
 };
 use bt_classic_obex::{ObexAction, ObexConfig, ObexOperation, ResponseCode, RfcommObexAction};
 use bt_classic_pbap::{
@@ -20,6 +20,7 @@ use bt_classic_rfcomm::{
     PSM as RFCOMM_PSM, RfcommConfig, RfcommEvent, RfcommSession, ServerChannel,
 };
 use bt_classic_tests::support::{pending::PendingL2cap, rfcomm as shared_rfcomm};
+use bt_core::{Instant, Role};
 use support::action_queue::ActionQueue;
 use support::stack::{PEER_A, PEER_B, Pair};
 

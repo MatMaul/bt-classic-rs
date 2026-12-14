@@ -11,7 +11,7 @@ use crate::plan::{PlanError, Slot};
 pub enum Error {
     /// The core rejected the request or reported a protocol error.
     #[display("core error: {_0}")]
-    Core(bt_classic_core::Error),
+    Core(bt_core::Error),
     /// The shared RFCOMM session rejected the request.
     #[display("rfcomm error: {_0}")]
     Rfcomm(bt_classic_rfcomm::Error),

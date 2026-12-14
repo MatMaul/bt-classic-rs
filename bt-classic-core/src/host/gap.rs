@@ -1,7 +1,7 @@
 use super::*;
-use crate::gap::{
-    ACL_PACKET_DH1, ACL_PACKET_DH3, ACL_PACKET_DH5, ACL_PACKET_DM1, ACL_PACKET_DM3, ACL_PACKET_DM5,
-    PeerOobData,
+use crate::{
+    gap::ACL_PACKET_DH1, gap::ACL_PACKET_DH3, gap::ACL_PACKET_DH5, gap::ACL_PACKET_DM1,
+    gap::ACL_PACKET_DM3, gap::ACL_PACKET_DM5, gap::PeerOobData,
 };
 
 impl<

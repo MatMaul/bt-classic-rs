@@ -391,9 +391,8 @@ impl Status {
     /// Host-internal: an L2CAP channel was closed because the application did
     /// not consume received SDUs in time.
     ///
-    /// This is the reason reported by [`crate::Event::L2capChannelClosed`] after
-    /// [`crate::RX_OVERRUN_LIMIT`] consecutive receive overruns (Vol 3 Part A
-    /// §7.6).
+    /// The BR/EDR core reports this after its L2CAP receive overrun limit is
+    /// exceeded (Vol 3 Part A §7.6).
     pub const HOST_RX_OVERRUN: Self = Self(0xfc);
 
     /// Creates a status from its raw octet.

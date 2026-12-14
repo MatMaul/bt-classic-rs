@@ -9,8 +9,8 @@
 //! module never stores link keys and redacts secret values from `Debug` and
 //! `defmt` output.
 
-use crate::addr::{AuthenticationRequirements, BdAddr, IoCapabilities, LinkKeyType};
 use crate::hci::EncryptionEnabled;
+use bt_core::addr::{AuthenticationRequirements, BdAddr, IoCapabilities, LinkKeyType};
 
 /// Minimum encryption key size for Security Mode 4 levels 1-3, in octets.
 ///

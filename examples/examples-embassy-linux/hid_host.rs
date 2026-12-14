@@ -16,12 +16,14 @@
 mod common;
 
 use bt_classic_core::{
-    AuthenticationRequirements, BdAddr, ClassOfDevice, ConnHandle, DefaultHost, Duration, Error,
-    Event, Instant, IoCapabilities, LinkKey, PendingActions, RoutedEvent, ScanEnable,
-    SecurityManager, StoredLinkKey,
+    DefaultHost, Event, PendingActions, RoutedEvent, ScanEnable, SecurityManager, StoredLinkKey,
 };
 use bt_classic_embassy::{Application, Runner};
 use bt_classic_hid::{DefaultHidHost, HidEvent, HidHostConfig};
+use bt_core::{
+    AuthenticationRequirements, BdAddr, ClassOfDevice, ConnHandle, Duration, Error, Instant,
+    IoCapabilities, LinkKey,
+};
 
 use crate::common::{earlier_deadline, host_config, print_security_notice, security_manager};
 

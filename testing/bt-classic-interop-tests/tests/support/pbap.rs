@@ -19,9 +19,9 @@ use std::thread;
 use std::time::{Duration as StdDuration, Instant as StdInstant};
 
 use bt_classic_core::{
-    DEFAULT_MTU, DefaultHost, Duration as CoreDuration, ErtmParams, Event as CoreEvent, HostConfig,
-    Instant, L2capChannelParams, Psm, PsmPolicy, ScanEnable, SdpConfig, SecurityRequirements,
-    SegmentedParams, Service, ServiceRecord, Status, sdp_services,
+    DEFAULT_MTU, DefaultHost, ErtmParams, Event as CoreEvent, HostConfig, L2capChannelParams, Psm,
+    PsmPolicy, ScanEnable, SdpConfig, SecurityRequirements, SegmentedParams, Service,
+    ServiceRecord, sdp_services,
 };
 use bt_classic_obex::{
     DualBearer, ObexAction, ObexBearer, ObexConfig, ObexOperation, ObexRfcommTransport,
@@ -35,6 +35,7 @@ use bt_classic_pbap::{
 };
 use bt_classic_rfcomm::{PSM as RFCOMM_PSM, RfcommConfig, RfcommSession, ServerChannel};
 use bt_classic_tests::support::{l2cap as shared_l2cap, rfcomm as shared_rfcomm};
+use bt_core::{Duration as CoreDuration, Instant, Status};
 
 use super::interop::{
     Clock, HciLink, PEER_ADDR, Peer, PeerOptions, PeerOutcome, PeerRole, PeerScenario, PeerTuning,

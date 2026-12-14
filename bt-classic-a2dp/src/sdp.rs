@@ -32,16 +32,16 @@
 //! Audio minor class; for a sink use the same classes plus the Audio service
 //! bit. The recommended 16-bit EIR service UUIDs are `0x110A` (Audio Source)
 //! or `0x110B` (Audio Sink), together with `0x110D` (Advanced Audio
-//! Distribution). Add them to an [`bt_classic_core::EirAdvertisement`] and set it
+//! Distribution). Add them to an [`bt_core::EirAdvertisement`] and set it
 //! through [`bt_classic_core::HostConfig::eir`] or
 //! [`bt_classic_core::Host::set_eir`].
 
-use bt_classic_core::{
-    AttributeList, Service, ServiceRecord, Uuid,
-    sdp::{RecordView, well_known},
-};
+use bt_classic_core::{AttributeList, Service, ServiceRecord, sdp::RecordView};
+use bt_core::{Uuid, well_known};
 
-pub use bt_classic_core::sdp::{PROVIDER_NAME, SERVICE_NAME, SUPPORTED_FEATURES, Value};
+pub use bt_classic_core::{
+    sdp::PROVIDER_NAME, sdp::SERVICE_NAME, sdp::SUPPORTED_FEATURES, sdp::Value,
+};
 
 use crate::avdtp::signal::{AVDTP_PSM, category};
 use crate::error::Error;
@@ -369,8 +369,9 @@ pub fn sbc_capability(capabilities: &[u8]) -> Result<&[u8], Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bt_classic_core::sdp::{
-        BLUETOOTH_PROFILE_DESCRIPTOR_LIST, PROTOCOL_DESCRIPTOR_LIST, SERVICE_CLASS_ID_LIST,
+    use bt_classic_core::{
+        sdp::BLUETOOTH_PROFILE_DESCRIPTOR_LIST, sdp::PROTOCOL_DESCRIPTOR_LIST,
+        sdp::SERVICE_CLASS_ID_LIST,
     };
 
     #[test]

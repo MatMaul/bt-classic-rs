@@ -11,7 +11,7 @@ use crate::rtp::RtpError;
 pub enum Error {
     /// The core rejected the request or reported a protocol error.
     #[display("core error: {_0}")]
-    Core(bt_classic_core::Error),
+    Core(bt_core::Error),
     /// An AVDTP packet was malformed.
     #[display("avdtp error: {_0}")]
     Malformed(ProtocolError),
@@ -74,7 +74,7 @@ impl From<bt_classic_core::sdp::DiscoveryError> for Error {
 impl Error {
     /// Returns whether the same operation may succeed if retried later.
     ///
-    /// A [`Self::WouldBlock`] error, or a core [`bt_classic_core::Error::WouldBlock`]
+    /// A [`Self::WouldBlock`] error, or a core [`bt_core::Error::WouldBlock`]
     /// wrapped in [`Self::Core`], means the caller must first drain queued
     /// output. [`bt_classic_core::PendingActions`] retries these automatically.
     #[must_use]

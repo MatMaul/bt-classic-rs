@@ -7,13 +7,11 @@
 //! keep that decoding in one place.
 
 use super::{
-    AttributeList, Element, Uuid,
-    server::{
-        ADDITIONAL_PROTOCOL_DESCRIPTOR_LIST, BLUETOOTH_PROFILE_DESCRIPTOR_LIST,
-        PROTOCOL_DESCRIPTOR_LIST, SERVICE_CLASS_ID_LIST, SERVICE_NAME,
-    },
-    well_known,
+    AttributeList, Element, server::ADDITIONAL_PROTOCOL_DESCRIPTOR_LIST,
+    server::BLUETOOTH_PROFILE_DESCRIPTOR_LIST, server::PROTOCOL_DESCRIPTOR_LIST,
+    server::SERVICE_CLASS_ID_LIST, server::SERVICE_NAME,
 };
+use bt_core::{Uuid, well_known};
 
 /// Iterates over the UUIDs in a `ServiceClassIDList`.
 ///

@@ -1,8 +1,7 @@
 //! Public HID profile configuration, actions, events, and inputs.
 
-use bt_classic_core::{
-    ChannelId, ConnHandle, L2capChannelParams, PsmPolicy, SecurityRequirements, Status, Uuid,
-};
+use bt_classic_core::{ChannelId, L2capChannelParams, PsmPolicy, SecurityRequirements};
+use bt_core::{ConnHandle, Status, Uuid};
 
 use crate::error::Error;
 use crate::hidp::{HandshakeStatus, Protocol, ReportType};
@@ -162,9 +161,9 @@ pub struct HidHostConfig {
     /// Maximum SDP response size.
     pub sdp_max_bytes: u16,
     /// Time to wait for discovery or a channel to open.
-    pub connect_timeout: bt_classic_core::Duration,
+    pub connect_timeout: bt_core::Duration,
     /// Time to wait for a HIDP response.
-    pub response_timeout: bt_classic_core::Duration,
+    pub response_timeout: bt_core::Duration,
     /// Protocol to select after the channels open, or `None` to leave the
     /// device's current mode unchanged.
     pub protocol: Option<Protocol>,
@@ -185,8 +184,8 @@ impl HidHostConfig {
         control_params: L2capChannelParams::basic(bt_classic_core::DEFAULT_MTU),
         interrupt_params: L2capChannelParams::basic(bt_classic_core::DEFAULT_MTU),
         sdp_max_bytes: 512,
-        connect_timeout: bt_classic_core::Duration::from_secs(20),
-        response_timeout: bt_classic_core::Duration::from_secs(20),
+        connect_timeout: bt_core::Duration::from_secs(20),
+        response_timeout: bt_core::Duration::from_secs(20),
         protocol: None,
         report_ids: None,
     };
@@ -228,7 +227,7 @@ pub struct HidDeviceConfig {
     /// Whether the device accepts SET_PROTOCOL with the boot protocol.
     pub supports_boot_protocol: bool,
     /// Time to wait for the application to answer a GET_REPORT.
-    pub response_timeout: bt_classic_core::Duration,
+    pub response_timeout: bt_core::Duration,
 }
 
 impl HidDeviceConfig {
@@ -247,7 +246,7 @@ impl HidDeviceConfig {
         idle: 0,
         report_ids: false,
         supports_boot_protocol: true,
-        response_timeout: bt_classic_core::Duration::from_secs(20),
+        response_timeout: bt_core::Duration::from_secs(20),
     };
 
     /// Returns the PSM policy for the control channel.

@@ -15,9 +15,9 @@
 //! All multi-octet fields are big-endian, matching the BNEP specification and
 //! the Linux and BlueZ implementations.
 
-use bt_classic_core::Uuid;
-use bt_classic_core::sdp::well_known;
-use bt_classic_core::wire::{Full, Reader, Writer};
+use bt_core::Uuid;
+use bt_core::well_known;
+use bt_core::wire::{Full, Reader, Writer};
 
 /// The L2CAP PSM used by BNEP.
 pub const PSM: u16 = 0x000f;

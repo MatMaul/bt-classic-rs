@@ -14,12 +14,11 @@ use bt_classic::stack::{OBEX_OWNER, ObexServerConfig};
 use bt_classic_a2dp::SinkConfig;
 #[cfg(feature = "sink")]
 use bt_classic_avrcp::AvrcpConfig;
-use bt_classic_core::pcm::{PcmBuffers, PcmRing};
 use bt_classic_core::{
-    AttributeRange, ChannelDirection, ChannelId, ConnHandle, ConnectionResult, Error, HostOps,
-    L2capAction, L2capChannelParams, OwnerId, PendingActions, PsmPolicy, Reason, Role, RoutedEvent,
-    ScoParams, Status, Uuid,
+    AttributeRange, ChannelDirection, ChannelId, ConnectionResult, HostOps, L2capAction,
+    L2capChannelParams, OwnerId, PendingActions, PsmPolicy, RoutedEvent, ScoParams,
 };
+use bt_classic_core::{pcm::PcmBuffers, pcm::PcmRing};
 use bt_classic_hfp::HfpConfig;
 #[cfg(feature = "sink")]
 use bt_classic_hfp::HfpRole;
@@ -27,6 +26,7 @@ use bt_classic_hsp::HspConfig;
 #[cfg(feature = "sink")]
 use bt_classic_hsp::HspRole;
 use bt_classic_rfcomm::{MccType, Pn, ServerChannel, frame, mcc};
+use bt_core::{ConnHandle, Error, Reason, Role, Status, Uuid};
 
 const HFP_CHANNEL: u8 = 3;
 const HSP_CHANNEL: u8 = 4;
@@ -119,11 +119,7 @@ impl HostOps for FakeStack {
         Ok(())
     }
 
-    fn sdp_connect(
-        &mut self,
-        _now: bt_classic_core::Instant,
-        _handle: ConnHandle,
-    ) -> Result<(), Error> {
+    fn sdp_connect(&mut self, _now: bt_core::Instant, _handle: ConnHandle) -> Result<(), Error> {
         Ok(())
     }
 
@@ -156,7 +152,7 @@ impl HostOps for FakeStack {
 
     fn l2cap_connect_with_params(
         &mut self,
-        _now: bt_classic_core::Instant,
+        _now: bt_core::Instant,
         _handle: ConnHandle,
         _psm: bt_classic_core::Psm,
         _params: L2capChannelParams,
@@ -195,7 +191,7 @@ impl HostOps for FakeStack {
 
     fn setup_sco(
         &mut self,
-        _now: bt_classic_core::Instant,
+        _now: bt_core::Instant,
         _handle: ConnHandle,
         _params: ScoParams,
     ) -> Result<(), Error> {
@@ -204,7 +200,7 @@ impl HostOps for FakeStack {
 
     fn accept_sco(
         &mut self,
-        _now: bt_classic_core::Instant,
+        _now: bt_core::Instant,
         _handle: ConnHandle,
         _params: ScoParams,
     ) -> Result<(), Error> {
@@ -228,10 +224,7 @@ struct Fixture {
 
 fn fixture() -> Fixture {
     let mut fixture = fixture_unlistened();
-    fixture
-        .stack
-        .listen(bt_classic_core::Instant::ZERO)
-        .unwrap();
+    fixture.stack.listen(bt_core::Instant::ZERO).unwrap();
     fixture
 }
 
@@ -315,7 +308,7 @@ fn data_frame(dlci: u8, data: &[u8]) -> std::vec::Vec<u8> {
 }
 
 fn open_dlc(fixture: &mut Fixture, dlci: u8) {
-    let now = bt_classic_core::Instant::ZERO;
+    let now = bt_core::Instant::ZERO;
     let pn = pn_frame(dlci);
     fixture
         .stack
@@ -333,7 +326,7 @@ fn open_dlc(fixture: &mut Fixture, dlci: u8) {
 fn connected_event() -> bt_classic_core::Event<'static> {
     bt_classic_core::Event::Connected {
         handle: handle(),
-        addr: bt_classic_core::BdAddr::NULL,
+        addr: bt_core::BdAddr::NULL,
         role: Role::Central,
     }
 }
@@ -347,7 +340,7 @@ fn l2cap_data(data: &[u8]) -> bt_classic_core::Event<'_> {
 }
 
 fn open_inbound_mux(fixture: &mut Fixture) {
-    let now = bt_classic_core::Instant::ZERO;
+    let now = bt_core::Instant::ZERO;
     fixture
         .stack
         .handle_event(
@@ -411,7 +404,7 @@ fn listen_registers_every_server_channel_once_the_link_is_up() {
     fixture
         .stack
         .handle_event(
-            bt_classic_core::Instant::ZERO,
+            bt_core::Instant::ZERO,
             RoutedEvent::new(connected_event(), None),
         )
         .unwrap();
@@ -439,7 +432,7 @@ fn pbap_server_registers_its_psm_and_server_channel() {
     );
     assert!(fixture.stack.pbap().is_some());
 
-    let now = bt_classic_core::Instant::ZERO;
+    let now = bt_core::Instant::ZERO;
     fixture.stack.listen(now).unwrap();
     fixture
         .stack
@@ -471,7 +464,7 @@ fn map_servers_register_their_psms_and_server_channels() {
     assert!(fixture.stack.map().is_some());
     assert!(fixture.stack.map_notification().is_some());
 
-    let now = bt_classic_core::Instant::ZERO;
+    let now = bt_core::Instant::ZERO;
     fixture.stack.listen(now).unwrap();
     fixture
         .stack
@@ -502,7 +495,7 @@ fn config_selects_sink_roles() {
     assert_eq!(fixture.stack.hfp().unwrap().role(), HfpRole::HandsFree);
     assert_eq!(fixture.stack.hsp().unwrap().role(), HspRole::Headset);
 
-    let now = bt_classic_core::Instant::ZERO;
+    let now = bt_core::Instant::ZERO;
     fixture.stack.listen(now).unwrap();
     fixture
         .stack
@@ -517,7 +510,7 @@ fn config_selects_audio_profiles_at_listen() {
     let mut fixture = fixture_unlistened_with(|config| {
         config.hsp = None;
     });
-    let now = bt_classic_core::Instant::ZERO;
+    let now = bt_core::Instant::ZERO;
     fixture.stack.listen(now).unwrap();
     fixture
         .stack
@@ -539,7 +532,7 @@ fn a_foreign_action_on_an_owned_channel_is_rejected() {
     let result = L2capAction::Disconnect { cid: cid() }.apply_for(
         AVRCP_OWNER,
         &mut fake,
-        bt_classic_core::Instant::ZERO,
+        bt_core::Instant::ZERO,
         &mut pending,
     );
     assert_eq!(result, Err(Error::NotOwner));
@@ -549,7 +542,7 @@ fn a_foreign_action_on_an_owned_channel_is_rejected() {
 #[test]
 fn rfcomm_routes_each_inbound_dlc_to_the_owning_profile() {
     let mut fixture = fixture();
-    let now = bt_classic_core::Instant::ZERO;
+    let now = bt_core::Instant::ZERO;
     fixture
         .stack
         .handle_event(now, RoutedEvent::new(connected_event(), None))
@@ -609,7 +602,7 @@ fn rfcomm_routes_each_inbound_dlc_to_the_owning_profile() {
 #[test]
 fn hfp_and_hsp_share_one_rfcomm_session() {
     let mut fixture = fixture();
-    let now = bt_classic_core::Instant::ZERO;
+    let now = bt_core::Instant::ZERO;
     fixture
         .stack
         .handle_event(now, RoutedEvent::new(connected_event(), None))
@@ -677,7 +670,7 @@ fn hfp_and_hsp_share_one_rfcomm_session() {
             now,
             RoutedEvent::new(
                 bt_classic_core::Event::ScoConnectionRequest {
-                    addr: bt_classic_core::BdAddr::NULL,
+                    addr: bt_core::BdAddr::NULL,
                     link_type: bt_classic_core::ScoLinkType::Sco,
                 },
                 None,
@@ -695,7 +688,7 @@ fn hfp_and_hsp_share_one_rfcomm_session() {
                 bt_classic_core::Event::ScoConnected {
                     handle: ConnHandle::new(2).unwrap(),
                     acl_handle: handle(),
-                    addr: bt_classic_core::BdAddr::NULL,
+                    addr: bt_core::BdAddr::NULL,
                     link_type: bt_classic_core::ScoLinkType::Sco,
                 },
                 None,
@@ -710,7 +703,7 @@ fn hfp_and_hsp_share_one_rfcomm_session() {
 #[test]
 fn link_teardown_resets_every_rfcomm_profile() {
     let mut fixture = fixture();
-    let now = bt_classic_core::Instant::ZERO;
+    let now = bt_core::Instant::ZERO;
     fixture
         .stack
         .handle_event(now, RoutedEvent::new(connected_event(), None))
@@ -737,7 +730,7 @@ fn link_teardown_resets_every_rfcomm_profile() {
             RoutedEvent::new(
                 bt_classic_core::Event::Disconnected {
                     handle: handle(),
-                    addr: bt_classic_core::BdAddr::NULL,
+                    addr: bt_core::BdAddr::NULL,
                     reason: Status::CONNECTION_TERMINATED_BY_LOCAL_HOST,
                 },
                 None,
@@ -760,7 +753,7 @@ fn link_teardown_resets_every_rfcomm_profile() {
 #[test]
 fn disconnect_rfcomm_tears_down_every_rfcomm_profile() {
     let mut fixture = fixture();
-    let now = bt_classic_core::Instant::ZERO;
+    let now = bt_core::Instant::ZERO;
     fixture
         .stack
         .handle_event(now, RoutedEvent::new(connected_event(), None))
@@ -809,7 +802,7 @@ fn custom_const_capacities_and_default_alias_construct() {
 #[test]
 fn deadlines_aggregate_the_session_and_profiles() {
     let mut fixture = fixture();
-    let now = bt_classic_core::Instant::ZERO;
+    let now = bt_core::Instant::ZERO;
     fixture
         .stack
         .handle_event(now, RoutedEvent::new(connected_event(), None))
@@ -822,7 +815,7 @@ fn deadlines_aggregate_the_session_and_profiles() {
         .stack
         .spp()
         .unwrap()
-        .connect_channel(now, bt_classic_core::BdAddr::NULL, channel(1))
+        .connect_channel(now, bt_core::BdAddr::NULL, channel(1))
         .unwrap();
     fixture.stack.service(now, &mut fixture.fake).unwrap();
 
@@ -858,7 +851,7 @@ fn deadlines_aggregate_the_session_and_profiles() {
 #[test]
 fn avrcp_events_do_not_touch_the_a2dp_source() {
     let mut fixture = fixture();
-    let now = bt_classic_core::Instant::ZERO;
+    let now = bt_core::Instant::ZERO;
     fixture
         .stack
         .handle_event(now, RoutedEvent::new(connected_event(), None))

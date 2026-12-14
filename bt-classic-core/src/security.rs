@@ -36,17 +36,19 @@
 //! [`SecurityNotice::AuthenticatedUnencrypted`] so an application cannot start
 //! a profile on a plaintext link by accident.
 
-use crate::collections::{Deque, Vec};
+use bt_core::collections::{Deque, Vec};
 
-use crate::addr::{BdAddr, ConnHandle, LinkKey, LinkKeyType, Passkey, PinCode};
-use crate::error::Error;
 use crate::event::Event;
-use crate::gap::{
-    SecurityLevel, SecurityRequestKind, SecurityRequirements, SecurityState, link_key_meets_level,
-};
-use crate::hci::{EncryptionEnabled, Reason, Status};
+use crate::hci::EncryptionEnabled;
 use crate::host::Host;
-use crate::time::Instant;
+use crate::{
+    gap::SecurityLevel, gap::SecurityRequestKind, gap::SecurityRequirements, gap::SecurityState,
+    gap::link_key_meets_level,
+};
+use bt_core::addr::{BdAddr, ConnHandle, LinkKey, LinkKeyType, Passkey, PinCode};
+use bt_core::error::Error;
+use bt_core::time::Instant;
+use bt_core::{hci::Reason, hci::Status};
 
 /// Maximum number of security actions that can be queued at once.
 const MAX_SECURITY_ACTIONS: usize = 16;

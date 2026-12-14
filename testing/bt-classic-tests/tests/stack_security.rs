@@ -1,11 +1,13 @@
 mod support;
 
 use bt_classic_core::{
-    AssociationModel, AuthenticationRequirements, BdAddr, ChannelState, ClassOfDevice, ConnHandle,
-    DefaultHost, Duration, EncryptionEnabled, Error, Event, HostConfig, Instant, IoCapabilities,
-    LinkKey, LinkKeyType, OobData, Passkey, PbFlag, PinCode, PsmPolicy, Reason, SecurityLevel,
-    SecurityManager, SecurityNotice, SecurityRequestKind, SecurityRequirements, SecurityStage,
-    SecurityState, Status, StoredLinkKey, hci::codes::op,
+    AssociationModel, ChannelState, DefaultHost, EncryptionEnabled, Event, HostConfig, OobData,
+    PsmPolicy, SecurityLevel, SecurityManager, SecurityNotice, SecurityRequestKind,
+    SecurityRequirements, SecurityStage, SecurityState, StoredLinkKey,
+};
+use bt_core::{
+    AuthenticationRequirements, BdAddr, ClassOfDevice, ConnHandle, Duration, Error, Instant,
+    IoCapabilities, LinkKey, LinkKeyType, Passkey, PbFlag, PinCode, Reason, Status, hci::codes::op,
 };
 use support::{
     fake_controller::FakeController,
@@ -2366,7 +2368,7 @@ fn auto_security_starts_authentication_on_connection_complete() {
 
     controller.connection_request(&mut stack, now, PEER, ClassOfDevice::UNSPECIFIED, 0x01);
     stack
-        .accept_connection(PEER, bt_classic_core::Role::Central)
+        .accept_connection(PEER, bt_core::Role::Central)
         .unwrap();
     let command = poll_one(&mut stack);
     assert_eq!(command.opcode(), op::ACCEPT_CONNECTION_REQUEST);
@@ -2398,7 +2400,7 @@ fn auto_security_is_opt_in() {
 
     controller.connection_request(&mut stack, now, PEER, ClassOfDevice::UNSPECIFIED, 0x01);
     stack
-        .accept_connection(PEER, bt_classic_core::Role::Central)
+        .accept_connection(PEER, bt_core::Role::Central)
         .unwrap();
     let command = poll_one(&mut stack);
     controller.command_status(&mut stack, now, command.opcode(), Status::SUCCESS);

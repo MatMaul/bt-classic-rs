@@ -8,17 +8,16 @@ mod support;
 
 use bt_classic_a2dp::sdp as a2dp_sdp;
 use bt_classic_core::{
-    ClassOfDevice, ConfigKind, DefaultHost, Eir, EirAdvertisement, Event, HostConfig, Instant,
-    SdpConfig, ServiceRecord, ServiceSet, Status, Uuid,
-    hci::codes::op,
-    sdp::{
-        self, A2DP_HANDLE_RANGE, AVRCP_HANDLE_RANGE, Attribute, HFP_HANDLE_RANGE, HID_HANDLE_RANGE,
-        HSP_HANDLE_RANGE, MAP_HANDLE_RANGE, OBEX_HANDLE_RANGE, OBEX_PSM, PBAP_HANDLE_RANGE,
-        RFCOMM_HANDLE_RANGE, SERVICE_CLASS_ID_LIST, Value, well_known,
-    },
-    sdp_services_from_records,
+    ConfigKind, DefaultHost, Event, HostConfig, SdpConfig, ServiceRecord, ServiceSet, sdp,
+    sdp::A2DP_HANDLE_RANGE, sdp::AVRCP_HANDLE_RANGE, sdp::Attribute, sdp::HFP_HANDLE_RANGE,
+    sdp::HID_HANDLE_RANGE, sdp::HSP_HANDLE_RANGE, sdp::MAP_HANDLE_RANGE, sdp::OBEX_HANDLE_RANGE,
+    sdp::OBEX_PSM, sdp::PBAP_HANDLE_RANGE, sdp::RFCOMM_HANDLE_RANGE, sdp::SERVICE_CLASS_ID_LIST,
+    sdp::Value, sdp_services_from_records,
 };
 use bt_classic_test_vectors::{EirBuildOp, EirEncodeVector, ProfileKind, ProfileUuid, load};
+use bt_core::{
+    ClassOfDevice, Eir, EirAdvertisement, Instant, Status, Uuid, hci::codes::op, well_known,
+};
 use support::fake_controller::FakeController;
 
 /// Builds an advertisement from a vector's ordered operations.
@@ -509,7 +508,7 @@ fn set_local_name_rewrites_the_eir_name() {
     let eir = Eir::new(&commands[0].packet[4..]);
     assert_eq!(
         eir.local_name_with_kind(),
-        Some((bt_classic_core::NameKind::Complete, &b"renamed"[..]))
+        Some((bt_core::NameKind::Complete, &b"renamed"[..]))
     );
     controller.complete_default(&mut stack, now, &commands[0]);
     assert!(matches!(

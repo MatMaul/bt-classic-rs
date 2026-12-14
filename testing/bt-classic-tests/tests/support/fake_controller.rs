@@ -5,11 +5,10 @@
 //! synchronous: tests decide when each event is delivered.
 #![allow(dead_code)]
 
-use bt_classic_core::{
-    BdAddr, ClassOfDevice, ConnHandle, DefaultHost, EncryptionEnabled, Event, Instant, LinkKey,
-    LinkKeyType, Role, Status,
-    gap::MAX_EIR_LEN,
-    hci::codes::{self, op},
+use bt_classic_core::{DefaultHost, EncryptionEnabled, Event};
+use bt_core::{
+    BdAddr, ClassOfDevice, ConnHandle, Instant, LinkKey, LinkKeyType, MAX_EIR_LEN, Role, Status,
+    hci::codes, hci::codes::op,
 };
 
 /// A command polled from the stack.
@@ -202,7 +201,7 @@ impl FakeController {
         &self,
         stack: &mut DefaultHost,
         now: Instant,
-        handle: bt_classic_core::ConnHandle,
+        handle: bt_core::ConnHandle,
         count: u16,
     ) {
         let mut event = Vec::with_capacity(5);

@@ -1,6 +1,6 @@
 //! The HFP Hands-Free unit facade.
 
-use bt_classic_core::{BdAddr, Instant};
+use bt_core::{BdAddr, Instant};
 
 use super::at::PhoneNumber;
 use super::session::{Engine, Rfcomm};

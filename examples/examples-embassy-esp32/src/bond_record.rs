@@ -5,7 +5,7 @@
 //! contents. Its length is a multiple of four because the ESP32 flash driver
 //! reads and writes whole words.
 
-use bt_classic_core::{BdAddr, LinkKey};
+use bt_core::{BdAddr, LinkKey};
 
 /// Marks a record written by this firmware.
 const MAGIC: [u8; 4] = *b"BND1";

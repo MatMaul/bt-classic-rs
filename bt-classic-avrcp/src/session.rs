@@ -1,7 +1,7 @@
 //! The role-neutral AVCTP/AVRCP state machine shared by both facades.
 
-use bt_classic_core::wire::Reader;
-use bt_classic_core::{debug, info, warn};
+use bt_core::wire::Reader;
+use bt_core::{debug, info, warn};
 
 use crate::avc::{
     self, Ctype, Message as AvcMessage, OPCODE_SUBUNIT_INFO, OPCODE_UNIT_INFO, SUBUNIT_ID_IGNORE,
@@ -26,12 +26,12 @@ use crate::profile::{
     TargetConfig,
 };
 use crate::sdp::{self, Discovery, SdpAction, discovery};
-use bt_classic_core::collections::Deque;
 use bt_classic_core::{
-    BdAddr, ChannelDirection, ChannelId, ConnHandle, ConnectionResult, DEFAULT_MTU, Event, Instant,
-    L2capAction, L2capChannelParams, L2capEvent, LinkEvent, SecurityRequirements, SecurityState,
-    Status, sdp::SDP_PSM,
+    ChannelDirection, ChannelId, ConnectionResult, DEFAULT_MTU, Event, L2capAction,
+    L2capChannelParams, L2capEvent, LinkEvent, SecurityRequirements, SecurityState, sdp::SDP_PSM,
 };
+use bt_core::collections::Deque;
+use bt_core::{BdAddr, ConnHandle, Instant, Status};
 
 /// Maximum number of queued control L2CAP operations.
 const MAX_ACTIONS: usize = 8;
@@ -460,7 +460,7 @@ mod tests {
                 &Event::Connected {
                     handle,
                     addr,
-                    role: bt_classic_core::Role::Central,
+                    role: bt_core::Role::Central,
                 },
             )
             .unwrap();

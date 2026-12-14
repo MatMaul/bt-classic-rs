@@ -3,9 +3,12 @@
 //! Discovery, connection management, and security procedures are implemented
 //! by [`crate::Host`].
 
-use crate::addr::{AuthenticationRequirements, BdAddr, IoCapabilities, OobDataPresent};
-use crate::error::Error;
-use crate::gap::security::{MAX_OOB_DATA, OobData, PeerOobData, SecurityRequirements};
+use crate::{
+    gap::security::MAX_OOB_DATA, gap::security::OobData, gap::security::PeerOobData,
+    gap::security::SecurityRequirements,
+};
+use bt_core::addr::{AuthenticationRequirements, BdAddr, IoCapabilities, OobDataPresent};
+use bt_core::error::Error;
 
 /// Whether controller pairing prompts are answered automatically or gated on
 /// the application.

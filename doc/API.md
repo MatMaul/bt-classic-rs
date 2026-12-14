@@ -13,6 +13,17 @@ available, each profile crate is a feature-gated module, and `stack` is the
 composed stack. The workspace crate list is in the
 [README](../README.md#bt-classic-rs).
 
+## Shared substrate (`bt-core`)
+
+The transport-agnostic substrate is split into its own crate so a future LE/BLE
+host core can reuse it. It exposes the bounded `wire::Reader`/`Writer` cursors
+and `collections` (including `ByteQueue`), `Instant`/`Duration`, the shared
+`Error`, the logging plumbing and level macros, the HCI `acl` header helpers and
+`codes` constants, `Uuid` and `well_known`, and the EIR/advertising
+length-type-value codec (`Eir`, `EirAdvertisement`, `EirRecord`).
+`bt-classic-core` depends on it; profile crates import these primitives from
+`bt_core` directly, and `bt-classic-core` exposes only its own BR/EDR types.
+
 ## Core (`bt-classic-core`)
 
 A `Host` owns the protocol state for one BR/EDR controller. `DefaultHost` names

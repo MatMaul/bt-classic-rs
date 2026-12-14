@@ -12,8 +12,12 @@ standalone profile crate and the composed stack.
 The workspace contains the following crates, plus a standalone ESP32
 example workspace:
 
-- [`bt-classic-core`](bt-classic-core/) — the protocol core: HCI, GAP, L2CAP
-  (basic + ERTM + streaming), SCO/eSCO, and SDP.
+- [`bt-core`](bt-core/) — the transport-agnostic sans-IO substrate: bounded wire
+  cursors and collections, time/error types, logging plumbing, HCI value types
+  and constants, UUID values, and the EIR/advertising length-type-value codec.
+- [`bt-classic-core`](bt-classic-core/) — the BR/EDR protocol core: HCI, GAP, L2CAP
+  (basic + ERTM + streaming), SCO/eSCO, and SDP. It depends on `bt-core`; profile
+  crates that use shared primitives depend on both.
 - [`bt-classic-a2dp`](bt-classic-a2dp/) — the sans-IO A2DP profile crate:
   AVDTP signaling and stream endpoints, RTP framing, Audio Source/Sink SDP
   records, and the SBC `A2dpSource`/`A2dpSink` facades.
@@ -213,7 +217,7 @@ dependency on any transport crate, async runtime, or HCI library.
 Every library crate is `no_std`, allocation-free by default, and denies
 `unsafe_code`. The shared features (each crate documents which apply) are:
 
-- `alloc` — back the bounded collections (`bt_classic_core::collections`) with
+- `alloc` — back the bounded collections (`bt_core::collections`) with
   heap containers. The capacity bound `N` and the fallible API are unchanged,
   so protocol behaviour, overflow handling, and failure modes are identical to
   the default build for a given `N`. Requires a global allocator in the final

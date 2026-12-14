@@ -1,11 +1,12 @@
 //! The PAN/BNEP facade.
 
-use bt_classic_core::collections::{Deque, Vec};
 use bt_classic_core::{
-    BdAddr, ChannelDirection, ChannelId, ConnHandle, ConnectionResult, CoreEventHandler,
-    Error as CoreError, Event, HostOps, Instant, L2capAction, L2capEvent, LinkEvent, Listening,
-    OwnerId, Psm, Registrar, SdpEvent, SecurityState, Status, Timeline, sdp::SDP_PSM,
+    ChannelDirection, ChannelId, ConnectionResult, CoreEventHandler, Event, HostOps, L2capAction,
+    L2capEvent, LinkEvent, Listening, OwnerId, Psm, Registrar, SdpEvent, SecurityState, Timeline,
+    sdp::SDP_PSM,
 };
+use bt_core::collections::{Deque, Vec};
+use bt_core::{BdAddr, ConnHandle, Error as CoreError, Instant, Status};
 
 use crate::bnep::{
     self, ControlMessage, EthernetFrame, FilterResponse, MacAddr, MulticastRange, NetTypeRange,
@@ -88,7 +89,7 @@ impl<const FILTERS: usize> Link<FILTERS> {
                 .any(|range| range.contains(address))
     }
 
-    fn set_deadline(&mut self, now: Instant, timeout: bt_classic_core::Duration) {
+    fn set_deadline(&mut self, now: Instant, timeout: bt_core::Duration) {
         self.deadline = Some(now.wrapping_add(timeout));
     }
 }
@@ -1025,8 +1026,8 @@ impl<
         &mut self,
         index: usize,
         uuid_size: u8,
-        destination: Option<bt_classic_core::Uuid>,
-        source: Option<bt_classic_core::Uuid>,
+        destination: Option<bt_core::Uuid>,
+        source: Option<bt_core::Uuid>,
     ) -> Result<(), Error> {
         if !matches!(uuid_size, 2 | 4 | 16) {
             return self.setup_failure(index, SetupResponse::InvalidUuidSize);

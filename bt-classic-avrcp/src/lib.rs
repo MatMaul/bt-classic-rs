@@ -155,7 +155,7 @@ pub const PROFILE_ID: u16 = avctp::PROFILE_ID;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bt_classic_core::Instant;
+    use bt_core::Instant;
     use core::mem::size_of;
 
     #[test]

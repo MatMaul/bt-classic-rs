@@ -10,9 +10,8 @@
 
 use std::io::{self, Read, Write};
 
-use bt_classic_core::{
-    AclHeader, BroadcastFlag, Command, ConnHandle, PacketStatusFlag, PbFlag, ScoHeader, ScoPacket,
-};
+use bt_classic_core::{Command, PacketStatusFlag, ScoHeader, ScoPacket};
+use bt_core::{AclHeader, BroadcastFlag, ConnHandle, PbFlag};
 
 /// HCI Command packet indicator.
 pub const HCI_COMMAND_PACKET: u8 = 0x01;
@@ -311,7 +310,7 @@ impl Read for OneByteReader<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bt_classic_core::hci::codes::op;
+    use bt_core::hci::codes::op;
 
     #[test]
     fn command_framing_round_trips() {

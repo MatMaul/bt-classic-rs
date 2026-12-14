@@ -1,6 +1,7 @@
 use super::*;
-use crate::gap::{AuthenticationRequirements, OobData};
-use crate::{debug, info, warn};
+use crate::gap::OobData;
+use bt_core::AuthenticationRequirements;
+use bt_core::{debug, info, warn};
 
 impl<
     const MAX_CONNECTIONS: usize,
@@ -822,7 +823,7 @@ impl<
             .config
             .security
             .reported_oob_data_present_for(addr, self.hci.secure_connections_host_support);
-        if advertised != crate::addr::OobDataPresent::NONE {
+        if advertised != bt_core::addr::OobDataPresent::NONE {
             self.record_security_request(addr, SecurityRequestKind::RemoteOobData);
             self.push_event(EventMeta::RemoteOobDataRequest { addr });
             return;
@@ -1750,7 +1751,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             host.poll_command().expect("passkey reply").opcode(),
-            crate::hci::codes::op::USER_PASSKEY_REQUEST_REPLY
+            bt_core::hci::codes::op::USER_PASSKEY_REQUEST_REPLY
         );
     }
 
@@ -1903,7 +1904,7 @@ mod tests {
         let command = host.poll_command().expect("first security reply");
         assert_eq!(
             command.opcode(),
-            crate::hci::codes::op::LINK_KEY_REQUEST_REPLY
+            bt_core::hci::codes::op::LINK_KEY_REQUEST_REPLY
         );
         let deadline = host.next_deadline().expect("command deadline");
         host.handle_timeout(deadline);
@@ -2818,7 +2819,7 @@ mod tests {
     fn remote_oob_request_is_surfaced_when_advertised_without_static_data() {
         let config = HostConfig {
             security: SecurityConfig {
-                oob_data_present: crate::addr::OobDataPresent::P192,
+                oob_data_present: bt_core::addr::OobDataPresent::P192,
                 ..SecurityConfig::new()
             },
             ..HostConfig::default()
@@ -2859,7 +2860,7 @@ mod tests {
     fn reply_oob_data_uses_the_legacy_command_without_secure_connections() {
         let config = HostConfig {
             security: SecurityConfig {
-                oob_data_present: crate::addr::OobDataPresent::P192,
+                oob_data_present: bt_core::addr::OobDataPresent::P192,
                 ..SecurityConfig::new()
             },
             ..HostConfig::default()
@@ -2887,7 +2888,7 @@ mod tests {
     fn reply_oob_data_rejects_values_the_controller_cannot_carry() {
         let config = HostConfig {
             security: SecurityConfig {
-                oob_data_present: crate::addr::OobDataPresent::P256,
+                oob_data_present: bt_core::addr::OobDataPresent::P256,
                 ..SecurityConfig::new()
             },
             ..HostConfig::default()

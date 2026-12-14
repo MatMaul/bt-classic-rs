@@ -27,11 +27,10 @@
 //! that result; the packet stays queued and is returned again. Call it with
 //! `Ok(())` after a successful send.
 
-use bt_classic_core::collections::Deque;
-use bt_classic_core::{
-    BdAddr, ConnHandle, Event, Instant, LinkEvent, SecurityRequirements, SecurityState, Status,
-};
+use bt_classic_core::{Event, LinkEvent, SecurityRequirements, SecurityState};
 use bt_classic_rfcomm::{RfcommEvent, ServerChannel};
+use bt_core::collections::Deque;
+use bt_core::{BdAddr, ConnHandle, Instant, Status};
 
 use crate::action::{ObexAction, RfcommObexAction};
 use crate::error::Error;

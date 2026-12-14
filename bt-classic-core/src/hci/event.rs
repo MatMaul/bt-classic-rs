@@ -27,13 +27,13 @@
 
 use core::iter::FusedIterator;
 
-use crate::addr::{
+use bt_core::addr::{
     AuthenticationRequirements, BdAddr, ClassOfDevice, ConnHandle, IoCapabilities, LinkKey,
     LinkKeyType, Role,
 };
-use crate::error::Error;
-use crate::hci::codes::{self, Status};
-use crate::wire::Reader;
+use bt_core::error::Error;
+use bt_core::hci::codes::{self, Status};
+use bt_core::wire::Reader;
 
 /// The `Encryption_Enabled` value reported by the controller.
 ///

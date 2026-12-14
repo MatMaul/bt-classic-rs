@@ -83,16 +83,19 @@ use bt_classic::stack::{
 use bt_classic_a2dp::{A2dpEvent, SourceState};
 use bt_classic_avrcp::{AvrcpConfig, AvrcpEvent};
 use bt_classic_core::{
-    AttributeList, AuthenticationRequirements, BdAddr, ClassOfDevice, ConnHandle, DefaultHost,
-    Duration, Error, Event, InquiryParams, Instant, IoCapabilities, LinkKey, RecordView, Role,
-    RoutedEvent, ScanEnable, SdpConfig, SecurityManager, Service, ServiceRecord, ServiceSet,
-    Status, StoredLinkKey, pcm::PcmRing, sdp_services,
+    AttributeList, DefaultHost, Event, InquiryParams, RecordView, RoutedEvent, ScanEnable,
+    SdpConfig, SecurityManager, Service, ServiceRecord, ServiceSet, StoredLinkKey, pcm::PcmRing,
+    sdp_services,
 };
 use bt_classic_embassy::{Application, Runner};
 use bt_classic_hfp::{
     AudioCodec, CallState, DEFAULT_PCM_SAMPLES, HfpConfig, HfpCore, HfpEvent, PcmBuffers,
 };
 use bt_classic_hsp::{HspConfig, HspCore, HspEvent};
+use bt_core::{
+    AuthenticationRequirements, BdAddr, ClassOfDevice, ConnHandle, Duration, Error, Instant,
+    IoCapabilities, LinkKey, Role, Status,
+};
 use static_cell::StaticCell;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -266,7 +269,7 @@ fn advance_phase(mut phase: f32, step: f32) -> f32 {
 /// service name, so print those fields through [`RecordView`] instead of only
 /// the raw attribute bytes.
 fn print_sdp_record(record_handle: u32, attributes: AttributeList<'_>) {
-    const PROFILES: [(&str, bt_classic_core::Uuid); 4] = [
+    const PROFILES: [(&str, bt_core::Uuid); 4] = [
         ("A2DP", bt_classic_a2dp::sdp::A2DP_PROFILE),
         ("AVRCP", bt_classic_avrcp::sdp::AVRCP_PROFILE),
         ("HFP", bt_classic_hfp::sdp::HFP_PROFILE),

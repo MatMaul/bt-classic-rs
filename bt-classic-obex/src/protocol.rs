@@ -12,8 +12,9 @@
 //! maps one SDU to one packet. Both therefore call `received` with exactly one
 //! complete OBEX packet.
 
-use bt_classic_core::collections::{Deque, Vec};
-use bt_classic_core::{Instant, SecurityRequirements, Status};
+use bt_classic_core::SecurityRequirements;
+use bt_core::collections::{Deque, Vec};
+use bt_core::{Instant, Status};
 
 use crate::error::Error;
 use crate::header::{self, Bytes, PacketWriter};
@@ -1412,7 +1413,7 @@ fn read_headers<const BODY: usize>(
 mod tests {
     use super::*;
     use crate::header::{PacketWriter, id};
-    use bt_classic_core::ConnHandle;
+    use bt_core::ConnHandle;
 
     type TestSession = ObexSession<512, 512, 8, 8>;
 
@@ -1577,7 +1578,7 @@ mod tests {
         let mut session = TestSession::new(
             ObexRole::Client,
             ObexConfig {
-                response_timeout: bt_classic_core::Duration::from_micros(10),
+                response_timeout: bt_core::Duration::from_micros(10),
                 ..ObexConfig::default()
             },
         )

@@ -1,22 +1,25 @@
 //! Per-stack SDP client and server state.
 
-use crate::{debug, warn};
+use bt_core::{debug, warn};
 
-use crate::collections::Vec;
+use bt_core::collections::Vec;
 
-use crate::addr::ConnHandle;
-use crate::error::Error;
 use crate::l2cap::ChannelId;
-use crate::time::{Duration, Instant};
+use bt_core::addr::ConnHandle;
+use bt_core::error::Error;
+use bt_core::time::{Duration, Instant};
 
-use super::Uuid;
-use super::client::{ClientEvent, RequestContext, RequestKind, SDP_EFFECTS};
 use super::error::SdpError;
-use super::pdu::{
-    self, AttributeRange, MAX_CONTINUATION_STATE, MAX_SERVICE_UUIDS, MIN_MAX_ATTRIBUTE_BYTES,
-};
 use super::server::ServerState;
 use super::service::ServiceSet;
+use super::{
+    client::ClientEvent, client::RequestContext, client::RequestKind, client::SDP_EFFECTS,
+};
+use super::{
+    pdu, pdu::AttributeRange, pdu::MAX_CONTINUATION_STATE, pdu::MAX_SERVICE_UUIDS,
+    pdu::MIN_MAX_ATTRIBUTE_BYTES,
+};
+use bt_core::Uuid;
 
 /// SDP configuration.
 #[derive(Clone, Copy, Debug)]

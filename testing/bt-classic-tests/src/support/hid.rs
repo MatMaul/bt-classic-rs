@@ -1,6 +1,7 @@
 //! HID action application and event mapping.
 
-use bt_classic_core::{DefaultHost, Instant, L2capAction};
+use bt_classic_core::{DefaultHost, L2capAction};
+use bt_core::Instant;
 
 use crate::support::{l2cap, pending::PendingL2cap, record::CoreRecord};
 

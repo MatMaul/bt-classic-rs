@@ -7,9 +7,8 @@
 
 #![allow(dead_code)]
 
-use bt_classic_core::{
-    BdAddr, HostConfig, Instant, LinkKey, PinCode, SecurityManager, SecurityNotice,
-};
+use bt_classic_core::{HostConfig, SecurityManager, SecurityNotice};
+use bt_core::{BdAddr, Instant, LinkKey, PinCode};
 
 /// The RFCOMM PSM used by the Audio Gateway in the example.
 pub const RFCOMM_PSM: u16 = 0x0003;

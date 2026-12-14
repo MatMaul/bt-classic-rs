@@ -1,5 +1,5 @@
 use super::*;
-use crate::l2cap::frame::{self, Control, Sar};
+use crate::{l2cap::frame, l2cap::frame::Control, l2cap::frame::Sar};
 
 const TEST_PSM: u16 = 0x1001;
 const PEER_CID: u16 = 0x0042;

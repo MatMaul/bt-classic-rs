@@ -5,7 +5,7 @@
 //! operation-specific parameters (`CONNECT` and `SETPATH`) place them before
 //! the header list.
 
-use bt_classic_core::wire::Reader;
+use bt_core::wire::Reader;
 
 use crate::error::Error;
 use crate::header::HeaderIter;

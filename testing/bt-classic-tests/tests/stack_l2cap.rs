@@ -1,10 +1,10 @@
 mod support;
 
 use bt_classic_core::{
-    ChannelId, ChannelState, ConnHandle, DefaultHost, EncryptionEnabled, Error, Event, HostConfig,
-    Instant, L2capAction, L2capChannelParams, OwnerId, PbFlag, PendingActions, PsmPolicy,
-    RX_OVERRUN_LIMIT, SecurityRequirements, Status,
+    ChannelId, ChannelState, DefaultHost, EncryptionEnabled, Event, HostConfig, L2capAction,
+    L2capChannelParams, OwnerId, PendingActions, PsmPolicy, RX_OVERRUN_LIMIT, SecurityRequirements,
 };
+use bt_core::{ConnHandle, Error, Instant, PbFlag, Status};
 use support::{
     fake_controller::FakeController,
     stack::{
@@ -275,7 +275,7 @@ fn sdu_larger_than_acl_mtu_is_fragmented_and_reassembled() {
     pair.a.l2cap_send(pair.cid_a, &payload).unwrap();
     assert_eq!(
         pair.a.l2cap_send(pair.cid_a, &[1, 2, 3]),
-        Err(bt_classic_core::Error::WouldBlock)
+        Err(bt_core::Error::WouldBlock)
     );
 
     pump(&mut pair.a, &pair.ca, &mut pair.b, &pair.cb, pair.now);
@@ -331,7 +331,7 @@ fn channel_disconnect_is_clean() {
     assert!(pair.b.l2cap_channel(pair.cid_b).is_none());
     assert_eq!(
         pair.a.l2cap_disconnect(pair.cid_a),
-        Err(bt_classic_core::Error::NotFound)
+        Err(bt_core::Error::NotFound)
     );
     assert_eq!(pair.a.outstanding_acl_packets_for(pair.handle), Some(0));
 }
@@ -770,7 +770,7 @@ fn malformed_pdu_is_rejected_and_stack_remains_usable() {
     let truncated = [0x04, 0x00, 0x01, 0x00, 0x01, 0x02];
     assert_eq!(
         stack.handle_acl_data(now, handle, PbFlag::Complete, &truncated),
-        Err(bt_classic_core::Error::Malformed)
+        Err(bt_core::Error::Malformed)
     );
     assert_eq!(stack.l2cap_protocol_errors(), 1);
 
@@ -1419,7 +1419,7 @@ fn pending_connection_response_uses_extended_rtx() {
     let pending_deadline = pair.a.next_deadline().expect("pending deadline");
     assert_eq!(
         pending_deadline.elapsed_since(pair.now),
-        bt_classic_core::Duration::from_secs(300)
+        bt_core::Duration::from_secs(300)
     );
     assert_eq!(
         pair.a.l2cap_channel(cid).map(|channel| channel.state),
@@ -1428,9 +1428,7 @@ fn pending_connection_response_uses_extended_rtx() {
 
     // A conformant peer may take almost a minute to resolve the pending
     // connection; the channel must survive the old 30 s RTX deadline.
-    let after_59 = pair
-        .now
-        .wrapping_add(bt_classic_core::Duration::from_secs(59));
+    let after_59 = pair.now.wrapping_add(bt_core::Duration::from_secs(59));
     pair.a.handle_timeout(after_59);
     assert_eq!(
         pair.a.l2cap_channel(cid).map(|channel| channel.state),
@@ -1439,7 +1437,7 @@ fn pending_connection_response_uses_extended_rtx() {
     );
 
     // Resolve the pending connection just after 60 s and open normally.
-    pair.now = after_59.wrapping_add(bt_classic_core::Duration::from_secs(1));
+    pair.now = after_59.wrapping_add(bt_core::Duration::from_secs(1));
     pair.b.handle_timeout(pair.now);
     pair.b.l2cap_accept(request_cid).unwrap();
     pair.pump();
@@ -1455,7 +1453,7 @@ fn l2cap_timeout_closes_the_channel() {
     let now = Instant::from_micros(0);
     let controller = FakeController::default();
     let config = HostConfig {
-        l2cap_rtx: bt_classic_core::Duration::from_secs(1),
+        l2cap_rtx: bt_core::Duration::from_secs(1),
         ..HostConfig::default()
     };
     let mut stack = DefaultHost::new(config);
@@ -2103,13 +2101,13 @@ fn pending_configure_response_waits_for_the_final_response() {
     let pending_deadline = stack.next_deadline().expect("pending deadline");
     assert_eq!(
         pending_deadline.elapsed_since(now),
-        bt_classic_core::Duration::from_secs(120),
+        bt_core::Duration::from_secs(120),
         "a Pending Configure Response must use ERTX without exceeding the 120 s bound"
     );
 
     // 59 s later the transaction is still alive; the 30 s RTX would have closed
     // it. The final response then arrives for the same identifier.
-    let after_59 = now.wrapping_add(bt_classic_core::Duration::from_secs(59));
+    let after_59 = now.wrapping_add(bt_core::Duration::from_secs(59));
     stack.handle_timeout(after_59);
     assert_eq!(
         stack.l2cap_channel(cid).map(|info| info.state),

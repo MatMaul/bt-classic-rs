@@ -2,6 +2,34 @@
 
 Where the implementation lives. Paths are relative to the repository root.
 
+## Shared substrate (`bt-core`)
+
+- `bt-core/src/wire.rs` — the bounded, fallible `Reader` and `Writer` cursors
+  shared by the protocol decoders and slice encoders: rest-slice bounds checks,
+  explicit-endianness accessors, and fixed-width arrays.
+- `bt-core/src/collections.rs` — the bounded collection facade: `heapless`
+  re-exports by default, and lazily heap-backed `alloc` wrappers under the
+  `alloc` feature. Capacity `N` and the fallible API are identical in both
+  builds. `ByteQueue` is the bounded byte ring shared by the profiles.
+- `bt-core/src/addr.rs` — protocol value types: `BdAddr`, `ConnHandle`,
+  `ClassOfDevice`, and the security-related fixed-size values (`LinkKey`,
+  `PinCode`, `Passkey`, and their enums).
+- `bt-core/src/error.rs` — the shared `Error` type.
+- `bt-core/src/time.rs` — `Instant`, `Duration`, and the wrap-safe `earliest`
+  helper.
+- `bt-core/src/uuid.rs` — `Uuid`, the Bluetooth base UUID, and `well_known`.
+- `bt-core/src/eir.rs` — EIR/AD length-type-value parsing and the
+  `EirAdvertisement` builder, including the `MAX_EIR_LEN` bound.
+- `bt-core/src/hci/` — `acl.rs` ACL header helpers and `codes.rs`
+  opcodes/event codes/status. The BR/EDR command and event codecs stay in
+  `bt-classic-core/src/hci/`.
+- `bt-core/src/log.rs` — the opt-in logging module: the `Level` type, the
+  bounded `Line` renderer, the `log_at!` expansion behind the level macros, and
+  the target-aware `emit` used by the `log` backend.
+- `bt-core/src/log_noop.rs` — the same level macros expanding to nothing when
+  logging is off or no backend is selected, so library call sites stay
+  unconditional.
+
 ## Core
 
 - `bt-classic-core/src/host.rs` — the `Host` type, its configuration and
@@ -21,10 +49,10 @@ Where the implementation lives. Paths are relative to the repository root.
   - `l2cap.rs` and `sdp.rs` — the L2CAP and SDP request surface.
   - `events.rs` — the internal event queue, payload resolution, and L2CAP/SDP
     effect translation.
-- `bt-classic-core/src/hci/` — `cmd.rs` typed commands, `event.rs` parsing,
-  `acl.rs` ACL headers, `codes.rs` opcodes/event codes/status.
-- `bt-classic-core/src/gap/` — local config, EIR parsing and the
-  `EirAdvertisement` builder, security, connection state.
+- `bt-classic-core/src/hci/` — `cmd.rs` typed commands and `event.rs` parsing;
+  the shared ACL header and constant modules live in `bt-core::hci`.
+- `bt-classic-core/src/gap/` — local config, security, and connection state;
+  EIR parsing and the `EirAdvertisement` builder live in `bt-core::eir`.
 - `bt-classic-core/src/l2cap/` — public types, signaling, ERTM codec, and
   reliability state. The per-stack state machine (`state.rs`) is split into
   `api`, `rx`, `tx`, `configuration`, `signaling`, `timers`, and `lifecycle`
@@ -41,22 +69,11 @@ Where the implementation lives. Paths are relative to the repository root.
 - `bt-classic-core/src/pending.rs` — `PendingActions` and its `PendingL2cap`,
   `PendingSco`, and `PendingSdp` queues: bounded retries for L2CAP
   connects/sends/disconnects, SCO sends, and SDP connects/disconnects.
-- `bt-classic-core/src/sdp/` — elements, PDUs, server, client, UUIDs, the
-  registry (`Service`/`ServiceSet`), the `sdp_services!` database composition
-  macro, and record-handle ranges.
-- `bt-classic-core/src/wire.rs` — the bounded, fallible `Reader` and `Writer`
-  cursors shared by the protocol decoders and slice encoders: rest-slice bounds
-  checks, explicit-endianness accessors, and fixed-width arrays.
-- `bt-classic-core/src/collections.rs` — the bounded collection facade:
-  `heapless` re-exports by default, and lazily heap-backed `alloc` wrappers
-  under the `alloc` feature. Capacity `N` and the fallible API are identical
-  in both builds.
-- `bt-classic-core/src/log.rs` — the opt-in logging module: the `Level` type,
-  the bounded `Line` renderer, the `log_at!` expansion behind the level
-  macros, `event_name`, and the target-aware `emit` used by the `log` backend.
-- `bt-classic-core/src/log_noop.rs` — the same level macros expanding to
-  nothing when logging is off or no backend is selected, so library call sites
-  stay unconditional.
+- `bt-classic-core/src/sdp/` — elements, PDUs, server, client, the registry
+  (`Service`/`ServiceSet`), the `sdp_services!` database composition macro, and
+  record-handle ranges. `Uuid` and `well_known` live in `bt-core`.
+- `bt-classic-core/src/log.rs` — keeps `event_name` for the BR/EDR application
+  events; the logging plumbing lives in `bt-core::log`.
 - `bt-classic-core/src/pcm.rs` — `PcmRing`, the bounded FIFO over a caller
   slice, and `PcmBuffers`, the transmit/receive pair used by HFP and HSP. With
   `alloc`, `leaked` helpers allocate process-lifetime slices.
@@ -106,7 +123,7 @@ Where the implementation lives. Paths are relative to the repository root.
   discovery (`sdp.rs`). The engine is split into `api`, `roles`, `pcm`,
   `polling`, `link`, `at`, `output`, `audio`, and `events` submodules.
   `bt-classic-stack` composes the two cores over one RFCOMM session, and
-  `bt_classic_core::collections::ByteQueue` provides the shared bounded AT
+  `bt_core::collections::ByteQueue` provides the shared bounded AT
   output ring.
 - `bt-classic-avrcp/src/avctp.rs` — AVCTP transport header, fragmentation,
   reassembly, and transaction labels.

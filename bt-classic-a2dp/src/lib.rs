@@ -88,4 +88,4 @@ pub const AVDTP_PSM: u16 = avdtp::signal::AVDTP_PSM;
 /// cannot be queued. Retrying after a bounded delay keeps the runner asleep in
 /// between: reporting an instant it has already passed would be due on every
 /// pass and spin the whole loop.
-pub(crate) const START_RETRY: bt_classic_core::Duration = bt_classic_core::Duration::from_millis(5);
+pub(crate) const START_RETRY: bt_core::Duration = bt_core::Duration::from_millis(5);

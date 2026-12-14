@@ -1,14 +1,16 @@
 //! Application-facing events.
 
-use crate::addr::{BdAddr, ClassOfDevice, ConnHandle, LinkKey, LinkKeyType, Role};
-use crate::gap::{
-    AssociationModel, DeviceInfo, SecurityRequestKind, SecurityRequirements, SecurityState,
-};
-use crate::hci::{EncryptionEnabled, Status};
-use crate::host::{ConfigKind, InitStage};
-use crate::l2cap::{ChannelDirection, ChannelId, OwnerId};
+use crate::hci::EncryptionEnabled;
 use crate::sco::ScoLinkType;
-use crate::sdp::{AttributeList, SdpError};
+use crate::{
+    gap::AssociationModel, gap::DeviceInfo, gap::SecurityRequestKind, gap::SecurityRequirements,
+    gap::SecurityState,
+};
+use crate::{host::ConfigKind, host::InitStage};
+use crate::{l2cap::ChannelDirection, l2cap::ChannelId, l2cap::OwnerId};
+use crate::{sdp::AttributeList, sdp::SdpError};
+use bt_core::addr::{BdAddr, ClassOfDevice, ConnHandle, LinkKey, LinkKeyType, Role};
+use bt_core::hci::Status;
 
 /// An event produced by the stack for the application.
 ///

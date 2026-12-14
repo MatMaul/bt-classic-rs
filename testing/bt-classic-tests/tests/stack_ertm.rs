@@ -7,9 +7,10 @@
 mod support;
 
 use bt_classic_core::{
-    ChannelId, ChannelState, ConnHandle, DefaultHost, Error, ErtmParams, Event, Instant,
-    L2capChannelParams, L2capMode, L2capModeMask, PbFlag, PsmPolicy, SegmentedParams,
+    ChannelId, ChannelState, DefaultHost, ErtmParams, Event, L2capChannelParams, L2capMode,
+    L2capModeMask, PsmPolicy, SegmentedParams,
 };
+use bt_core::{ConnHandle, Error, Instant, PbFlag};
 use support::{
     fake_controller::FakeController,
     stack::{

@@ -6,7 +6,8 @@
 //! logic in one place and is thin enough to stay allocation-free and usable in
 //! `no_std` callers.
 
-use super::{AttributeList, Element, Uuid, attributes};
+use super::{AttributeList, Element, attributes};
+use bt_core::Uuid;
 
 /// A read-only view over one decoded SDP attribute list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -102,7 +103,8 @@ impl<'a> RecordView<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::sdp::{Value, server, well_known};
+    use crate::{sdp::Value, sdp::server};
+    use bt_core::well_known;
 
     fn encode(attributes: &[(u16, Value<'_>)], buffer: &mut [u8]) -> usize {
         let mut len = 0;

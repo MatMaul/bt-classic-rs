@@ -19,13 +19,16 @@ mod common;
 
 use bt_classic::stack::{ComposedStack, Config, HfpRoleConfig, HspRoleConfig, Media};
 use bt_classic_core::{
-    AuthenticationRequirements, BdAddr, ClassOfDevice, Error, Event, Instant, IoCapabilities,
-    LinkKey, Role, RoutedEvent, ScanEnable, SdpConfig, SecurityManager, Service, ServiceRecord,
-    ServiceSet, StoredLinkKey, pcm::PcmBuffers, pcm::PcmRing, sdp_services,
+    Event, RoutedEvent, ScanEnable, SdpConfig, SecurityManager, Service, ServiceRecord, ServiceSet,
+    StoredLinkKey, pcm::PcmBuffers, pcm::PcmRing, sdp_services,
 };
 use bt_classic_embassy::{Application, Runner};
 use bt_classic_hfp::{DEFAULT_PCM_SAMPLES, HfpConfig};
 use bt_classic_hsp::HspConfig;
+use bt_core::{
+    AuthenticationRequirements, BdAddr, ClassOfDevice, Error, Instant, IoCapabilities, LinkKey,
+    Role,
+};
 use static_cell::StaticCell;
 
 use crate::common::{earlier_deadline, print_security_notice, security_manager};
@@ -37,7 +40,7 @@ const SPP_CHANNEL: u8 = 5;
 const AG_FEATURES: u16 = 0x0be3;
 const AG_VERSION: u16 = 0x0106;
 const AG_CLASS_OF_DEVICE: ClassOfDevice = ClassOfDevice::new(0x5a020c);
-const RECONNECT_DELAY: bt_classic_core::Duration = bt_classic_core::Duration::from_secs(10);
+const RECONNECT_DELAY: bt_core::Duration = bt_core::Duration::from_secs(10);
 const TONE_HZ: f32 = 440.0;
 
 static AVRCP_TARGET_RECORD: ServiceRecord = bt_classic_avrcp::avrcp_target_record!(

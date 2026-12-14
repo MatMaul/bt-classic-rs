@@ -14,13 +14,14 @@ use bt_classic_avrcp::{
     },
 };
 use bt_classic_core::{
-    ChannelId, ChannelState, DEFAULT_MTU, ErtmParams, Event, HostConfig, Instant, L2capAction,
-    L2capChannelParams, L2capMode, L2capModeMask, PsmPolicy, Role, SdpConfig, SegmentedParams,
+    ChannelId, ChannelState, DEFAULT_MTU, ErtmParams, Event, HostConfig, L2capAction,
+    L2capChannelParams, L2capMode, L2capModeMask, PsmPolicy, SdpConfig, SegmentedParams,
     ServiceRecord, ServiceSet, sdp_services_from_records,
 };
 use bt_classic_obex::{ImageProperties, ResponseCode, bip_imaging_responder_record};
 use bt_classic_tests::support::avrcp::{Seen, seen, seen_cover_art};
 use bt_classic_tests::support::{avrcp as shared_avrcp, pending::PendingL2cap, record::drain_core};
+use bt_core::{Instant, Role};
 use support::stack::{PEER_A, PEER_B, Pair};
 
 const CONTROL_PSM: u16 = 0x0017;
@@ -804,7 +805,7 @@ fn transaction_timeout_is_reported() {
     let deadline = harness.controller.next_deadline().expect("deadline");
     harness
         .controller
-        .handle_timeout(deadline.wrapping_add(bt_classic_core::Duration::from_micros(1)));
+        .handle_timeout(deadline.wrapping_add(bt_core::Duration::from_micros(1)));
     harness.collect_events();
     assert!(
         harness

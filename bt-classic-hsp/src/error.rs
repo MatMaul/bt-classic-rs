@@ -1,6 +1,6 @@
 //! Errors produced by the HSP profile.
 
-use bt_classic_core::Status;
+use bt_core::Status;
 
 /// An error produced by a profile operation.
 #[derive(
@@ -10,7 +10,7 @@ use bt_classic_core::Status;
 pub enum Error {
     /// The core rejected the request or reported a protocol error.
     #[display("core error: {_0}")]
-    Core(bt_classic_core::Error),
+    Core(bt_core::Error),
     /// The RFCOMM session rejected the request.
     #[display("rfcomm error: {_0}")]
     Rfcomm(bt_classic_rfcomm::Error),
@@ -50,7 +50,7 @@ impl From<bt_classic_core::sdp::DiscoveryError> for Error {
         match error {
             bt_classic_core::sdp::DiscoveryError::NotFound => Self::NotFound,
             bt_classic_core::sdp::DiscoveryError::Malformed => {
-                Self::Core(bt_classic_core::Error::Malformed)
+                Self::Core(bt_core::Error::Malformed)
             }
             bt_classic_core::sdp::DiscoveryError::Sdp(error) => Self::Sdp(error),
             bt_classic_core::sdp::DiscoveryError::UnexpectedState => Self::UnexpectedState,
@@ -62,7 +62,7 @@ impl From<bt_classic_core::sdp::DiscoveryError> for Error {
 impl Error {
     /// Returns whether the same operation may succeed if retried later.
     ///
-    /// A [`Self::WouldBlock`] error, or a core [`bt_classic_core::Error::WouldBlock`]
+    /// A [`Self::WouldBlock`] error, or a core [`bt_core::Error::WouldBlock`]
     /// wrapped in [`Self::Core`], means the caller must first drain queued
     /// output. [`bt_classic_core::PendingActions`] retries these automatically.
     #[must_use]

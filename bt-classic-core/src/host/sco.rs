@@ -1,6 +1,6 @@
 use super::*;
-use crate::hci::{PacketStatusFlag, ScoHeader};
-use crate::{trace, warn};
+use crate::{hci::PacketStatusFlag, hci::ScoHeader};
+use bt_core::{trace, warn};
 
 impl<
     const MAX_CONNECTIONS: usize,
@@ -712,8 +712,8 @@ impl<
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::hci::codes::event_code;
-    use crate::sco::{EscoParams, RetransmissionEffort};
+    use crate::{sco::EscoParams, sco::RetransmissionEffort};
+    use bt_core::hci::codes::event_code;
 
     type TestHost = Host<4, 8, 1024, 672, 16, 64>;
 

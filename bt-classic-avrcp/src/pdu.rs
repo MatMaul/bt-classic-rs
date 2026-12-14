@@ -4,7 +4,7 @@
 //! travel directly after the AVCTP profile identifier, with a 16-bit parameter
 //! length. Both directions are codec-only: no buffer is allocated.
 
-use bt_classic_core::wire::{Reader, Writer};
+use bt_core::wire::{Reader, Writer};
 
 /// Get the target's supported capabilities.
 pub const PDU_GET_CAPABILITIES: u8 = 0x10;

@@ -1,8 +1,8 @@
 mod support;
 
-use bt_classic_core::{
-    AclHeader, AclPacket, BroadcastFlag, ConnHandle, Error, HostConfig, Instant, PbFlag, Status,
-    hci::codes::op,
+use bt_classic_core::HostConfig;
+use bt_core::{
+    AclHeader, AclPacket, BroadcastFlag, ConnHandle, Error, Instant, PbFlag, Status, hci::codes::op,
 };
 use support::{
     fake_controller::FakeController,

@@ -8,14 +8,14 @@
 //! returned [`L2capAction`] values to the core `Host`. Actions must be delivered
 //! before polling again, matching the contract used by the other profile crates.
 
-use bt_classic_core::{debug, info, warn};
+use bt_core::{debug, info, warn};
 
-use bt_classic_core::collections::{Deque, Vec};
 use bt_classic_core::{
-    ChannelDirection, ChannelId, ConnHandle, ConnectionResult, CoreEventHandler, Duration, Event,
-    Instant, L2capAction, L2capChannelParams, L2capEvent, LinkEvent, OwnerId, PsmPolicy, Registrar,
-    Status, Timeline,
+    ChannelDirection, ChannelId, ConnectionResult, CoreEventHandler, Event, L2capAction,
+    L2capChannelParams, L2capEvent, LinkEvent, OwnerId, PsmPolicy, Registrar, Timeline,
 };
+use bt_core::collections::{Deque, Vec};
+use bt_core::{ConnHandle, Duration, Instant, Status};
 
 use crate::error::{Error, FrameError};
 use crate::frame::{self, Frame, FrameType, ServerChannel};

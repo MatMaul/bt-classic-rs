@@ -1,6 +1,7 @@
 //! The HFP Audio Gateway facade.
 
-use bt_classic_core::{BdAddr, Error as CoreError, HostOps, Instant, OwnerId};
+use bt_classic_core::{HostOps, OwnerId};
+use bt_core::{BdAddr, Error as CoreError, Instant};
 
 use super::at::PhoneNumber;
 use super::session::{Engine, Rfcomm};

@@ -12,6 +12,8 @@ repository.workspace = true
 documentation = "https://docs.rs/bt-classic"
 
 [dependencies]
+# The shared substrate supplies the types in the prelude.
+bt-core = { workspace = true }
 # The core is always available; it is the common vocabulary every profile and
 # the composed stack share.
 bt-classic-core = { workspace = true }

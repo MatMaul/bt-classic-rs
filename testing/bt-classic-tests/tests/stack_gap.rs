@@ -1,10 +1,11 @@
 mod support;
 
 use bt_classic_core::{
-    BdAddr, ClassOfDevice, ConfigKind, ConnHandle, DefaultHost, Duration, Eir, Error, Event,
-    HostConfig, InquiryAccessCode, InquiryParams, Instant, Reason, Role, ScanEnable, Status,
-    gap::{EIR_NAME_COMPLETE, EIR_NAME_SHORT, MAX_EIR_LEN},
-    hci::codes::op,
+    ConfigKind, DefaultHost, Event, HostConfig, InquiryAccessCode, InquiryParams, ScanEnable,
+};
+use bt_core::{
+    BdAddr, ClassOfDevice, ConnHandle, Duration, EIR_NAME_COMPLETE, EIR_NAME_SHORT, Eir, Error,
+    Instant, MAX_EIR_LEN, Reason, Role, Status, hci::codes::op,
 };
 use support::{
     fake_controller::{FakeController, InquiryRecord},
@@ -607,10 +608,7 @@ fn connection_status_failure_is_reported() {
         })
     );
     assert_eq!(stack.connections().count(), 0);
-    assert_eq!(
-        stack.cancel_connect(PEER),
-        Err(bt_classic_core::Error::NotFound)
-    );
+    assert_eq!(stack.cancel_connect(PEER), Err(bt_core::Error::NotFound));
 }
 
 #[test]
@@ -663,7 +661,7 @@ fn short_failed_connection_complete_is_reported() {
     controller.event(
         &mut stack,
         now,
-        bt_classic_core::hci::codes::event_code::CONNECTION_COMPLETE,
+        bt_core::hci::codes::event_code::CONNECTION_COMPLETE,
         &params,
     );
 
@@ -807,7 +805,7 @@ fn inbound_connection_can_be_rejected() {
     assert_eq!(stack.connections().count(), 0);
     assert_eq!(
         stack.reject_connection(PEER, Reason::UNSPECIFIED_ERROR),
-        Err(bt_classic_core::Error::NotFound)
+        Err(bt_core::Error::NotFound)
     );
 }
 
@@ -834,10 +832,7 @@ fn inquiry_cancel_waits_for_completion_and_ignores_late_events() {
             status: Status::SUCCESS
         })
     );
-    assert_eq!(
-        stack.cancel_inquiry(),
-        Err(bt_classic_core::Error::NotFound)
-    );
+    assert_eq!(stack.cancel_inquiry(), Err(bt_core::Error::NotFound));
 
     // Some controllers still send a late completion; it is ignored.
     controller.inquiry_complete(&mut stack, now, Status::SUCCESS);
@@ -1155,19 +1150,19 @@ fn not_initialized_requests_are_rejected() {
 
     assert_eq!(
         stack.start_inquiry(now, InquiryParams::default()),
-        Err(bt_classic_core::Error::NotInitialized)
+        Err(bt_core::Error::NotInitialized)
     );
     assert_eq!(
         stack.connect(now, PEER),
-        Err(bt_classic_core::Error::NotInitialized)
+        Err(bt_core::Error::NotInitialized)
     );
     assert_eq!(
         stack.remote_name(now, PEER),
-        Err(bt_classic_core::Error::NotInitialized)
+        Err(bt_core::Error::NotInitialized)
     );
     assert_eq!(
         stack.set_local_name("name"),
-        Err(bt_classic_core::Error::NotInitialized)
+        Err(bt_core::Error::NotInitialized)
     );
 }
 
