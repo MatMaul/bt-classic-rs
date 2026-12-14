@@ -287,10 +287,12 @@ impl SecurityState {
     /// Returns whether this state satisfies a GAP Security Mode 4 level.
     ///
     /// Level 1 deliberately allows an unencrypted link without authentication
-    /// because §5.2.2.8 only mandates both when encryption is enabled. Levels
-    /// 2-4 require encryption and consult the reported key size and link-key
-    /// type. A zero (unknown) key size or an unreported/ambiguous key type
-    /// never satisfies a level that needs it.
+    /// because §5.2.2.8 only mandates both when encryption is enabled. Once
+    /// encrypted it requires authentication and a 56-bit key size, but it does
+    /// not constrain the link-key type (a legacy `Combination` key is
+    /// accepted). Levels 2-4 require encryption and consult the reported key
+    /// size and link-key type. A zero (unknown) key size or an
+    /// unreported/ambiguous key type never satisfies a level that needs it.
     #[must_use]
     pub const fn meets_level(self, level: SecurityLevel) -> bool {
         match level {
@@ -970,6 +972,19 @@ mod tests {
             MIN_ENCRYPTION_KEY_SIZE,
             Some(LinkKeyType::UnauthenticatedCombination)
         )));
+        // Level 1 does not constrain the link-key type: a legacy Combination
+        // key still satisfies an encrypted Level-1 link.
+        assert!(requirement.is_satisfied_by(state(
+            true,
+            true,
+            false,
+            MIN_ENCRYPTION_KEY_SIZE,
+            Some(LinkKeyType::Combination)
+        )));
+        assert!(link_key_meets_level(
+            Some(LinkKeyType::Combination),
+            SecurityLevel::Level1
+        ));
     }
 
     #[test]

@@ -343,8 +343,10 @@ Security requirements:
   booleans are ANDed with the level so existing callers keep their behaviour;
   `SecurityRequirements::at_level` sets only the level.
 
-Table 5.8 mapping used by `SecurityState::meets_level` (the SSP column is the
-conservative choice because remote SSP support is not tracked):
+Table 5.8 mapping used by `SecurityState::meets_level`. Levels 2-4 use the
+conservative SSP-column link-key ranking because remote SSP support is not
+tracked; Level 1 does not constrain the link-key type (a legacy `Combination`
+key satisfies an encrypted Level-1 link).
 
 | Level | Authentication | MITM | Encryption | Link key | Min encryption key |
 |---|---|---|---|---|---|
