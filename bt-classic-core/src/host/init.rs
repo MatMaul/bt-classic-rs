@@ -597,10 +597,37 @@ impl<
             }
             InitStage::ReadBufferSize => {
                 let bytes = payload.get(..7).ok_or(Error::Malformed)?;
-                self.hci.acl_mtu = u16::from_le_bytes([bytes[0], bytes[1]]);
-                self.hci.sco_mtu = bytes[2];
-                self.hci.acl_total_packets = u16::from_le_bytes([bytes[3], bytes[4]]);
-                self.hci.sco_total_packets = u16::from_le_bytes([bytes[5], bytes[6]]);
+                let acl_mtu = u16::from_le_bytes([bytes[0], bytes[1]]);
+                let sco_mtu = bytes[2];
+                let acl_total_packets = u16::from_le_bytes([bytes[3], bytes[4]]);
+                let sco_total_packets = u16::from_le_bytes([bytes[5], bytes[6]]);
+                // Vol 4 Part E §4.1.1 and §7.4.5: a BR/EDR controller shall not
+                // return zero for the ACL packet length or count, and a
+                // controller supporting SCO/eSCO over HCI shall not return zero
+                // for the synchronous length when its packet count is non-zero.
+                // A zero would silently stop all ACL (or SCO) transmission, so
+                // treat it as a controller protocol error instead.
+                if acl_mtu == 0 || acl_total_packets == 0 {
+                    warn!(
+                        "hci",
+                        "read buffer size returned zero acl limits",
+                        u16("acl_mtu", acl_mtu),
+                        u16("acl_packets", acl_total_packets)
+                    );
+                    return Err(Error::Malformed);
+                }
+                if sco_total_packets != 0 && sco_mtu == 0 {
+                    warn!(
+                        "hci",
+                        "read buffer size returned zero sco length",
+                        u16("sco_packets", sco_total_packets)
+                    );
+                    return Err(Error::Malformed);
+                }
+                self.hci.acl_mtu = acl_mtu;
+                self.hci.sco_mtu = sco_mtu;
+                self.hci.acl_total_packets = acl_total_packets;
+                self.hci.sco_total_packets = sco_total_packets;
                 // Host-to-controller ACL credits are active as soon as the
                 // controller's buffer count is known.
                 self.hci.acl_flow_control = true;
@@ -1014,6 +1041,55 @@ mod tests {
         features[6] |= 0x08;
         let stack = init_stage_stack(0x03, features);
         assert!(stack.init_stage_applicable(InitStage::WriteSimplePairingMode));
+    }
+
+    #[test]
+    fn read_buffer_size_rejects_zero_mandatory_values() {
+        for (acl_mtu, sco_mtu, acl_packets, sco_packets) in
+            [(0u16, 60u8, 8u16, 4u16), (1024, 60, 0, 4), (1024, 0, 8, 4)]
+        {
+            let mut stack: Host<4, 8, 1024, 672, 16, 64> = Host::new(HostConfig::default());
+            let mut params = [Status::SUCCESS.raw(); 8];
+            params[1..3].copy_from_slice(&acl_mtu.to_le_bytes());
+            params[3] = sco_mtu;
+            params[4..6].copy_from_slice(&acl_packets.to_le_bytes());
+            params[6..8].copy_from_slice(&sco_packets.to_le_bytes());
+
+            stack
+                .complete_init_stage(InitStage::ReadBufferSize, Status::SUCCESS, &params)
+                .unwrap();
+
+            assert!(matches!(
+                stack.init,
+                InitState::Failed(InitStage::ReadBufferSize)
+            ));
+            assert_eq!(
+                stack.poll_event(),
+                Some(Event::InitFailed {
+                    stage: InitStage::ReadBufferSize,
+                    status: Status::HOST_PROTOCOL_ERROR,
+                })
+            );
+        }
+    }
+
+    #[test]
+    fn read_buffer_size_accepts_zero_sco_support() {
+        let mut stack: Host<4, 8, 1024, 672, 16, 64> = Host::new(HostConfig::default());
+        let mut params = [Status::SUCCESS.raw(); 8];
+        params[1..3].copy_from_slice(&1024u16.to_le_bytes());
+        params[3] = 0;
+        params[4..6].copy_from_slice(&8u16.to_le_bytes());
+        params[6..8].copy_from_slice(&0u16.to_le_bytes());
+
+        stack
+            .complete_init_stage(InitStage::ReadBufferSize, Status::SUCCESS, &params)
+            .unwrap();
+
+        assert!(!matches!(stack.init, InitState::Failed(_)));
+        assert_eq!(stack.hci.acl_mtu, 1024);
+        assert_eq!(stack.hci.acl_total_packets, 8);
+        assert_eq!(stack.hci.sco_total_packets, 0);
     }
 
     #[test]
