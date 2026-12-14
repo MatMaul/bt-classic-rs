@@ -753,6 +753,14 @@ fn disconnect_in_wait_connect_is_local() {
         )
         .unwrap();
 
+    // A manual policy holds the request but still tells the peer it is pending.
+    let pending = poll_signaling(&mut state, now);
+    assert_eq!(pending[4], code::CONNECTION_RESPONSE);
+    assert_eq!(
+        u16::from_le_bytes([pending[12], pending[13]]),
+        ConnectionResult::Pending.as_raw()
+    );
+
     let local_cid = state
         .channels
         .iter()
@@ -775,8 +783,8 @@ fn disconnect_in_wait_connect_is_local() {
             .flatten()
             .all(|channel| channel.local_cid != local_cid)
     );
-    // The peer never received an accepted channel, so no Disconnection
-    // Request is sent.
+    // The channel never entered configuration, so no Disconnection Request is
+    // sent.
     let mut out = [0u8; 64];
     assert!(state.poll_tx(&mut out, 64, now).is_none());
 }

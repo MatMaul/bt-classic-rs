@@ -969,7 +969,11 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
         } else {
             if let Some(channel) = self.channels[index].as_mut() {
                 channel.security_pending = false;
-                channel.deadline = Some(now.wrapping_add(self.rtx));
+                // The peer already received a Pending response, so its ERTX
+                // timer is running (§6.2.2). Give the application the same
+                // bound as the direct authorization path above instead of
+                // closing the channel on the shorter RTX.
+                channel.deadline = Some(now.wrapping_add(self.ertx));
             }
             debug!(
                 "l2cap",
@@ -1528,6 +1532,54 @@ mod tests {
         let alive = now.wrapping_add(Duration::from_secs(59));
         assert!(state.handle_timeout(alive).is_empty());
         assert!(state.channel(cid).is_some());
+    }
+
+    #[test]
+    fn manual_inbound_request_is_held_with_pending_until_accepted() {
+        let now = Instant::from_micros(0);
+        let mut state =
+            L2capState::<2, 4, 64>::new(Duration::from_secs(30), Duration::from_secs(300));
+        let handle = ConnHandle::new(1).unwrap();
+        state
+            .register_psm(TEST_PSM, PsmPolicy::manual(MIN_MTU))
+            .unwrap();
+        state.add_connection(handle).unwrap();
+
+        let effects = state
+            .receive(
+                handle,
+                PbFlag::Complete,
+                &connection_request(TEST_PSM, SOURCE_CID, 11),
+                now,
+            )
+            .unwrap();
+        let cid = match effects.as_slice() {
+            [L2capEvent::ChannelRequest { cid, .. }] => *cid,
+            other => panic!("expected a channel request, got {other:?}"),
+        };
+
+        // The stack answers immediately with Pending and holds the channel
+        // under ERTX while the application decides (§6.1.1, §6.2.2).
+        let pending = poll_signaling(&mut state, now);
+        assert_eq!(pending[5], 11);
+        assert_eq!(result_code(&pending), ConnectionResult::Pending.as_raw());
+        assert_eq!(
+            state.next_deadline(),
+            Some(now.wrapping_add(Duration::from_secs(300)))
+        );
+        let alive = now.wrapping_add(Duration::from_secs(59));
+        assert!(state.handle_timeout(alive).is_empty());
+        assert!(state.channel(cid).is_some());
+
+        // Accepting sends the final Success response and starts configuration.
+        state.accept(cid, alive).unwrap();
+        let success = poll_signaling(&mut state, alive);
+        assert_eq!(success[5], 11);
+        assert_eq!(result_code(&success), ConnectionResult::Success.as_raw());
+        assert_eq!(
+            state.next_deadline(),
+            Some(alive.wrapping_add(Duration::from_secs(30)))
+        );
     }
 
     #[test]

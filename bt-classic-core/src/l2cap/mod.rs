@@ -678,9 +678,11 @@ impl defmt::Format for ChannelId {
 pub struct PsmPolicy {
     /// Accept matching incoming channels without application involvement.
     ///
-    /// When `false`, the stack emits
-    /// [`crate::Event::L2capChannelRequest`] and waits for
-    /// [`crate::Host::l2cap_accept`] or [`crate::Host::l2cap_reject`].
+    /// When `false`, the stack answers the peer with a `Pending` Connection
+    /// Response, emits [`crate::Event::L2capChannelRequest`], and waits for
+    /// [`crate::Host::l2cap_accept`] or [`crate::Host::l2cap_reject`]. The
+    /// `Pending` response keeps the request alive under the peer's ERTX timer
+    /// while the application decides (§6.1.1, §6.2.2).
     pub auto_accept: bool,
     /// Security properties required before the channel is accepted or opened.
     pub security: SecurityRequirements,

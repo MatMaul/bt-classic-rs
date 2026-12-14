@@ -103,7 +103,7 @@ stateDiagram-v2
     WaitConnectRsp --> Config: success response
     Config --> Config: Configure Response Pending (ERTX)
     WaitConnectRsp --> Closed: local disconnect / failure / timeout
-    WaitConnect --> WaitConnect: Pending (security)
+    WaitConnect --> WaitConnect: Pending (security / authorization / manual)
     WaitConnect --> Config: security satisfied / accept
     WaitConnect --> Closed: local disconnect / reject / security failure
     Config --> Open: local and remote configuration complete
@@ -301,7 +301,9 @@ RX:
     authentication/pairing or an application rejection sends
     `Security Block`.
   - Auto-accept → accept and configure.
-  - Manual → hold and emit `Event::L2capChannelRequest`.
+  - Manual or authorization → answer `Pending` immediately, hold the request
+    under ERTX, and emit `Event::L2capChannelRequest`; `l2cap_accept` sends the
+    final `Success`, `l2cap_reject` sends the failure.
 - `l2cap_send` copies the SDU into the channel TX buffer and returns
   `WouldBlock` if busy.
 - `poll_acl` drains one fragment at a time.
@@ -323,9 +325,9 @@ RX:
   caller should drain `poll_acl` before issuing the authentication/encryption
   command so the peer observes `Pending` first.
 - When `SecurityState` later satisfies the policy the stack sends the final
-  Connection Response (`Success` for auto-accept, or
-  `Event::L2capChannelRequest` for manual/authorization policies) and continues
-  normal configuration.
+  Connection Response (`Success` for auto-accept, or a held request for
+  manual/authorization policies) and continues normal configuration. A request
+  still held for the application after security resolves is bounded by ERTX.
 - A failed authentication, pairing, or security-procedure timeout sends
   `Security Block` (`0x0003`). The application can also reject a held or
   pending request through `l2cap_reject(cid, SecurityBlock)`.
@@ -333,9 +335,10 @@ RX:
   resolves, the application decides, or the ACL link disconnects, which releases
   it. Pending responses are repeated if the peer retransmits, so a long user
   prompt does not strand the peer's ERTX timer.
-- A request answered `Pending` for application authorization (an auto-accept
-  policy with `SecurityRequirements::authorization`) is bounded by ERTX like any
-  other Pending response; the application has 60–300 s to accept or reject it.
+- A manually accepted request, and a request answered `Pending` for application
+  authorization (an auto-accept policy with `SecurityRequirements::authorization`),
+  is bounded by ERTX like any other Pending response; the application has 60–300 s
+  to accept or reject it.
 - Outbound `l2cap_connect` still returns `Error::InsufficientSecurity` (and
   reports `Event::SecurityRequired`) so the caller can authenticate and retry.
 - RFCOMM, SPP, HFP/HSP, and AVRCP should normally require an authenticated and

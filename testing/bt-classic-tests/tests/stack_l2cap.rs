@@ -1257,6 +1257,12 @@ fn inbound_request_can_be_rejected() {
         })
         .expect("no channel request");
 
+    // The manual policy answered the request with Pending before the
+    // application decides.
+    let pending = poll_pdu(&mut stack, &controller, now);
+    assert_eq!(&pending[4..8], &[0x03, 1, 0x08, 0x00]);
+    assert_eq!(&pending[12..14], &[0x01, 0x00]); // Pending
+
     stack
         .l2cap_reject(cid, bt_classic_core::ConnectionResult::PsmNotSupported)
         .unwrap();

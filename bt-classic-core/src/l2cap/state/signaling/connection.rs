@@ -114,10 +114,6 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
         let policy = policy.ok_or(Error::InvalidParameter)?;
         let owner = self.psm_owner(psm);
         let security_satisfied = policy.security.is_satisfied_by(security);
-        // Authorization is an application policy the stack cannot evaluate. An
-        // otherwise automatic policy holds the request for the application
-        // instead of auto-accepting it.
-        let authorization_pending = policy.auto_accept && policy.security.authorization;
 
         let Some(channel_index) = self.free_channel_slot() else {
             let response = response_data(
@@ -200,9 +196,12 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
             return Ok(());
         }
 
-        // Security is satisfied but the application must authorize the service.
-        // The request stays pending until `accept`/`reject` answers it.
-        if authorization_pending {
+        // Security is satisfied, but the application must still decide: either
+        // the PSM is registered for manual accept, or the policy asks the
+        // application to authorize the service. Hold the request and tell the
+        // peer it is pending so its RTX is replaced by ERTX (§6.1.1 Table 6.1,
+        // §6.2.2); the final response follows `accept`/`reject`.
+        if !policy.auto_accept || policy.security.authorization {
             let response = response_data(0, source_cid, ConnectionResult::Pending.as_raw(), 0);
             self.send_response(
                 conn_index,
@@ -212,9 +211,17 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
             )?;
             if let Some(channel) = self.channels[channel_index].as_mut() {
                 // §6.2.2: the Pending response replaces RTX with ERTX, giving
-                // the application up to 300 s to authorize the service.
+                // the application up to 300 s to decide.
                 channel.deadline = Some(now.wrapping_add(self.ertx));
             }
+            debug!("l2cap", "connection request", |line| {
+                line.u16("psm", psm);
+                line.text(if policy.auto_accept {
+                    "awaiting authorization"
+                } else {
+                    "forwarded to application"
+                });
+            });
             emit(
                 effects,
                 L2capEvent::ChannelRequest {
@@ -229,39 +236,22 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
 
         debug!("l2cap", "connection request", |line| {
             line.u16("psm", psm);
-            line.text(if policy.auto_accept {
-                "auto-accepted"
-            } else {
-                "forwarded to application"
-            });
+            line.text("auto-accepted");
         });
 
-        if policy.auto_accept {
-            let response =
-                response_data(local_cid, source_cid, ConnectionResult::Success.as_raw(), 0);
-            self.send_response(
-                conn_index,
-                command.identifier,
-                code::CONNECTION_RESPONSE,
-                &response,
-            )?;
+        let response = response_data(local_cid, source_cid, ConnectionResult::Success.as_raw(), 0);
+        self.send_response(
+            conn_index,
+            command.identifier,
+            code::CONNECTION_RESPONSE,
+            &response,
+        )?;
 
-            if let Some(channel) = self.channels[channel_index].as_mut() {
-                channel.state = ChannelState::Config;
-                channel.start_configuration(now, self.rtx);
-            }
-            merge_effects(effects, self.start_next_configuration(conn_index, now));
-        } else {
-            emit(
-                effects,
-                L2capEvent::ChannelRequest {
-                    handle,
-                    cid: ChannelId::from_raw(local_cid),
-                    psm,
-                    owner,
-                },
-            );
+        if let Some(channel) = self.channels[channel_index].as_mut() {
+            channel.state = ChannelState::Config;
+            channel.start_configuration(now, self.rtx);
         }
+        merge_effects(effects, self.start_next_configuration(conn_index, now));
 
         Ok(())
     }

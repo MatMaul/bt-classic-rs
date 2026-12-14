@@ -184,6 +184,9 @@ pub enum Event<'a> {
         handle: ConnHandle,
     },
     /// A remote device requested a connection-oriented L2CAP channel.
+    ///
+    /// The stack has already answered the request with a `Pending` Connection
+    /// Response and holds the channel until it is accepted or rejected.
     L2capChannelRequest {
         /// Connection handle.
         handle: ConnHandle,
