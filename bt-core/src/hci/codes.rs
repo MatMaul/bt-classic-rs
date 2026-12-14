@@ -267,16 +267,50 @@ pub mod event_code {
     pub const ENCRYPTION_CHANGE_V2: u8 = 0x59;
 }
 
+const fn event_bit(code: u8) -> u64 {
+    1u64 << (code - 1)
+}
+
 /// Default page-0 event mask.
 ///
-/// Bit `n` enables the event with code `n + 1`. This mask enables the BR/EDR
-/// events needed by GAP, L2CAP, synchronous audio, and security handling.
-pub const EVENT_MASK_DEFAULT: u64 = ((1u64 << 0x23) - 1)
-    // Synchronous Connection Complete (0x2C) and Changed (0x2D) sit between
-    // the page-0 gap and the page-2 events enabled by the second range.
-    | (1u64 << (event_code::SYNCHRONOUS_CONNECTION_COMPLETE - 1))
-    | (1u64 << (event_code::SYNCHRONOUS_CONNECTION_CHANGED - 1))
-    | (((1u64 << 0x3c) - 1) & !((1u64 << 0x2e) - 1));
+/// Bit `n` enables the event with code `n + 1`. The mask contains exactly the
+/// page-0 events the host stack parses, so the controller is not asked to
+/// deliver events that would be discarded. The removed Page Scan Mode Change
+/// event (`0x1F`, bit 30) is deliberately excluded.
+pub const EVENT_MASK_DEFAULT: u64 = event_bit(event_code::INQUIRY_COMPLETE)
+    | event_bit(event_code::INQUIRY_RESULT)
+    | event_bit(event_code::CONNECTION_COMPLETE)
+    | event_bit(event_code::CONNECTION_REQUEST)
+    | event_bit(event_code::DISCONNECTION_COMPLETE)
+    | event_bit(event_code::AUTHENTICATION_COMPLETE)
+    | event_bit(event_code::REMOTE_NAME_REQUEST_COMPLETE)
+    | event_bit(event_code::ENCRYPTION_CHANGE)
+    | event_bit(event_code::READ_REMOTE_SUPPORTED_FEATURES_COMPLETE)
+    | event_bit(event_code::READ_REMOTE_VERSION_INFORMATION_COMPLETE)
+    | event_bit(event_code::COMMAND_COMPLETE)
+    | event_bit(event_code::COMMAND_STATUS)
+    | event_bit(event_code::HARDWARE_ERROR)
+    | event_bit(event_code::FLUSH_OCCURRED)
+    | event_bit(event_code::ROLE_CHANGE)
+    | event_bit(event_code::NUMBER_OF_COMPLETED_PACKETS)
+    | event_bit(event_code::PIN_CODE_REQUEST)
+    | event_bit(event_code::LINK_KEY_REQUEST)
+    | event_bit(event_code::LINK_KEY_NOTIFICATION)
+    | event_bit(event_code::DATA_BUFFER_OVERFLOW)
+    | event_bit(event_code::PAGE_SCAN_REPETITION_MODE_CHANGE)
+    | event_bit(event_code::INQUIRY_RESULT_WITH_RSSI)
+    | event_bit(event_code::READ_REMOTE_EXTENDED_FEATURES_COMPLETE)
+    | event_bit(event_code::SYNCHRONOUS_CONNECTION_COMPLETE)
+    | event_bit(event_code::SYNCHRONOUS_CONNECTION_CHANGED)
+    | event_bit(event_code::EXTENDED_INQUIRY_RESULT)
+    | event_bit(event_code::IO_CAPABILITY_REQUEST)
+    | event_bit(event_code::IO_CAPABILITY_RESPONSE)
+    | event_bit(event_code::USER_CONFIRMATION_REQUEST)
+    | event_bit(event_code::USER_PASSKEY_REQUEST)
+    | event_bit(event_code::REMOTE_OOB_DATA_REQUEST)
+    | event_bit(event_code::SIMPLE_PAIRING_COMPLETE)
+    | event_bit(event_code::USER_PASSKEY_NOTIFICATION)
+    | event_bit(event_code::KEYPRESS_NOTIFICATION);
 
 /// Default page-2 event mask.
 ///
@@ -735,6 +769,8 @@ mod tests {
         assert!(has(event_code::SIMPLE_PAIRING_COMPLETE));
         assert!(has(event_code::SYNCHRONOUS_CONNECTION_COMPLETE));
         assert!(has(event_code::SYNCHRONOUS_CONNECTION_CHANGED));
+        // Page Scan Mode Change (0x1F, bit 30) was removed from the spec.
+        assert_eq!(EVENT_MASK_DEFAULT & (1u64 << 30), 0);
         assert!(!has(0x3e));
     }
 
