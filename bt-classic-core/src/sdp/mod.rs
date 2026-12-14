@@ -296,7 +296,7 @@ macro_rules! sdp_record_value {
 /// Builds one service record from the attribute set profiles share.
 ///
 /// The macro emits the record handle, `ServiceClassIDList`,
-/// `ProtocolDescriptorList`, public `BrowseGroupList`,
+/// `ProtocolDescriptorList` (omitted when `protocols` is empty), public `BrowseGroupList`,
 /// `LanguageBaseAttributeIDList` (English, UTF-8, base `0x0100`),
 /// `BluetoothProfileDescriptorList`, and `ServiceName` in the order SDP
 /// requires. `protocols` contains one array expression per protocol
@@ -390,7 +390,77 @@ macro_rules! __sdp_record_build {
     (
         handle: $handle:expr,
         classes: [$($class:expr),* $(,)?],
-        protocols: [$($protocol:expr),* $(,)?],
+        protocols: [],
+        profile: [$profile_uuid:expr, $profile_version:expr $(,)?],
+        name: $name:expr,
+        [$($additional_const:tt)*]
+        [$($additional_attribute:tt)*]
+        attributes: [$(($attribute_id:expr, $attribute_value:expr $(,)?)),* $(,)?] $(,)?
+    ) => {{
+        const CLASS_IDS: &[$crate::sdp::Value<'static>] = &[
+            $($crate::sdp::Value::Uuid($class)),*
+        ];
+        const PROFILE: &[$crate::sdp::Value<'static>] = &[
+            $crate::sdp::Value::Uuid($profile_uuid),
+            $profile_version,
+        ];
+        const PROFILES: &[$crate::sdp::Value<'static>] = &[
+            $crate::sdp::Value::Sequence(PROFILE),
+        ];
+        const BROWSE: &[$crate::sdp::Value<'static>] = &[
+            $crate::sdp::Value::Uuid($crate::__private::well_known::PUBLIC_BROWSE_GROUP),
+        ];
+        const LANGUAGE_BASE: &[$crate::sdp::Value<'static>] = &[
+            $crate::sdp::Value::Uint16($crate::sdp::LANGUAGE_ENGLISH),
+            $crate::sdp::Value::Uint16($crate::sdp::ENCODING_UTF8),
+            $crate::sdp::Value::Uint16($crate::sdp::SERVICE_NAME),
+        ];
+        $($additional_const)*
+        const ATTRIBUTES: &[$crate::sdp::Attribute] = &[
+            $crate::sdp::Attribute {
+                id: $crate::sdp::SERVICE_RECORD_HANDLE,
+                value: $crate::sdp::Value::Uint(($handle) as u64),
+            },
+            $crate::sdp::Attribute {
+                id: $crate::sdp::SERVICE_CLASS_ID_LIST,
+                value: $crate::sdp::Value::Sequence(CLASS_IDS),
+            },
+            // No protocols: omit ProtocolDescriptorList entirely.
+            $crate::sdp::Attribute {
+                id: $crate::sdp::BROWSE_GROUP_LIST,
+                value: $crate::sdp::Value::Sequence(BROWSE),
+            },
+            $crate::sdp::Attribute {
+                id: $crate::sdp::LANGUAGE_BASE_ATTRIBUTE_ID_LIST,
+                value: $crate::sdp::Value::Sequence(LANGUAGE_BASE),
+            },
+            $crate::sdp::Attribute {
+                id: $crate::sdp::BLUETOOTH_PROFILE_DESCRIPTOR_LIST,
+                value: $crate::sdp::Value::Sequence(PROFILES),
+            },
+            $($additional_attribute)*
+            $crate::sdp::Attribute {
+                id: $crate::sdp::SERVICE_NAME,
+                value: $crate::sdp::Value::Text($name),
+            },
+            $($crate::sdp::Attribute {
+                id: $attribute_id,
+                value: $attribute_value,
+            }),*
+        ];
+        const RECORDS: &[$crate::sdp::ServiceRecord; 1] = &[
+            $crate::sdp::ServiceRecord {
+                handle: $handle,
+                attributes: ATTRIBUTES,
+            },
+        ];
+        const _: () = $crate::sdp::server::const_validate(&RECORDS[0]);
+        RECORDS
+    }};
+    (
+        handle: $handle:expr,
+        classes: [$($class:expr),* $(,)?],
+        protocols: [$($protocol:expr),+ $(,)?],
         profile: [$profile_uuid:expr, $profile_version:expr $(,)?],
         name: $name:expr,
         [$($additional_const:tt)*]
@@ -401,7 +471,7 @@ macro_rules! __sdp_record_build {
             $($crate::sdp::Value::Uuid($class)),*
         ];
         const PROTOCOLS: &[$crate::sdp::Value<'static>] = &[
-            $($crate::sdp::Value::Sequence(&$protocol)),*
+            $($crate::sdp::Value::Sequence(&$protocol)),+
         ];
         const PROFILE: &[$crate::sdp::Value<'static>] = &[
             $crate::sdp::Value::Uuid($profile_uuid),
@@ -640,6 +710,15 @@ mod tests {
         attributes: [(0x0311, Value::Uint16(0x00a3))],
     };
 
+    static NO_BEARER: ServiceRecord = sdp_record_value! {
+        handle: 0x0005_0001,
+        classes: [Uuid::Uuid16(0x1126)],
+        protocols: [],
+        profile: [Uuid::Uuid16(0x1126), Value::Uint16(0x0100)],
+        name: b"Client Only",
+        attributes: [],
+    };
+
     static WITH_ADDITIONAL: &[ServiceRecord; 1] = sdp_record! {
         handle: 0x0004_0001,
         classes: [Uuid::Uuid16(0x110e)],
@@ -661,6 +740,15 @@ mod tests {
         ],
         attributes: [(0x0311, Value::Uint16(0x0051))],
     };
+
+    #[test]
+    fn empty_protocol_list_omits_protocol_descriptor_list() {
+        server::validate_records(std::slice::from_ref(&NO_BEARER)).unwrap();
+        assert!(
+            NO_BEARER.attribute(PROTOCOL_DESCRIPTOR_LIST).is_none(),
+            "bearer: none must not advertise an empty protocol list"
+        );
+    }
 
     #[test]
     fn record_macro_emits_the_shared_attribute_set() {
