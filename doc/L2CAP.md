@@ -25,6 +25,10 @@ Basic mode remains the fallback for any peer that cannot negotiate ERTM.
   6-bit Enhanced Control Field is always used.
 - **Legacy Retransmission mode** (0x01, §8.4). Superseded by ERTM.
 - **Flow Control mode** (0x02, §8.5). Superseded by ERTM.
+- **Connectionless data channel** (CID `0x0002`, G-frames; §3.2, §7.6) and the
+  Connectionless MTU information request (InfoType `0x0001`; §4.10, §4.11). No
+  profile in this workspace uses UCD; InfoType `0x0001` is reported as Not
+  supported and PDUs on CID `0x0002` are not routed.
 
 ## CIDs and channel table
 

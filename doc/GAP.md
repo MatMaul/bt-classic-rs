@@ -4,6 +4,19 @@ GAP covers local configuration, discoverability, connectability, discovery, name
 discovery, connection establishment/teardown, link information, and security.
 Service discovery is SDP.
 
+## Non-goals
+
+These GAP features are deliberately out of scope and will not be implemented.
+They are optional in Vol 3 Part C, and no profile in this workspace needs them.
+
+- **Limited discoverable mode / LIAC** (§4.1.2). Only general discoverable mode
+  (GIAC) is supported; the host never scans the LIAC, does not manage Class of
+  Device bit 13, and does not track the T_GAP(104) limited-discoverable timeout.
+- **Periodic Inquiry Mode** (`HCI_Periodic_Inquiry_Mode`, Vol 4 Part E §7.1.3–
+  §7.1.4). `start_inquiry` is a single one-shot Inquiry with a host-side safety
+  deadline; the controller is never put into periodic inquiry mode. Applications
+  that want continuous discovery re-arm `start_inquiry` from their own loop.
+
 ## Local configuration
 
 `HostConfig` includes:
