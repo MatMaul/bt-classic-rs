@@ -233,9 +233,11 @@ impl<
     }
 
     /// Replies to [`Event::UserPasskeyRequest`].
-    pub fn reply_passkey(&mut self, addr: BdAddr, passkey: u32) -> Result<(), Error> {
+    ///
+    /// The passkey is a validated [`Passkey`], so an out-of-range numeric
+    /// value cannot reach the controller.
+    pub fn reply_passkey(&mut self, addr: BdAddr, passkey: Passkey) -> Result<(), Error> {
         self.require_ready()?;
-        let passkey = Passkey::new(passkey).ok_or(Error::InvalidParameter)?;
         self.ensure_security_request(addr, SecurityRequestKind::UserPasskey)?;
 
         self.enqueue_command(
@@ -1549,7 +1551,8 @@ mod tests {
             host.poll_event(),
             Some(Event::UserPasskeyRequest { addr: link_addr() })
         );
-        host.reply_passkey(link_addr(), 42).unwrap();
+        host.reply_passkey(link_addr(), Passkey::new(42).unwrap())
+            .unwrap();
         assert_eq!(
             host.poll_command().expect("passkey reply").opcode(),
             crate::hci::codes::op::USER_PASSKEY_REQUEST_REPLY
@@ -1564,7 +1567,10 @@ mod tests {
         // No passkey prompt is pending; only the link-key prompt is. An
         // answer for the wrong kind reports that the prompt is missing instead
         // of refusing it as an unexpected event forever.
-        assert_eq!(host.reply_passkey(link_addr(), 42), Err(Error::NotFound));
+        assert_eq!(
+            host.reply_passkey(link_addr(), Passkey::new(42).unwrap()),
+            Err(Error::NotFound)
+        );
 
         // The link-key prompt itself is still answerable.
         let key = LinkKey::new([0x5a; 16]);
@@ -1617,7 +1623,8 @@ mod tests {
             host.poll_event(),
             Some(Event::UserPasskeyRequest { addr: link_addr() })
         );
-        host.reply_passkey(link_addr(), 42).unwrap();
+        host.reply_passkey(link_addr(), Passkey::new(42).unwrap())
+            .unwrap();
 
         let command = host.poll_command().expect("first security reply");
         assert_eq!(

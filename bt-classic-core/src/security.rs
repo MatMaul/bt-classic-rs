@@ -146,13 +146,13 @@ pub enum SecurityAction {
         /// Legacy PIN.
         pin: PinCode,
     },
-    /// Answer `User Passkey Request` with a configured passkey.
+    /// Answer `User Passkey Request` with a validated passkey.
     ReplyPasskey {
         /// Remote address.
         addr: BdAddr,
         /// Passkey value. Redacted from `Debug` and `defmt` output.
         #[debug("{:?}", "***")]
-        passkey: u32,
+        passkey: Passkey,
     },
     /// Authorize a pairing request reported as `Event::PairingRequest`.
     ///
@@ -822,7 +822,7 @@ impl SecurityManager {
                 match self.policy.passkey {
                     PasskeyPolicy::Fixed(passkey) => self.queue(SecurityAction::ReplyPasskey {
                         addr: *addr,
-                        passkey: passkey.raw(),
+                        passkey,
                     }),
                     PasskeyPolicy::Reject => self.queue(SecurityAction::Reject {
                         addr: *addr,
@@ -1022,10 +1022,7 @@ impl SecurityManager {
             return Err(Error::NotFound);
         }
         self.pending = None;
-        self.queue(SecurityAction::ReplyPasskey {
-            addr,
-            passkey: passkey.raw(),
-        });
+        self.queue(SecurityAction::ReplyPasskey { addr, passkey });
         Ok(())
     }
 
@@ -1504,7 +1501,7 @@ mod tests {
             security.pop_action(),
             Some(SecurityAction::ReplyPasskey {
                 addr: PEER,
-                passkey: 42,
+                passkey: Passkey::new(42).unwrap(),
             })
         );
     }
@@ -1566,7 +1563,7 @@ mod tests {
             security.pop_action(),
             Some(SecurityAction::ReplyPasskey {
                 addr: PEER,
-                passkey: 42,
+                passkey: Passkey::new(42).unwrap(),
             })
         );
         assert_eq!(
@@ -2514,7 +2511,7 @@ mod tests {
     fn security_actions_and_policy_redact_passkeys_in_debug() {
         let action = SecurityAction::ReplyPasskey {
             addr: PEER,
-            passkey: 987_654,
+            passkey: Passkey::new(987_654).unwrap(),
         };
         let text = format!("{action:?}");
         assert!(!text.contains("987654"), "{text}");

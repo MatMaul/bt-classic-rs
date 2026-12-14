@@ -3,7 +3,7 @@ mod support;
 use bt_classic_core::{
     AssociationModel, AuthenticationRequirements, BdAddr, ChannelState, ClassOfDevice, ConnHandle,
     DefaultHost, Duration, EncryptionEnabled, Error, Event, HostConfig, Instant, IoCapabilities,
-    LinkKey, LinkKeyType, OobData, PbFlag, PinCode, PsmPolicy, Reason, SecurityLevel,
+    LinkKey, LinkKeyType, OobData, Passkey, PbFlag, PinCode, PsmPolicy, Reason, SecurityLevel,
     SecurityManager, SecurityNotice, SecurityRequestKind, SecurityRequirements, SecurityStage,
     SecurityState, Status, StoredLinkKey, hci::codes::op,
 };
@@ -389,17 +389,14 @@ fn ssp_passkey_and_oob_flows() {
         stack.poll_event(),
         Some(Event::UserPasskeyRequest { addr: PEER })
     );
-    stack.reply_passkey(PEER, 42).unwrap();
+    stack
+        .reply_passkey(PEER, Passkey::new(42).unwrap())
+        .unwrap();
     let command = poll_one(&mut stack);
     assert_eq!(command.opcode(), op::USER_PASSKEY_REQUEST_REPLY);
     let packet = encode(&command);
     assert_eq!(&packet[9..13], &42u32.to_le_bytes());
     controller.command_complete(&mut stack, now, command.opcode(), &[Status::SUCCESS.raw()]);
-
-    assert_eq!(
-        stack.reply_passkey(PEER, 1_000_000),
-        Err(Error::InvalidParameter)
-    );
 
     controller.user_passkey_notification(&mut stack, now, PEER, 987654);
     match stack.poll_event().unwrap() {
@@ -1248,7 +1245,9 @@ fn security_prompt_expires_with_the_security_timeout() {
         stack.poll_event(),
         Some(Event::UserPasskeyRequest { addr: PEER })
     );
-    stack.reply_passkey(PEER, 42).unwrap();
+    stack
+        .reply_passkey(PEER, Passkey::new(42).unwrap())
+        .unwrap();
     assert_eq!(
         poll_one(&mut stack).opcode(),
         op::USER_PASSKEY_REQUEST_REPLY
