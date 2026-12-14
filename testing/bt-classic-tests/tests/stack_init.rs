@@ -589,8 +589,12 @@ fn maximal_inbound_sco_packet_is_accepted() {
             .handle_sco_data(now, header, &vec![0u8; usize::from(sco_len)])
             .is_ok()
     );
-    assert_eq!(
-        stack.handle_sco_data(now, header, &vec![0u8; usize::from(sco_len) + 1]),
-        Err(Error::BufferTooSmall)
+    let errors_before = stack.sco_protocol_errors();
+    assert!(
+        stack
+            .handle_sco_data(now, header, &vec![0u8; usize::from(sco_len) + 1])
+            .is_ok(),
+        "an oversized inbound packet is dropped, not a fatal transport error"
     );
+    assert_eq!(stack.sco_protocol_errors(), errors_before + 1);
 }

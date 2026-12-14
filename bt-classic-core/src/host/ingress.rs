@@ -392,9 +392,9 @@ impl<
     /// spec, Vol 4, Part E, section 5.4.3); the decoded value is surfaced in
     /// [`Event::ScoData`]. Unknown handles are ignored and counted
     /// in [`Self::sco_protocol_errors`]. A payload larger than the host's
-    /// `SCO_MTU` is rejected, and one larger than the link's negotiated RX
+    /// `SCO_MTU` is dropped, and one larger than the link's negotiated RX
     /// packet length (`rx_packet_length`, when non-zero) is dropped; both are
-    /// counted in [`Self::sco_protocol_errors`]. If the link's previous RX
+    /// counted in [`Self::sco_protocol_errors`] and return `Ok(())`. If the link's previous RX
     /// packet has not been consumed yet, the new packet is dropped and reported
     /// with [`Event::ScoRxOverrun`].
     pub fn handle_sco_data(
@@ -428,7 +428,7 @@ impl<
                 u16("len", data.len().min(u16::MAX as usize) as u16)
             );
             self.sco.protocol_errors = self.sco.protocol_errors.saturating_add(1);
-            return Err(Error::BufferTooSmall);
+            return Ok(());
         }
 
         let Some((full, rx_packet_length)) = self
