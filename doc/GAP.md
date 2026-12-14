@@ -379,6 +379,15 @@ returns the stored `StoredLinkKey`, and `SecurityManager::link_keys()` iterates
 every stored peer for persistence. A `Changed Combination` notification keeps
 the type it replaces, matching `SecurityState`.
 
+Vol 4 Part E §7.7.24 states that the host is responsible for remembering the
+key type before a link-key change. A reused stored bond does not produce a new
+`Link Key Notification`, so `Host::reply_link_key` takes the persisted type and
+records it on the link. A later `Changed Combination` notification then keeps
+that type instead of leaving the link untyped. When the type is passed as
+`None`, or when a changed-combination notification arrives with no prior type,
+the link stays untyped and cannot prove a Level 2+ requirement: the host must
+not invent a strength the controller never reported.
+
 Pairing authorization:
 
 - `SecurityConfig::pairing_authorization` defaults to

@@ -267,7 +267,20 @@ impl<
     }
 
     /// Replies to [`Event::LinkKeyRequest`] with an application-owned key.
-    pub fn reply_link_key(&mut self, addr: BdAddr, key: &LinkKey) -> Result<(), Error> {
+    ///
+    /// `key_type` is the type reported with the key when it was first created,
+    /// or `None` when the application does not know it. Vol 4 Part E §7.7.24
+    /// makes the host responsible for remembering the type prior to a link-key
+    /// change, so the host records it on the link: a later `Link Key
+    /// Notification` reporting [`LinkKeyType::ChangedCombination`] then keeps
+    /// the strength of the key it replaces instead of forgetting it. A key
+    /// whose type is unknown cannot prove a Level 2+ link-key requirement.
+    pub fn reply_link_key(
+        &mut self,
+        addr: BdAddr,
+        key: &LinkKey,
+        key_type: Option<LinkKeyType>,
+    ) -> Result<(), Error> {
         self.require_ready()?;
         self.ensure_security_request(addr, SecurityRequestKind::LinkKey)?;
 
@@ -278,6 +291,14 @@ impl<
             }),
             Command::LinkKeyRequestReply { addr, key: *key },
         )?;
+        // Remember the type of the key now in use so a subsequent changed
+        // combination key inherits it (Vol 4 Part E §7.7.24 note). Keep an
+        // already known type when the caller passes `None`.
+        if key_type.is_some()
+            && let Some(connection) = self.gap.connection_mut_by_addr(addr)
+        {
+            connection.security.key_type = key_type;
+        }
         Ok(())
     }
 
@@ -1444,11 +1465,11 @@ mod tests {
         link_key_request(&mut host);
         let key = LinkKey::new([0x5a; 16]);
 
-        host.reply_link_key(link_addr(), &key).unwrap();
+        host.reply_link_key(link_addr(), &key, None).unwrap();
         // A second reply while the first is awaiting command status is refused
         // instead of being queued twice.
         assert_eq!(
-            host.reply_link_key(link_addr(), &key),
+            host.reply_link_key(link_addr(), &key, None),
             Err(Error::WouldBlock)
         );
 
@@ -1471,7 +1492,7 @@ mod tests {
                 .security_request(link_addr(), SecurityRequestKind::LinkKey)
                 .is_some()
         );
-        host.reply_link_key(link_addr(), &key).unwrap();
+        host.reply_link_key(link_addr(), &key, None).unwrap();
         assert!(host.poll_command().is_some());
     }
 
@@ -1481,7 +1502,7 @@ mod tests {
         link_key_request(&mut host);
         let key = LinkKey::new([0x5a; 16]);
 
-        host.reply_link_key(link_addr(), &key).unwrap();
+        host.reply_link_key(link_addr(), &key, None).unwrap();
         let command = host.poll_command().expect("link key reply");
         host.handle_command_status(Status::SUCCESS, 1, command.opcode())
             .unwrap();
@@ -1492,7 +1513,10 @@ mod tests {
                 .is_none()
         );
         assert_eq!(host.poll_event(), None);
-        assert_eq!(host.reply_link_key(link_addr(), &key), Err(Error::NotFound));
+        assert_eq!(
+            host.reply_link_key(link_addr(), &key, None),
+            Err(Error::NotFound)
+        );
     }
 
     #[test]
@@ -1501,7 +1525,7 @@ mod tests {
         link_key_request(&mut host);
         let key = LinkKey::new([0x5a; 16]);
 
-        host.reply_link_key(link_addr(), &key).unwrap();
+        host.reply_link_key(link_addr(), &key, None).unwrap();
         let command = host.poll_command().expect("link key reply");
         let deadline = host.next_deadline().expect("command deadline");
         host.handle_timeout(deadline);
@@ -1574,7 +1598,7 @@ mod tests {
 
         // The link-key prompt itself is still answerable.
         let key = LinkKey::new([0x5a; 16]);
-        host.reply_link_key(link_addr(), &key).unwrap();
+        host.reply_link_key(link_addr(), &key, None).unwrap();
     }
 
     #[test]
@@ -1590,7 +1614,10 @@ mod tests {
                 .is_none()
         );
         let key = LinkKey::new([0x5a; 16]);
-        assert_eq!(host.reply_link_key(link_addr(), &key), Err(Error::NotFound));
+        assert_eq!(
+            host.reply_link_key(link_addr(), &key, None),
+            Err(Error::NotFound)
+        );
     }
 
     #[test]
@@ -1606,7 +1633,10 @@ mod tests {
                 .is_none()
         );
         let key = LinkKey::new([0x5a; 16]);
-        assert_eq!(host.reply_link_key(link_addr(), &key), Err(Error::NotFound));
+        assert_eq!(
+            host.reply_link_key(link_addr(), &key, None),
+            Err(Error::NotFound)
+        );
     }
 
     #[test]
@@ -1617,7 +1647,7 @@ mod tests {
 
         // Queue two different replies. The first is sent and times out; the
         // second is still queued when the transport fault clears the queue.
-        host.reply_link_key(link_addr(), &key).unwrap();
+        host.reply_link_key(link_addr(), &key, None).unwrap();
         host.handle_user_passkey_request(link_addr());
         assert_eq!(
             host.poll_event(),
@@ -1672,7 +1702,7 @@ mod tests {
         // Enqueue the reply but do not send it: a disconnect must drop the
         // queued command rather than letting a stale reply reach a link that no
         // longer exists.
-        host.reply_link_key(link_addr(), &key).unwrap();
+        host.reply_link_key(link_addr(), &key, None).unwrap();
         host.handle_disconnection_complete(
             Status::SUCCESS,
             link_handle(),
@@ -1686,7 +1716,10 @@ mod tests {
                 .is_none()
         );
         assert!(host.poll_command().is_none());
-        assert_eq!(host.reply_link_key(link_addr(), &key), Err(Error::NotFound));
+        assert_eq!(
+            host.reply_link_key(link_addr(), &key, None),
+            Err(Error::NotFound)
+        );
     }
 
     #[test]
@@ -2210,6 +2243,64 @@ mod tests {
         assert_eq!(
             host.security(link_handle()).expect("security").key_type,
             Some(LinkKeyType::AuthenticatedCombination)
+        );
+    }
+
+    #[test]
+    fn replied_stored_key_type_is_remembered_across_a_changed_combination() {
+        // Vol 4 Part E §7.7.24 makes the host responsible for remembering the
+        // key type before a change. A key reused from application storage is
+        // not reported again by the controller, so the type supplied with the
+        // reply must be recorded on the link; a later changed-combination
+        // notification then keeps it instead of forgetting the bond's strength.
+        let mut host = ready_host_with(HostConfig::default());
+        link_key_request(&mut host);
+        let key = LinkKey::new([0x47; 16]);
+        host.reply_link_key(
+            link_addr(),
+            &key,
+            Some(LinkKeyType::AuthenticatedCombination),
+        )
+        .unwrap();
+        assert_eq!(
+            host.security(link_handle()).expect("security").key_type,
+            Some(LinkKeyType::AuthenticatedCombination)
+        );
+
+        host.handle_link_key_notification(
+            link_addr(),
+            LinkKey::new([0x48; 16]),
+            LinkKeyType::ChangedCombination,
+        );
+
+        assert_eq!(
+            host.security(link_handle()).expect("security").key_type,
+            Some(LinkKeyType::AuthenticatedCombination)
+        );
+    }
+
+    #[test]
+    fn replied_key_without_a_type_does_not_invent_one() {
+        // An application that does not know the type cannot make the link
+        // prove a Level 2+ requirement, and a changed combination key must not
+        // conjure a type from nothing.
+        let mut host = ready_host_with(HostConfig::default());
+        link_key_request(&mut host);
+        let key = LinkKey::new([0x49; 16]);
+        host.reply_link_key(link_addr(), &key, None).unwrap();
+        assert_eq!(
+            host.security(link_handle()).expect("security").key_type,
+            None
+        );
+
+        host.handle_link_key_notification(
+            link_addr(),
+            LinkKey::new([0x4a; 16]),
+            LinkKeyType::ChangedCombination,
+        );
+        assert_eq!(
+            host.security(link_handle()).expect("security").key_type,
+            None
         );
     }
 

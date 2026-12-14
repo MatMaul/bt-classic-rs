@@ -49,7 +49,7 @@ fn link_key_request_before_connection_is_answered_and_notified() {
     );
 
     let key = LinkKey::new([0x5a; 16]);
-    stack.reply_link_key(PEER, &key).unwrap();
+    stack.reply_link_key(PEER, &key, None).unwrap();
     let command = poll_one(&mut stack);
     assert_eq!(command.opcode(), op::LINK_KEY_REQUEST_REPLY);
     let packet = encode(&command);
@@ -58,12 +58,15 @@ fn link_key_request_before_connection_is_answered_and_notified() {
 
     // The request is only cleared once the controller confirms the reply; a
     // duplicate is refused while that command is in flight.
-    assert_eq!(stack.reply_link_key(PEER, &key), Err(Error::WouldBlock));
+    assert_eq!(
+        stack.reply_link_key(PEER, &key, None),
+        Err(Error::WouldBlock)
+    );
     controller.command_status(&mut stack, now, command.opcode(), Status::SUCCESS);
 
     // A duplicate reply is rejected deterministically once the prompt is
     // answered.
-    assert_eq!(stack.reply_link_key(PEER, &key), Err(Error::NotFound));
+    assert_eq!(stack.reply_link_key(PEER, &key, None), Err(Error::NotFound));
 
     controller.link_key_notification(
         &mut stack,
@@ -138,7 +141,7 @@ fn rejected_security_reply_is_reported_and_can_be_retried() {
     );
 
     let key = LinkKey::new([0x5a; 16]);
-    stack.reply_link_key(PEER, &key).unwrap();
+    stack.reply_link_key(PEER, &key, None).unwrap();
     let command = poll_one(&mut stack);
     assert_eq!(command.opcode(), op::LINK_KEY_REQUEST_REPLY);
 
@@ -160,13 +163,13 @@ fn rejected_security_reply_is_reported_and_can_be_retried() {
     );
 
     // The request was kept, so the application can retry the reply.
-    stack.reply_link_key(PEER, &key).unwrap();
+    stack.reply_link_key(PEER, &key, None).unwrap();
     let command = poll_one(&mut stack);
     assert_eq!(command.opcode(), op::LINK_KEY_REQUEST_REPLY);
     controller.command_status(&mut stack, now, command.opcode(), Status::SUCCESS);
 
     // A confirmed reply clears the prompt.
-    assert_eq!(stack.reply_link_key(PEER, &key), Err(Error::NotFound));
+    assert_eq!(stack.reply_link_key(PEER, &key, None), Err(Error::NotFound));
 }
 
 #[test]
@@ -1237,7 +1240,7 @@ fn security_prompt_expires_with_the_security_timeout() {
 
     // The stale prompt is gone, so answering it reports a missing prompt.
     let key = LinkKey::new([0x5a; 16]);
-    assert_eq!(stack.reply_link_key(PEER, &key), Err(Error::NotFound));
+    assert_eq!(stack.reply_link_key(PEER, &key, None), Err(Error::NotFound));
 
     // A fresh prompt for the same peer is accepted and answered.
     controller.user_passkey_request(&mut stack, expired, PEER);
@@ -1270,7 +1273,7 @@ fn simple_pairing_complete_clears_a_pending_security_prompt() {
     while stack.poll_event().is_some() {}
 
     let key = LinkKey::new([0x5a; 16]);
-    assert_eq!(stack.reply_link_key(PEER, &key), Err(Error::NotFound));
+    assert_eq!(stack.reply_link_key(PEER, &key, None), Err(Error::NotFound));
 }
 
 #[test]
@@ -1291,7 +1294,7 @@ fn authentication_complete_clears_a_pending_security_prompt() {
     while stack.poll_event().is_some() {}
 
     let key = LinkKey::new([0x5a; 16]);
-    assert_eq!(stack.reply_link_key(PEER, &key), Err(Error::NotFound));
+    assert_eq!(stack.reply_link_key(PEER, &key, None), Err(Error::NotFound));
 }
 
 #[test]
@@ -1551,7 +1554,7 @@ fn disconnect_clears_security_state_and_pending_requests() {
     );
     assert_eq!(stack.security(handle), None);
     assert_eq!(
-        stack.reply_link_key(PEER, &LinkKey::new([0; 16])),
+        stack.reply_link_key(PEER, &LinkKey::new([0; 16]), None),
         Err(Error::NotFound)
     );
 }

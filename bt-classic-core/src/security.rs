@@ -122,6 +122,11 @@ pub enum SecurityAction {
         addr: BdAddr,
         /// Link key reported earlier by the controller.
         key: LinkKey,
+        /// Type reported with the key, or `None` when it is unknown.
+        ///
+        /// Vol 4 Part E §7.7.24 makes the host responsible for remembering the
+        /// type prior to a link-key change, so it is carried with the reply.
+        key_type: Option<LinkKeyType>,
     },
     /// Answer `Link Key Request` negatively because no stored key proves the
     /// active security requirements.
@@ -367,8 +372,18 @@ impl defmt::Format for SecurityAction {
             Self::ReplyUserConfirmation { addr, accept } => {
                 defmt::write!(f, "ReplyUserConfirmation(addr={}, accept={})", addr, accept)
             }
-            Self::ReplyLinkKey { addr, key } => {
-                defmt::write!(f, "ReplyLinkKey(addr={}, key={})", addr, key)
+            Self::ReplyLinkKey {
+                addr,
+                key,
+                key_type,
+            } => {
+                defmt::write!(
+                    f,
+                    "ReplyLinkKey(addr={}, key={}, key_type={:?})",
+                    addr,
+                    key,
+                    key_type
+                )
             }
             Self::RejectLinkKey { addr, require_mitm } => {
                 defmt::write!(
@@ -746,6 +761,7 @@ impl SecurityManager {
                             SecurityAction::ReplyLinkKey {
                                 addr: *addr,
                                 key: entry.key,
+                                key_type: entry.key_type,
                             }
                         } else {
                             SecurityAction::RejectLinkKey {
@@ -1244,7 +1260,11 @@ impl SecurityManager {
                 SecurityAction::ReplyUserConfirmation { addr, accept } => {
                     stack.reply_user_confirmation(addr, accept)
                 }
-                SecurityAction::ReplyLinkKey { addr, key } => stack.reply_link_key(addr, &key),
+                SecurityAction::ReplyLinkKey {
+                    addr,
+                    key,
+                    key_type,
+                } => stack.reply_link_key(addr, &key, key_type),
                 SecurityAction::RejectLinkKey { addr, require_mitm } => {
                     let result = stack.reject_pairing(addr, Reason::PIN_OR_KEY_MISSING);
                     if result.is_ok() && require_mitm {
@@ -1655,7 +1675,11 @@ mod tests {
         security.handle_event(&Event::LinkKeyRequest { addr: PEER });
         assert_eq!(
             security.pop_action(),
-            Some(SecurityAction::ReplyLinkKey { addr: PEER, key })
+            Some(SecurityAction::ReplyLinkKey {
+                addr: PEER,
+                key,
+                key_type: Some(LinkKeyType::AuthenticatedCombination),
+            })
         );
     }
 
@@ -1694,7 +1718,11 @@ mod tests {
         security.handle_event(&Event::LinkKeyRequest { addr: PEER });
         assert_eq!(
             security.pop_action(),
-            Some(SecurityAction::ReplyLinkKey { addr: PEER, key })
+            Some(SecurityAction::ReplyLinkKey {
+                addr: PEER,
+                key,
+                key_type: Some(LinkKeyType::AuthenticatedCombination),
+            })
         );
     }
 
@@ -1725,7 +1753,11 @@ mod tests {
         relaxed.handle_event(&Event::LinkKeyRequest { addr: PEER });
         assert_eq!(
             relaxed.pop_action(),
-            Some(SecurityAction::ReplyLinkKey { addr: PEER, key })
+            Some(SecurityAction::ReplyLinkKey {
+                addr: PEER,
+                key,
+                key_type: Some(LinkKeyType::UnauthenticatedCombination),
+            })
         );
     }
 
@@ -1769,7 +1801,11 @@ mod tests {
         relaxed.handle_event(&Event::LinkKeyRequest { addr: PEER });
         assert_eq!(
             relaxed.pop_action(),
-            Some(SecurityAction::ReplyLinkKey { addr: PEER, key })
+            Some(SecurityAction::ReplyLinkKey {
+                addr: PEER,
+                key,
+                key_type: None,
+            })
         );
     }
 
@@ -1851,6 +1887,7 @@ mod tests {
             Some(SecurityAction::ReplyLinkKey {
                 addr: PEER,
                 key: first,
+                key_type: Some(LinkKeyType::AuthenticatedCombination),
             })
         );
         security.handle_event(&Event::LinkKeyRequest { addr: OTHER });
@@ -1859,6 +1896,7 @@ mod tests {
             Some(SecurityAction::ReplyLinkKey {
                 addr: OTHER,
                 key: second,
+                key_type: Some(LinkKeyType::AuthenticatedCombination),
             })
         );
     }
