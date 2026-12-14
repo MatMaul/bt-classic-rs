@@ -1478,16 +1478,20 @@ mod tests {
 
     #[test]
     fn config_timeouts_are_clamped_at_construction() {
-        let mut config = HostConfig::default();
-        config.page_timeout = 0;
-        config.connection_accept_timeout = 0xffff;
+        let config = HostConfig {
+            page_timeout: 0,
+            connection_accept_timeout: 0xffff,
+            ..HostConfig::default()
+        };
         let stack: Host = Host::new(config);
         assert_eq!(stack.config.page_timeout, 0x0001);
         assert_eq!(stack.config.connection_accept_timeout, 0xb540);
 
-        let mut config = HostConfig::default();
-        config.page_timeout = 0xffff;
-        config.connection_accept_timeout = 0;
+        let config = HostConfig {
+            page_timeout: 0xffff,
+            connection_accept_timeout: 0,
+            ..HostConfig::default()
+        };
         let stack: Host = Host::new(config);
         assert_eq!(stack.config.page_timeout, 0xffff);
         assert_eq!(stack.config.connection_accept_timeout, 0x0001);

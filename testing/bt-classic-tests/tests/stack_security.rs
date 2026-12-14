@@ -1791,40 +1791,13 @@ fn security_manager_level_zero_becomes_ready_without_encryption() {
     let mut security =
         SecurityManager::new(PinCode::new(b"1234").unwrap()).with_level(SecurityLevel::Level0);
     security.on_connected(handle);
-    security.service(now, &mut stack);
-    assert_eq!(poll_one(&mut stack).opcode(), op::AUTHENTICATION_REQUESTED);
-    controller.command_status(
-        &mut stack,
-        now,
-        op::AUTHENTICATION_REQUESTED,
-        Status::SUCCESS,
-    );
-    controller.authentication_complete(&mut stack, now, Status::SUCCESS, handle);
-    let event = stack.poll_event().expect("authentication event");
-    security.handle_event(&event);
-
     assert_eq!(security.stage(), SecurityStage::Ready);
     assert!(security.is_ready());
-    assert!(security.is_authenticated_unencrypted());
-    assert_eq!(
-        security.poll_notice(),
-        Some(SecurityNotice::AuthenticationComplete {
-            handle: Some(handle),
-            addr: PEER,
-            status: Status::SUCCESS,
-        })
-    );
-    assert_eq!(
-        security.poll_notice(),
-        Some(SecurityNotice::AuthenticatedUnencrypted {
-            handle,
-            ready: true,
-        })
-    );
 
-    // Level 0 does not require the manager to request encryption.
+    // Level 0 skips authentication entirely and does not request encryption.
     security.service(now, &mut stack);
     assert_eq!(stack.poll_command(), None);
+    assert_eq!(security.poll_notice(), None);
 }
 
 #[test]
