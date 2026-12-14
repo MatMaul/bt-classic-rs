@@ -196,18 +196,6 @@ pub const ERTM_MIN_TX_WINDOW: u8 = 1;
 /// The largest valid ERTM transmit window.
 pub const ERTM_MAX_TX_WINDOW: u8 = 63;
 
-/// The smallest non-zero ERTM retransmission timeout, in milliseconds.
-pub const ERTM_MIN_RETRANSMISSION_TIMEOUT: u16 = 200;
-
-/// The largest valid ERTM retransmission timeout, in milliseconds.
-pub const ERTM_MAX_RETRANSMISSION_TIMEOUT: u16 = 12_000;
-
-/// The smallest non-zero ERTM monitor timeout, in milliseconds.
-pub const ERTM_MIN_MONITOR_TIMEOUT: u16 = 1_000;
-
-/// The largest valid ERTM monitor timeout, in milliseconds.
-pub const ERTM_MAX_MONITOR_TIMEOUT: u16 = 12_000;
-
 /// The ACL-U retransmission timer floor when no flush timeout exists, in
 /// milliseconds.
 ///
@@ -438,13 +426,13 @@ pub struct ErtmParams {
     /// (see [`ERTM_INFINITE_MAX_TRANSMIT`]). A non-zero value caps the retries
     /// of both I-frames and the WAIT_F poll before the channel closes.
     pub max_transmit: u8,
-    /// Retransmission timeout in milliseconds (0, or 200-12000).
+    /// Retransmission timeout in milliseconds (any 16-bit value).
     ///
     /// Zero is the value required in a Configure Request over ACL-U
     /// (§8.6.2.1); the effective local timer is then derived from the link's
     /// flush timeout, or from the ACL-U no-flush floor.
     pub retransmission_timeout: u16,
-    /// Monitor timeout in milliseconds (0, or 1000-12000).
+    /// Monitor timeout in milliseconds (any 16-bit value).
     ///
     /// Zero is the value required in a Configure Request over ACL-U
     /// (§8.6.2.1); the effective local timer is then derived from the link's
@@ -466,21 +454,15 @@ impl ErtmParams {
 
     /// Returns whether every field is within the specification range.
     ///
-    /// The timeout fields accept zero, which is the value required in a
-    /// Configure Request over ACL-U (§8.6.2.1); a non-zero value must still be
-    /// inside the option's range. `max_transmit` is accepted over its full
+    /// The timeout fields are plain 16-bit millisecond fields with no
+    /// specified bounds beyond zero being the value required in a Configure
+    /// Request over ACL-U (§8.6.2.1), so every u16 is accepted; effective
+    /// timers are floored locally. `max_transmit` is accepted over its full
     /// range, including zero, which means unlimited retransmissions in Enhanced
     /// Retransmission mode.
     #[must_use]
     pub const fn is_valid(&self) -> bool {
-        self.tx_window >= ERTM_MIN_TX_WINDOW
-            && self.tx_window <= ERTM_MAX_TX_WINDOW
-            && (self.retransmission_timeout == 0
-                || (self.retransmission_timeout >= ERTM_MIN_RETRANSMISSION_TIMEOUT
-                    && self.retransmission_timeout <= ERTM_MAX_RETRANSMISSION_TIMEOUT))
-            && (self.monitor_timeout == 0
-                || (self.monitor_timeout >= ERTM_MIN_MONITOR_TIMEOUT
-                    && self.monitor_timeout <= ERTM_MAX_MONITOR_TIMEOUT))
+        self.tx_window >= ERTM_MIN_TX_WINDOW && self.tx_window <= ERTM_MAX_TX_WINDOW
     }
 
     /// Returns the effective Retransmission timeout for an ACL-U link, in
@@ -1177,7 +1159,7 @@ impl ConnectionResult {
 
 #[cfg(test)]
 mod tests {
-    use super::Psm;
+    use super::{ErtmParams, Psm};
 
     #[test]
     fn valid_fixed_psms_are_accepted() {
@@ -1198,6 +1180,22 @@ mod tests {
             assert!(psm.is_dynamic(), "{raw:#06x} should be dynamic");
             assert!(!psm.is_fixed(), "{raw:#06x} should not be fixed");
         }
+    }
+
+    #[test]
+    fn ertm_accepts_any_timeout_value() {
+        let mut params = ErtmParams::new();
+        assert!(params.is_valid());
+        // Any 16-bit timeout is accepted; effective timers are floored
+        // locally rather than rejecting the peer's configure request.
+        for timeout in [0u16, 1, 199, 200, 999, 1_000, 12_000, 12_001, u16::MAX] {
+            params.retransmission_timeout = timeout;
+            assert!(params.is_valid(), "retransmission timeout {timeout}");
+            params.monitor_timeout = timeout;
+            assert!(params.is_valid(), "monitor timeout {timeout}");
+        }
+        params.tx_window = 0;
+        assert!(!params.is_valid());
     }
 
     #[test]

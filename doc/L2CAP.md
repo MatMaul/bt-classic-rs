@@ -598,7 +598,8 @@ frame format, sequence space, SAR, MPS, and FCS, but is not acknowledged.
   channel reaches `Open`, §5.4 permits a reconfiguration to change only these
   two timers; non-zero requested values are adopted (floored like a local
   value) by the live channel and advertised in the response, while zero keeps
-  the locally derived timer.
+  the locally derived timer. `ErtmParams::is_valid` accepts every 16-bit timeout
+  value, since §5.4 defines no bounds beyond the field width.
 - **ERTM zero timeouts in a peer request:** some peers (CSR-based headsets, for
   example) leave the retransmission and monitor timeout fields zero. Zero is the
   required ACL-U value, so `parse_config_options` accepts it unchanged instead
