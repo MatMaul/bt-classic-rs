@@ -325,6 +325,21 @@ applied from `SecurityManager::service`. BTstack may send its own
 overlap an explicit `encrypt` call; `SecurityManager` retries `WouldBlock`. See
 [Interoperability](INTEROP.md).
 
+SSP user interaction is selected by `SecurityPolicy`. Numeric Comparison is
+MITM-protected only when the user compares the six-digit value on both devices
+(Vol 2 Part H §7.2.1 step 8), and Passkey Entry needs a real passkey. Set
+`SecurityPolicy::user_confirmation` to `UserConfirmationPolicy::Deferred` (or
+`SecurityPolicy::passkey` to `PasskeyPolicy::Deferred`) to leave the controller
+prompt outstanding; the manager reports
+`SecurityNotice::UserConfirmation { addr, numeric_value }` /
+`SecurityNotice::UserPasskeyRequest { addr }` and the application answers with
+`SecurityManager::confirm_user_confirmation(addr, accept)` or
+`SecurityManager::enter_passkey(addr, passkey)` before its next `service` pass. `UserConfirmationPolicy::Accept`/`Reject` and
+`PasskeyPolicy::Fixed`/`Reject` answer immediately, which is appropriate for a
+`NoInputNoOutput` device. A `Deferred` answer returns `Error::NotFound` once the
+prompt is no longer outstanding (answered, expired, or replaced), so a late UI
+decision cannot answer a different prompt.
+
 Readiness follows Security Mode 4 (§5.2.2): `SecurityManager::is_ready()` means
 the link is authenticated **and** encrypted. An authenticated but unencrypted
 link stays in `SecurityStage::Authenticated`, so a profile gated on

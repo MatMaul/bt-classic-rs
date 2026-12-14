@@ -287,8 +287,9 @@ requirements; whether Zephyr's MNS server requires encryption.
 against a live peer.
 
 **Why:** The encrypted interop tests currently use Just Works and always pair
-from scratch. `bt-classic-core` already exposes `SecurityPolicy::passkey`,
-`accept_user_confirmation`, `HostConfig::security.io_capability`,
+from scratch. `bt-classic-core` already exposes `SecurityPolicy::passkey`
+(`PasskeyPolicy`), `SecurityPolicy::user_confirmation`
+(`UserConfirmationPolicy`), `HostConfig::security.io_capability`,
 `SecurityManager::store_link_key`, and `LinkKeyNotification`, but the live suite
 does not drive them.
 

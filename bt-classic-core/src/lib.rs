@@ -162,7 +162,7 @@ pub use sdp::{
     Service, ServiceRecord, ServiceSet, Uuid, Value, well_known,
 };
 pub use security::{
-    MAX_STORED_LINK_KEYS, SecurityAction, SecurityManager, SecurityNotice, SecurityPolicy,
-    SecurityStage, StoredLinkKey,
+    MAX_STORED_LINK_KEYS, PasskeyPolicy, SecurityAction, SecurityManager, SecurityNotice,
+    SecurityPolicy, SecurityStage, StoredLinkKey, UserConfirmationPolicy,
 };
 pub use time::{Duration, Instant, earliest};

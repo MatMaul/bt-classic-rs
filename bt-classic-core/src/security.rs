@@ -38,7 +38,7 @@
 
 use crate::collections::{Deque, Vec};
 
-use crate::addr::{BdAddr, ConnHandle, LinkKey, LinkKeyType, PinCode};
+use crate::addr::{BdAddr, ConnHandle, LinkKey, LinkKeyType, Passkey, PinCode};
 use crate::error::Error;
 use crate::event::Event;
 use crate::gap::{
@@ -180,10 +180,17 @@ pub enum SecurityAction {
 
 /// A security event the application may want to surface to the user.
 ///
-/// The manager has already queued the configured reply; notices carry the
-/// values a UI needs (a numeric comparison value or a passkey) plus the
-/// progress of the authentication and encryption procedures. Retrieve them
-/// from [`SecurityManager::poll_notice`].
+/// For the prompts the policy answers automatically, the manager has already
+/// queued the reply; notices carry the values a UI needs (a numeric comparison
+/// value or a passkey) plus the progress of the authentication and encryption
+/// procedures. When the policy is
+/// [`UserConfirmationPolicy::Deferred`] or [`PasskeyPolicy::Deferred`], the
+/// prompt is left outstanding and the application must answer
+/// [`SecurityNotice::UserConfirmation`] with
+/// [`SecurityManager::confirm_user_confirmation`] or
+/// [`SecurityNotice::UserPasskeyRequest`] with
+/// [`SecurityManager::enter_passkey`]. Retrieve notices from
+/// [`SecurityManager::poll_notice`].
 #[derive(Clone, Copy, PartialEq, Eq, derive_more::Debug)]
 pub enum SecurityNotice {
     /// The controller asked for a link key for `addr`.
@@ -204,6 +211,12 @@ pub enum SecurityNotice {
         addr: BdAddr,
     },
     /// Numeric comparison confirmation is required.
+    ///
+    /// When [`SecurityPolicy::user_confirmation`] is
+    /// [`UserConfirmationPolicy::Deferred`] the controller prompt is still
+    /// outstanding; answer it with
+    /// [`SecurityManager::confirm_user_confirmation`]. Otherwise the reply has
+    /// already been queued.
     UserConfirmation {
         /// Remote address.
         addr: BdAddr,
@@ -211,6 +224,11 @@ pub enum SecurityNotice {
         numeric_value: u32,
     },
     /// A passkey must be entered for the peer.
+    ///
+    /// When [`SecurityPolicy::passkey`] is [`PasskeyPolicy::Deferred`] the
+    /// controller prompt is still outstanding; answer it with
+    /// [`SecurityManager::enter_passkey`]. Otherwise the reply (a fixed
+    /// passkey or a rejection) has already been queued.
     UserPasskeyRequest {
         /// Remote address.
         addr: BdAddr,
@@ -285,6 +303,44 @@ pub enum SecurityNotice {
     },
 }
 
+/// How [`SecurityManager`] answers a `User Confirmation Request`
+/// (Numeric Comparison, including the Just Works association model).
+///
+/// Numeric Comparison is only MITM-protected when the user actually compares
+/// the six-digit value on both devices (Vol 2 Part H §7.2.1 step 8). A
+/// `DisplayYesNo` device that wants that protection selects [`Self::Deferred`]
+/// and answers the prompt from the UI; [`Self::Accept`] is equivalent to Just
+/// Works and is suitable only for a `NoInputNoOutput` device.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub enum UserConfirmationPolicy {
+    /// Accept every comparison without involving the user.
+    #[default]
+    Accept,
+    /// Reject every comparison without involving the user.
+    Reject,
+    /// Leave the prompt outstanding and report it as
+    /// [`SecurityNotice::UserConfirmation`]. The application answers it with
+    /// [`SecurityManager::confirm_user_confirmation`].
+    Deferred,
+}
+
+/// How [`SecurityManager`] answers a `User Passkey Request`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub enum PasskeyPolicy {
+    /// Answer from a fixed passkey configuration.
+    Fixed(Passkey),
+    /// Leave the prompt outstanding and report it as
+    /// [`SecurityNotice::UserPasskeyRequest`]. The application answers it with
+    /// [`SecurityManager::enter_passkey`], for example after asking the user.
+    Deferred,
+    /// Reject the request because the local device cannot enter a passkey
+    /// (`NoInputNoOutput`).
+    #[default]
+    Reject,
+}
+
 /// The local policy applied to incoming security requests.
 ///
 /// The IO capability is deliberately not part of this policy: the manager
@@ -293,15 +349,10 @@ pub enum SecurityNotice {
 /// reply paths cannot disagree.
 #[derive(Clone, Copy, PartialEq, Eq, derive_more::Debug)]
 pub struct SecurityPolicy {
-    /// Accept numeric comparison confirmations (Just Works).
-    pub accept_user_confirmation: bool,
-    /// Passkey to enter for a `User Passkey Request`.
-    ///
-    /// `None` rejects the request, which is appropriate for a
-    /// `NoInputNoOutput` device that cannot enter a passkey. The value is
-    /// redacted from `Debug` and `defmt` output.
-    #[debug("{:?}", "***")]
-    pub passkey: Option<u32>,
+    /// How numeric comparison confirmations are answered.
+    pub user_confirmation: UserConfirmationPolicy,
+    /// How `User Passkey Request` prompts are answered.
+    pub passkey: PasskeyPolicy,
     /// Legacy PIN used for `PIN Code Request`.
     pub pin: PinCode,
 }
@@ -349,21 +400,22 @@ impl defmt::Format for SecurityPolicy {
     fn format(&self, f: defmt::Formatter<'_>) {
         defmt::write!(
             f,
-            "SecurityPolicy(accept_user_confirmation={}, passkey=***, pin={})",
-            self.accept_user_confirmation,
+            "SecurityPolicy(user_confirmation={}, passkey={}, pin={})",
+            self.user_confirmation,
+            self.passkey,
             self.pin
         )
     }
 }
 
 impl SecurityPolicy {
-    /// Creates a policy that accepts numeric comparison (Just Works) and uses
-    /// the given legacy PIN.
+    /// Creates a policy that accepts numeric comparison (Just Works), rejects
+    /// passkey entry, and uses the given legacy PIN.
     #[must_use]
     pub fn new(pin: PinCode) -> Self {
         Self {
-            accept_user_confirmation: true,
-            passkey: None,
+            user_confirmation: UserConfirmationPolicy::Accept,
+            passkey: PasskeyPolicy::Reject,
             pin,
         }
     }
@@ -412,6 +464,16 @@ impl StoredLinkKey {
     }
 }
 
+/// A controller prompt the policy left for the application to answer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+enum PendingInteraction {
+    /// `User Confirmation Request` for the peer.
+    Confirmation { addr: BdAddr },
+    /// `User Passkey Request` for the peer.
+    Passkey { addr: BdAddr },
+}
+
 /// A bounded link-security state machine.
 ///
 /// Applications forward every core event to [`Self::handle_event`], drain
@@ -423,6 +485,8 @@ pub struct SecurityManager {
     handle: Option<ConnHandle>,
     /// Address of the tracked link, learned from the events that carry one.
     addr: Option<BdAddr>,
+    /// Prompt the policy deferred to the application, if any.
+    pending: Option<PendingInteraction>,
     authentication_requested: bool,
     encryption_requested: bool,
     /// Authoritative security snapshot reported by the controller.
@@ -456,6 +520,7 @@ impl SecurityManager {
             stage: SecurityStage::Idle,
             handle: None,
             addr: None,
+            pending: None,
             authentication_requested: false,
             encryption_requested: false,
             security: SecurityState::NONE,
@@ -644,6 +709,7 @@ impl SecurityManager {
         self.stage = SecurityStage::Idle;
         self.handle = None;
         self.addr = None;
+        self.pending = None;
         self.authentication_requested = false;
         self.encryption_requested = false;
         self.security = SecurityState::NONE;
@@ -730,10 +796,23 @@ impl SecurityManager {
                 addr,
                 numeric_value,
             } => {
-                self.queue(SecurityAction::ReplyUserConfirmation {
-                    addr: *addr,
-                    accept: self.policy.accept_user_confirmation,
-                });
+                match self.policy.user_confirmation {
+                    UserConfirmationPolicy::Accept => {
+                        self.queue(SecurityAction::ReplyUserConfirmation {
+                            addr: *addr,
+                            accept: true,
+                        });
+                    }
+                    UserConfirmationPolicy::Reject => {
+                        self.queue(SecurityAction::ReplyUserConfirmation {
+                            addr: *addr,
+                            accept: false,
+                        });
+                    }
+                    UserConfirmationPolicy::Deferred => {
+                        self.pending = Some(PendingInteraction::Confirmation { addr: *addr });
+                    }
+                }
                 self.notify(SecurityNotice::UserConfirmation {
                     addr: *addr,
                     numeric_value: *numeric_value,
@@ -741,14 +820,17 @@ impl SecurityManager {
             }
             Event::UserPasskeyRequest { addr } => {
                 match self.policy.passkey {
-                    Some(passkey) => self.queue(SecurityAction::ReplyPasskey {
+                    PasskeyPolicy::Fixed(passkey) => self.queue(SecurityAction::ReplyPasskey {
                         addr: *addr,
-                        passkey,
+                        passkey: passkey.raw(),
                     }),
-                    None => self.queue(SecurityAction::Reject {
+                    PasskeyPolicy::Reject => self.queue(SecurityAction::Reject {
                         addr: *addr,
                         reason: Reason::PIN_OR_KEY_MISSING,
                     }),
+                    PasskeyPolicy::Deferred => {
+                        self.pending = Some(PendingInteraction::Passkey { addr: *addr });
+                    }
                 }
                 self.notify(SecurityNotice::UserPasskeyRequest { addr: *addr });
             }
@@ -779,6 +861,8 @@ impl SecurityManager {
                     status: *status,
                 });
                 self.addr = Some(*addr);
+                // The pairing stage that produced any deferred prompt is over.
+                self.pending = None;
                 self.record_security(Some(*addr), *security);
                 if status.is_success() {
                     self.authentication_requested = false;
@@ -911,12 +995,49 @@ impl SecurityManager {
         self.queue(SecurityAction::AcceptPairing { addr });
     }
 
+    /// Answers a deferred [`SecurityNotice::UserConfirmation`] prompt.
+    ///
+    /// The reply is applied by the next [`Self::service`] pass. Returns
+    /// [`Error::NotFound`] when no deferred numeric comparison for `addr` is
+    /// outstanding, so an answer that arrives after the prompt timed out does
+    /// not reply to a different one. Only prompts produced by
+    /// [`UserConfirmationPolicy::Deferred`] are held; when the policy answers
+    /// automatically there is nothing to confirm here.
+    pub fn confirm_user_confirmation(&mut self, addr: BdAddr, accept: bool) -> Result<(), Error> {
+        if self.pending != Some(PendingInteraction::Confirmation { addr }) {
+            return Err(Error::NotFound);
+        }
+        self.pending = None;
+        self.queue(SecurityAction::ReplyUserConfirmation { addr, accept });
+        Ok(())
+    }
+
+    /// Answers a deferred [`SecurityNotice::UserPasskeyRequest`] prompt.
+    ///
+    /// The reply is applied by the next [`Self::service`] pass. Returns
+    /// [`Error::NotFound`] when no deferred passkey prompt for `addr` is
+    /// outstanding.
+    pub fn enter_passkey(&mut self, addr: BdAddr, passkey: Passkey) -> Result<(), Error> {
+        if self.pending != Some(PendingInteraction::Passkey { addr }) {
+            return Err(Error::NotFound);
+        }
+        self.pending = None;
+        self.queue(SecurityAction::ReplyPasskey {
+            addr,
+            passkey: passkey.raw(),
+        });
+        Ok(())
+    }
+
     /// Rejects an outstanding pairing or security prompt for `addr`.
     ///
     /// Call this from the event handler; the negative reply is applied by the
     /// next [`Self::service`] pass. This is the queued equivalent of
-    /// [`crate::Host::reject_pairing`].
+    /// [`crate::Host::reject_pairing`]. It also declines a prompt left
+    /// outstanding by [`UserConfirmationPolicy::Deferred`] or
+    /// [`PasskeyPolicy::Deferred`].
     pub fn reject_pairing(&mut self, addr: BdAddr, reason: Reason) {
+        self.pending = None;
         self.queue(SecurityAction::Reject { addr, reason });
     }
 
@@ -1375,7 +1496,7 @@ mod tests {
     fn a_configured_passkey_is_used() {
         let mut security = manager();
         let mut policy = security.policy();
-        policy.passkey = Some(42);
+        policy.passkey = PasskeyPolicy::Fixed(Passkey::new(42).unwrap());
         security.set_policy(policy);
 
         security.handle_event(&Event::UserPasskeyRequest { addr: PEER });
@@ -1385,6 +1506,124 @@ mod tests {
                 addr: PEER,
                 passkey: 42,
             })
+        );
+    }
+
+    #[test]
+    fn a_deferred_confirmation_is_answered_by_the_application() {
+        let mut security = manager();
+        let mut policy = security.policy();
+        policy.user_confirmation = UserConfirmationPolicy::Deferred;
+        security.set_policy(policy);
+
+        security.handle_event(&Event::UserConfirmationRequest {
+            addr: PEER,
+            numeric_value: 123_456,
+        });
+        // Nothing is queued until the application decides.
+        assert_eq!(security.pop_action(), None);
+        assert_eq!(
+            security.poll_notice(),
+            Some(SecurityNotice::UserConfirmation {
+                addr: PEER,
+                numeric_value: 123_456,
+            })
+        );
+
+        security.confirm_user_confirmation(PEER, true).unwrap();
+        assert_eq!(
+            security.pop_action(),
+            Some(SecurityAction::ReplyUserConfirmation {
+                addr: PEER,
+                accept: true,
+            })
+        );
+        // The prompt is answered once; a stale second answer is refused.
+        assert_eq!(
+            security.confirm_user_confirmation(PEER, false),
+            Err(Error::NotFound)
+        );
+    }
+
+    #[test]
+    fn a_deferred_passkey_is_entered_by_the_application() {
+        let mut security = manager();
+        let mut policy = security.policy();
+        policy.passkey = PasskeyPolicy::Deferred;
+        security.set_policy(policy);
+
+        security.handle_event(&Event::UserPasskeyRequest { addr: PEER });
+        assert_eq!(security.pop_action(), None);
+        assert_eq!(
+            security.poll_notice(),
+            Some(SecurityNotice::UserPasskeyRequest { addr: PEER })
+        );
+
+        security
+            .enter_passkey(PEER, Passkey::new(42).unwrap())
+            .unwrap();
+        assert_eq!(
+            security.pop_action(),
+            Some(SecurityAction::ReplyPasskey {
+                addr: PEER,
+                passkey: 42,
+            })
+        );
+        assert_eq!(
+            security.enter_passkey(PEER, Passkey::new(42).unwrap()),
+            Err(Error::NotFound)
+        );
+    }
+
+    #[test]
+    fn a_confirmation_is_not_answered_by_a_passkey_prompt() {
+        let mut security = manager();
+        let mut policy = security.policy();
+        policy.user_confirmation = UserConfirmationPolicy::Deferred;
+        security.set_policy(policy);
+
+        security.handle_event(&Event::UserConfirmationRequest {
+            addr: PEER,
+            numeric_value: 1,
+        });
+
+        // The pending prompt is a confirmation, so a passkey answer is refused
+        // and the confirmation remains answerable.
+        assert_eq!(
+            security.enter_passkey(PEER, Passkey::new(1).unwrap()),
+            Err(Error::NotFound)
+        );
+        security.confirm_user_confirmation(PEER, false).unwrap();
+        assert_eq!(
+            security.pop_action(),
+            Some(SecurityAction::ReplyUserConfirmation {
+                addr: PEER,
+                accept: false,
+            })
+        );
+    }
+
+    #[test]
+    fn rejecting_pairing_declines_a_deferred_prompt() {
+        let mut security = manager();
+        let mut policy = security.policy();
+        policy.passkey = PasskeyPolicy::Deferred;
+        security.set_policy(policy);
+
+        security.handle_event(&Event::UserPasskeyRequest { addr: PEER });
+        security.reject_pairing(PEER, Reason::PIN_OR_KEY_MISSING);
+        assert_eq!(
+            security.pop_action(),
+            Some(SecurityAction::Reject {
+                addr: PEER,
+                reason: Reason::PIN_OR_KEY_MISSING,
+            })
+        );
+
+        // The declined prompt can no longer be answered with a passkey.
+        assert_eq!(
+            security.enter_passkey(PEER, Passkey::new(1).unwrap()),
+            Err(Error::NotFound)
         );
     }
 
@@ -2282,7 +2521,7 @@ mod tests {
         assert!(text.contains("***"), "{text}");
 
         let policy = SecurityPolicy {
-            passkey: Some(987_654),
+            passkey: PasskeyPolicy::Fixed(Passkey::new(987_654).unwrap()),
             ..SecurityPolicy::default()
         };
         let text = format!("{policy:?}");
