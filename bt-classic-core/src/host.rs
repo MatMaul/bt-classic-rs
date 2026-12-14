@@ -485,8 +485,7 @@ impl InitStage {
             Self::WriteInquiryScanActivity => Self::WriteInquiryScanType,
             Self::WriteInquiryScanType => Self::WritePageScanActivity,
             Self::WritePageScanActivity => Self::WritePageScanType,
-            Self::WritePageScanType => Self::WriteScanEnable,
-            Self::WriteScanEnable => Self::WritePageTimeout,
+            Self::WritePageScanType => Self::WritePageTimeout,
             Self::WritePageTimeout => Self::WriteConnectionAcceptTimeout,
             Self::WriteConnectionAcceptTimeout => Self::WriteAuthenticationEnable,
             Self::WriteAuthenticationEnable => Self::SetControllerToHostFlowControl,
@@ -494,7 +493,11 @@ impl InitStage {
             Self::HostBufferSize => Self::WriteSynchronousFlowControlEnable,
             Self::WriteSynchronousFlowControlEnable => Self::WriteScoRouting,
             Self::WriteScoRouting => Self::WriteVoiceSetting,
-            Self::WriteVoiceSetting | Self::Ready => Self::Ready,
+            Self::WriteVoiceSetting => Self::WriteScanEnable,
+            // Scan enable is last: the device must not become discoverable or
+            // connectable until every timeout, authentication, and flow-control
+            // stage has completed (Vol 4 Part E §7.3.18, §7.3.38).
+            Self::WriteScanEnable | Self::Ready => Self::Ready,
         }
     }
 

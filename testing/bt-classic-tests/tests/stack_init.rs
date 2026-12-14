@@ -37,10 +37,10 @@ fn initialization_reaches_ready() {
             op::WRITE_LOCAL_NAME,
             op::WRITE_CLASS_OF_DEVICE,
             op::WRITE_INQUIRY_MODE,
-            op::WRITE_SCAN_ENABLE,
             op::WRITE_PAGE_TIMEOUT,
             op::WRITE_CONNECTION_ACCEPT_TIMEOUT,
             op::HOST_BUFFER_SIZE,
+            op::WRITE_SCAN_ENABLE,
         ]
     );
 
@@ -118,14 +118,18 @@ fn initialization_writes_configured_scan_parameters() {
         .position(|opcode| *opcode == op::WRITE_INQUIRY_SCAN_ACTIVITY)
         .expect("inquiry scan activity written");
     assert_eq!(
-        &opcodes[scan_start..=scan_start + 4],
+        &opcodes[scan_start..=scan_start + 3],
         &[
             op::WRITE_INQUIRY_SCAN_ACTIVITY,
             op::WRITE_INQUIRY_SCAN_TYPE,
             op::WRITE_PAGE_SCAN_ACTIVITY,
             op::WRITE_PAGE_SCAN_TYPE,
-            op::WRITE_SCAN_ENABLE,
         ]
+    );
+    assert_eq!(
+        opcodes.last().copied(),
+        Some(op::WRITE_SCAN_ENABLE),
+        "scan enable must be the last initialization stage"
     );
 }
 
