@@ -451,6 +451,7 @@ fn security_gates_discovery_and_connection() {
                 security: SecurityState {
                     authenticated: true,
                     encryption: EncryptionEnabled::OnAesCcm,
+                    key_size: 16,
                     ..SecurityState::NONE
                 },
             },

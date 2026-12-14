@@ -268,10 +268,18 @@ impl SecurityState {
     ///
     /// `authorization` is an application policy and is not decided by the
     /// stack; callers enforce it separately.
+    ///
+    /// When encryption is required, the reported encryption key size must be
+    /// at least [`MIN_ENCRYPTION_KEY_SIZE`]. §5.2.2.8 mandates 56-bit strength
+    /// for every service that requires encryption, independent of how the
+    /// requirement was expressed, so this applies to the boolean-only helpers
+    /// ([`SecurityRequirements::encrypted`], [`SecurityRequirements::high`])
+    /// as well as to explicit levels. An unknown key size never satisfies it.
     #[must_use]
     pub const fn satisfies(self, requirements: SecurityRequirements) -> bool {
         (!requirements.authentication || self.authenticated)
-            && (!requirements.encryption || self.encrypted())
+            && (!requirements.encryption
+                || (self.encrypted() && self.key_size >= MIN_ENCRYPTION_KEY_SIZE))
             && (!requirements.mitm_protection || self.mitm_protected)
             && self.meets_level(requirements.level)
     }
@@ -401,6 +409,10 @@ impl SecurityRequirements {
     }
 
     /// Requires an encrypted link.
+    ///
+    /// As required by §5.2.2.8, this also enforces the 56-bit minimum
+    /// encryption key size; an encrypted link whose key size was not reported
+    /// does not satisfy it.
     #[must_use]
     pub const fn encrypted() -> Self {
         Self {
@@ -411,10 +423,11 @@ impl SecurityRequirements {
 
     /// Requires authentication, encryption, and MITM protection.
     ///
-    /// This is the legacy boolean requirement set. It does not impose a link
-    /// key type or a minimum encryption key size; use [`Self::at_level`] with
-    /// [`SecurityLevel::Level3`] or [`SecurityLevel::Level4`] when Table 5.8
-    /// strength must be enforced.
+    /// This is the boolean requirement set. It enforces the 56-bit minimum
+    /// encryption key size mandated by §5.2.2.8, but it does not impose a link
+    /// key type; use [`Self::at_level`] with [`SecurityLevel::Level3`] or
+    /// [`SecurityLevel::Level4`] when the full Table 5.8 strength must be
+    /// enforced.
     #[must_use]
     pub const fn high() -> Self {
         Self {
@@ -799,8 +812,54 @@ mod tests {
         state.encryption = EncryptionEnabled::OnAesCcm;
         assert!(!requirements.is_satisfied_by(state));
         state.mitm_protected = true;
+        // Encryption alone is not enough: the 56-bit minimum applies even
+        // though the requirement left `level` at Level0.
+        assert!(!requirements.is_satisfied_by(state));
+        state.key_size = MIN_ENCRYPTION_KEY_SIZE;
         assert!(requirements.is_satisfied_by(state));
         assert!(state.satisfies(requirements));
+    }
+
+    #[test]
+    fn boolean_requirements_enforce_the_minimum_key_size() {
+        for requirements in [
+            SecurityRequirements::encrypted(),
+            SecurityRequirements::high(),
+        ] {
+            // An unknown key size never satisfies a requirement that mandates
+            // encryption.
+            assert!(!requirements.is_satisfied_by(state(
+                true,
+                true,
+                true,
+                0,
+                Some(LinkKeyType::AuthenticatedCombination)
+            )));
+            // Nor does a key below the 56-bit minimum.
+            assert!(!requirements.is_satisfied_by(state(
+                true,
+                true,
+                true,
+                MIN_ENCRYPTION_KEY_SIZE - 1,
+                Some(LinkKeyType::AuthenticatedCombination)
+            )));
+            assert!(requirements.is_satisfied_by(state(
+                true,
+                true,
+                true,
+                MIN_ENCRYPTION_KEY_SIZE,
+                Some(LinkKeyType::AuthenticatedCombination)
+            )));
+        }
+
+        // `encrypted()` deliberately allows an unauthenticated link.
+        assert!(SecurityRequirements::encrypted().is_satisfied_by(state(
+            false,
+            true,
+            false,
+            MIN_ENCRYPTION_KEY_SIZE,
+            None
+        )));
     }
 
     #[test]

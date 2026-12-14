@@ -590,6 +590,7 @@ fn security_requirement_blocks_setup_until_satisfied() {
             key_size: Some(16),
             security: SecurityState {
                 encryption: EncryptionEnabled::OnAesCcm,
+                key_size: 16,
                 ..SecurityState::NONE
             },
         },

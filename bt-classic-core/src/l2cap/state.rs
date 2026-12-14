@@ -1094,6 +1094,7 @@ fn configure_response_data(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::gap::MIN_ENCRYPTION_KEY_SIZE;
     use crate::hci::EncryptionEnabled;
 
     const TEST_PSM: u16 = 0x1001;
@@ -1185,6 +1186,7 @@ mod tests {
     fn encrypted() -> SecurityState {
         SecurityState {
             encryption: EncryptionEnabled::OnAesCcm,
+            key_size: MIN_ENCRYPTION_KEY_SIZE,
             ..SecurityState::NONE
         }
     }

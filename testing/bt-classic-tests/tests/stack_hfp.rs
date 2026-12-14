@@ -1236,6 +1236,7 @@ fn security_is_required_before_discovery() {
     let mut state = SecurityState::NONE;
     state.authenticated = true;
     state.encryption = EncryptionEnabled::OnAesCcm;
+    state.key_size = 16;
     hands_free
         .handle_core_event(
             now,
