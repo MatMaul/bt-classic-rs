@@ -815,16 +815,24 @@ mod tests {
     #[test]
     fn oversized_response_frame_is_silently_discarded() {
         let now = Instant::from_micros(0);
-        let (mut state, handle) = state_with_link();
+        for code in [
+            code::CONNECTION_RESPONSE,
+            code::CONNECTION_PARAMETER_UPDATE_RESPONSE,
+            code::LE_CREDIT_BASED_CONNECTION_RESPONSE,
+            code::CREDIT_BASED_CONNECTION_RESPONSE,
+            code::CREDIT_BASED_RECONFIGURE_RESPONSE,
+        ] {
+            let (mut state, handle) = state_with_link();
 
-        // §4.1: a frame carrying only responses is discarded, not rejected.
-        let oversized = command(code::CONNECTION_RESPONSE, 3, &[0u8; 72]);
-        let packet = signaling_pdu(&oversized);
-        state
-            .receive(handle, PbFlag::Complete, &packet, now)
-            .unwrap();
+            // §4.1: a frame carrying only responses is discarded, not rejected.
+            let oversized = command(code, 3, &[0u8; 72]);
+            let packet = signaling_pdu(&oversized);
+            state
+                .receive(handle, PbFlag::Complete, &packet, now)
+                .unwrap();
 
-        assert!(poll_signaling(&mut state, now).is_none());
+            assert!(poll_signaling(&mut state, now).is_none());
+        }
     }
 
     #[test]

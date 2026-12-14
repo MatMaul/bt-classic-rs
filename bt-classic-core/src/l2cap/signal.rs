@@ -46,6 +46,10 @@ pub(crate) mod code {
     pub const ECHO_RESPONSE: u8 = 0x09;
     pub const INFORMATION_REQUEST: u8 = 0x0a;
     pub const INFORMATION_RESPONSE: u8 = 0x0b;
+    pub const CONNECTION_PARAMETER_UPDATE_RESPONSE: u8 = 0x13;
+    pub const LE_CREDIT_BASED_CONNECTION_RESPONSE: u8 = 0x15;
+    pub const CREDIT_BASED_CONNECTION_RESPONSE: u8 = 0x18;
+    pub const CREDIT_BASED_RECONFIGURE_RESPONSE: u8 = 0x1a;
 }
 
 /// Command Reject reason codes.
@@ -161,6 +165,10 @@ pub(crate) const fn is_response(code: u8) -> bool {
             | code::DISCONNECTION_RESPONSE
             | code::ECHO_RESPONSE
             | code::INFORMATION_RESPONSE
+            | code::CONNECTION_PARAMETER_UPDATE_RESPONSE
+            | code::LE_CREDIT_BASED_CONNECTION_RESPONSE
+            | code::CREDIT_BASED_CONNECTION_RESPONSE
+            | code::CREDIT_BASED_RECONFIGURE_RESPONSE
     )
 }
 
@@ -827,6 +835,10 @@ mod tests {
             code::DISCONNECTION_RESPONSE,
             code::ECHO_RESPONSE,
             code::INFORMATION_RESPONSE,
+            code::CONNECTION_PARAMETER_UPDATE_RESPONSE,
+            code::LE_CREDIT_BASED_CONNECTION_RESPONSE,
+            code::CREDIT_BASED_CONNECTION_RESPONSE,
+            code::CREDIT_BASED_RECONFIGURE_RESPONSE,
         ] {
             assert!(is_response(code), "0x{code:02x} is a response");
         }
@@ -836,6 +848,11 @@ mod tests {
             code::DISCONNECTION_REQUEST,
             code::ECHO_REQUEST,
             code::INFORMATION_REQUEST,
+            0x12,
+            0x14,
+            0x16,
+            0x17,
+            0x19,
             0x7f,
         ] {
             assert!(!is_response(code), "0x{code:02x} is not a response");
