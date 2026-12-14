@@ -41,10 +41,12 @@ reporting during discovery; `HostConfig::inquiry_mode` selects the mode and the
 stage is optional, so a controller that rejects the command still reaches
 `Ready`.
 `Write Link Supervision Timeout` is implemented for ACL links:
-`HostConfig::link_supervision_timeout` applies a timeout to every new link and
-`Host::set_link_supervision_timeout` changes an established link. Both are
-opt-in, so the controller keeps its own value unless the application configures
-one.
+`HostConfig::link_supervision_timeout` applies a timeout to every new Central
+link and `Host::set_link_supervision_timeout` changes an established Central
+link. Both are opt-in, so the controller keeps its own value unless the
+application configures one. `0` means no timeout; non-zero values use the
+controller's mandatory range `0x0190..=0xFFFF` (Vol 4 Part E §7.3.42). A
+Peripheral link never has the command written for it.
 `Read Encryption Key Size` (opcode `0x1408`, OGF Status Parameters, Vol 4 Part E
 §7.5.7) is implemented. The host issues it automatically after a v1
 `Encryption Change` (or a v2 event without a usable key size) reports encryption
@@ -114,20 +116,21 @@ Parse rules:
 5. `Read Local Supported Features`
 6. `Set Event Mask`
 7. `Set Event Mask Page 2`
-8. `Write Simple Pairing Mode` (if enabled)
-9. `Write Secure Connections Host Support` (if enabled and supported)
+8. `Write Simple Pairing Mode` (when the controller reports the feature)
+9. `Write Secure Connections Host Support` (when enabled and supported)
 10. `Write Local Name`
 11. `Write Class of Device`
 12. Optional `Write Extended Inquiry Response` (when `HostConfig::eir` is set)
 13. Optional `Write Inquiry Mode` (when `HostConfig::inquiry_mode` is set)
 14. Optional `Write Inquiry/Page Scan Activity` and `Write Inquiry/Page Scan
     Type` (each when the corresponding `HostConfig` field is set)
-15. `Write Scan Enable`
-16. `Write Page Timeout`
-17. `Write Connection Accept Timeout`
-18. `Write Authentication Enable` (legacy policy)
-19. Optional flow-control setup
-20. Optional voice setting for synchronous audio
+15. `Write Page Timeout`
+16. `Write Connection Accept Timeout`
+17. `Write Authentication Enable` (legacy policy)
+18. Optional flow-control setup
+19. Optional voice setting for synchronous audio
+20. `Write Scan Enable` (last, so the device is not discoverable or
+    connectable before the rest of the configuration completes)
 21. Emit `Event::Ready { bd_addr, ... }`
 
 Some controllers do not support every optional command; treat "unsupported" as a
@@ -153,11 +156,17 @@ initialization with `Event::InitFailed`.
   commands instead of fabricating one. `Host::is_faulted` reports the state and
   `Host::retry_init` resets the controller and re-reads the credit.
 - `Read Buffer Size` supplies the controller ACL MTU, SCO MTU, ACL packet count,
-  and SCO packet count. The stack retains all four.
+  and SCO packet count. The stack retains all four. A zero ACL length or count,
+  or a zero synchronous length with a non-zero synchronous count, is rejected as
+  a protocol error (`InitFailed` at `ReadBufferSize`) instead of silently
+  disabling transmission (Vol 4 Part E §4.1.1, §7.4.5).
 - `Host Buffer Size` advertises the host's inbound ACL and SCO buffers. It is
   sent at initialization even when controller-to-host flow control is off,
   because the host buffers are always bounded by `ACL_MTU`/`SCO_MTU` and the
   controller otherwise assumes unlimited host buffers (Vol 4 Part E §7.3.39).
+  If it is rejected while controller-to-host flow control is enabled, the host
+  disables controller-to-host flow control so it never sends completions for a
+  buffer model the controller did not accept.
 - The stack maintains outstanding ACL and SCO counts. `Number Of Completed
   Packets` decrements the matching counter; reports for unknown handles are
   counted and exposed.
@@ -169,8 +178,13 @@ initialization with `Event::InitFailed`.
   2-byte handle/length header and a received packet-status byte.
 - If controller-to-host flow control is configured, the host advertises finite
   ACL and (when SCO is routed over HCI) SCO packet counts and returns each
-  consumed packet. Without it the packet counts are advertised as `0xFFFF`
-  (effectively unlimited) because no completions are returned.
+  consumed packet, including packets for stale or unknown handles. Without it
+  the packet counts are advertised as `0xFFFF` (effectively unlimited) because
+  no completions are returned.
+- `Host Number Of Completed Packets` uses no command credit or completion event
+  (Vol 4 Part E §4.2), so the host still returns inbound buffers after a runtime
+  command timeout (while faulted). Only ordinary commands are blocked until
+  `Host::retry_init`.
 
 ## Status and error codes
 
