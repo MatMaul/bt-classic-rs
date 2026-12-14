@@ -526,7 +526,7 @@ impl<
     /// [`Event::ConfigChanged`].
     pub fn set_page_timeout(&mut self, timeout: u16) -> Result<(), Error> {
         self.require_ready()?;
-        if timeout == 0 {
+        if timeout < PAGE_TIMEOUT_MIN {
             return Err(Error::InvalidParameter);
         }
         self.enqueue_config(
@@ -547,7 +547,7 @@ impl<
     /// [`Event::ConfigChanged`].
     pub fn set_connection_accept_timeout(&mut self, timeout: u16) -> Result<(), Error> {
         self.require_ready()?;
-        if timeout == 0 || timeout > 0xb540 {
+        if !(CONNECTION_ACCEPT_TIMEOUT_MIN..=CONNECTION_ACCEPT_TIMEOUT_MAX).contains(&timeout) {
             return Err(Error::InvalidParameter);
         }
         self.enqueue_config(

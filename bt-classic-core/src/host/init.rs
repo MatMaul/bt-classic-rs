@@ -305,10 +305,14 @@ impl<
             }
             InitStage::WritePageScanType => Command::WritePageScanType(self.config.page_scan_type?),
             InitStage::WriteScanEnable => Command::WriteScanEnable(self.config.scan_enable),
-            InitStage::WritePageTimeout => Command::WritePageTimeout(self.config.page_timeout),
-            InitStage::WriteConnectionAcceptTimeout => {
-                Command::WriteConnectionAcceptTimeout(self.config.connection_accept_timeout)
+            InitStage::WritePageTimeout => {
+                Command::WritePageTimeout(self.config.page_timeout.max(PAGE_TIMEOUT_MIN))
             }
+            InitStage::WriteConnectionAcceptTimeout => Command::WriteConnectionAcceptTimeout(
+                self.config
+                    .connection_accept_timeout
+                    .clamp(CONNECTION_ACCEPT_TIMEOUT_MIN, CONNECTION_ACCEPT_TIMEOUT_MAX),
+            ),
             InitStage::WriteSimplePairingMode => Command::WriteSimplePairingMode(true),
             InitStage::WriteSecureConnectionsHostSupport => {
                 Command::WriteSecureConnectionsHostSupport(true)

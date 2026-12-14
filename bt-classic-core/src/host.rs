@@ -145,8 +145,14 @@ pub struct HostConfig {
     /// controller; a rejection leaves the previous value in place.
     pub page_scan_type: Option<ScanType>,
     /// Page timeout in baseband slots (0.625 ms units).
+    ///
+    /// Clamped to the legal range `0x0001..=0xFFFF` (Vol 4 Part E §7.3.16); a
+    /// zero value is corrected to one during initialization.
     pub page_timeout: u16,
     /// Connection accept timeout in baseband slots (0.625 ms units).
+    ///
+    /// Clamped to the legal range `0x0001..=0xB540` (Vol 4 Part E §7.3.14)
+    /// during initialization.
     pub connection_accept_timeout: u16,
     /// Link supervision timeout applied to each new ACL link, in 0.625 ms
     /// units.
@@ -565,6 +571,13 @@ pub struct AclTx<'a> {
     pub data: &'a [u8],
 }
 
+/// Minimum legal `Page_Timeout` value (Vol 4 Part E §7.3.16).
+pub(super) const PAGE_TIMEOUT_MIN: u16 = 0x0001;
+/// Minimum legal `Connection_Accept_Timeout` value (Vol 4 Part E §7.3.14).
+pub(super) const CONNECTION_ACCEPT_TIMEOUT_MIN: u16 = 0x0001;
+/// Maximum legal `Connection_Accept_Timeout` value (Vol 4 Part E §7.3.14).
+pub(super) const CONNECTION_ACCEPT_TIMEOUT_MAX: u16 = 0xb540;
+
 /// The sans-IO Bluetooth Classic host core.
 ///
 /// The type parameters bound all dynamic state:
@@ -777,6 +790,14 @@ impl<
     /// Creates a stack in the uninitialized state.
     #[must_use]
     pub fn new(config: HostConfig) -> Self {
+        let mut config = config;
+        // Correct out-of-range parameters up front so initialization always
+        // writes legal values and the local timers use the same corrected
+        // values as the controller.
+        config.page_timeout = config.page_timeout.max(PAGE_TIMEOUT_MIN);
+        config.connection_accept_timeout = config
+            .connection_accept_timeout
+            .clamp(CONNECTION_ACCEPT_TIMEOUT_MIN, CONNECTION_ACCEPT_TIMEOUT_MAX);
         let mut l2cap = L2capState::new(config.l2cap_rtx, config.l2cap_ertx);
         let sdp = SdpState::new(config.sdp);
         let sdp_config_error = sdp.config_error();
@@ -1453,6 +1474,23 @@ mod tests {
 
         stack.set_page_timeout(0x0001).unwrap();
         assert!(stack.poll_command().is_some());
+    }
+
+    #[test]
+    fn config_timeouts_are_clamped_at_construction() {
+        let mut config = HostConfig::default();
+        config.page_timeout = 0;
+        config.connection_accept_timeout = 0xffff;
+        let stack: Host = Host::new(config);
+        assert_eq!(stack.config.page_timeout, 0x0001);
+        assert_eq!(stack.config.connection_accept_timeout, 0xb540);
+
+        let mut config = HostConfig::default();
+        config.page_timeout = 0xffff;
+        config.connection_accept_timeout = 0;
+        let stack: Host = Host::new(config);
+        assert_eq!(stack.config.page_timeout, 0xffff);
+        assert_eq!(stack.config.connection_accept_timeout, 0x0001);
     }
 
     #[test]
