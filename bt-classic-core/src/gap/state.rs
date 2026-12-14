@@ -674,12 +674,21 @@ impl<const MAX_CONNECTIONS: usize, const MAX_DEVICES: usize>
     }
 
     /// Returns the cached page scan repetition mode and clock offset for an
-    /// address, or conservative defaults.
+    /// address, ready for `Create Connection` and `Remote Name Request`.
+    ///
+    /// The clock offset field uses bit 15 as `Clock_Offset_Valid_Flag` (Vol 4
+    /// Part E §7.1.5, §7.1.19): a nonzero offset learned during inquiry is
+    /// marked valid, while an unknown or zero offset stays clear with
+    /// conservative defaults.
     #[must_use]
     pub fn page_scan_info(&self, addr: BdAddr) -> (u8, u16) {
         self.find_device(addr)
             .and_then(|index| self.devices[index].as_ref())
-            .map(|entry| (entry.page_scan_repetition_mode, entry.clock_offset))
+            .map(|entry| {
+                let offset = entry.clock_offset & 0x7fff;
+                let clock_offset = if offset == 0 { 0 } else { offset | 0x8000 };
+                (entry.page_scan_repetition_mode, clock_offset)
+            })
             .unwrap_or((0, 0))
     }
 

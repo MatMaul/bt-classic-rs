@@ -86,7 +86,10 @@ Activity` and `Write Inquiry/Page Scan Type`.
 
 ## Remote names and device cache
 
-- `remote_name(addr)` uses cached page-scan mode/clock offset when known.
+- `remote_name(addr)` uses cached page-scan mode/clock offset when known. A
+  nonzero inquiry-derived clock offset is sent with `Clock_Offset_Valid_Flag`
+  (bit 15) set in `Remote Name Request` and `Create Connection` (Vol 4 Part E
+  §7.1.5, §7.1.19).
 - `Remote Name Request Complete` trims at the first NUL, validates UTF-8, and
   stores a bounded name.
 - The cache is keyed by `BdAddr` and stores address, CoD, RSSI, name, last-seen

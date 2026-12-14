@@ -838,7 +838,7 @@ mod tests {
             clock_offset: 0x0123,
             rssi: Some(-40),
         });
-        assert_eq!(host.gap.page_scan_info(peer()), (0x01, 0x0123));
+        assert_eq!(host.gap.page_scan_info(peer()), (0x01, 0x8123));
 
         let mut params = [0u8; 7];
         params[..6].copy_from_slice(&peer().octets());
@@ -851,7 +851,41 @@ mod tests {
         .unwrap();
 
         // The clock offset is unchanged; only the repetition mode is refreshed.
-        assert_eq!(host.gap.page_scan_info(peer()), (0x02, 0x0123));
+        assert_eq!(host.gap.page_scan_info(peer()), (0x02, 0x8123));
+    }
+
+    #[test]
+    fn zero_clock_offset_stays_invalid() {
+        let mut host = test_host();
+        host.handle_inquiry_result(InquiryResult {
+            addr: peer(),
+            page_scan_repetition_mode: 0x01,
+            class_of_device: ClassOfDevice::UNSPECIFIED,
+            clock_offset: 0,
+            rssi: None,
+        });
+        // No offset was learned, so `Clock_Offset_Valid_Flag` stays clear.
+        assert_eq!(host.gap.page_scan_info(peer()), (0x01, 0));
+    }
+
+    #[test]
+    fn connect_marks_learned_clock_offset_valid() {
+        let mut host = test_host();
+        host.handle_inquiry_result(InquiryResult {
+            addr: peer(),
+            page_scan_repetition_mode: 0x01,
+            class_of_device: ClassOfDevice::UNSPECIFIED,
+            clock_offset: 0x0123,
+            rssi: None,
+        });
+        let _ = host.poll_event();
+
+        host.connect(Instant::ZERO, peer()).unwrap();
+        let command = host.poll_command().expect("queued create-connection command");
+        assert!(matches!(
+            command,
+            Command::CreateConnection { clock_offset, .. } if clock_offset == 0x8123
+        ));
     }
 
     #[test]
