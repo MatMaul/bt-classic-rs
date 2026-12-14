@@ -280,6 +280,15 @@ pub enum SecurityNotice {
         /// Requirements that were not satisfied.
         requirements: SecurityRequirements,
     },
+    /// The manager switched away from a tracked link.
+    ///
+    /// `SecurityRequired` for a different handle reset the per-link state
+    /// before adopting the new link, so any authentication, encryption, or
+    /// deferred prompt on `handle` was abandoned.
+    LinkAbandoned {
+        /// Previously tracked connection handle.
+        handle: ConnHandle,
+    },
     /// The link is authenticated but not encrypted.
     ///
     /// `ready` is true only when the configured [`SecurityLevel`] is
@@ -738,6 +747,14 @@ impl SecurityManager {
 
     /// Clears the per-link state but keeps the stored link keys and policy.
     pub fn reset(&mut self) {
+        self.reset_link_state();
+        self.actions.clear();
+        self.notices.clear();
+    }
+
+    /// Clears the fields describing the tracked link, keeping queued actions
+    /// and notices that may belong to a different peer.
+    fn reset_link_state(&mut self) {
         self.stage = SecurityStage::Idle;
         self.handle = None;
         self.addr = None;
@@ -746,8 +763,6 @@ impl SecurityManager {
         self.encryption_requested = false;
         self.security = SecurityState::NONE;
         self.requirements = SecurityRequirements::NONE;
-        self.actions.clear();
-        self.notices.clear();
     }
 
     /// Handles a link-security core event and queues the configured reply.
@@ -971,6 +986,15 @@ impl SecurityManager {
                 psm,
                 requirements,
             } => {
+                if let Some(previous) = self.handle
+                    && previous != *handle
+                {
+                    // This manager follows one link at a time. Adopting a new
+                    // handle must not apply the abandoned link's procedure or
+                    // security result to it.
+                    self.reset_link_state();
+                    self.notify(SecurityNotice::LinkAbandoned { handle: previous });
+                }
                 self.handle = Some(*handle);
                 self.requirements = *requirements;
                 if requirements.requires_authentication() && !self.security.authenticated {
@@ -2389,6 +2413,42 @@ mod tests {
             Some(SecurityNotice::AuthenticatedUnencrypted {
                 handle,
                 ready: false,
+            })
+        );
+    }
+
+    #[test]
+    fn security_required_for_another_link_resets_the_tracked_state() {
+        let other = ConnHandle::new(2).unwrap();
+        let mut security = manager();
+        security.on_connected(handle());
+        security.handle_event(&Event::SecurityRequired {
+            handle: other,
+            psm: 1,
+            requirements: SecurityRequirements::authenticated(),
+        });
+
+        assert_eq!(security.handle(), Some(other));
+        assert_eq!(security.stage(), SecurityStage::Authenticating);
+        // The abandoned link's completion is ignored and cannot move the new
+        // link to ready.
+        security.handle_event(&Event::AuthenticationComplete {
+            handle: Some(handle()),
+            addr: PEER,
+            status: Status::SUCCESS,
+            security: level_two_encrypted_state(16),
+        });
+        assert_eq!(security.stage(), SecurityStage::Authenticating);
+        assert_eq!(
+            security.poll_notice(),
+            Some(SecurityNotice::LinkAbandoned { handle: handle() })
+        );
+        assert_eq!(
+            security.poll_notice(),
+            Some(SecurityNotice::SecurityRequired {
+                handle: other,
+                psm: 1,
+                requirements: SecurityRequirements::authenticated(),
             })
         );
     }
