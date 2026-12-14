@@ -8,9 +8,16 @@
 //! wrapping arithmetic so the helpers remain correct across counter wrap. As
 //! with any wrapping-time scheme, the caller must not let more than half the
 //! counter range elapse between updates.
+//!
+//! `Instant` intentionally does not implement [`Ord`]: raw counter ordering is
+//! wrong across the wrap boundary. Select deadlines with [`Instant::reached`]
+//! or [`earliest`] instead.
 
 /// A point in time, in microseconds since an arbitrary epoch.
-#[derive(Clone, Copy, Default, PartialEq, Eq, Hash, PartialOrd, Ord, derive_more::Debug)]
+///
+/// Ordering by the raw counter is not wrap-safe, so this type implements only
+/// equality. Use [`Instant::reached`] or [`earliest`] to compare deadlines.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Hash, derive_more::Debug)]
 #[debug("Instant({} us)", _0)]
 pub struct Instant(u64);
 
