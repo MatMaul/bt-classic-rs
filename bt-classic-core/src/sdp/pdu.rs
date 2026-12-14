@@ -804,8 +804,15 @@ fn parse_continuation(input: &[u8]) -> Result<&[u8], SdpError> {
 }
 
 fn validate_uuid_list(data: &[u8]) -> Result<(), SdpError> {
+    let mut remaining = data;
     let mut count = 0;
-    for element in Element::all(data) {
+    // Walk the payload element by element and fail on any byte that does not
+    // start a well-formed element. `Element::all` silently stops at the first
+    // undecodable element, which would accept a valid prefix followed by
+    // malformed trailing bytes (Core Spec Vol 3 Part B §4.4/§4.5.1).
+    while !remaining.is_empty() {
+        let (element, used) =
+            Element::decode(remaining).map_err(|_| SdpError::InvalidRequestSyntax)?;
         if element.element_type() != ElementType::Uuid {
             return Err(SdpError::InvalidRequestSyntax);
         }
@@ -813,6 +820,7 @@ fn validate_uuid_list(data: &[u8]) -> Result<(), SdpError> {
         if count > MAX_SERVICE_UUIDS {
             return Err(SdpError::InvalidRequestSyntax);
         }
+        remaining = &remaining[used..];
     }
     if count == 0 {
         return Err(SdpError::InvalidRequestSyntax);
@@ -821,11 +829,16 @@ fn validate_uuid_list(data: &[u8]) -> Result<(), SdpError> {
 }
 
 fn validate_attribute_list(data: &[u8]) -> Result<(), SdpError> {
-    // The list is bounded by the PDU size: each entry is at least a three-octet
-    // unsigned data element, so a maximum-size parameter block cannot contain
-    // more entries than `Element::all` yields. The spec places no fixed entry
-    // limit on `AttributeIDList`.
-    for element in Element::all(data) {
+    // The list is bounded by the PDU size: each entry is at least a two-octet
+    // unsigned data element, so the loop terminates on any input. The spec
+    // places no fixed entry limit on `AttributeIDList`.
+    let mut remaining = data;
+    while !remaining.is_empty() {
+        // Decode explicitly instead of using `Element::all`, which would stop
+        // at the first undecodable entry and silently drop trailing malformed
+        // bytes (Core Spec Vol 3 Part B §4.4/§4.6.1).
+        let (element, used) =
+            Element::decode(remaining).map_err(|_| SdpError::InvalidRequestSyntax)?;
         if element.element_type() != ElementType::Uint {
             return Err(SdpError::InvalidRequestSyntax);
         }
@@ -841,6 +854,7 @@ fn validate_attribute_list(data: &[u8]) -> Result<(), SdpError> {
             }
             _ => return Err(SdpError::InvalidRequestSyntax),
         }
+        remaining = &remaining[used..];
     }
     Ok(())
 }
@@ -1700,6 +1714,47 @@ mod tests {
         // A reserved data-element type descriptor (0xf8) in an otherwise
         // correctly sized service search request.
         const REQUEST: [u8; 10] = [0x02, 0x00, 0x01, 0x00, 0x05, 0xf8, 0x00, 0x00, 0x00, 0x00];
+
+        let (header, parameters) = parse_pdu(&REQUEST).unwrap();
+        assert_eq!(
+            parse_request(header.pdu_id, parameters),
+            Err(SdpError::InvalidRequestSyntax)
+        );
+    }
+
+    #[test]
+    fn trailing_malformed_search_pattern_is_invalid_syntax() {
+        // A valid UUID16 followed by a reserved type descriptor (0xf8): the
+        // declared sequence payload is consumed in full, so the trailing byte
+        // must be rejected rather than silently dropped.
+        const RESERVED: [u8; 14] = [
+            0x02, 0x00, 0x01, 0x00, 0x09, 0x35, 0x04, 0x19, 0x11, 0x01, 0xf8, 0x00, 0x01, 0x00,
+        ];
+        // A valid UUID16 followed by a UUID16 header whose payload is missing.
+        const TRUNCATED: [u8; 14] = [
+            0x02, 0x00, 0x01, 0x00, 0x09, 0x35, 0x04, 0x19, 0x11, 0x01, 0x19, 0x00, 0x01, 0x00,
+        ];
+
+        for request in [&RESERVED[..], &TRUNCATED[..]] {
+            let (header, parameters) = parse_pdu(request).unwrap();
+            assert_eq!(
+                parse_request(header.pdu_id, parameters),
+                Err(SdpError::InvalidRequestSyntax)
+            );
+        }
+    }
+
+    #[test]
+    fn trailing_malformed_attribute_list_is_invalid_syntax() {
+        // A valid 16-bit attribute ID followed by a reserved type descriptor
+        // (0xf8) inside the declared AttributeIDList sequence.
+        const REQUEST: [u8; 18] = [
+            0x04, 0x00, 0x01, 0x00, 0x0d, // header, parameter length 13
+            0x00, 0x00, 0x00, 0x00, // service record handle
+            0x00, 0x10, // maximum attribute byte count
+            0x35, 0x04, 0x09, 0x00, 0x01, 0xf8, // sequence: uint16 ID + reserved
+            0x00, // continuation state length
+        ];
 
         let (header, parameters) = parse_pdu(&REQUEST).unwrap();
         assert_eq!(
