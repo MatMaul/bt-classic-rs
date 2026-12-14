@@ -324,9 +324,13 @@ SCO/eSCO support belongs to the core. Profiles use it as follows:
   the controller's real credit. Adapters should call `retry_init` when
   `is_faulted` is set and must keep servicing the transport during recovery.
   `Reset` also drops the controller's links without individual `Disconnection
-  Complete` events; the core keeps its link tables across the fault, so an
-  application with live links must treat them as gone and reconnect after
-  recovery.
+  Complete` events. `retry_init` tears the host's own connection, L2CAP, and
+  SCO tables down at the same time, through the normal lost-link path: the
+  application receives `Disconnected`/`ScoDisconnected`, L2CAP channels report
+  `ChannelClosed`, and the ACL/SCO credits are refunded. Pending connection
+  attempts and security prompts from the old controller session are cancelled,
+  and the queued events are drained, so the stack never keeps a link the
+  controller has forgotten.
 - **One command in flight:** the scheduler deliberately serializes HCI
   commands. Do not assume concurrent command completion.
 - **SCO packet types are a bitmask:** HV1, HV2, and HV3 are bits 0, 1, and 2

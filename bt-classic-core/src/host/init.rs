@@ -38,9 +38,13 @@ impl<
     ///
     /// The sequence is synchronous and starts with `HCI_Reset`, so running it
     /// again is the controller's own recovery path: the reset discards whatever
-    /// state the failed attempt or fault left behind. The cached command credit
-    /// is discarded and replaced by the one-credit bootstrap the reset needs;
-    /// the reset response then reports the controller's real credit again.
+    /// state the failed attempt or fault left behind. The host discards its own
+    /// link state at the same time, because the controller drops every link on
+    /// reset without emitting `Disconnection Complete` (Vol 4 Part E §7.3.2);
+    /// established connections are torn down through the normal lost-link path
+    /// so the application still observes `Disconnected`. The cached command
+    /// credit is discarded and replaced by the one-credit bootstrap the reset
+    /// needs; the reset response then reports the controller's real credit again.
     ///
     /// Returns whether initialization was restarted. `false` means the stack is
     /// neither failed nor faulted, so a caller that only wants to recover can use
@@ -53,10 +57,17 @@ impl<
 
         self.now = now;
 
+        // The controller forgets every link when it executes the reset below,
+        // and never reports those links as disconnected. Drop the matching host
+        // state first so no connection, L2CAP channel, or SCO link outlives the
+        // controller session that owned it.
+        self.forget_controller_state(Status::CONNECTION_TERMINATED_BY_LOCAL_HOST);
+
         // Drop what the failed attempt or fault left behind: the command whose
         // reply will never arrive, and anything queued behind it. A queued
-        // security reply keeps its pending prompt and reports the lost command;
-        // a queued configuration command reports that it was not applied.
+        // configuration command reports that it was not applied. Security
+        // prompts were already invalidated by `forget_controller_state`, so a
+        // queued reply no longer has a controller prompt to answer.
         self.in_flight = None;
         self.fail_queued_commands();
 
@@ -70,6 +81,88 @@ impl<
         info!("hci", "initialization restarted", text("controller reset"));
         self.start_init_stage(InitStage::Reset);
         true
+    }
+
+    /// Drops every link-scoped record after the controller is reset.
+    ///
+    /// `HCI_Reset` returns the controller to its defaults and discards every
+    /// link, but it does not emit `Disconnection Complete` for them (Vol 4 Part
+    /// E §7.3.2). Without this teardown the host keeps connections, L2CAP
+    /// channels, and SCO links for handles the controller has already freed and
+    /// may reassign.
+    ///
+    /// Established links go through [`Self::drop_lost_link`] so the normal
+    /// teardown effects still fire: L2CAP channels report `ChannelClosed`,
+    /// outstanding ACL/SCO credits are refunded, and the application observes
+    /// `Disconnected`/`ScoDisconnected`. Connection attempts and security
+    /// prompts from the old controller session are cancelled, and the queued
+    /// events are drained because they may describe links that no longer exist.
+    fn forget_controller_state(&mut self, reason: Status) {
+        self.events.clear();
+        self.pending_payload = None;
+        self.sco_delivered = None;
+
+        // `drop_lost_link` removes the connection table entry, so walk the
+        // slots by index instead of an iterator that would hold a borrow.
+        let mut index = 0;
+        while index < self.gap.connections.len() {
+            if let Some(handle) = self.gap.connections[index]
+                .as_ref()
+                .map(|connection| connection.handle)
+            {
+                self.drop_lost_link(handle, reason);
+            }
+            index += 1;
+        }
+
+        // Sweep link-scoped records that were not reachable from a connection
+        // table entry: an orphaned channel, or an effect whose reply was lost
+        // with the reset. Registered PSMs and timing parameters survive.
+        self.l2cap.reset_links();
+
+        let mut index = 0;
+        while index < self.sco.links.len() {
+            if let Some(handle) = self.sco.links[index].as_ref().map(|link| link.handle)
+                && self.remove_sco_link(handle).is_some()
+            {
+                self.push_event(EventMeta::ScoDisconnected { handle, reason });
+            }
+            index += 1;
+        }
+
+        for pending in core::mem::take(&mut self.sco.pending_setups) {
+            self.push_event(EventMeta::ScoConnectionFailed {
+                addr: pending.addr,
+                status: reason,
+            });
+        }
+        for pending in core::mem::take(&mut self.sco.pending_incoming) {
+            self.push_event(EventMeta::ScoConnectionFailed {
+                addr: pending.addr,
+                status: reason,
+            });
+        }
+
+        for pending in core::mem::take(&mut self.gap.pending_connects) {
+            self.push_event(EventMeta::ConnectionFailed {
+                addr: pending.addr,
+                status: reason,
+            });
+        }
+        for pending in core::mem::take(&mut self.gap.pending_incoming) {
+            self.push_event(EventMeta::ConnectionFailed {
+                addr: pending.addr,
+                status: reason,
+            });
+        }
+
+        self.gap.cancelled_connects.clear();
+        self.gap.pending_remote_name = None;
+        self.gap.remote_name_result.clear();
+        self.gap.pending_security.clear();
+        self.gap.pending_pairing.clear();
+        self.gap.inquiry.active = false;
+        self.gap.inquiry.deadline = Instant::ZERO;
     }
 
     pub(super) fn start_init_stage(&mut self, mut stage: InitStage) {

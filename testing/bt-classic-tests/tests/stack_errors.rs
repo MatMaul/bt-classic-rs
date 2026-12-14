@@ -4,7 +4,7 @@ use bt_classic_core::{
     Command, DefaultHost, Error, Event, HostConfig, Instant, Status,
     hci::codes::{event_code, op},
 };
-use support::fake_controller::FakeController;
+use support::{fake_controller::FakeController, stack::establish_link};
 
 #[test]
 fn required_command_failure_reports_stage() {
@@ -136,6 +136,57 @@ fn hardware_error_event_is_delivered() {
         stack.poll_event(),
         Some(Event::HardwareError { code: 0x42 })
     );
+}
+
+#[test]
+fn retry_init_drops_links_the_reset_forgot() {
+    let now = Instant::from_micros(0);
+    let mut stack = DefaultHost::new(HostConfig::default());
+    let controller = FakeController::default();
+
+    stack.init(now);
+    controller
+        .run_until_ready(&mut stack, now)
+        .expect("initialization should succeed");
+
+    let handle = bt_classic_core::ConnHandle::new(0x0001).unwrap();
+    let peer = bt_classic_core::BdAddr::new([0x11, 0x22, 0x33, 0x44, 0x55, 0x66]);
+    establish_link(&mut stack, &controller, now, handle, peer);
+    assert!(stack.connection(handle).is_some());
+
+    // Fault the command channel; recovery reruns the sequence from `Reset`.
+    stack.set_page_timeout(0x2000).unwrap();
+    controller.poll_commands(&mut stack);
+    let deadline = stack.next_deadline().expect("runtime command timeout");
+    stack.handle_timeout(deadline);
+    assert!(stack.is_faulted());
+    assert!(stack.retry_init(deadline));
+
+    // `HCI_Reset` dropped the controller's link without a
+    // `Disconnection Complete`; the host must not keep the phantom record.
+    assert!(stack.connection(handle).is_none());
+    assert_eq!(stack.connections().count(), 0);
+
+    // The application still learns that the link is gone.
+    let mut disconnected = false;
+    while let Some(event) = stack.poll_event() {
+        if let Event::Disconnected {
+            handle: event_handle,
+            ..
+        } = event
+        {
+            assert_eq!(event_handle, handle);
+            disconnected = true;
+        }
+    }
+    assert!(disconnected, "reset must report the dropped link");
+
+    // Recovery reaches `Ready` and the peer can be paged again.
+    controller
+        .run_until_ready(&mut stack, deadline)
+        .expect("recovery should succeed");
+    assert!(stack.is_initialized());
+    assert!(stack.connect(deadline, peer).is_ok());
 }
 
 #[test]

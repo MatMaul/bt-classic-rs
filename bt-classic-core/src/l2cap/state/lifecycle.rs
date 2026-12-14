@@ -33,6 +33,21 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
         effects
     }
 
+    /// Drops every link-scoped record after a controller reset.
+    ///
+    /// Registered PSMs, timing parameters, and diagnostics survive: they are
+    /// host configuration or cumulative counters, not controller state. The
+    /// channel and per-connection tables are cleared because `HCI_Reset`
+    /// discards every link without a `Disconnection Complete` (Core Vol 4 Part
+    /// E §7.3.2), and any deferred effect refers to a channel that no longer
+    /// exists.
+    pub(crate) fn reset_links(&mut self) {
+        self.channels.clear();
+        self.connections.clear();
+        self.deferred_effects = Effects::new();
+        self.next_cid = MIN_DYNAMIC_CID;
+    }
+
     /// Discards in-flight TX state after a controller flush.
     #[must_use]
     pub(crate) fn flush(&mut self, handle: ConnHandle) -> Effects {
