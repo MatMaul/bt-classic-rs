@@ -1216,10 +1216,10 @@ impl SegmentedChannel {
             // §3.3.7 steps 3 and 4: a bad PDU length, an S-frame with an
             // information field, or an invalid SAR sequence is a fatal framing
             // error. The frame is rolled back, never acknowledged or delivered,
-            // and the channel is closed by the caller.
-            if pdu.action == RxAction::Deliver {
-                self.rollback(sdu, &pdu);
-            }
+            // and the channel is closed by the caller. Roll back regardless of
+            // `action`: `push_info` may have appended bytes before marking the
+            // frame malformed and switching its action to `Discard`.
+            self.rollback(sdu, &pdu);
             self.counters.framing_errors = self.counters.framing_errors.saturating_add(1);
             return RxResult {
                 data: false,
@@ -2119,9 +2119,9 @@ mod tests {
     }
 
     /// Feeds one complete ERTM PDU into the reliability receive path.
-    fn receive(
+    fn receive<const N: usize>(
         channel: &mut SegmentedChannel,
-        sdu: &mut Vec<u8, 1024>,
+        sdu: &mut Vec<u8, N>,
         control: Control,
         info: &[u8],
         fcs: bool,
@@ -2131,9 +2131,9 @@ mod tests {
 
     /// Feeds one complete ERTM PDU into the reliability receive path with an
     /// explicit channel receive MTU.
-    fn receive_with_mtu(
+    fn receive_with_mtu<const N: usize>(
         channel: &mut SegmentedChannel,
-        sdu: &mut Vec<u8, 1024>,
+        sdu: &mut Vec<u8, N>,
         local_mtu: u16,
         control: Control,
         info: &[u8],
@@ -2146,9 +2146,9 @@ mod tests {
     /// explicit receive-buffer state, matching the `rx_ready` value the L2CAP
     /// channel passes for the frame.
     #[allow(clippy::too_many_arguments)]
-    fn receive_with_state(
+    fn receive_with_state<const N: usize>(
         channel: &mut SegmentedChannel,
-        sdu: &mut Vec<u8, 1024>,
+        sdu: &mut Vec<u8, N>,
         local_mtu: u16,
         rx_ready: bool,
         control: Control,
@@ -2421,6 +2421,36 @@ mod tests {
         assert!(sdu.is_empty(), "the payload was partially delivered");
         assert_eq!(channel.counters().invalid_req_seq, 1);
         assert_eq!(channel.counters().sequence_errors, 0);
+    }
+
+    #[test]
+    fn malformed_frame_rolls_back_bytes_already_appended() {
+        // `push_info` appends until the receive buffer overflows, then marks
+        // the frame malformed and switches the action to Discard. Those bytes
+        // must still be rolled back.
+        let mut channel = SegmentedChannel::new_ertm(
+            &SegmentedParams::new(),
+            &SegmentedParams::new(),
+            &ErtmParams::new(),
+            &ErtmParams::new(),
+        );
+        let mut sdu = Vec::<u8, 32>::new();
+
+        let result = receive(
+            &mut channel,
+            &mut sdu,
+            i_frame(Sar::Complete, 0),
+            &[0xaau8; 40],
+            true,
+        );
+
+        assert!(result.fatal);
+        assert_eq!(channel.counters().framing_errors, 1);
+        assert!(
+            sdu.is_empty(),
+            "bytes appended to the malformed frame leaked into the buffer"
+        );
+        assert_eq!(channel.rx_sdu_len, 0);
     }
 
     #[test]
