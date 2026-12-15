@@ -504,12 +504,17 @@ fn response_result(pdu: &[u8]) -> u16 {
 /// An inbound channel whose local preference is Basic mode, already in
 /// CONFIG with its own Configure Request outstanding.
 fn basic_inbound_config() -> (L2capState<2, 4, 64>, ConnHandle, u16) {
+    basic_inbound_config_with_mtu(MIN_MTU)
+}
+
+/// Like [`basic_inbound_config`], with an explicit local MTU.
+fn basic_inbound_config_with_mtu(mtu: u16) -> (L2capState<2, 4, 64>, ConnHandle, u16) {
     let now = Instant::from_micros(0);
     let mut state = L2capState::<2, 4, 64>::new(Duration::from_secs(30), Duration::from_secs(300));
     let handle = ConnHandle::new(1).unwrap();
     state.add_connection(handle).unwrap();
     state
-        .register_psm(TEST_PSM, PsmPolicy::accepting(MIN_MTU))
+        .register_psm(TEST_PSM, PsmPolicy::accepting(mtu))
         .unwrap();
 
     let mut data = std::vec::Vec::new();
@@ -566,8 +571,13 @@ fn state1_downgrade_is_accepted(direction: ChannelDirection) {
     );
     assert_eq!(
         &response[14..],
-        &[],
-        "a Basic accept must not carry an RFC option"
+        &[
+            option::MTU,
+            2,
+            MIN_MTU.to_le_bytes()[0],
+            MIN_MTU.to_le_bytes()[1],
+        ],
+        "a Basic accept must carry only the agreed MTU option, not an RFC option"
     );
 
     let channel = state.channels.iter().flatten().next().unwrap();
@@ -692,10 +702,72 @@ fn best_effort_qos_is_accepted_without_a_qos_response() {
         );
         assert_eq!(
             &response[14..],
-            &[],
+            &[
+                option::MTU,
+                2,
+                MIN_MTU.to_le_bytes()[0],
+                MIN_MTU.to_le_bytes()[1],
+            ],
             "Best effort may omit the QoS option from the response"
         );
     }
+}
+
+/// §5.1: a positive Basic-mode Configure Response advertises the actual agreed
+/// MTU, clamped to the local capability and the requester's request.
+#[test]
+fn basic_configure_accept_advertises_agreed_mtu() {
+    let now = Instant::from_micros(0);
+
+    // The peer requests a larger MTU than the local 64-octet capability.
+    let (mut state, handle, local_cid) = basic_inbound_config_with_mtu(64);
+    let mut options = std::vec::Vec::new();
+    options.extend_from_slice(&[option::MTU, 2]);
+    options.extend_from_slice(&512u16.to_le_bytes());
+    state
+        .receive(
+            handle,
+            PbFlag::Complete,
+            &configure_request_with_flags(local_cid, 9, 0, &options),
+            now,
+        )
+        .unwrap();
+    let response = poll_signaling(&mut state, now);
+    assert_eq!(response[4], code::CONFIGURE_RESPONSE);
+    assert_eq!(response_result(&response), config_result::SUCCESS);
+    assert_eq!(
+        &response[14..],
+        &[option::MTU, 2, 64, 0],
+        "the response must clamp the MTU to the local capability"
+    );
+
+    // The peer requests a smaller MTU than the local cap; the agreed value is
+    // the requester's value.
+    let (mut state, handle, local_cid) = basic_inbound_config_with_mtu(64);
+    let mut options = std::vec::Vec::new();
+    options.extend_from_slice(&[option::MTU, 2]);
+    options.extend_from_slice(&MIN_MTU.to_le_bytes());
+    state
+        .receive(
+            handle,
+            PbFlag::Complete,
+            &configure_request_with_flags(local_cid, 9, 0, &options),
+            now,
+        )
+        .unwrap();
+    let response = poll_signaling(&mut state, now);
+    assert_eq!(response[4], code::CONFIGURE_RESPONSE);
+    assert_eq!(response_result(&response), config_result::SUCCESS);
+    assert_eq!(
+        &response[14..],
+        &[
+            option::MTU,
+            2,
+            MIN_MTU.to_le_bytes()[0],
+            MIN_MTU.to_le_bytes()[1],
+        ],
+        "the response must advertise the requester's smaller MTU"
+    );
 }
 
 #[test]

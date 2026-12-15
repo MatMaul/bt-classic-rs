@@ -373,10 +373,11 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
 
     /// Sends the positive Configure Response for a peer request.
     ///
-    /// A successful ERTM configuration must include the responder's
-    /// Retransmission and Flow Control option; without it the peer cannot size
-    /// its I-frames and may abandon the channel. `flags` mirrors the C bit of
-    /// the request being answered (§4.4).
+    /// A positive response carries the agreed MTU (§5.1). A successful ERTM
+    /// configuration must also include the responder's Retransmission and Flow
+    /// Control option; without it the peer cannot size its I-frames and may
+    /// abandon the channel. `flags` mirrors the C bit of the request being
+    /// answered (§4.4).
     pub(super) fn send_configure_accept(
         &mut self,
         index: usize,
@@ -384,7 +385,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
         identifier: u8,
         flags: u16,
     ) -> Result<(), Error> {
-        let (remote_cid, local_mtu, params, remote_segmented, remote_ertm) = {
+        let (remote_cid, local_mtu, remote_mtu, params, remote_segmented, remote_ertm) = {
             let Some(channel) = self.channels[index].as_ref() else {
                 return Ok(());
             };
@@ -394,16 +395,20 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
             (
                 remote_cid,
                 channel.local_mtu,
+                channel.remote_mtu,
                 channel.params,
                 channel.remote_segmented,
                 channel.remote_ertm,
             )
         };
 
+        // §5.1: a positive response should include the actual agreed MTU, the
+        // minimum of the requester's MTU and this device's capability.
+        let agreed_mtu = local_mtu.min(remote_mtu.unwrap_or(DEFAULT_MTU));
         let mut options = Vec::<u8, 32>::new();
+        let _ = options.extend_from_slice(&[option::MTU, 2]);
+        let _ = options.extend_from_slice(&agreed_mtu.to_le_bytes());
         if params.mode.is_segmented() {
-            let _ = options.extend_from_slice(&[option::MTU, 2]);
-            let _ = options.extend_from_slice(&local_mtu.to_le_bytes());
             let mut segmented = params.segmented;
             let mut ertm = params.ertm;
             if let Some(remote) = remote_segmented {
