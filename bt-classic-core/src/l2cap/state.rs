@@ -56,6 +56,10 @@ const MAX_SIGNALING_TX: usize = MAX_PDU / 4 + 1;
 /// instead of being dropped.
 const MAX_DEFERRED_SIGNALING: usize = 2 * MAX_PDU;
 
+/// Number of recent inbound request/response pairs retained per connection for
+/// duplicate-response replay (§4).
+const DUPLICATE_RESPONSE_DEPTH: usize = 4;
+
 /// The most signaling PDUs one inbound command can emit.
 ///
 /// A command is answered with a response and may also complete a connection, a
@@ -315,16 +319,16 @@ impl RxPdu {
     }
 }
 
-/// The last inbound request answered on a connection's signaling channel,
+/// A recent inbound request answered on a connection's signaling channel,
 /// retained so a retransmission is answered with the same response.
 ///
 /// Vol 3 Part A §4 recommends answering a duplicate request with a duplicate
-/// response. Only the most recent request is kept: a retransmission arrives
-/// before the peer can reuse the identifier for a new request, and the request
-/// payload is stored so a new request that happens to reuse the identifier is
-/// not mistaken for a retransmission.
+/// response. A small ring is kept because requests may be interleaved (for
+/// example a Disconnection Request followed by another request before the peer
+/// retransmits it); the request payload is stored so a new request that reuses
+/// the identifier is not mistaken for a retransmission.
 #[derive(Clone, Copy)]
-struct LastAnswered {
+struct AnsweredRequest {
     identifier: u8,
     request_code: u8,
     request_len: u8,
@@ -334,7 +338,7 @@ struct LastAnswered {
     has_response: bool,
 }
 
-impl LastAnswered {
+impl AnsweredRequest {
     /// Captures `command` as a request awaiting its response.
     fn request(command: Command<'_>) -> Option<Self> {
         if command.data.len() > MAX_PDU {
@@ -410,9 +414,9 @@ struct ConnectionState {
     /// Commands from a C-frame that could not be answered yet because the TX
     /// queue was full. They are processed, in order, as slots free.
     deferred_signaling: Vec<u8, MAX_DEFERRED_SIGNALING>,
-    /// The last inbound request answered on this signaling channel, for §4
-    /// duplicate-response replay.
-    last_answered: Option<LastAnswered>,
+    /// The recent inbound requests answered on this signaling channel, for §4
+    /// duplicate-response replay. Oldest first.
+    recent_requests: Deque<AnsweredRequest, DUPLICATE_RESPONSE_DEPTH>,
     tx_active: Option<TxActive>,
     rx: RxPdu,
 }
@@ -428,7 +432,7 @@ impl ConnectionState {
             signal_rx: Vec::new(),
             signal_tx: Deque::new(),
             deferred_signaling: Vec::new(),
-            last_answered: None,
+            recent_requests: Deque::new(),
             tx_active: None,
             rx: RxPdu::new(),
         }
@@ -442,6 +446,39 @@ impl ConnectionState {
             identifier + 1
         };
         identifier
+    }
+
+    /// Records a newly received request so its eventual response can be
+    /// replayed if the peer retransmits it.
+    fn record_request(&mut self, command: Command<'_>) {
+        let Some(entry) = AnsweredRequest::request(command) else {
+            return;
+        };
+        if self.recent_requests.is_full() {
+            let _ = self.recent_requests.pop_front();
+        }
+        let _ = self.recent_requests.push_back(entry);
+    }
+
+    /// Returns the retained entry when `command` retransmits a recent request.
+    fn duplicate_response(&self, command: Command<'_>) -> Option<AnsweredRequest> {
+        self.recent_requests
+            .iter()
+            .find(|entry| entry.matches(command))
+            .copied()
+    }
+
+    /// Records the response sent for one of the retained requests.
+    fn record_response(&mut self, identifier: u8, code: u8, pdu: &[u8]) {
+        for index in (0..self.recent_requests.len()).rev() {
+            let Some(entry) = self.recent_requests.get_mut(index) else {
+                continue;
+            };
+            if entry.identifier == identifier && !entry.has_response && entry.expects(code) {
+                entry.record_response(code, pdu);
+                break;
+            }
+        }
     }
 }
 

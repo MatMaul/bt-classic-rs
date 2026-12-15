@@ -66,35 +66,24 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
             // the first time. A Connection Request is recognised from the
             // retained channel instead (its response depends on the channel
             // state), so only the other request codes use this cache.
-            if !signal::is_response(command.code) {
-                if command.code == code::CONNECTION_REQUEST {
-                    if let Some(conn) = self.connections[conn_index].as_mut() {
-                        conn.last_answered = None;
-                    }
-                } else {
-                    if let Some(entry) = self.duplicate_response(conn_index, command) {
-                        self.push_encoded_response(
-                            conn_index,
-                            &entry.response[..entry.response_len as usize],
-                        )?;
-                        continue;
-                    }
-                    if let Some(conn) = self.connections[conn_index].as_mut() {
-                        conn.last_answered = LastAnswered::request(command);
-                    }
+            if !signal::is_response(command.code) && command.code != code::CONNECTION_REQUEST {
+                if let Some(entry) = self.connections[conn_index]
+                    .as_ref()
+                    .and_then(|conn| conn.duplicate_response(command))
+                {
+                    self.push_encoded_response(
+                        conn_index,
+                        &entry.response[..entry.response_len as usize],
+                    )?;
+                    continue;
+                }
+                if let Some(conn) = self.connections[conn_index].as_mut() {
+                    conn.record_request(command);
                 }
             }
             self.handle_command(conn_index, command, now, effects)?;
         }
         Ok(())
-    }
-
-    /// Returns the retained response when `command` retransmits the last
-    /// request answered on this signaling channel.
-    fn duplicate_response(&self, conn_index: usize, command: Command<'_>) -> Option<LastAnswered> {
-        let connection = self.connections.get(conn_index)?.as_ref()?;
-        let entry = connection.last_answered?;
-        entry.matches(command).then_some(entry)
     }
 
     /// Queues an already-encoded response PDU.

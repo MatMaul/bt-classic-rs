@@ -2162,6 +2162,39 @@ fn duplicate_disconnection_request_replays_response() {
     );
 }
 
+/// §4: recent request/response pairs are kept in a ring, so an interleaved
+/// retransmission still replays its original response after another request is
+/// answered.
+#[test]
+fn interleaved_disconnection_request_replays_response() {
+    let now = Instant::from_micros(0);
+    let (mut state, handle, local_cid) = open_channel(ChannelDirection::Inbound);
+    let remote_cid = remote_cid_of(&state, local_cid);
+    let disconnect = disconnection(code::DISCONNECTION_REQUEST, 21, local_cid, remote_cid);
+
+    state
+        .receive(handle, PbFlag::Complete, &disconnect, now)
+        .unwrap();
+    let response = poll_signaling(&mut state, now);
+    assert_eq!(response[4], code::DISCONNECTION_RESPONSE);
+
+    // Another request is answered before the peer retransmits the disconnect.
+    let echo = signal_pdu(&command(code::ECHO_REQUEST, 22, &[0xaa]));
+    state.receive(handle, PbFlag::Complete, &echo, now).unwrap();
+    let echo_response = poll_signaling(&mut state, now);
+    assert_eq!(echo_response[4], code::ECHO_RESPONSE);
+
+    state
+        .receive(handle, PbFlag::Complete, &disconnect, now)
+        .unwrap();
+    let replay = poll_signaling(&mut state, now);
+    assert_eq!(
+        replay, response,
+        "the interleaved retransmission replays its original response"
+    );
+    assert_eq!(state.protocol_errors, 0);
+}
+
 #[test]
 fn disconnection_response_with_wrong_cids_is_discarded_in_both_directions() {
     disconnection_response_with_wrong_cids_is_discarded(ChannelDirection::Inbound);
