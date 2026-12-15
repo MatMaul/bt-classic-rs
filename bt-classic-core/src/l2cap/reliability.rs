@@ -1278,6 +1278,29 @@ impl SegmentedChannel {
         let final_bit = match control {
             Control::I { final_bit, .. } | Control::S { final_bit, .. } => final_bit,
         };
+        // §8.6.5.5 With-Invalid-ReqSeq-Retrans: a REJ/SREJ ReqSeq is valid only
+        // in the Retrans range ExpectedAckSeq ≤ ReqSeq < NextTxSeq. The state
+        // tables (§8.6.5.9–§8.6.5.11) require closing the channel on violation,
+        // and no acknowledgement is processed. Validate before `acknowledge`.
+        let retrans = matches!(
+            control,
+            Control::S {
+                function: Supervisory::Rej | Supervisory::Srej,
+                ..
+            }
+        );
+        if retrans && distance(self.base_seq, req_seq) >= self.unacked {
+            if pdu.action == RxAction::Deliver {
+                self.rollback(sdu, &pdu);
+            }
+            self.counters.invalid_req_seq = self.counters.invalid_req_seq.saturating_add(1);
+            return RxResult {
+                data: false,
+                incomplete: false,
+                tx_complete: false,
+                fatal: true,
+            };
+        }
         // §8.6.1.4: "If the P-bit is set to 0 then the ReqSeq field in the SREJ
         // shall not indicate acknowledgment of I-frames." The §8.6.5.9 RECV
         // table likewise passes only the F-bit (`PassToTxFbit`) for SREJ(P=0).
@@ -1310,18 +1333,6 @@ impl SegmentedChannel {
                 };
             };
             result.tx_complete = tx_complete;
-        } else if distance(self.base_seq, req_seq) > self.unacked {
-            // An SREJ(P=0) does not acknowledge, but its ReqSeq must still name
-            // a frame that could be resent. A ReqSeq outside the outstanding
-            // window remains a §8.6.5.9 `With-Invalid-ReqSeq` protocol error
-            // (CORE-ERTM-007).
-            self.counters.invalid_req_seq = self.counters.invalid_req_seq.saturating_add(1);
-            return RxResult {
-                data: false,
-                incomplete: false,
-                tx_complete: false,
-                fatal: true,
-            };
         }
 
         match pdu.action {
@@ -1416,23 +1427,19 @@ impl SegmentedChannel {
                     Supervisory::Srej => {
                         self.remote_busy = false;
                         self.exit_wait_f();
-                        if distance(self.base_seq, req_seq) < self.unacked {
-                            // §8.6.5.9/§8.6.5.10/§8.6.5.11: the requested
-                            // frame must not exceed MaxTransmit.
-                            if self.retransmit_exhausted(req_seq, 1) {
-                                self.counters.max_transmit_exceeded =
-                                    self.counters.max_transmit_exceeded.saturating_add(1);
-                                return RxResult {
-                                    fatal: true,
-                                    ..result
-                                };
-                            }
-                            self.selective = Some(req_seq);
-                            retransmitting = true;
-                        } else {
-                            self.counters.sequence_errors =
-                                self.counters.sequence_errors.saturating_add(1);
+                        // §8.6.5.9/§8.6.5.10/§8.6.5.11: the requested frame
+                        // must not exceed MaxTransmit. Its ReqSeq was validated
+                        // as With-Valid-ReqSeq-Retrans above.
+                        if self.retransmit_exhausted(req_seq, 1) {
+                            self.counters.max_transmit_exceeded =
+                                self.counters.max_transmit_exceeded.saturating_add(1);
+                            return RxResult {
+                                fatal: true,
+                                ..result
+                            };
                         }
+                        self.selective = Some(req_seq);
+                        retransmitting = true;
                     }
                 }
                 if poll {
@@ -3212,6 +3219,39 @@ mod tests {
         assert_eq!(channel.counters().invalid_req_seq, 1);
         assert_eq!(channel.base_seq, 0, "the invalid SREJ moved ExpectedAckSeq");
         assert_eq!(channel.unacked, 5);
+    }
+
+    #[test]
+    fn rej_and_srej_req_seq_must_be_below_next_tx_seq() {
+        // §8.6.5.5 With-Invalid-ReqSeq-Retrans: for REJ/SREJ the valid range is
+        // ExpectedAckSeq ≤ ReqSeq < NextTxSeq. ReqSeq == NextTxSeq names no
+        // frame to retransmit and must close the channel.
+        for (function, poll) in [
+            (Supervisory::Rej, false),
+            (Supervisory::Srej, false),
+            (Supervisory::Srej, true),
+        ] {
+            let mut channel = channel_with_five_unacked();
+            assert_eq!(channel.next_seq, 5);
+            let mut sdu = Vec::<u8, 1024>::new();
+
+            let result = receive(
+                &mut channel,
+                &mut sdu,
+                s_frame_with_req(function, 5, poll),
+                &[],
+                true,
+            );
+
+            assert!(
+                result.fatal,
+                "{function:?} with ReqSeq == NextTxSeq must close"
+            );
+            assert_eq!(channel.counters().invalid_req_seq, 1);
+            assert_eq!(channel.base_seq, 0);
+            assert_eq!(channel.unacked, 5);
+            assert_eq!(channel.selective, None);
+        }
     }
 
     #[test]
