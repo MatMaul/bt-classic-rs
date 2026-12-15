@@ -1002,13 +1002,35 @@ fn remote_busy_is_honored_until_the_receiver_consumes() {
     );
     pair.pump();
 
+    // The busy-clear RR restarts the retransmission timer but does not by
+    // itself retransmit the frame the peer discarded while busy.
+    assert!(
+        drain(&mut pair.b)
+            .iter()
+            .all(|event| !matches!(event, TestEvent::Data { .. })),
+        "the busy-clear RR triggered an immediate retransmission"
+    );
+    assert_eq!(
+        pair.a
+            .l2cap_reliability_counters(cid_a)
+            .unwrap()
+            .retransmissions,
+        0
+    );
+
+    // The restarted retransmission timer recovers the second SDU.
+    pair.now = pair.now.wrapping_add(Duration::from_millis(2_500));
+    pair.a.handle_timeout(pair.now);
+    pair.b.handle_timeout(pair.now);
+    pair.pump();
+
     let received = drain(&mut pair.b)
         .into_iter()
         .find_map(|event| match event {
             TestEvent::Data { cid, data } if cid == cid_b => Some(data),
             _ => None,
         })
-        .expect("the second SDU did not resume after the RR");
+        .expect("the second SDU did not recover after the retransmission timeout");
     assert_eq!(received, second);
 }
 

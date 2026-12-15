@@ -1392,12 +1392,24 @@ impl SegmentedChannel {
                 };
                 let mut retransmitting = false;
                 match function {
-                    Supervisory::Rr => self.remote_busy = false,
-                    Supervisory::Rnr => {
-                        self.remote_busy = true;
-                        if self.unacked > 0 {
-                            self.send_seq = self.base_seq;
+                    Supervisory::Rr => {
+                        let was_busy = self.remote_busy;
+                        self.remote_busy = false;
+                        // §8.6.5.9: a busy-clear RR restarts the Retransmission
+                        // Timer when unacknowledged I-frames remain. Pending
+                        // I-frames are sent by `select_frame`; already-sent
+                        // frames wait for the timer or an explicit REJ/SREJ.
+                        if was_busy && self.unacked > 0 && !self.wait_f {
+                            self.retransmission_deadline =
+                                Some(now.wrapping_add(self.retransmission_timeout));
                         }
+                    }
+                    Supervisory::Rnr => {
+                        // §8.6.5.9: Recv RNR -> RemoteBusy := TRUE; stop the
+                        // Retransmission Timer. Do not rewind `send_seq`: the
+                        // peer asked to pause, not to retransmit the window.
+                        self.remote_busy = true;
+                        self.retransmission_deadline = None;
                     }
                     Supervisory::Rej => {
                         self.remote_busy = false;
@@ -3164,6 +3176,57 @@ mod tests {
             ),
             "the retransmitted I-frame did not carry F=1: {frame:?}"
         );
+    }
+
+    #[test]
+    fn rnr_pauses_without_rewinding_send_seq() {
+        // §8.6.5.9: RNR sets RemoteBusy and stops the Retransmission Timer
+        // without rewinding SendSeq; the busy-clear RR restarts the timer and
+        // resumes pending I-frames without a go-back retransmission burst.
+        let mut channel = channel_with_five_unacked();
+        let payload = [0xaau8; 38];
+        let mut sdu = Vec::<u8, 1024>::new();
+        assert!(channel.retransmission_deadline.is_some());
+
+        let result = receive(
+            &mut channel,
+            &mut sdu,
+            s_frame_with_req(Supervisory::Rnr, 0, false),
+            &[],
+            true,
+        );
+        assert!(!result.fatal);
+        assert!(channel.remote_busy);
+        assert_eq!(channel.send_seq, 5, "RNR rewound SendSeq");
+        assert_eq!(channel.send_seq, channel.next_seq);
+        assert!(
+            channel.retransmission_deadline.is_none(),
+            "RNR did not stop the Retransmission Timer"
+        );
+        assert!(
+            channel.next_frame(Instant::ZERO, &payload).is_none(),
+            "an I-frame was sent while the remote was busy"
+        );
+
+        let result = receive(
+            &mut channel,
+            &mut sdu,
+            s_frame_with_req(Supervisory::Rr, 0, false),
+            &[],
+            true,
+        );
+        assert!(!result.fatal);
+        assert!(!channel.remote_busy);
+        assert_eq!(channel.send_seq, 5, "busy-clear rewound SendSeq");
+        assert!(
+            channel.retransmission_deadline.is_some(),
+            "the busy-clear RR did not restart the Retransmission Timer"
+        );
+        assert!(
+            channel.next_frame(Instant::ZERO, &payload).is_none(),
+            "busy-clear triggered a go-back retransmission burst"
+        );
+        assert_eq!(channel.counters().retransmissions, 0);
     }
 
     #[test]
