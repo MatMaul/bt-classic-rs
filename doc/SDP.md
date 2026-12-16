@@ -370,6 +370,12 @@ const ATTRIBUTES: &[AttributeRange] = sdp_discovery_attributes![
 ];
 ```
 
+`Discovery` holds a search pattern of up to `MAX_SERVICE_UUIDS` (12) UUIDs.
+`Discovery::new` and `start_with` take a single UUID;
+`start_with_pattern` takes a slice for an AND search where every UUID must
+appear in the record. An empty or oversized pattern is rejected with
+`DiscoveryError::Malformed`.
+
 The universal attribute IDs have a single definition in
 `bt_classic_core::sdp`: `SERVICE_NAME` (`0x0100`), `PROVIDER_NAME` (`0x0102`),
 `GOEP_L2CAP_PSM` (`0x0200`), `RFCOMM_PSM` (`0x0003`), and

@@ -1,8 +1,9 @@
 //! A profile-agnostic client-side SDP discovery state machine.
 //!
 //! Profiles discover a peer's service record with the same sequence: open an
-//! SDP channel, search for one service class, request a fixed attribute set,
-//! collect one usable record, continue while the response is partial, and
+//! SDP channel, search for one service class (or an AND pattern of several),
+//! request a fixed attribute set, collect one usable record, continue while
+//! the response is partial, and
 //! close the channel. [`Discovery`] implements that sequence; a profile
 //! supplies the search pattern, the attributes it needs, and the parsed
 //! record type.
@@ -10,8 +11,9 @@
 //! The state-changing methods queue the corresponding [`DiscoveryAction`];
 //! call [`Discovery::pop_action`] to apply them to the core SDP client.
 
-use bt_core::collections::Deque;
+use bt_core::collections::{Deque, Vec};
 
+use crate::sdp::pdu::MAX_SERVICE_UUIDS;
 use crate::{AttributeRange, ChannelDirection, ChannelId, sdp::SDP_PSM, sdp::SdpError};
 use bt_core::{ConnHandle, Uuid};
 
@@ -38,7 +40,7 @@ pub enum DiscoveryAction {
 pub enum DiscoveryError {
     /// No usable service record was found.
     NotFound,
-    /// The service record was structurally malformed.
+    /// The service record or the search pattern was structurally malformed.
     Malformed,
     /// The SDP transaction failed.
     Sdp(SdpError),
@@ -55,6 +57,20 @@ enum Phase {
     Searching,
 }
 
+enum Pattern {
+    Single(Uuid),
+    Multiple(Vec<Uuid, MAX_SERVICE_UUIDS>),
+}
+
+impl Pattern {
+    fn as_slice(&self) -> &[Uuid] {
+        match self {
+            Self::Single(uuid) => core::slice::from_ref(uuid),
+            Self::Multiple(uuids) => uuids.as_slice(),
+        }
+    }
+}
+
 /// The shared client-side SDP discovery state machine.
 ///
 /// `T` is the profile's parsed record summary.
@@ -64,7 +80,7 @@ pub struct Discovery<T: Copy> {
     info: Option<T>,
     error: Option<DiscoveryError>,
     pending: Deque<DiscoveryAction, MAX_DISCOVERY_ACTIONS>,
-    pattern: [Uuid; 1],
+    pattern: Pattern,
     attributes: &'static [AttributeRange],
 }
 
@@ -78,7 +94,7 @@ impl<T: Copy> Discovery<T> {
             info: None,
             error: None,
             pending: Deque::new(),
-            pattern: [pattern],
+            pattern: Pattern::Single(pattern),
             attributes,
         }
     }
@@ -88,12 +104,35 @@ impl<T: Copy> Discovery<T> {
         self.begin(handle)
     }
 
-    /// Starts discovery on `handle` with a different search pattern.
+    /// Starts discovery on `handle` with a different single-UUID pattern.
     pub fn start_with(&mut self, handle: ConnHandle, uuid: Uuid) -> Result<(), DiscoveryError> {
+        self.start_with_pattern(handle, core::slice::from_ref(&uuid))
+    }
+
+    /// Starts discovery on `handle` with a custom search pattern.
+    ///
+    /// The pattern must contain between one and [`MAX_SERVICE_UUIDS`] UUIDs;
+    /// every UUID must appear in a matching record (an AND search).
+    pub fn start_with_pattern(
+        &mut self,
+        handle: ConnHandle,
+        pattern: &[Uuid],
+    ) -> Result<(), DiscoveryError> {
         if self.phase != Phase::Idle {
             return Err(DiscoveryError::UnexpectedState);
         }
-        self.pattern = [uuid];
+        if pattern.is_empty() || pattern.len() > MAX_SERVICE_UUIDS {
+            return Err(DiscoveryError::Malformed);
+        }
+        self.pattern = if let [uuid] = pattern {
+            Pattern::Single(*uuid)
+        } else {
+            let mut uuids = Vec::new();
+            uuids
+                .extend_from_slice(pattern)
+                .map_err(|_| DiscoveryError::NoResources)?;
+            Pattern::Multiple(uuids)
+        };
         self.begin(handle)
     }
 
@@ -229,7 +268,7 @@ impl<T: Copy> Discovery<T> {
     /// Returns the current service search pattern.
     #[must_use]
     pub fn pattern(&self) -> &[Uuid] {
-        &self.pattern
+        self.pattern.as_slice()
     }
 
     /// Returns the attribute ranges to request.
@@ -318,6 +357,41 @@ mod tests {
             discovery.pop_action(),
             Some(DiscoveryAction::Disconnect(handle))
         );
+    }
+
+    #[test]
+    fn start_with_pattern_retains_every_uuid() {
+        let handle = handle();
+        let mut discovery = Discovery::<u16>::new(Uuid::Uuid16(0x1101), &ATTRIBUTES);
+        let pattern = [Uuid::Uuid16(0x1101), Uuid::Uuid16(0x0008)];
+
+        discovery.start_with_pattern(handle, &pattern).unwrap();
+        assert_eq!(discovery.pattern(), &pattern);
+        assert_eq!(
+            discovery.pop_action(),
+            Some(DiscoveryAction::Connect(handle))
+        );
+
+        discovery.on_channel_opened(handle, cid(), SDP_PSM, ChannelDirection::Outbound);
+        let _ = discovery.pop_action();
+        assert_eq!(discovery.pattern(), &pattern);
+    }
+
+    #[test]
+    fn start_with_pattern_rejects_empty_and_oversized_patterns() {
+        let handle = handle();
+        let mut discovery = Discovery::<u16>::new(Uuid::Uuid16(0x1101), &ATTRIBUTES);
+        assert_eq!(
+            discovery.start_with_pattern(handle, &[]),
+            Err(DiscoveryError::Malformed)
+        );
+        let too_many = [Uuid::Uuid16(0x1101); MAX_SERVICE_UUIDS + 1];
+        assert_eq!(
+            discovery.start_with_pattern(handle, &too_many),
+            Err(DiscoveryError::Malformed)
+        );
+        assert!(!discovery.is_active());
+        assert_eq!(discovery.pattern(), &[Uuid::Uuid16(0x1101)]);
     }
 
     #[test]
