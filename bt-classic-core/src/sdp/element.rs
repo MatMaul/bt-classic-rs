@@ -73,13 +73,6 @@ impl ElementType {
             Self::Url => 8,
         }
     }
-
-    const fn is_variable(self) -> bool {
-        matches!(
-            self,
-            Self::Text | Self::Sequence | Self::Alternative | Self::Url
-        )
-    }
 }
 
 /// An owned (or statically borrowed) value used to build service records.
@@ -465,6 +458,7 @@ fn encode_sequence(
 pub struct Element<'a> {
     element_type: ElementType,
     data: &'a [u8],
+    header_len: u8,
     depth: u8,
 }
 
@@ -498,6 +492,7 @@ impl<'a> Element<'a> {
                 Self {
                     element_type,
                     data: &input[1..1],
+                    header_len: 1,
                     depth,
                 },
                 1,
@@ -542,6 +537,7 @@ impl<'a> Element<'a> {
             Self {
                 element_type,
                 data: &input[header_len..total],
+                header_len: header_len as u8,
                 depth,
             },
             total,
@@ -577,22 +573,13 @@ impl<'a> Element<'a> {
     }
 
     /// Returns the total encoded length of this element.
+    ///
+    /// This is the exact number of bytes the element occupied on the wire,
+    /// including the header the sender used, even when the sender chose a
+    /// wider size descriptor than the value requires.
     #[must_use]
     pub const fn encoded_len(&self) -> usize {
-        match self.element_type {
-            ElementType::Nil => 1,
-            _ => self.header_len() + self.data.len(),
-        }
-    }
-
-    const fn header_len(&self) -> usize {
-        let size_index = header_size_index(self.element_type, self.data.len());
-        match size_index {
-            5 => 2,
-            6 => 3,
-            7 => 5,
-            _ => 1,
-        }
+        self.header_len as usize + self.data.len()
     }
 
     /// Returns the decoded UUID.
@@ -702,26 +689,6 @@ impl<'a> Element<'a> {
     }
 }
 
-const fn header_size_index(element_type: ElementType, len: usize) -> u8 {
-    if element_type.is_variable() {
-        if len <= u8::MAX as usize {
-            5
-        } else if len <= u16::MAX as usize {
-            6
-        } else {
-            7
-        }
-    } else {
-        match len {
-            1 => 0,
-            2 => 1,
-            4 => 2,
-            8 => 3,
-            16 => 4,
-            _ => 5,
-        }
-    }
-}
 
 fn validate_size(element_type: ElementType, size_index: u8, data_len: usize) -> Result<(), Error> {
     let valid = match element_type {
@@ -1120,6 +1087,27 @@ mod tests {
                 assert_eq!(&assembled[..len], &full[..len], "chunk {chunk}");
             }
         }
+    }
+
+    #[test]
+    fn encoded_len_matches_non_canonical_headers() {
+        // Text "hello" encoded with the 32-bit length descriptor (size index 7).
+        let text = [0x27, 0x00, 0x00, 0x00, 0x05, b'h', b'e', b'l', b'l', b'o'];
+        let (element, used) = Element::decode(&text).unwrap();
+        assert_eq!(used, text.len());
+        assert_eq!(element.as_str(), Some("hello"));
+        assert_eq!(element.encoded_len(), text.len());
+
+        // An empty sequence encoded with the 16-bit length descriptor (index 6).
+        let sequence = [0x36, 0x00, 0x00];
+        let (element, used) = Element::decode(&sequence).unwrap();
+        assert_eq!(used, sequence.len());
+        assert_eq!(element.encoded_len(), sequence.len());
+
+        // A nil element still occupies its one-byte header.
+        let (element, used) = Element::decode(&[0x00]).unwrap();
+        assert_eq!(used, 1);
+        assert_eq!(element.encoded_len(), 1);
     }
 
     #[test]
