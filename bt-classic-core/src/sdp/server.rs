@@ -54,6 +54,8 @@ pub const CLIENT_EXECUTABLE_URL: u16 = 0x000b;
 pub const ICON_URL: u16 = 0x000c;
 /// AdditionalProtocolDescriptorLists attribute ID.
 pub const ADDITIONAL_PROTOCOL_DESCRIPTOR_LIST: u16 = 0x000d;
+/// VersionNumberList attribute ID (ServiceDiscoveryServer class).
+pub const VERSION_NUMBER_LIST: u16 = 0x0200;
 
 /// ServiceName attribute ID (base language offset zero).
 pub const SERVICE_NAME: u16 = 0x0100;
@@ -98,6 +100,67 @@ pub struct ServiceRecord {
     pub handle: u32,
     /// Attributes in strictly ascending ID order.
     pub attributes: &'static [Attribute],
+}
+
+static SDP_SERVER_CLASSES: &[Value<'static>] = &[Value::Uuid(well_known::SERVICE_DISCOVERY_SERVER)];
+static SDP_SERVER_BROWSE_GROUP: &[Value<'static>] = &[Value::Uuid(well_known::PUBLIC_BROWSE_GROUP)];
+static SDP_SERVER_VERSIONS: &[Value<'static>] = &[Value::Uint16(0x0100)];
+static SDP_SERVER_ATTRIBUTES: &[Attribute] = &[
+    Attribute::new(
+        SERVICE_RECORD_HANDLE,
+        Value::Uint32(SDP_SERVER_RECORD_HANDLE),
+    ),
+    Attribute::new(SERVICE_CLASS_ID_LIST, Value::Sequence(SDP_SERVER_CLASSES)),
+    Attribute::new(BROWSE_GROUP_LIST, Value::Sequence(SDP_SERVER_BROWSE_GROUP)),
+    Attribute::new(VERSION_NUMBER_LIST, Value::Sequence(SDP_SERVER_VERSIONS)),
+];
+static SDP_SERVER_RECORD: ServiceRecord =
+    ServiceRecord::new(SDP_SERVER_RECORD_HANDLE, SDP_SERVER_ATTRIBUTES);
+static SDP_SERVER_SERVICE: Service = Service::new(&SDP_SERVER_RECORD);
+
+/// The configured services plus the synthesized SDP Server record.
+#[derive(Clone, Copy)]
+struct Database<'a> {
+    services: &'a [Service],
+    with_server: bool,
+}
+
+impl<'a> Database<'a> {
+    fn new(services: &'a [Service]) -> Self {
+        Self {
+            services,
+            with_server: !services
+                .iter()
+                .any(|service| service.handle() == SDP_SERVER_RECORD_HANDLE),
+        }
+    }
+
+    fn len(&self) -> usize {
+        self.services.len() + usize::from(self.with_server)
+    }
+
+    fn iter(&self) -> impl Iterator<Item = &'a Service> {
+        let server: Option<&'a Service> = self.with_server.then_some(&SDP_SERVER_SERVICE);
+        self.services.iter().chain(server)
+    }
+
+    fn get(&self, index: usize) -> Option<&'a Service> {
+        if index < self.services.len() {
+            self.services.get(index)
+        } else if self.with_server && index == self.services.len() {
+            Some(&SDP_SERVER_SERVICE)
+        } else {
+            None
+        }
+    }
+}
+
+impl core::ops::Index<usize> for Database<'_> {
+    type Output = Service;
+
+    fn index(&self, index: usize) -> &Service {
+        self.get(index).expect("SDP database index out of range")
+    }
 }
 
 impl ServiceRecord {
@@ -449,7 +512,8 @@ impl<const MAX_CHANNELS: usize> ServerState<MAX_CHANNELS> {
             );
         }
 
-        match self.handle_request(cid, request, records, mtu, out) {
+        let database = Database::new(records);
+        match self.handle_request(cid, request, &database, mtu, out) {
             Ok(length) => {
                 if length >= HEADER_LEN {
                     out[1..3].copy_from_slice(&header.transaction_id.to_be_bytes());
@@ -467,7 +531,7 @@ impl<const MAX_CHANNELS: usize> ServerState<MAX_CHANNELS> {
         &mut self,
         cid: super::ChannelId,
         request: pdu::Request<'_>,
-        records: &[Service],
+        records: &Database<'_>,
         mtu: usize,
         out: &mut [u8],
     ) -> Result<usize, SdpError> {
@@ -605,7 +669,7 @@ impl<const MAX_CHANNELS: usize> ServerState<MAX_CHANNELS> {
     fn write_search_response(
         &mut self,
         transaction: &mut Transaction,
-        records: &[Service],
+        records: &Database<'_>,
         mtu: usize,
         out: &mut [u8],
     ) -> Result<usize, SdpError> {
@@ -661,7 +725,7 @@ impl<const MAX_CHANNELS: usize> ServerState<MAX_CHANNELS> {
         &mut self,
         transaction: &mut Transaction,
         ranges: AttributeRangeList<'_>,
-        records: &[Service],
+        records: &Database<'_>,
         requested_max: u16,
         mtu: usize,
         out: &mut [u8],
@@ -845,7 +909,7 @@ impl<const MAX_CHANNELS: usize> ServerState<MAX_CHANNELS> {
         &mut self,
         transaction: &mut Transaction,
         ranges: AttributeRangeList<'_>,
-        records: &[Service],
+        records: &Database<'_>,
         requested_max: u16,
         mtu: usize,
         out: &mut [u8],
@@ -900,7 +964,7 @@ impl<const MAX_CHANNELS: usize> ServerState<MAX_CHANNELS> {
         &mut self,
         transaction: &mut Transaction,
         ranges: AttributeRangeList<'_>,
-        records: &[Service],
+        records: &Database<'_>,
         requested_max: u16,
         mtu: usize,
         out: &mut [u8],
@@ -1004,7 +1068,7 @@ impl<const MAX_CHANNELS: usize> ServerState<MAX_CHANNELS> {
         &mut self,
         transaction: &mut Transaction,
         ranges: AttributeRangeList<'_>,
-        records: &[Service],
+        records: &Database<'_>,
         requested_max: u16,
         mtu: usize,
         out: &mut [u8],
@@ -1100,7 +1164,7 @@ impl<const MAX_CHANNELS: usize> ServerState<MAX_CHANNELS> {
         &mut self,
         transaction: &mut Transaction,
         ranges: AttributeRangeList<'_>,
-        records: &[Service],
+        records: &Database<'_>,
         requested_max: u16,
         mtu: usize,
         out: &mut [u8],
@@ -1206,7 +1270,7 @@ fn attribute_needs_streaming(
 /// Returns whether a selected attribute pair or per-record header in a Service
 /// Search Attribute response is too large for any single response.
 fn search_attribute_needs_streaming(
-    records: &[Service],
+    records: &Database<'_>,
     transaction: &Transaction,
     ranges: AttributeRangeList<'_>,
     requested_max: u16,
@@ -1311,7 +1375,7 @@ fn write_attribute_pair_bytes(
 /// Writes up to `out.len()` bytes of a Service Search Attribute payload,
 /// starting at byte `from` of the concatenated per-record encodings.
 fn write_search_attribute_bytes(
-    records: &[Service],
+    records: &Database<'_>,
     transaction: &Transaction,
     ranges: AttributeRangeList<'_>,
     from: usize,
@@ -1421,10 +1485,7 @@ impl Iterator for SelectedAttributes<'_> {
         loop {
             let item = if self.synthesize_handle {
                 self.synthesize_handle = false;
-                Some((
-                    SERVICE_RECORD_HANDLE,
-                    Value::Uint32(self.record.handle),
-                ))
+                Some((SERVICE_RECORD_HANDLE, Value::Uint32(self.record.handle)))
             } else if self.index < self.record.attributes.len() {
                 let attribute = self.record.attributes[self.index];
                 self.index += 1;
@@ -1453,7 +1514,7 @@ impl Iterator for SelectedAttributes<'_> {
 /// Returns whether every matching record fits completely in one response,
 /// leaving room for the outer sequence header and a continuation token.
 fn whole_record_fits(
-    records: &[Service],
+    records: &Database<'_>,
     transaction: &Transaction,
     ranges: AttributeRangeList<'_>,
     requested_max: u16,
@@ -1482,7 +1543,7 @@ fn whole_record_fits(
 }
 
 fn next_matching_record(
-    records: &[Service],
+    records: &Database<'_>,
     pattern: &[Uuid],
     ranges: AttributeRangeList<'_>,
     start: usize,
@@ -1499,7 +1560,7 @@ fn next_matching_record(
 /// including the per-record sequence headers. This is the length advertised by
 /// the outer sequence header of a Service Search Attribute response.
 fn search_attribute_payload_len(
-    records: &[Service],
+    records: &Database<'_>,
     transaction: &Transaction,
     ranges: AttributeRangeList<'_>,
 ) -> usize {
@@ -1529,7 +1590,7 @@ fn search_attribute_payload_len(
 fn write_search_attribute_lists(
     transaction: &mut Transaction,
     ranges: AttributeRangeList<'_>,
-    records: &[Service],
+    records: &Database<'_>,
     out: &mut [u8],
     start: usize,
     limit: usize,
@@ -2653,6 +2714,83 @@ mod tests {
             Some((SERVICE_RECORD_HANDLE, Value::Uint32(RECORDS[0].handle)))
         );
         assert!(attributes.next().is_none());
+    }
+
+    #[test]
+    fn sdp_server_record_is_synthesized() {
+        let handle = ConnHandle::new(1).unwrap();
+        let cid = crate::ChannelId::new(0x40).unwrap();
+        let mut server = ServerState::<8>::new();
+        let mut request = [0u8; 128];
+        let mut response = [0u8; 672];
+
+        let pattern = [well_known::SERVICE_DISCOVERY_SERVER];
+        let len = pdu::encode_service_search_request(&mut request, 1, &pattern, 8, &[]).unwrap();
+        let n = server.handle_pdu(handle, cid, &request[..len], &SERVICES, 672, &mut response);
+        let (header, parameters) = pdu::parse_pdu(&response[..n]).unwrap();
+        let pdu::Response::ServiceSearch(search) =
+            pdu::parse_response(header.pdu_id, parameters).unwrap()
+        else {
+            panic!("expected a service search response");
+        };
+        assert_eq!(search.total_records, 1);
+        assert_eq!(search.handle_iter().collect::<std::vec::Vec<_>>(), [0]);
+
+        let ranges = [
+            AttributeRange::single(SERVICE_RECORD_HANDLE),
+            AttributeRange::single(SERVICE_CLASS_ID_LIST),
+            AttributeRange::single(VERSION_NUMBER_LIST),
+        ];
+        let len = pdu::encode_service_attribute_request(
+            &mut request,
+            2,
+            SDP_SERVER_RECORD_HANDLE,
+            672,
+            &ranges,
+            &[],
+        )
+        .unwrap();
+        let n = server.handle_pdu(handle, cid, &request[..len], &SERVICES, 672, &mut response);
+        let (header, parameters) = pdu::parse_pdu(&response[..n]).unwrap();
+        let pdu::Response::ServiceAttribute(attributes) =
+            pdu::parse_response(header.pdu_id, parameters).unwrap()
+        else {
+            panic!("expected a service attribute response");
+        };
+        let attributes: std::vec::Vec<_> = attributes.attributes.iter().collect();
+        let handle_attribute = attributes
+            .iter()
+            .find(|(id, _)| *id == SERVICE_RECORD_HANDLE)
+            .expect("record handle attribute")
+            .1;
+        assert_eq!(handle_attribute.value_len(), 4);
+        assert_eq!(handle_attribute.as_uint(), Some(0));
+
+        let class_list = attributes
+            .iter()
+            .find(|(id, _)| *id == SERVICE_CLASS_ID_LIST)
+            .expect("service class list")
+            .1;
+        assert!(
+            class_list
+                .sequence()
+                .expect("class sequence")
+                .filter_map(|value| value.as_uuid())
+                .any(|uuid| uuid.matches(well_known::SERVICE_DISCOVERY_SERVER))
+        );
+
+        let versions = attributes
+            .iter()
+            .find(|(id, _)| *id == VERSION_NUMBER_LIST)
+            .expect("version number list")
+            .1;
+        let version = versions
+            .sequence()
+            .expect("version sequence")
+            .next()
+            .expect("one SDP version");
+        assert_eq!(version.value_len(), 2);
+        assert_eq!(version.as_uint(), Some(0x0100));
     }
 
     #[test]

@@ -152,7 +152,12 @@ pub struct Attribute {
 ```
 
 - `HostConfig` carries the static database and SDP client limits.
-- The server registers on L2CAP PSM `0x0001` when enabled.
+- The server registers on L2CAP PSM `0x0001` when enabled. When enabled, it
+  also serves a synthesized SDP Server record at handle `0x0000_0000` with
+  `ServiceClassIDList = [ServiceDiscoveryServer (0x1000)]`,
+  `BrowseGroupList = [PublicBrowseGroup (0x1002)]`, and
+  `VersionNumberList = [0x0100]`. Supplying a configured handle-`0x0000_0000`
+  record replaces the synthesized one.
 - Per SDP channel, store transaction ID, request kind, retained parameters,
   continuation cursor, and continuation state.
 - Validate the static DB at startup; emit a configuration error rather than

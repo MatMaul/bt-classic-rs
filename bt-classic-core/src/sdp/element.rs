@@ -692,7 +692,6 @@ impl<'a> Element<'a> {
     }
 }
 
-
 fn validate_size(element_type: ElementType, size_index: u8, data_len: usize) -> Result<(), Error> {
     let valid = match element_type {
         ElementType::Nil => size_index == 0,
