@@ -221,7 +221,9 @@ States: `Idle`, `ConnectingL2cap`, `WaitingResponse`, `Parsing`,
   delivery instead of overwriting the bytes they reference.
 - `sdp_continue(handle)` resends the original request with the returned
   continuation state.
-- Enforce a response timeout and a continuation-round limit.
+- Enforce a per-response timeout and an overall transaction timeout
+  (`SdpConfig::transaction_timeout`, default 120 s). Continuation rounds are
+  bounded by that deadline, not by a fixed round count.
 - `sdp_disconnect(handle)` closes the channel.
 - Provide `sdp_send_raw_pdu` and raw response access as an escape hatch.
 
@@ -248,7 +250,10 @@ discovery at a time per link.
   its `L2CAP_MTU`-sized response buffer. The first response's declared sequence
   length must fit that buffer; a larger sequence is rejected as `Malformed`
   rather than growing the buffer. Continuation payloads are appended raw, as
-  Appendix B.3 specifies (no repeated outer data-element header).
+  Appendix B.3 specifies (no repeated outer data-element header). A valid
+  multi-round result therefore completes as long as it fits that buffer (and,
+  for search responses, the `u16` total record count) within
+  `transaction_timeout`.
 - Parsed records are not buffered in the client event queue. The client keeps
   the response and a small cursor, and the stack pulls one record (or the
   terminal event) at a time as the application polls. A response may therefore

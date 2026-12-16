@@ -7,7 +7,7 @@ use bt_core::collections::Vec;
 use crate::l2cap::ChannelId;
 use bt_core::addr::ConnHandle;
 use bt_core::error::Error;
-use bt_core::time::{Duration, Instant};
+use bt_core::time::{Duration, Instant, earliest};
 
 use super::error::SdpError;
 use super::server::ServerState;
@@ -28,10 +28,13 @@ pub struct SdpConfig {
     /// is served on PSM `0x0001` and incoming channels are accepted
     /// automatically.
     pub services: ServiceSet,
-    /// Maximum time to wait for a response or continuation.
+    /// Maximum time to wait for a single response or continuation.
+    ///
+    /// Clamped by [`Self::transaction_timeout`].
     pub response_timeout: Duration,
-    /// Maximum number of continuation rounds for one client transaction.
-    pub max_continuations: u8,
+    /// Overall time limit for one client transaction, including every
+    /// continuation round.
+    pub transaction_timeout: Duration,
 }
 
 impl Default for SdpConfig {
@@ -39,7 +42,7 @@ impl Default for SdpConfig {
         Self {
             services: ServiceSet::empty(),
             response_timeout: Duration::from_secs(30),
-            max_continuations: 8,
+            transaction_timeout: Duration::from_secs(120),
         }
     }
 }
@@ -74,8 +77,10 @@ struct Client<const L2CAP_MTU: usize> {
     response: Vec<u8, L2CAP_MTU>,
     pending_events: usize,
     records_seen: u16,
-    rounds: u8,
     deadline: Option<Instant>,
+    /// Overall deadline for the active transaction, not extended by
+    /// continuation rounds.
+    transaction_deadline: Option<Instant>,
     /// Declared payload length of an attribute-list sequence that spans
     /// continuation responses. Zero when no sequence is being accumulated.
     accum_declared: usize,
@@ -100,8 +105,8 @@ impl<const L2CAP_MTU: usize> Client<L2CAP_MTU> {
             response: Vec::new(),
             pending_events: 0,
             records_seen: 0,
-            rounds: 0,
             deadline: None,
+            transaction_deadline: None,
             accum_declared: 0,
             accum_have: 0,
             accum_header_len: 0,
@@ -115,15 +120,22 @@ impl<const L2CAP_MTU: usize> Client<L2CAP_MTU> {
         transaction_id: u16,
         now: Instant,
         timeout: Duration,
+        transaction_timeout: Duration,
     ) {
         self.request = Some(request);
         self.transaction_id = transaction_id;
         self.state = ClientState::WaitingResponse;
         self.records_seen = 0;
-        self.rounds = 0;
-        self.deadline = Some(now.wrapping_add(timeout));
+        self.transaction_deadline = Some(now.wrapping_add(transaction_timeout));
+        self.arm_response_deadline(now, timeout);
         self.clear_accumulation();
         self.delivery = None;
+    }
+
+    /// Arms the per-response deadline without extending past the transaction
+    /// deadline.
+    fn arm_response_deadline(&mut self, now: Instant, timeout: Duration) {
+        self.deadline = earliest([Some(now.wrapping_add(timeout)), self.transaction_deadline]);
     }
 
     fn clear_accumulation(&mut self) {
@@ -612,8 +624,9 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
             continuation: Vec::new(),
         };
         let timeout = self.config.response_timeout;
+        let transaction_timeout = self.config.transaction_timeout;
         let client = self.clients[index].as_mut().ok_or(Error::NotFound)?;
-        client.begin(context, transaction_id, now, timeout);
+        client.begin(context, transaction_id, now, timeout, transaction_timeout);
         Ok(cid)
     }
 
@@ -652,8 +665,9 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
             continuation: Vec::new(),
         };
         let timeout = self.config.response_timeout;
+        let transaction_timeout = self.config.transaction_timeout;
         let client = self.clients[index].as_mut().ok_or(Error::NotFound)?;
-        client.begin(context, transaction_id, now, timeout);
+        client.begin(context, transaction_id, now, timeout, transaction_timeout);
         Ok(cid)
     }
 
@@ -717,8 +731,9 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
             continuation: Vec::new(),
         };
         let timeout = self.config.response_timeout;
+        let transaction_timeout = self.config.transaction_timeout;
         let client = self.clients[index].as_mut().ok_or(Error::NotFound)?;
-        client.begin(context, transaction_id, now, timeout);
+        client.begin(context, transaction_id, now, timeout, transaction_timeout);
         Ok(cid)
     }
 
@@ -736,17 +751,21 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
             if client.pending_events != 0 || client.delivery.is_some() {
                 return Err(Error::WouldBlock);
             }
-            if client.rounds >= self.config.max_continuations {
+            if client
+                .transaction_deadline
+                .is_some_and(|deadline| Instant::reached(now, deadline))
+            {
                 warn!(
                     "sdp",
-                    "continuation limit reached",
-                    u16("handle", handle.raw()),
-                    u16("rounds", u16::from(client.rounds))
+                    "transaction timeout reached",
+                    u16("handle", handle.raw())
                 );
                 if let Some(client) = self.clients[index].as_mut() {
                     client.state = ClientState::Idle;
                     client.request = None;
                     client.deadline = None;
+                    client.transaction_deadline = None;
+                    client.clear_accumulation();
                 }
                 return Err(Error::Timeout);
             }
@@ -789,8 +808,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
         let client = self.clients[index].as_mut().ok_or(Error::NotFound)?;
         client.transaction_id = transaction_id;
         client.state = ClientState::WaitingResponse;
-        client.rounds = client.rounds.saturating_add(1);
-        client.deadline = Some(now.wrapping_add(timeout));
+        client.arm_response_deadline(now, timeout);
         Ok(cid)
     }
 
@@ -811,6 +829,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
         let client = self.clients[index].as_mut().ok_or(Error::NotFound)?;
         client.request = None;
         client.state = ClientState::WaitingRaw;
+        client.transaction_deadline = None;
         client.deadline = Some(now.wrapping_add(timeout));
         client.clear_accumulation();
         Ok(cid)
@@ -822,6 +841,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
             client.state = ClientState::Idle;
             client.request = None;
             client.deadline = None;
+            client.transaction_deadline = None;
             client.clear_accumulation();
             client.delivery = None;
         }
@@ -892,6 +912,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                 client.clear_accumulation();
                 client.state = ClientState::Idle;
                 client.deadline = None;
+                client.transaction_deadline = None;
                 let _ = effects.push(ClientEvent::Error {
                     handle,
                     error: SdpError::Malformed,
@@ -903,6 +924,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                 client.state = ClientState::Idle;
                 client.request = None;
                 client.deadline = None;
+                client.transaction_deadline = None;
                 let _ = effects.push(ClientEvent::Error {
                     handle,
                     error: SdpError::Malformed,
@@ -924,6 +946,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
             client.state = ClientState::Idle;
             client.request = None;
             client.deadline = None;
+            client.transaction_deadline = None;
             let _ = effects.push(ClientEvent::Error {
                 handle,
                 error: SdpError::Malformed,
@@ -940,6 +963,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
             });
             client.state = ClientState::Idle;
             client.deadline = None;
+            client.transaction_deadline = None;
             return effects;
         }
 
@@ -952,6 +976,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
             client.state = ClientState::Idle;
             client.request = None;
             client.deadline = None;
+            client.transaction_deadline = None;
             return effects;
         }
 
@@ -960,6 +985,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
             client.clear_accumulation();
             client.state = ClientState::Idle;
             client.deadline = None;
+            client.transaction_deadline = None;
             let _ = effects.push(ClientEvent::Error {
                 handle,
                 error: SdpError::Malformed,
@@ -991,6 +1017,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                         client.state = ClientState::Idle;
                         client.request = None;
                         client.deadline = None;
+                        client.transaction_deadline = None;
                         let _ = effects.push(ClientEvent::Error {
                             handle,
                             error: SdpError::Malformed,
@@ -1014,6 +1041,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                 client.state = ClientState::Idle;
                 client.request = None;
                 client.deadline = None;
+                client.transaction_deadline = None;
                 let _ = effects.push(ClientEvent::Error { handle, error });
             }
         }
@@ -1073,6 +1101,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
             client.state = ClientState::Idle;
             client.request = None;
             client.deadline = None;
+            client.transaction_deadline = None;
             client.clear_accumulation();
             client.delivery = None;
             if active {
@@ -1285,6 +1314,7 @@ fn apply_parsed_response<const L2CAP_MTU: usize>(
         client.state = ClientState::Idle;
         client.request = None;
         client.deadline = None;
+        client.transaction_deadline = None;
         client.clear_accumulation();
     } else {
         let continuation = parsed.continuation;
@@ -1294,7 +1324,7 @@ fn apply_parsed_response<const L2CAP_MTU: usize>(
             let _ = context.continuation.extend_from_slice(&continuation[..len]);
         }
         client.state = ClientState::WaitingForContinue;
-        client.deadline = Some(now.wrapping_add(timeout));
+        client.arm_response_deadline(now, timeout);
         debug!(
             "sdp",
             "continuation pending",
@@ -1330,6 +1360,7 @@ fn receive_continuation<const L2CAP_MTU: usize>(
                     client.state = ClientState::Idle;
                     client.request = None;
                     client.deadline = None;
+                    client.transaction_deadline = None;
                     let _ = effects.push(ClientEvent::Error { handle, error });
                 }
             }
@@ -1340,7 +1371,7 @@ fn receive_continuation<const L2CAP_MTU: usize>(
                 let _ = context.continuation.extend_from_slice(continuation);
             }
             client.state = ClientState::WaitingForContinue;
-            client.deadline = Some(now.wrapping_add(timeout));
+            client.arm_response_deadline(now, timeout);
             // Deliver the terminal event through the same pull path as the
             // records so a full application event queue cannot drop it.
             client.delivery = Some(Delivery {
@@ -1356,6 +1387,7 @@ fn receive_continuation<const L2CAP_MTU: usize>(
             client.state = ClientState::Idle;
             client.request = None;
             client.deadline = None;
+            client.transaction_deadline = None;
             let _ = effects.push(ClientEvent::Error { handle, error });
         }
     }
@@ -1859,6 +1891,68 @@ mod tests {
         state
             .prepare_continue(HANDLE, Instant::ZERO)
             .expect("continuation is available once every record has been delivered");
+    }
+
+    #[test]
+    fn many_continuation_rounds_complete_with_default_config() {
+        let (mut state, cid) = client_state();
+        let total = 12u16;
+        state
+            .prepare_search(HANDLE, &[Uuid::Uuid16(0x1101)], total, Instant::ZERO)
+            .expect("request");
+
+        for index in 0..total {
+            let handle = [0x3000 + u32::from(index)];
+            let continuation = if index + 1 < total {
+                &[u8::try_from(index + 1).unwrap()][..]
+            } else {
+                &[][..]
+            };
+            let response = search_response_pdu(index + 1, total, &handle, continuation);
+            let effects = receive(&mut state, cid, &response);
+            assert_eq!(delivered_handles(&effects), handle);
+            if index + 1 < total {
+                assert!(
+                    effects
+                        .iter()
+                        .any(|effect| matches!(effect, ClientEvent::More { .. }))
+                );
+                state
+                    .prepare_continue(HANDLE, Instant::ZERO)
+                    .expect("continuation rounds are bounded by time, not count");
+            } else {
+                assert!(complete(&effects));
+            }
+        }
+    }
+
+    #[test]
+    fn transaction_timeout_bounds_continuation_rounds() {
+        let cid = ChannelId::new(0x40).expect("channel id");
+        let mut state = SdpState::<1, 1, 672>::new(SdpConfig {
+            transaction_timeout: Duration::from_secs(5),
+            ..SdpConfig::default()
+        });
+        state.start_connect(HANDLE, cid).expect("connect");
+        state.on_channel_opened(HANDLE, cid);
+        state
+            .prepare_search(HANDLE, &[Uuid::Uuid16(0x1101)], 4, Instant::ZERO)
+            .expect("request");
+
+        let response = search_response_pdu(1, 4, &[0x1000], &[0x01]);
+        let effects = receive(&mut state, cid, &response);
+        assert!(
+            effects
+                .iter()
+                .any(|effect| matches!(effect, ClientEvent::More { .. }))
+        );
+        let deadline = Instant::from_micros(5_000_000);
+        assert_eq!(state.next_deadline(), Some(deadline));
+        assert_eq!(
+            state.prepare_continue(HANDLE, deadline),
+            Err(Error::Timeout)
+        );
+        assert_eq!(state.clients[0].as_ref().unwrap().state, ClientState::Idle);
     }
 
     #[test]
