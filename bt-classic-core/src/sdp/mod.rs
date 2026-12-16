@@ -419,7 +419,7 @@ macro_rules! __sdp_record_build {
         const ATTRIBUTES: &[$crate::sdp::Attribute] = &[
             $crate::sdp::Attribute {
                 id: $crate::sdp::SERVICE_RECORD_HANDLE,
-                value: $crate::sdp::Value::Uint(($handle) as u64),
+                value: $crate::sdp::Value::Uint32(($handle) as u32),
             },
             $crate::sdp::Attribute {
                 id: $crate::sdp::SERVICE_CLASS_ID_LIST,
@@ -492,7 +492,7 @@ macro_rules! __sdp_record_build {
         const ATTRIBUTES: &[$crate::sdp::Attribute] = &[
             $crate::sdp::Attribute {
                 id: $crate::sdp::SERVICE_RECORD_HANDLE,
-                value: $crate::sdp::Value::Uint(($handle) as u64),
+                value: $crate::sdp::Value::Uint32(($handle) as u32),
             },
             $crate::sdp::Attribute {
                 id: $crate::sdp::SERVICE_CLASS_ID_LIST,
@@ -772,6 +772,11 @@ mod tests {
                 SERVICE_NAME,
                 0x0311,
             ]
+        );
+        assert_eq!(
+            record.attribute(SERVICE_RECORD_HANDLE).unwrap().value,
+            Value::Uint32(0x0006_0001),
+            "ServiceRecordHandle must be a 32-bit integer element"
         );
         assert_eq!(
             record

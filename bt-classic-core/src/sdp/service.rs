@@ -294,7 +294,7 @@ mod tests {
     const RFCOMM: &[Value<'static>] = &[Value::Uuid(well_known::RFCOMM), Value::Uint(7)];
     const PROTOCOLS: &[Value<'static>] = &[Value::Sequence(L2CAP), Value::Sequence(RFCOMM)];
     const ATTRIBUTES: &[Attribute] = &[
-        Attribute::new(0x0000, Value::Uint(0x0006_0001)),
+        Attribute::new(0x0000, Value::Uint32(0x0006_0001)),
         Attribute::new(0x0001, Value::Sequence(CLASSES)),
         Attribute::new(0x0004, Value::Sequence(PROTOCOLS)),
     ];

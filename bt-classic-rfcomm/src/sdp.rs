@@ -199,7 +199,7 @@ mod tests {
         static ATTRIBUTES: [bt_classic_core::sdp::Attribute; 2] = [
             bt_classic_core::sdp::Attribute {
                 id: bt_classic_core::sdp::SERVICE_RECORD_HANDLE,
-                value: Value::Uint(0x0006_0001),
+                value: Value::Uint32(0x0006_0001),
             },
             bt_classic_core::sdp::Attribute {
                 id: PROTOCOL_DESCRIPTOR_LIST,
@@ -225,7 +225,7 @@ mod tests {
         static ATTRIBUTES: [bt_classic_core::sdp::Attribute; 2] = [
             bt_classic_core::sdp::Attribute {
                 id: bt_classic_core::sdp::SERVICE_RECORD_HANDLE,
-                value: Value::Uint(0x0006_0001),
+                value: Value::Uint32(0x0006_0001),
             },
             bt_classic_core::sdp::Attribute {
                 id: PROTOCOL_DESCRIPTOR_LIST,

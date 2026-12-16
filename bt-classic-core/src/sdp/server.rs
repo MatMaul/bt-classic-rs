@@ -171,8 +171,10 @@ pub const fn const_validate(record: &ServiceRecord) {
         if attribute.id == SERVICE_RECORD_HANDLE {
             handle_seen = true;
             match attribute.value {
-                Value::Uint(value) if value == record.handle as u64 => {}
-                _ => panic!("SDP ServiceRecordHandle attribute must match the record handle"),
+                Value::Uint32(value) if value == record.handle => {}
+                _ => panic!(
+                    "SDP ServiceRecordHandle attribute must be a 32-bit integer matching the record handle"
+                ),
             }
         }
 
@@ -204,6 +206,18 @@ pub const fn const_validate(record: &ServiceRecord) {
     }
 }
 
+/// Returns the value of a fixed-width 32-bit unsigned integer element.
+///
+/// A bare `Value::Uint` is encoded at its minimal width, so it only provides a
+/// 32-bit element when the value needs four bytes.
+fn uint32_value(value: Value<'_>) -> Option<u32> {
+    match value {
+        Value::Uint32(value) => Some(value),
+        Value::Uint(value) if value > u64::from(u16::MAX) => u32::try_from(value).ok(),
+        _ => None,
+    }
+}
+
 /// Validates one service record.
 ///
 /// This is the per-record part of [`validate_records`]. It is also used by the
@@ -226,8 +240,8 @@ pub fn validate_record(record: &ServiceRecord) -> Result<(), SdpError> {
         previous_id = Some(attribute.id);
 
         if attribute.id == SERVICE_RECORD_HANDLE {
-            match attribute.value {
-                Value::Uint(value) if value == u64::from(record.handle) => {}
+            match uint32_value(attribute.value) {
+                Some(value) if value == record.handle => {}
                 _ => return Err(SdpError::InvalidServiceRecordHandle),
             }
         }
@@ -1367,7 +1381,7 @@ impl Iterator for SelectedAttributes<'_> {
                 self.synthesize_handle = false;
                 Some((
                     SERVICE_RECORD_HANDLE,
-                    Value::Uint(u64::from(self.record.handle)),
+                    Value::Uint32(self.record.handle),
                 ))
             } else if self.index < self.record.attributes.len() {
                 let attribute = self.record.attributes[self.index];
@@ -2430,7 +2444,7 @@ mod tests {
     static PNP_ATTRS: &[Attribute] = &[
         Attribute {
             id: SERVICE_RECORD_HANDLE,
-            value: Value::Uint(0x000b_0001),
+            value: Value::Uint32(0x000b_0001),
         },
         Attribute {
             id: SERVICE_CLASS_ID_LIST,
@@ -2594,10 +2608,7 @@ mod tests {
         let mut attributes = selected_attributes(&RECORDS[0], ranges, 0);
         assert_eq!(
             attributes.next(),
-            Some((
-                SERVICE_RECORD_HANDLE,
-                Value::Uint(u64::from(RECORDS[0].handle))
-            ))
+            Some((SERVICE_RECORD_HANDLE, Value::Uint32(RECORDS[0].handle)))
         );
         assert!(attributes.next().is_none());
     }
@@ -2607,7 +2618,7 @@ mod tests {
         static ATTRIBUTES: &[Attribute] = &[
             Attribute {
                 id: SERVICE_RECORD_HANDLE,
-                value: Value::Uint(0x000b_0002),
+                value: Value::Uint32(0x000b_0002),
             },
             Attribute {
                 id: SERVICE_CLASS_ID_LIST,

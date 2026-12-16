@@ -89,8 +89,11 @@ pub enum Value<'a> {
     Uint16(u16),
     /// Unsigned integer encoded as exactly 32 bits.
     ///
-    /// Use this for attributes whose size is fixed by a profile, such as the
-    /// PBAP `SupportedFeatures` bitmask.
+    /// Use this for SDP attributes whose value type is a 32-bit unsigned
+    /// integer (`ServiceRecordHandle`, `ServiceRecordState`,
+    /// `ServiceInfoTimeToLive`, `ServiceDatabaseState`) and for profile
+    /// attributes with a fixed 32-bit width, such as the PBAP
+    /// `SupportedFeatures` bitmask.
     Uint32(u32),
     /// Signed integer. The smallest valid width is used.
     Int(i64),
