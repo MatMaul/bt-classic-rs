@@ -12,7 +12,7 @@ use super::element::Value;
 use super::error::SdpError;
 use super::service::Service;
 use super::{pdu, pdu::AttributeRangeList, pdu::HEADER_LEN, pdu::MAX_SERVICE_UUIDS};
-use bt_core::Uuid;
+use bt_core::{Uuid, well_known};
 
 /// The L2CAP PSM used by SDP.
 pub const SDP_PSM: u16 = 0x0001;
@@ -21,6 +21,13 @@ pub const RFCOMM_PSM: u16 = 0x0003;
 
 /// ServiceRecordHandle attribute ID.
 pub const SERVICE_RECORD_HANDLE: u16 = 0x0000;
+/// Record handle reserved for the ServiceDiscoveryServer record.
+pub const SDP_SERVER_RECORD_HANDLE: u32 = 0x0000_0000;
+/// Smallest record handle an application record may use.
+///
+/// SDP §5.1.1 reserves handles `0x0000_0001..=0x0000_FFFF` for future use and
+/// assigns `0x0000_0000` to the SDP Server record.
+pub const APPLICATION_RECORD_HANDLE_MIN: u32 = 0x0001_0000;
 /// ServiceClassIDList attribute ID.
 pub const SERVICE_CLASS_ID_LIST: u16 = 0x0001;
 /// ServiceRecordState attribute ID.
@@ -84,6 +91,10 @@ impl Attribute {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ServiceRecord {
     /// Unique record handle.
+    ///
+    /// Application records must use a handle at or above
+    /// [`APPLICATION_RECORD_HANDLE_MIN`]; `0x0000_0000` is reserved for the
+    /// ServiceDiscoveryServer record.
     pub handle: u32,
     /// Attributes in strictly ascending ID order.
     pub attributes: &'static [Attribute],
@@ -159,6 +170,7 @@ pub const fn const_validate(record: &ServiceRecord) {
     let mut previous: Option<u16> = None;
     let mut handle_seen = false;
     let mut class_list_seen = false;
+    let mut server_class_seen = false;
     while index < record.attributes.len() {
         let attribute = &record.attributes[index];
         if let Some(previous) = previous
@@ -187,7 +199,11 @@ pub const fn const_validate(record: &ServiceRecord) {
                     }
                     let mut value_index = 0;
                     while value_index < values.len() {
-                        if !matches!(values[value_index], Value::Uuid(_)) {
+                        if let Value::Uuid(uuid) = values[value_index] {
+                            if uuid.matches(well_known::SERVICE_DISCOVERY_SERVER) {
+                                server_class_seen = true;
+                            }
+                        } else {
                             panic!("SDP ServiceClassIDList must contain only UUIDs");
                         }
                         value_index += 1;
@@ -203,6 +219,15 @@ pub const fn const_validate(record: &ServiceRecord) {
     }
     if !class_list_seen {
         panic!("SDP service record must contain a ServiceClassIDList attribute");
+    }
+    if record.handle == SDP_SERVER_RECORD_HANDLE {
+        if !server_class_seen {
+            panic!(
+                "SDP service record handle 0x00000000 is reserved for the ServiceDiscoveryServer record"
+            );
+        }
+    } else if record.handle < APPLICATION_RECORD_HANDLE_MIN {
+        panic!("SDP service record handles below 0x00010000 are reserved");
     }
 }
 
@@ -228,9 +253,15 @@ fn uint32_value(value: Value<'_>) -> Option<u32> {
 /// [`ServiceRecord::handle`] when present; a record that omits the attribute is
 /// still accepted because the server synthesizes the final attribute from
 /// `handle` when it serves the record.
+///
+/// Application records must use handles at or above
+/// [`APPLICATION_RECORD_HANDLE_MIN`]. Handle `0x0000_0000` is accepted only for
+/// a record whose `ServiceClassIDList` contains the ServiceDiscoveryServer
+/// service class.
 pub fn validate_record(record: &ServiceRecord) -> Result<(), SdpError> {
     let mut previous_id = None;
     let mut class_list_seen = false;
+    let mut server_class_seen = false;
     for attribute in record.attributes {
         if let Some(previous) = previous_id
             && attribute.id <= previous
@@ -257,10 +288,21 @@ pub fn validate_record(record: &ServiceRecord) -> Result<(), SdpError> {
             if !values.iter().all(|value| matches!(value, Value::Uuid(_))) {
                 return Err(SdpError::InvalidRequestSyntax);
             }
+            server_class_seen = values.iter().any(|value| match value {
+                Value::Uuid(uuid) => uuid.matches(well_known::SERVICE_DISCOVERY_SERVER),
+                _ => false,
+            });
         }
     }
     if !class_list_seen {
         return Err(SdpError::InvalidRequestSyntax);
+    }
+    if record.handle == SDP_SERVER_RECORD_HANDLE {
+        if !server_class_seen {
+            return Err(SdpError::InvalidServiceRecordHandle);
+        }
+    } else if record.handle < APPLICATION_RECORD_HANDLE_MIN {
+        return Err(SdpError::InvalidServiceRecordHandle);
     }
     Ok(())
 }
@@ -2611,6 +2653,60 @@ mod tests {
             Some((SERVICE_RECORD_HANDLE, Value::Uint32(RECORDS[0].handle)))
         );
         assert!(attributes.next().is_none());
+    }
+
+    #[test]
+    fn reserved_handles_are_rejected() {
+        static ATTRIBUTES: &[Attribute] = &[Attribute {
+            id: SERVICE_CLASS_ID_LIST,
+            value: Value::Sequence(CLASSES),
+        }];
+        for handle in [0x0000_0001, 0x0000_0042, 0x0000_ffff] {
+            let record = ServiceRecord {
+                handle,
+                attributes: ATTRIBUTES,
+            };
+            assert_eq!(
+                validate_record(&record),
+                Err(SdpError::InvalidServiceRecordHandle),
+                "handle {handle:#010x} is reserved"
+            );
+        }
+        static MINIMUM: ServiceRecord = ServiceRecord {
+            handle: APPLICATION_RECORD_HANDLE_MIN,
+            attributes: &[Attribute {
+                id: SERVICE_CLASS_ID_LIST,
+                value: Value::Sequence(CLASSES),
+            }],
+        };
+        assert_eq!(validate_record(&MINIMUM), Ok(()));
+    }
+
+    #[test]
+    fn sdp_server_handle_requires_the_server_class() {
+        static SERVER_CLASSES: &[Value<'static>] =
+            &[Value::Uuid(well_known::SERVICE_DISCOVERY_SERVER)];
+        static SERVER_ATTRIBUTES: &[Attribute] = &[Attribute {
+            id: SERVICE_CLASS_ID_LIST,
+            value: Value::Sequence(SERVER_CLASSES),
+        }];
+        static NOT_SERVER_ATTRIBUTES: &[Attribute] = &[Attribute {
+            id: SERVICE_CLASS_ID_LIST,
+            value: Value::Sequence(CLASSES),
+        }];
+        static SERVER_RECORD: ServiceRecord = ServiceRecord {
+            handle: SDP_SERVER_RECORD_HANDLE,
+            attributes: SERVER_ATTRIBUTES,
+        };
+        static NOT_SERVER_RECORD: ServiceRecord = ServiceRecord {
+            handle: SDP_SERVER_RECORD_HANDLE,
+            attributes: NOT_SERVER_ATTRIBUTES,
+        };
+        assert_eq!(validate_record(&SERVER_RECORD), Ok(()));
+        assert_eq!(
+            validate_record(&NOT_SERVER_RECORD),
+            Err(SdpError::InvalidServiceRecordHandle)
+        );
     }
 
     #[test]

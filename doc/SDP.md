@@ -304,7 +304,10 @@ bearer that peers cannot discover. The stack exposes the validated set through
 skips the cross-check.
 
 The specification reserves handles below `0x0001_0000`; `0x0000_0000` is the
-SDP Server service record. Profile crates allocate handles from the disjoint
+SDP Server service record and is accepted only for a record whose
+`ServiceClassIDList` contains `ServiceDiscoveryServer` (`0x1000`). Startup
+validation rejects any other handle below `0x0001_0000`. Profile crates
+allocate handles from the disjoint
 ranges documented in `bt-classic-core::sdp` (`A2DP_HANDLE_RANGE`,
 `HSP_HANDLE_RANGE`, `HFP_HANDLE_RANGE`, `AVRCP_HANDLE_RANGE`,
 `OBEX_HANDLE_RANGE`, `RFCOMM_HANDLE_RANGE`, `HID_HANDLE_RANGE`,
