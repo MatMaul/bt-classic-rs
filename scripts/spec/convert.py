@@ -25,6 +25,8 @@ from pathlib import Path
 TOOLS = Path(__file__).resolve().parent
 ROOT = TOOLS.parent.parent
 SPEC = ROOT / "spec"
+if not SPEC.is_dir():
+    SPEC = ROOT.parent / "spec"
 PDFS = SPEC / "_pdfs"
 
 

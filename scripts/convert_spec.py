@@ -22,6 +22,8 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent          # bt-classic-rs/scripts
 ROOT = HERE.parent                              # bt-classic-rs
 SPEC = ROOT / "spec"
+if not SPEC.is_dir():
+    SPEC = ROOT.parent / "spec"
 PDFS = SPEC / "_pdfs"
 CONVERT = HERE / "spec" / "convert.py"
 

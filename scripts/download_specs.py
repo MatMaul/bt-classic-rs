@@ -39,7 +39,12 @@ from urllib.request import HTTPCookieProcessor, Request, build_opener
 
 HERE = Path(__file__).resolve().parent      # bt-classic-rs/scripts
 ROOT = HERE.parent                          # bt-classic-rs
-PDFS = ROOT / "spec" / "_pdfs"
+# The specification tree sits inside the crate checkout; in the umbrella
+# layout (bt-classic-rs/ next to spec/) it is one level up.
+SPEC = ROOT / "spec"
+if not SPEC.is_dir():
+    SPEC = ROOT.parent / "spec"
+PDFS = SPEC / "_pdfs"
 
 # Target key -> Bluetooth SIG specification detail page. The version of each
 # URL selects the version of the downloaded PDF; move an entry when the stack

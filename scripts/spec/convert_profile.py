@@ -36,6 +36,8 @@ import pdfplumber
 TOOLS = Path(__file__).resolve().parent           # bt-classic-rs/scripts/spec
 ROOT = TOOLS.parent.parent                          # bt-classic-rs
 SPEC = ROOT / "spec"
+if not SPEC.is_dir():
+    SPEC = ROOT.parent / "spec"
 CORE_TOOL = TOOLS / "convert_core.py"
 DEFAULT_PROFILE = SPEC / "a2dp"
 
@@ -524,6 +526,12 @@ def render_page_range(pdf, entries: list[dict], body_start: int,
     if state.get("pending_para"):
         elements.append({"kind": "para", "text": state.pop("pending_para"),
                          "chunk": state["current_chunk"], "page": last_printed})
+    if state.get("pending_table"):
+        held = state.pop("pending_table")
+        md = cv.table_md(held["table"]["grid"])
+        if md:
+            elements.append({"kind": "table", "text": md,
+                             "chunk": held["chunk"], "page": held["page"]})
     return elements, state
 
 

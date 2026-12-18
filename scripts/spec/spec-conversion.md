@@ -103,7 +103,12 @@ You can also call `convert_profile.py` directly (same options).
    title and bold/heading font, following the section-number depth. Wrapped
    headings are joined automatically.
 3. **Paragraph reflow** — PDF line breaks are joined across pages and lists.
-4. **Tables** — ruled tables are extracted with explicit line strategies.
+4. **Tables** — ruled tables are found with explicit line strategies, and the
+   grid is rebuilt from the drawn rules so that merged cells keep their span.
+   A merged cell puts its text in the top-left slot it covers and leaves the
+   covered slots empty, which is how the table reads on the page. Tables that
+   continue onto the next page are joined into one table, and the header rows
+   the specification repeats on the continuation page are dropped.
 5. **Captions** — `Figure`/`Table` captions are kept and rendered in italics.
 
 ## Known limitations
@@ -111,6 +116,10 @@ You can also call `convert_profile.py` directly (same options).
 - **Figures are not extracted.** Captions remain in the text, but diagrams
   (protocol stacks, packet layouts, signaling flows, message sequence charts)
   are vector graphics and stay in the PDF.
+- **Merged table cells are flattened.** Markdown has no row or column spans, so
+  a cell that spans several rows shows its text once and leaves the rows it
+  covers blank. Tables that are not ruled (borders drawn as background fills)
+  may be missed.
 - **Equations and subscripts are approximate.** Text extraction can lose
   superscript/subscript positioning or split a formula across lines.
 - **Some PDFs render numbers as images.** A few legacy PDFs (for example AVRCP)

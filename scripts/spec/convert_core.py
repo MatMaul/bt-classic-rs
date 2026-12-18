@@ -26,6 +26,8 @@ import pdfplumber
 TOOLS = Path(__file__).resolve().parent
 ROOT = TOOLS.parent.parent
 SPEC = ROOT / "spec"
+if not SPEC.is_dir():
+    SPEC = ROOT.parent / "spec"
 HERE = SPEC / "core"
 PDF = SPEC / "_pdfs" / "Core_v6.3.pdf"
 OUT = HERE
@@ -342,46 +344,219 @@ def _lineify_chars(chars: list[dict]) -> str:
     return "<br>".join(out_lines)
 
 
-def table_data(page, t, pad: float = 4.0) -> list[list[str]]:
-    """Extract table cells without pdfplumber's word clipping at cell edges."""
-    rows = []
-    for row in t.rows:
-        cells = [(i, c) for i, c in enumerate(row.cells) if c]
-        assigned: dict[int, list] = {i: [] for i, _ in cells}
-        for ch in page.chars:
-            cx = (ch["x0"] + ch["x1"]) / 2
-            cy = (ch["top"] + ch["bottom"]) / 2
-            if not (row.bbox[1] - 2 <= cy <= row.bbox[3] + 2):
+def _cluster(values: list[float], tol: float = 1.5) -> list[float]:
+    """Collapse near-identical coordinates into single grid boundaries."""
+    groups: list[list[float]] = []
+    for v in sorted(values):
+        if groups and v - groups[-1][-1] <= tol:
+            groups[-1].append(v)
+        else:
+            groups.append([v])
+    return [sum(g) / len(g) for g in groups]
+
+
+def table_rules(page, bbox) -> tuple[list, list]:
+    """Horizontal and vertical rules drawn inside ``bbox``.
+
+    Merged cells cannot be read back from pdfplumber's grid: it snaps partial
+    rules into full ones, so one tall cell looks like several short cells and
+    its text is scattered over them.  The drawn segments are collected
+    separately, because a missing rule between two grid slots means the slots
+    belong to the same cell.
+
+    Tables also separate cells with the edge of a background fill instead of a
+    line, so fill borders count as rules as well.  Two kinds of fill border
+    must not: one drawn inside another fill (shading is often painted twice
+    per cell) and one that crosses a shape spanning several cells (a band of
+    shading over a cell that continues below it).
+    """
+    hs: list[tuple[float, float, float]] = []
+    vs: list[tuple[float, float, float]] = []
+    drawn: list[tuple[float, float, float]] = []
+    shapes: list[tuple[float, float, float, float]] = []
+    fills: list[tuple[float, float, float, float]] = []
+    for attr in ("lines", "rects", "curves"):
+        for o in getattr(page, attr, ()) or ():
+            if o["x1"] < bbox[0] - 2 or o["x0"] > bbox[2] + 2:
                 continue
-            inside, near = [], []
-            for i, c in cells:
-                x0, top, x1, bottom = c
-                if x0 <= cx <= x1 and top - 2 <= cy <= bottom + 2:
-                    inside.append((abs(cx - (x0 + x1) / 2), i))
-                elif x0 - pad <= cx <= x1 + pad and top - 2 <= cy <= bottom + 2:
-                    near.append((abs(cx - (x0 + x1) / 2), i))
-            if inside:
-                assigned[min(inside)[1]].append(ch)
-            elif near:
-                assigned[min(near)[1]].append(ch)
-        rows.append([_lineify_chars(assigned.get(i, [])) for i in range(len(row.cells))])
-    return rows
+            if o["bottom"] < bbox[1] - 2 or o["top"] > bbox[3] + 2:
+                continue
+            box = (o["x0"], o["top"], o["x1"], o["bottom"])
+            width, height = o["x1"] - o["x0"], o["bottom"] - o["top"]
+            if height <= 1.5 and width > 1.5:
+                hs.append((o["x0"], o["x1"], (o["top"] + o["bottom"]) / 2))
+            elif width <= 1.5 and height > 1.5:
+                vs.append((o["top"], o["bottom"], (o["x0"] + o["x1"]) / 2))
+                drawn.append((o["top"], o["bottom"], (o["x0"] + o["x1"]) / 2))
+            elif attr == "rects" and width > 1.5 and height > 1.5:
+                shapes.append(box)
+                if not o.get("stroke"):
+                    fills.append(box)
+
+    def inside(i: int, x0, top, x1, bottom) -> bool:
+        area = (x1 - x0) * (bottom - top)
+        return any(j != i and bx0 <= x0 + 1 and bx1 >= x1 - 1
+                   and btop <= top + 1 and bbottom >= bottom - 1
+                   and (bx1 - bx0) * (bbottom - btop) > area + 1
+                   for j, (bx0, btop, bx1, bbottom) in enumerate(fills))
+
+    def crosses_h(y: float, x0: float, x1: float) -> bool:
+        return any(top + 0.5 < y < bottom - 0.5
+                   and min(x1, sx1) - max(x0, sx0) > 1
+                   for sx0, top, sx1, bottom in shapes)
+
+    def crosses_v(x: float, top: float, bottom: float) -> bool:
+        return any(sx0 + 0.5 < x < sx1 - 0.5
+                   and min(bottom, sbot) - max(top, stop) > 1
+                   for sx0, stop, sx1, sbot in shapes)
+
+    for i, (x0, top, x1, bottom) in enumerate(fills):
+        if inside(i, x0, top, x1, bottom):
+            continue
+        if not crosses_h(top, x0, x1):
+            hs.append((x0, x1, top))
+        if not crosses_h(bottom, x0, x1):
+            hs.append((x0, x1, bottom))
+        if not crosses_v(x0, top, bottom):
+            vs.append((top, bottom, x0))
+        if not crosses_v(x1, top, bottom):
+            vs.append((top, bottom, x1))
+    # Where a drawn vertical rule ends between two rows, the row boundary is
+    # that ending rather than a horizontal rule.
+    hs.extend((x, x, top) for top, _bottom, x in drawn)
+    hs.extend((x, x, bottom) for _top, bottom, x in drawn)
+    return hs, vs
 
 
-def table_stats(t, data=None) -> tuple[int, int, int, float, float, float, list]:
-    if data is None:
-        data = t.extract()
-    rows = len(data)
-    cols = max((len(r) for r in data), default=0)
-    cells = [(c or "").strip() for r in data for c in r]
-    nonempty = sum(1 for c in cells if c)
-    ratio = nonempty / (rows * cols) if rows * cols else 0.0
+# Tolerance for matching a rule against a cell edge. One table's rules line up
+# to well under a point; distinct rules are never this close together.
+RULE_SNAP = 1.5
+
+
+def _at(rules: list, pos: float) -> list[tuple[float, float]]:
+    """The rule extents drawn at ``pos``, as ``(start, end)`` pairs."""
+    pos = round(pos, 1)
+    return [(round(a, 1), round(b, 1)) for a, b, at in rules
+            if abs(round(at, 1) - pos) <= RULE_SNAP]
+
+
+def has_h_rule(hs, x0: float, x1: float, y: float) -> bool:
+    """Whether a rule separates the slots above and below ``y``.
+
+    Tables are ruled cell by cell, so the boundary of a row can be drawn as
+    short segments that only meet at the table's edges, which is why the
+    extent of everything found at ``y`` counts rather than one segment.
+    """
+    extents = _at(hs, y)
+    if not extents:
+        return False
+    return (min(a for a, _b in extents) <= round(x0, 1) + RULE_SNAP
+            and max(b for _a, b in extents) >= round(x1, 1) - RULE_SNAP)
+
+
+def has_v_rule(vs, y0: float, y1: float, x: float) -> bool:
+    """Whether a rule separates the slots left and right of ``x``.
+
+    Unlike a row boundary, the rules along a column boundary stop where the
+    cells beside them are merged, so the segments have to cover the slot
+    instead of merely reaching past its ends.
+    """
+    spans = sorted(_at(vs, x))
+    if not spans:
+        return False
+    end = round(y0, 1)
+    limit = round(y1, 1)
+    for start, stop in spans:
+        if start > end + RULE_SNAP:
+            break
+        end = max(end, stop)
+        if end >= limit - RULE_SNAP:
+            return True
+    return end >= limit - RULE_SNAP
+
+
+def table_grid(page, t, rules, pad: float = 4.0) -> dict:
+    """Extract the table's cells, honouring merged rows and columns.
+
+    The grid comes from the drawn rules, not from pdfplumber's cell slots:
+    pdfplumber snaps its grid to the page's edges, so a reported boundary can
+    sit several points away from the rule that actually separates two columns.
+    Returns the grid boundaries, the logical cells, a text grid in which the
+    top-left slot of a merged cell holds its text and the slots it covers stay
+    empty, and the cell occupancy used to decide whether the table is real.
+    """
+    hs, vs = rules
+    empty = {"xs": [], "ys": [], "cells": [], "grid": [], "filled": 0,
+             "slots": 0}
+    if not hs or not vs:
+        return empty
+    xs = _cluster([t.bbox[0], t.bbox[2]] + [x for _a, _b, x in vs])
+    ys = _cluster([t.bbox[1], t.bbox[3]] + [y for _a, _b, y in hs])
+    ncols, nrows = len(xs) - 1, len(ys) - 1
+    if ncols < 1 or nrows < 1:
+        return empty
+    # Rowspan: a band ends where a rule crosses it.
+    spans = []
+    for c in range(ncols):
+        r = 0
+        while r < nrows:
+            start = r
+            while r < nrows - 1 and not has_h_rule(hs, xs[c], xs[c + 1],
+                                                    ys[r + 1]):
+                r += 1
+            spans.append([c, c, start, r])
+            r += 1
+    # Colspan: adjacent columns sharing a band range with no rule between.
+    cells = []
+    for span in sorted(spans, key=lambda s: (s[2], s[0])):
+        last = cells[-1] if cells else None
+        if (last is not None and last[2] == span[2] and last[3] == span[3]
+                and last[1] + 1 == span[0]
+                and not has_v_rule(vs, ys[span[2]], ys[span[3] + 1],
+                                   xs[span[0]])):
+            last[1] = span[1]
+        else:
+            cells.append(span)
+    chars: list[list[dict]] = [[] for _ in cells]
+    for ch in page.chars:
+        cx = (ch["x0"] + ch["x1"]) / 2
+        cy = (ch["top"] + ch["bottom"]) / 2
+        if not ys[0] - 2 <= cy <= ys[-1] + 2:
+            continue
+        target = near = None
+        for i, (c0, c1, r0, r1) in enumerate(cells):
+            if not ys[r0] - 2 <= cy <= ys[r1 + 1] + 2:
+                continue
+            if xs[c0] - 2 <= cx <= xs[c1 + 1] + 2:
+                target = i
+                break
+            if near is None and xs[c0] - pad <= cx <= xs[c1 + 1] + pad:
+                near = i
+        chosen = target if target is not None else near
+        if chosen is not None:
+            chars[chosen].append(ch)
+    grid = [["" for _ in range(ncols)] for _ in range(nrows)]
+    filled = 0
+    for (c0, _c1, r0, _r1), bucket in zip(cells, chars):
+        text = _lineify_chars(bucket)
+        if text:
+            filled += 1
+        grid[r0][c0] = text
+    return {"xs": xs, "ys": ys, "cells": cells, "grid": grid,
+            "filled": filled, "slots": nrows * ncols}
+
+
+def table_stats(t, grid) -> tuple[int, int, int, float, float, float, list]:
+    rows = len(grid["grid"])
+    cols = len(grid["xs"]) - 1 if len(grid["xs"]) > 1 else 0
+    nonempty = grid["filled"]
+    ratio = nonempty / grid["slots"] if grid["slots"] else 0.0
     x0, top, x1, bottom = t.bbox
-    return rows, cols, nonempty, ratio, x1 - x0, bottom - top, data
+    return rows, cols, nonempty, ratio, x1 - x0, bottom - top, grid["grid"]
 
 
-def good_table(t, data=None, has_fig_caption=False, has_table_caption=False) -> bool:
-    rows, cols, nonempty, ratio, w, h, data = table_stats(t, data)
+def good_table(t, grid, has_fig_caption=False, has_table_caption=False) -> bool:
+    rows, cols, nonempty, ratio, w, h, data = table_stats(t, grid)
     if rows < 2 or cols < 2 or nonempty < 4:
         return False
     if w < 35 or h < 12:
@@ -413,10 +588,11 @@ def page_tables(page) -> list[dict]:
     found = []
     for t in page.find_tables(table_settings={
             "vertical_strategy": "lines", "horizontal_strategy": "lines"}):
-        data = table_data(page, t)
-        if not good_table(t, data, near(fig_caps, t.bbox), near(tab_caps, t.bbox)):
+        grid = table_grid(page, t, table_rules(page, t.bbox))
+        if not good_table(t, grid, near(fig_caps, t.bbox),
+                          near(tab_caps, t.bbox)):
             continue
-        rows, cols, nonempty, ratio, w, h, data = table_stats(t, data)
+        _rows, _cols, _nonempty, _ratio, w, h, _grid = table_stats(t, grid)
         caption = None
         for l in lines:
             if CAPTION_RE.match(l["text"]):
@@ -425,7 +601,8 @@ def page_tables(page) -> list[dict]:
                 if top - 2 <= cy <= bottom + 2:
                     caption = l["text"]
                     break
-        found.append({"bbox": t.bbox, "data": data, "area": w * h,
+        found.append({"bbox": t.bbox, "bottom": t.bbox[3], "xs": grid["xs"],
+                      "grid": grid["grid"], "area": w * h,
                       "caption": caption})
     # Drop nested / duplicate tables, keeping the larger one.
     found.sort(key=lambda t: t["area"], reverse=True)
@@ -472,76 +649,52 @@ def cell_md(s: str | None) -> str:
     return s
 
 
-def _merge_fragments(cells: list[str]) -> list[str]:
-    out: list[str] = []
-    for c in cells:
-        if not c:
-            continue
-        if out and (out[-1] in {"[", "(", "/"} or out[-1].endswith("[")):
-            out[-1] = out[-1] + c
-        else:
-            out.append(c)
-    return out
+def table_md(grid: list[list[str]]) -> str:
+    """Render a text grid as a Markdown table.
 
-
-def table_md(data: list) -> str:
-    rows = []
-    for r in data:
-        cells = [cell_md(c) for c in r]
-        if any(c for c in cells):
-            rows.append(cells)
+    Every cell keeps its column: merged cells put their text in the top-left
+    slot they cover, and the covered slots stay empty, which is how the table
+    reads on the page.  Columns and rows that carry no text at all are
+    dropped.
+    """
+    rows = [[cell_md(c) for c in r] for r in grid]
+    rows = [r for r in rows if any(r)]
     if len(rows) < 2:
         return ""
-    cols = max(len(r) for r in rows)
-    rows = [r + [""] * (cols - len(r)) for r in rows]
-    # Drop columns that are empty in every row.
+    cols = len(rows[0])
     keep = [j for j in range(cols) if any(r[j] for r in rows)]
     if len(keep) < 2:
         return ""
     rows = [[r[j] for j in keep] for r in rows]
-    # Collapse a sparse header (empty placeholder columns) and then clean
-    # ragged rows.  pdfplumber can create extra columns when a cell's text
-    # crosses a detected vertical boundary.
-    header_cells = _merge_fragments([c for c in rows[0] if c])
-    # Only collapse placeholder columns when the header still has at least
-    # two real columns.  A table like "| <empty> | value |" has one header
-    # label but two data columns and must not be collapsed to one column.
-    sparse = 2 <= len(header_cells) < len(rows[0])
-    if sparse:
-        header_cols = len(header_cells)
-        cleaned = [header_cells]
-    else:
-        header_cols = len(rows[0])
-        cleaned = [rows[0]]
-    if header_cols < 2:
-        return ""
+    out = ["| " + " | ".join(rows[0]) + " |",
+           "|" + "|".join(["---"] * len(keep)) + "|"]
     for r in rows[1:]:
-        if sparse:
-            cells = _merge_fragments([c for c in r if c])
-            if len(cells) < header_cols:
-                cells += [""] * (header_cols - len(cells))
-            elif len(cells) > header_cols:
-                cells = cells[:header_cols - 1] + [" ".join(cells[header_cols - 1:])]
-            r = cells
-        else:
-            nonempty = [c for c in r if c]
-            if len(nonempty) > header_cols:
-                merged = _merge_fragments(nonempty)
-                if len(merged) == header_cols:
-                    r = merged
-                elif len(merged) > header_cols:
-                    r = merged[:header_cols - 1] + [" ".join(merged[header_cols - 1:])]
-                else:
-                    r = merged + [""] * (header_cols - len(merged))
-        cleaned.append(r)
-    rows = cleaned
-    header = rows[0]
-    body = rows[1:]
-    out = ["| " + " | ".join(header) + " |",
-           "|" + "|".join(["---"] * len(header)) + "|"]
-    for r in body:
         out.append("| " + " | ".join(r) + " |")
     return "\n".join(out)
+
+
+def merge_continuation(prev: dict, cont: dict) -> bool:
+    """Append ``cont`` to ``prev`` when ``cont`` continues the same table.
+
+    Both tables must share their column boundaries; the header rows the
+    specification repeats on a continuation page are dropped.
+    """
+    if not prev.get("xs") or not cont.get("xs"):
+        return False
+    if len(prev["xs"]) != len(cont["xs"]):
+        return False
+    if any(abs(a - b) > 2.5 for a, b in zip(prev["xs"], cont["xs"])):
+        return False
+    if not cont["grid"]:
+        return False
+    repeat = 0
+    for head, row in zip(prev["grid"], cont["grid"]):
+        if not any(head) or head != row:
+            break
+        repeat += 1
+    prev["grid"].extend(cont["grid"][repeat:])
+    prev["bottom"] = cont["bottom"]
+    return True
 
 
 # ---------------------------------------------------------------------------
@@ -759,6 +912,17 @@ def render_page(page, printed_page: int, expected: list[dict],
                       "table": t})
     items.sort(key=lambda it: (it["top"], it["x0"]))
 
+    # A table that runs into the bottom of the previous page is carried in
+    # state; the next page's first table is its continuation.
+    carried = state.pop("pending_table", None)
+    if carried is not None:
+        items.insert(0, {"kind": "table", "top": -1.0, "x0": 0.0,
+                         "table": carried["table"], "chunk": carried["chunk"],
+                         "page": carried["page"]})
+        if (len(items) > 1 and items[1]["kind"] == "table"
+                and merge_continuation(carried["table"], items[1]["table"])):
+            del items[1]
+
     out: list[dict] = []
 
     def emit_heading(idx: int):
@@ -826,13 +990,13 @@ def render_page(page, printed_page: int, expected: list[dict],
         if it["kind"] == "table":
             flush_para(par)
             if not state["current_excluded"]:
-                md = table_md(it["table"]["data"])
-                if md:
-                    out.append({"kind": "table", "text": md,
-                                "chunk": state["current_chunk"], "page": printed_page})
-                    if it["table"].get("caption"):
-                        out.append({"kind": "caption", "text": it["table"]["caption"],
-                                    "chunk": state["current_chunk"], "page": printed_page})
+                chunk = it.get("chunk", state["current_chunk"])
+                start = it.get("page", printed_page)
+                out.append({"kind": "table", "table": it["table"],
+                            "chunk": chunk, "page": start})
+                if it["table"].get("caption"):
+                    out.append({"kind": "caption", "text": it["table"]["caption"],
+                                "chunk": chunk, "page": start})
             i += 1
             continue
 
@@ -981,6 +1145,33 @@ def render_page(page, printed_page: int, expected: list[dict],
         else:
             flush_para(par)
 
+    # A table still open at the bottom margin may continue on the next page.
+    # A header plus one row that happens to end there is far more often a
+    # complete small table than a table split in two, so those stay put.
+    if (out and out[-1]["kind"] == "table"
+            and out[-1]["table"].get("bottom", 0) >= page.height - 100
+            and len(out[-1]["table"]["grid"]) >= 3):
+        held = out.pop()
+        state["pending_table"] = {"table": held["table"],
+                                  "chunk": held["chunk"],
+                                  "page": held["page"]}
+
+    for el in out:
+        if el["kind"] == "table":
+            el["text"] = table_md(el.pop("table")["grid"])
+    kept: list[dict] = []
+    for i, el in enumerate(out):
+        if el["kind"] == "table":
+            if el["text"]:
+                kept.append(el)
+            continue
+        if (el["kind"] == "caption" and i > 0
+                and out[i - 1]["kind"] == "table" and not out[i - 1]["text"]):
+            # The caption belongs to a table that rendered empty.
+            continue
+        kept.append(el)
+    out[:] = kept
+
     if not state["current_excluded"]:
         for fn in footnotes:
             out.append({"kind": "footnote", "text": fn,
@@ -1093,6 +1284,13 @@ def convert_part(pdf, part: dict, out_dir: Path) -> dict:
         elements.append({"kind": "para", "text": state.pop("pending_para"),
                          "chunk": state["current_chunk"],
                          "page": content_end - PAGE_OFFSET})
+
+    if state.get("pending_table"):
+        held = state.pop("pending_table")
+        md = table_md(held["table"]["grid"])
+        if md:
+            elements.append({"kind": "table", "text": md,
+                             "chunk": held["chunk"], "page": held["page"]})
 
     # Build chunks.
     chunks: dict[str, list[dict]] = defaultdict(list)
