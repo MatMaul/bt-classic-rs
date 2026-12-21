@@ -88,8 +88,12 @@ fn bc_flag(value: BcName) -> BroadcastFlag {
 
 fn command_from(vector: &bt_classic_test_vectors::HciCommandVector) -> Command {
     let handle = || {
-        ConnHandle::new(vector.arg_u16("handle"))
-            .unwrap_or_else(|| panic!("vector {}: handle is not 12 bits", vector.id))
+        ConnHandle::new(vector.arg_u16("handle")).unwrap_or_else(|| {
+            panic!(
+                "vector {}: handle is outside the valid 0x0000..=0x0EFF range",
+                vector.id
+            )
+        })
     };
     let address = || BdAddr::new(vector.arg_bd_addr("address"));
     let link_type = || {
@@ -1306,8 +1310,10 @@ fn acl_header_vectors_match_reference_encoding() {
     assert!(!corpus.acl_headers.is_empty());
 
     for vector in &corpus.acl_headers {
+        // The corpus covers the whole 12-bit handle field, including the
+        // reserved `0x0F00..=0x0FFF` encodings, to pin wire round-tripping.
         let header = AclHeader::new(
-            ConnHandle::new(vector.handle).expect("vector handle fits in 12 bits"),
+            ConnHandle::from_bits(vector.handle),
             pb_flag(vector.pb),
             bc_flag(vector.bc),
         );

@@ -875,7 +875,7 @@ fn unknown_synchronous_handles_are_counted_and_ignored() {
         .handle_sco_data(
             now,
             ScoHeader::new(
-                ConnHandle::new(0x0fff).unwrap(),
+                ConnHandle::new(0x0abc).unwrap(),
                 PacketStatusFlag::CorrectlyReceived,
             ),
             &[1],

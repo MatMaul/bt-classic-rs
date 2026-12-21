@@ -249,6 +249,12 @@ SCO/eSCO support belongs to the core. Profiles use it as follows:
 
 ## Known pitfalls
 
+- **Connection handles:** HCI connection handles occupy 12 bits, but only
+  `0x0000..=0x0EFF` are valid; `0x0F00..=0x0FFF` is reserved for future use
+  (Vol 4 Part E §5.4.2/§5.4.3). `ConnHandle::new` rejects the reserved range
+  for outbound use, while `ConnHandle::from_bits` and the HCI decoders
+  preserve reserved wire values so a value reported by a controller is
+  tolerated rather than dropped.
 - **Inquiry mode:** a controller left in its default standard mode reports
   devices with the plain `Inquiry Result` event, which carries neither RSSI nor
   EIR data, so `DeviceInfo::rssi`, `DeviceInfo::name`, and `DeviceInfo::eir`

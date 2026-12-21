@@ -46,21 +46,40 @@ impl BdAddr {
 }
 
 /// A 12-bit HCI connection handle.
+///
+/// `Connection_Handle` values are 12 bits wide, but the valid range is
+/// `0x0000..=0x0EFF`; `0x0F00..=0x0FFF` is reserved for future use (Core
+/// spec, Vol 4, Part E, sections 5.4.2 and 5.4.3). [`ConnHandle::new`]
+/// enforces the valid range, while [`ConnHandle::from_bits`] decodes the raw
+/// wire field and preserves reserved values for pass-through.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, derive_more::Debug)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 #[debug("ConnHandle(0x{:03x})", _0)]
 pub struct ConnHandle(u16);
 
 impl ConnHandle {
-    /// Creates a handle if `raw` fits in 12 bits.
+    /// The largest valid connection handle (`0x0EFF`).
+    pub const MAX: u16 = 0x0eff;
+
+    /// Creates a handle if `raw` is in the valid range `0x0000..=0x0EFF`.
+    ///
+    /// Returns `None` for the reserved `0x0F00..=0x0FFF` range and for values
+    /// that do not fit in 12 bits.
     pub const fn new(raw: u16) -> Option<Self> {
-        if raw <= 0x0fff { Some(Self(raw)) } else { None }
+        if raw <= Self::MAX {
+            Some(Self(raw))
+        } else {
+            None
+        }
     }
 
-    /// Creates a handle, masking away the reserved upper four bits.
+    /// Decodes a handle field, masking away the upper four bits.
     ///
     /// This is appropriate when decoding an HCI field that combines the handle
-    /// with flags.
+    /// with flags. Reserved handle values (`0x0F00..=0x0FFF`) are preserved
+    /// rather than rejected so a value reported by a controller can be carried
+    /// and inspected with [`Self::is_reserved`]; use [`Self::new`] when
+    /// constructing a handle to send to a controller.
     #[must_use]
     pub const fn from_bits(bits: u16) -> Self {
         Self(bits & 0x0fff)
@@ -70,6 +89,16 @@ impl ConnHandle {
     #[must_use]
     pub const fn raw(self) -> u16 {
         self.0
+    }
+
+    /// Returns whether this handle holds a reserved wire value
+    /// (`0x0F00..=0x0FFF`).
+    ///
+    /// Such a value can only come from [`Self::from_bits`] and must not be
+    /// sent to a controller.
+    #[must_use]
+    pub const fn is_reserved(self) -> bool {
+        self.0 > Self::MAX
     }
 }
 
@@ -878,10 +907,21 @@ mod tests {
     }
 
     #[test]
-    fn handle_is_12_bits() {
-        assert_eq!(ConnHandle::new(0x0fff).map(ConnHandle::raw), Some(0x0fff));
+    fn handle_accepts_only_the_valid_range() {
+        assert_eq!(ConnHandle::new(0x0000).map(ConnHandle::raw), Some(0x0000));
+        assert_eq!(ConnHandle::new(0x0eff).map(ConnHandle::raw), Some(0x0eff));
+        assert_eq!(ConnHandle::new(0x0f00), None);
+        assert_eq!(ConnHandle::new(0x0fff), None);
         assert_eq!(ConnHandle::new(0x1000), None);
+        assert!(!ConnHandle::new(0x0eff).unwrap().is_reserved());
+    }
+
+    #[test]
+    fn reserved_handles_can_be_decoded_from_wire_fields() {
         assert_eq!(ConnHandle::from_bits(0xf123).raw(), 0x0123);
+        let reserved = ConnHandle::from_bits(0xff00);
+        assert_eq!(reserved.raw(), 0x0f00);
+        assert!(reserved.is_reserved());
     }
 
     #[test]

@@ -46,11 +46,7 @@ fn boundary(flag: AclPacketBoundary) -> PbFlag {
 /// HCI reserves `0xF00` through `0xFFF`; `bt-hci` asserts when those values are
 /// converted, so reject them as malformed instead.
 fn checked_handle(raw: u16) -> Result<ConnHandle, CoreError> {
-    let handle = raw & 0x0fff;
-    if handle > 0x0eff {
-        return Err(CoreError::Malformed);
-    }
-    Ok(ConnHandle::from_bits(handle))
+    ConnHandle::new(raw & 0x0fff).ok_or(CoreError::Malformed)
 }
 
 /// Delivers one parsed controller packet to the host.
