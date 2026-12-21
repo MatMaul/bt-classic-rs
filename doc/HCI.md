@@ -172,7 +172,13 @@ exposes the supported-command mask when it was read.
   and SCO packet count. The stack retains all four. A zero ACL length or count,
   or a zero synchronous length with a non-zero synchronous count, is rejected as
   a protocol error (`InitFailed` at `ReadBufferSize`) instead of silently
-  disabling transmission (Vol 4 Part E §4.1.1, §7.4.5).
+  disabling transmission (Vol 4 Part E §4.1.1, §7.4.5). A zero synchronous
+  packet count means the controller does not support SCO or eSCO over HCI and
+  the synchronous length is ignored (§7.4.5); the stack stores zero length,
+  reports `Host::controller_supports_sco_over_hci` as false, skips synchronous
+  flow-control/routing setup, advertises zero synchronous inbound buffers,
+  refuses `setup_sco`/`accept_sco`/`sco_send` with `Error::Unsupported`, and
+  never emits a synchronous data packet.
 - `Host Buffer Size` advertises the host's inbound ACL and SCO buffers. It is
   sent at initialization even when controller-to-host flow control is off,
   because the host buffers are always bounded by `ACL_MTU`/`SCO_MTU` and the
@@ -181,8 +187,12 @@ exposes the supported-command mask when it was read.
   disables controller-to-host flow control so it never sends completions for a
   buffer model the controller did not accept.
 - The stack maintains outstanding ACL and SCO counts. `Number Of Completed
-  Packets` decrements the matching counter; reports for unknown handles are
-  counted and exposed.
+  Packets` is the sole authority that returns host-to-controller ACL/SCO
+  buffers; `Flush Occurred` does not adjust the credit counters because the
+  controller still reports flushed packets as completed (Vol 4 Part E §4.1,
+  §4.1.1, §7.7.17). A disconnection returns the remaining outstanding credits
+  because the controller frees those buffers without a completion event (§4.3).
+  Reports for unknown handles are counted and exposed.
 - `ACL_MTU` and `SCO_MTU` const generics bound host buffers. The runtime
   fragment/packet size is `min(const, controller limit, caller buffer)`. The
   advertised `Host Buffer Size` lengths are clamped the same way and are never
@@ -190,10 +200,11 @@ exposes the supported-command mask when it was read.
 - SCO packets are not fragmented by L2CAP; they are HCI synchronous data with a
   2-byte handle/length header and a received packet-status byte.
 - If controller-to-host flow control is configured, the host advertises finite
-  ACL and (when SCO is routed over HCI) SCO packet counts and returns each
-  consumed packet, including packets for stale or unknown handles. Without it
-  the packet counts are advertised as `0xFFFF` (effectively unlimited) because
-  no completions are returned.
+  ACL and (when SCO is routed over HCI and the controller supports it) SCO
+  packet counts and returns each consumed packet, including ACL and
+  synchronous packets for stale or unknown handles. Without it the packet
+  counts are advertised as `0xFFFF` (effectively unlimited) because no
+  completions are returned.
 - `Host Number Of Completed Packets` uses no command credit or completion event
   (Vol 4 Part E §4.2), so the host still returns inbound buffers after a runtime
   command timeout (while faulted). Only ordinary commands are blocked until
@@ -299,9 +310,12 @@ SCO/eSCO support belongs to the core. Profiles use it as follows:
   controller-to-host flow control. The `Total_Num_Synchronous_Data_Packets`
   from `Read Buffer Size` is a host-to-controller credit limit shared by every
   synchronous link from the first packet (Vol 4 Part E §4.1.1), replenished by
-  those completions. `Host::poll_sco` therefore enforces that count from the
-  first packet and `Host::sco_host_to_controller_flow_control` reports whether
-  the completions that replenish it are enabled. The init stage records its
+  those completions. A reported count of zero means the controller does not
+  support SCO or eSCO over HCI (Vol 4 Part E §7.4.5): it is zero credit, never
+  an unlimited budget, and the stack then refuses synchronous setup/accept and
+  emits no synchronous packets. `Host::poll_sco` therefore enforces that count
+  from the first packet and `Host::sco_host_to_controller_flow_control` reports
+  whether the completions that replenish it are enabled. The init stage records its
   success in `HciState::sco_flow_control_enabled`; a rejection leaves it off and
   the advertised count becomes the link's entire credit budget.
   Separately, `Set Controller To Host Flow Control` requests both ACL and

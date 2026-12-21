@@ -227,9 +227,10 @@ pub struct HostConfig {
     /// Configure controller-to-host flow control during initialization.
     ///
     /// The stack advertises the [`Self::host_acl_packets`] buffers and, when
-    /// [`Self::sco_over_hci`] is set, the single synchronous RX slot each link
-    /// can hold, then returns them to the controller with
-    /// `Host Number Of Completed Packets` as inbound data is consumed.
+    /// [`Self::sco_over_hci`] is set and the controller supports SCO/eSCO over
+    /// HCI, the single synchronous RX slot each link can hold, then returns
+    /// them to the controller with `Host Number Of Completed Packets` as
+    /// inbound data is consumed.
     ///
     /// `Host Buffer Size` is sent even when this is `false`: the host buffers
     /// are bounded by the `ACL_MTU`/`SCO_MTU` const generics regardless, and
@@ -262,6 +263,13 @@ pub struct HostConfig {
     /// initialization sequence additionally advertises one synchronous RX
     /// buffer per link; a controller that rejects the combined flow-control
     /// value falls back to ACL-only controller-to-host flow control.
+    ///
+    /// Vol 4 Part E §7.4.5 lets a controller report
+    /// `Total_Num_Synchronous_Data_Packets == 0x0000`, meaning it does not
+    /// support SCO or eSCO over HCI. In that case the stack reports
+    /// [`Host::controller_supports_sco_over_hci`] as `false`, skips the
+    /// synchronous flow-control and routing stages, refuses synchronous setup
+    /// and accept, and never emits HCI Synchronous Data packets.
     pub sco_over_hci: bool,
     /// Host ACL buffer size advertised when controller-to-host flow control is
     /// configured.
@@ -1005,10 +1013,33 @@ impl<
     }
 
     /// Returns the controller synchronous payload limit, or zero before it is
-    /// known.
+    /// known or when the controller does not support SCO/eSCO over HCI.
     #[must_use]
     pub const fn controller_sco_mtu(&self) -> u8 {
         self.hci.sco_mtu
+    }
+
+    /// Returns the synchronous packet count the controller advertised, or zero
+    /// before `Read Buffer Size` has been processed.
+    ///
+    /// A zero count means the controller does not support SCO or eSCO over HCI
+    /// (Vol 4 Part E §7.4.5).
+    #[must_use]
+    pub const fn controller_sco_packets(&self) -> u16 {
+        self.hci.sco_total_packets
+    }
+
+    /// Returns whether the controller supports SCO/eSCO over HCI.
+    ///
+    /// This is true only when `Read Buffer Size` reported both a non-zero
+    /// `Total_Num_Synchronous_Data_Packets` and a non-zero
+    /// `Synchronous_Data_Packet_Length` (Vol 4 Part E §4.1.1 and §7.4.5). A
+    /// controller with zero synchronous packet buffers does not support SCO or
+    /// eSCO over HCI, and the stack then refuses to establish synchronous
+    /// links or emit synchronous data packets.
+    #[must_use]
+    pub const fn controller_supports_sco_over_hci(&self) -> bool {
+        self.hci.controller_supports_sco_over_hci()
     }
 
     /// Returns the number of completed-packet reports for unknown handles.
@@ -1198,12 +1229,12 @@ struct HciState {
     /// for selecting the extended OOB data reply.
     secure_connections_host_support: bool,
     unknown_completed_packets: u32,
-    /// Inbound ACL buffer returns for handles with no live connection.
+    /// Inbound ACL/synchronous buffer returns for handles with no live link.
     ///
     /// A packet consumed for a stale or unknown handle still frees a controller
     /// buffer (Vol 4 Part E §4.2, §7.3.40), so the completion cannot be tied to
-    /// the connection table.
-    unknown_acl_completions: [Option<(ConnHandle, u16)>; MAX_UNKNOWN_COMPLETION_HANDLES],
+    /// the connection or synchronous-link table.
+    unknown_host_completions: [Option<(ConnHandle, u16)>; MAX_UNKNOWN_COMPLETION_HANDLES],
 }
 
 impl HciState {
@@ -1231,8 +1262,12 @@ impl HciState {
             local_supported_commands: None,
             secure_connections_host_support: false,
             unknown_completed_packets: 0,
-            unknown_acl_completions: [None; MAX_UNKNOWN_COMPLETION_HANDLES],
+            unknown_host_completions: [None; MAX_UNKNOWN_COMPLETION_HANDLES],
         }
+    }
+
+    const fn controller_supports_sco_over_hci(&self) -> bool {
+        self.sco_total_packets != 0 && self.sco_mtu != 0
     }
 }
 
@@ -1818,6 +1853,84 @@ mod tests {
         let third = stack.poll_acl(&mut out).unwrap();
         assert_eq!(third.pb, PbFlag::Continuing);
         assert_eq!(third.data, &data[8..]);
+    }
+
+    #[test]
+    #[cfg(feature = "raw-acl")]
+    fn flush_occurred_does_not_return_acl_credits_again() {
+        let now = Instant::from_micros(0);
+        let mut stack = test_stack();
+        stack.hci.acl_mtu = 16;
+        stack.hci.acl_total_packets = 1;
+        let handle = ConnHandle::new(1).unwrap();
+        stack
+            .gap
+            .insert_connection(Connection {
+                handle,
+                addr: BdAddr::new([1, 2, 3, 4, 5, 6]),
+                role: Role::Central,
+                encryption_enabled: false,
+                security: SecurityState::NONE,
+                security_procedure: None,
+                pairing_authorized: false,
+                local_io_capability: None,
+                local_authentication_requirements: None,
+                local_oob_data_present: None,
+                remote_io_capability: None,
+                remote_oob_data_present: false,
+                remote_authentication_requirements: AuthenticationRequirements::NONE,
+                features: None,
+                extended_features: [None; MAX_FEATURE_PAGE as usize + 1],
+                max_feature_page: 0,
+                version: None,
+                link_info: None,
+                disconnecting: false,
+                disconnect_deadline: None,
+                outstanding_acl: 0,
+                host_completions: 0,
+                link_supervision_timeout: None,
+            })
+            .expect("free connection slot");
+
+        stack.queue_acl(handle, PbFlag::Complete, &[1, 2]).unwrap();
+        stack.queue_acl(handle, PbFlag::Complete, &[3, 4]).unwrap();
+        let mut out = [0u8; 16];
+        assert!(stack.poll_acl(&mut out).is_some());
+        assert_eq!(stack.outstanding_acl_packets(), 1);
+        assert_eq!(stack.outstanding_acl_packets_for(handle), Some(1));
+
+        stack
+            .handle_hci_event(
+                now,
+                bt_core::hci::codes::event_code::FLUSH_OCCURRED,
+                &handle.raw().to_le_bytes(),
+            )
+            .unwrap();
+        assert_eq!(
+            stack.outstanding_acl_packets(),
+            1,
+            "Flush Occurred is not a buffer completion"
+        );
+        assert_eq!(stack.outstanding_acl_packets_for(handle), Some(1));
+        assert!(
+            stack.poll_acl(&mut out).is_none(),
+            "the controller buffer is still occupied until it reports completion"
+        );
+
+        // `Number Of Completed Packets` is the sole authority that frees the
+        // flushed controller buffers (Vol 4 Part E §4.1.1).
+        let params = [1, handle.raw() as u8, (handle.raw() >> 8) as u8, 1, 0];
+        stack
+            .handle_hci_event(
+                now,
+                bt_core::hci::codes::event_code::NUMBER_OF_COMPLETED_PACKETS,
+                &params,
+            )
+            .unwrap();
+        assert_eq!(stack.outstanding_acl_packets(), 0);
+        assert_eq!(stack.outstanding_acl_packets_for(handle), Some(0));
+        let second = stack.poll_acl(&mut out).expect("credit restored");
+        assert_eq!(second.data, &[3, 4]);
     }
 
     #[test]

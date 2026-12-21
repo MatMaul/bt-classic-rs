@@ -231,6 +231,17 @@ impl<
         self.supported_command_bit_set(bit)
     }
 
+    /// Returns whether SCO/eSCO is routed over HCI and the controller reports
+    /// support for it.
+    ///
+    /// `Read Buffer Size` runs before every stage that uses this, so the
+    /// controller's synchronous buffer report is authoritative. Vol 4 Part E
+    /// §7.4.5: `Total_Num_Synchronous_Data_Packets == 0x0000` means the
+    /// controller does not support SCO or eSCO over HCI.
+    fn sco_over_hci_active(&self) -> bool {
+        self.config.sco_over_hci && self.hci.controller_supports_sco_over_hci()
+    }
+
     fn init_stage_applicable(&self, stage: InitStage) -> bool {
         let lmp_version = self
             .hci
@@ -289,12 +300,13 @@ impl<
             // controller reports completions for the synchronous packets the
             // host sends (Vol 4 Part E §7.3.37). That host-to-controller
             // direction is independent of controller-to-host flow control, so
-            // it is enabled whenever the host routes SCO over HCI: the
-            // `Read Buffer Size` synchronous buffer count is a hard credit
-            // limit that only these completions replenish (§4.1.1).
-            InitStage::WriteSynchronousFlowControlEnable => self.config.sco_over_hci,
+            // it is enabled whenever the host routes SCO over HCI and the
+            // controller supports it: the `Read Buffer Size` synchronous
+            // buffer count is a hard credit limit that only these completions
+            // replenish (§4.1.1).
+            InitStage::WriteSynchronousFlowControlEnable => self.sco_over_hci_active(),
             InitStage::WriteScoRouting => {
-                if !self.config.sco_over_hci {
+                if !self.sco_over_hci_active() {
                     return false;
                 }
                 let Some(version) = self.hci.local_version else {
@@ -368,7 +380,7 @@ impl<
                 // which would also disable ACL flow control. When the combined
                 // value is rejected, `sco_flow_control_fallback` makes the
                 // retry use ACL-only.
-                let enable = if self.config.sco_over_hci && !self.hci.sco_flow_control_fallback {
+                let enable = if self.sco_over_hci_active() && !self.hci.sco_flow_control_fallback {
                     FlowControlEnable::Both
                 } else {
                     FlowControlEnable::Acl
@@ -519,15 +531,16 @@ impl<
             // synchronous completions. §7.3.39 reserves zero for "no SCO over
             // HCI", so advertise the one RX slot each link actually owns.
             1
-        } else if self.config.sco_over_hci && !self.hci.host_flow_control {
+        } else if self.sco_over_hci_active() && !self.hci.host_flow_control {
             // SCO is routed over HCI but controller-to-host flow control is
             // off entirely: no completion will be returned, so the count is
             // effectively unlimited. Zero would tell the controller the host
             // does not support SCO over HCI and stop synchronous data.
             u16::MAX
         } else {
-            // Either SCO is not routed over HCI or the controller rejected the
-            // combined flow-control value: advertise no synchronous buffers.
+            // Either SCO is not routed over HCI, the controller does not
+            // support it, or the controller rejected the combined
+            // flow-control value: advertise no synchronous buffers.
             0
         }
     }
@@ -597,7 +610,7 @@ impl<
     /// handling applies.
     pub(super) fn retry_acl_only_flow_control(&mut self, stage: InitStage, status: Status) -> bool {
         if stage != InitStage::SetControllerToHostFlowControl
-            || !self.config.sco_over_hci
+            || !self.sco_over_hci_active()
             || self.hci.sco_flow_control_fallback
         {
             return false;
@@ -663,8 +676,21 @@ impl<
                     );
                     return Err(Error::Malformed);
                 }
+                // Vol 4 Part E §7.4.5: a zero synchronous packet count means
+                // the controller does not support SCO or eSCO over HCI, and
+                // the Host shall ignore `Synchronous_Data_Packet_Length`.
+                // Store zero so capability checks and `max_sco_packet` cannot
+                // mistake the ignored length for usable SCO support.
+                let sco_supported = sco_total_packets != 0 && sco_mtu != 0;
+                if !sco_supported && self.config.sco_over_hci {
+                    warn!(
+                        "hci",
+                        "controller does not support sco over hci",
+                        text("sco_over_hci configured")
+                    );
+                }
                 self.hci.acl_mtu = acl_mtu;
-                self.hci.sco_mtu = sco_mtu;
+                self.hci.sco_mtu = if sco_supported { sco_mtu } else { 0 };
                 self.hci.acl_total_packets = acl_total_packets;
                 self.hci.sco_total_packets = sco_total_packets;
                 // Host-to-controller ACL credits are active as soon as the
@@ -706,8 +732,9 @@ impl<
                 // controller-to-host direction; an ACL-only fallback leaves
                 // them off. The host-to-controller direction is controlled
                 // separately by `Write Synchronous Flow Control Enable`.
-                self.hci.sco_host_flow_control =
-                    self.config.sco_over_hci && !self.hci.sco_flow_control_fallback;
+                let sco_host_flow_control =
+                    self.sco_over_hci_active() && !self.hci.sco_flow_control_fallback;
+                self.hci.sco_host_flow_control = sco_host_flow_control;
             }
             InitStage::WriteSynchronousFlowControlEnable => {
                 // `apply_init_return` only runs for a successful command. This
@@ -838,7 +865,11 @@ mod tests {
     use super::*;
 
     fn flow_control_enable(config: HostConfig) -> u8 {
-        let stack: Host = Host::new(config);
+        let mut stack: Host = Host::new(config);
+        // A controller that reported synchronous buffers during `Read Buffer
+        // Size`.
+        stack.hci.sco_mtu = 60;
+        stack.hci.sco_total_packets = 4;
         let command = stack
             .command_for_stage(InitStage::SetControllerToHostFlowControl)
             .expect("the flow-control stage has a command");
@@ -889,16 +920,55 @@ mod tests {
     }
 
     #[test]
+    fn flow_control_is_acl_only_without_controller_sco_support() {
+        // `Read Buffer Size` reported zero synchronous packets, so requesting
+        // synchronous controller-to-host flow control would contradict the
+        // controller's capability report (Vol 4 Part E §7.4.5).
+        let mut stack: Host = Host::new(HostConfig {
+            controller_to_host_flow_control: true,
+            sco_over_hci: true,
+            ..HostConfig::default()
+        });
+        stack.hci.sco_mtu = 0;
+        stack.hci.sco_total_packets = 0;
+        let command = stack
+            .command_for_stage(InitStage::SetControllerToHostFlowControl)
+            .expect("the flow-control stage has a command");
+        let mut buffer = [0u8; 259];
+        let len = command
+            .encode(&mut buffer)
+            .expect("command buffer too small");
+        assert_eq!(len, 4);
+        assert_eq!(buffer[3], 0x01);
+    }
+
+    #[test]
     fn synchronous_flow_control_is_enabled_whenever_sco_is_routed_over_hci() {
         // `Write Synchronous Flow Control Enable` covers host-to-controller
         // completions and must not be gated on controller-to-host flow control
         // (Vol 4 Part E §4.1.1, §7.3.37).
-        let stack: Host<4, 8, 1024, 672, 16, 64> = Host::new(HostConfig {
+        let mut stack: Host<4, 8, 1024, 672, 16, 64> = Host::new(HostConfig {
             controller_to_host_flow_control: false,
             sco_over_hci: true,
             ..HostConfig::default()
         });
+        stack.hci.sco_mtu = 60;
+        stack.hci.sco_total_packets = 4;
         assert!(stack.init_stage_applicable(InitStage::WriteSynchronousFlowControlEnable));
+    }
+
+    #[test]
+    fn synchronous_flow_control_is_skipped_without_controller_sco_support() {
+        // A controller that reported zero synchronous buffers does not support
+        // SCO or eSCO over HCI (Vol 4 Part E §7.4.5), so the stack must not
+        // enable synchronous flow control or SCO routing on it.
+        let stack: Host<4, 8, 1024, 672, 16, 64> = Host::new(HostConfig {
+            controller_to_host_flow_control: true,
+            sco_over_hci: true,
+            ..HostConfig::default()
+        });
+        assert!(!stack.init_stage_applicable(InitStage::WriteSynchronousFlowControlEnable));
+        assert!(!stack.init_stage_applicable(InitStage::WriteScoRouting));
     }
 
     #[test]
@@ -1041,6 +1111,7 @@ mod tests {
         let mut stack: Host<4, 8, 1024, 672, 16, 64> = Host::new(config);
         stack.hci.acl_mtu = 1024;
         stack.hci.sco_mtu = 60;
+        stack.hci.sco_total_packets = 4;
 
         // Zero synchronous packets would tell the controller the host does not
         // support SCO over HCI and block audio entirely.
@@ -1173,8 +1244,31 @@ mod tests {
 
         assert!(!matches!(stack.init, InitState::Failed(_)));
         assert_eq!(stack.hci.acl_mtu, 1024);
-        assert_eq!(stack.hci.acl_total_packets, 8);
-        assert_eq!(stack.hci.sco_total_packets, 0);
+        assert_eq!(stack.controller_sco_mtu(), 0);
+        assert_eq!(stack.controller_sco_packets(), 0);
+        assert!(!stack.controller_supports_sco_over_hci());
+        assert_eq!(stack.max_sco_packet(), 0);
+    }
+
+    #[test]
+    fn read_buffer_size_ignores_sco_length_when_packet_count_is_zero() {
+        let mut stack: Host<4, 8, 1024, 672, 16, 64> = Host::new(HostConfig::default());
+        let mut params = [Status::SUCCESS.raw(); 8];
+        params[1..3].copy_from_slice(&1024u16.to_le_bytes());
+        params[3] = 60;
+        params[4..6].copy_from_slice(&8u16.to_le_bytes());
+        params[6..8].copy_from_slice(&0u16.to_le_bytes());
+
+        stack
+            .complete_init_stage(InitStage::ReadBufferSize, Status::SUCCESS, &params)
+            .unwrap();
+
+        // Vol 4 Part E §7.4.5: zero synchronous packets means the controller
+        // does not support SCO/eSCO over HCI and the length shall be ignored.
+        assert!(!matches!(stack.init, InitState::Failed(_)));
+        assert_eq!(stack.controller_sco_mtu(), 0);
+        assert_eq!(stack.controller_sco_packets(), 0);
+        assert!(!stack.controller_supports_sco_over_hci());
     }
 
     #[test]

@@ -105,13 +105,17 @@ impl<
                 Ok(())
             }
             HciEvent::FlushOccurred { handle } => {
-                if let Some(connection) = self.gap.connection_mut(handle) {
-                    self.hci.acl_outstanding = self
-                        .hci
-                        .acl_outstanding
-                        .saturating_sub(connection.outstanding_acl);
-                    connection.outstanding_acl = 0;
-                }
+                // `Flush Occurred` reports that the controller removed the
+                // pending user data for the handle; it is not a buffer
+                // completion. A flushed packet is completed when the
+                // controller frees its buffer, and the Controller still
+                // reports that through `Number Of Completed Packets`
+                // (Vol 4 Part E §4.1, §4.1.1, §7.7.17). Adjusting the credit
+                // counters here would decrement the same buffers twice when
+                // the completion event arrives, and resetting the per-link
+                // count would also discard the fragments that were not flushed.
+                // Leave the credit counters to the completion and disconnection
+                // paths (Vol 4 Part E §4.3).
                 let effects = self.l2cap.flush(handle);
                 self.push_l2cap_effects(effects);
                 self.push_event(EventMeta::FlushOccurred { handle });
@@ -363,7 +367,7 @@ impl<
             if let Some(connection) = self.gap.connection_mut(handle) {
                 connection.host_completions = connection.host_completions.saturating_add(1);
             } else {
-                self.record_unknown_acl_completion(handle);
+                self.record_unknown_host_completion(handle);
             }
         }
         if data.len() > ACL_MTU {
@@ -399,12 +403,12 @@ impl<
         Ok(())
     }
 
-    /// Records an inbound ACL buffer consumed for a handle with no live
-    /// connection, so the controller still gets the buffer back.
-    fn record_unknown_acl_completion(&mut self, handle: ConnHandle) {
+    /// Records an inbound ACL or synchronous buffer consumed for a handle with
+    /// no live link, so the controller still gets the buffer back.
+    fn record_unknown_host_completion(&mut self, handle: ConnHandle) {
         if let Some((_, count)) = self
             .hci
-            .unknown_acl_completions
+            .unknown_host_completions
             .iter_mut()
             .flatten()
             .find(|(entry, _)| *entry == handle)
@@ -414,7 +418,7 @@ impl<
         }
         if let Some(slot) = self
             .hci
-            .unknown_acl_completions
+            .unknown_host_completions
             .iter_mut()
             .find(|slot| slot.is_none())
         {
@@ -464,10 +468,14 @@ impl<
         // as the packet is copied into the link. Only return it when the
         // combined flow-control value enabled synchronous completions; an
         // ACL-only fallback must not report SCO handles.
-        if self.hci.sco_host_flow_control
-            && let Some(link) = self.sco.link_mut(handle)
-        {
-            link.host_completions = link.host_completions.saturating_add(1);
+        if self.hci.sco_host_flow_control {
+            if let Some(link) = self.sco.link_mut(handle) {
+                link.host_completions = link.host_completions.saturating_add(1);
+            } else {
+                // A packet consumed for a stale or unknown handle still frees a
+                // controller buffer (Vol 4 Part E §4.2, §7.3.40).
+                self.record_unknown_host_completion(handle);
+            }
         }
         if data.len() > SCO_MTU {
             warn!(

@@ -306,6 +306,63 @@ fn sco_over_hci_routes_synchronous_audio_on_a_broadcom_controller() {
 }
 
 #[test]
+fn controller_without_sco_over_hci_omits_synchronous_flow_control() {
+    let now = Instant::from_micros(0);
+    let config = HostConfig {
+        controller_to_host_flow_control: true,
+        sco_over_hci: true,
+        ..HostConfig::default()
+    };
+    let mut stack = DefaultHost::new(config);
+    let mut controller = FakeController::default();
+    controller.sco_packets = 0;
+    controller.sco_mtu = 60;
+
+    stack.init(now);
+    let outcome = controller
+        .run_until_ready(&mut stack, now)
+        .expect("the controller still initializes for ACL");
+
+    assert!(!stack.controller_supports_sco_over_hci());
+    assert_eq!(stack.controller_sco_packets(), 0);
+    assert_eq!(stack.controller_sco_mtu(), 0);
+    let flow_control = outcome
+        .commands
+        .iter()
+        .find(|command| command.opcode == op::SET_CONTROLLER_TO_HOST_FLOW_CONTROL)
+        .expect("controller-to-host flow control should be enabled for ACL");
+    assert_eq!(
+        &flow_control.packet[3..],
+        &[0x01],
+        "synchronous controller-to-host flow control must not be requested"
+    );
+    let host_buffers = outcome
+        .commands
+        .iter()
+        .find(|command| command.opcode == op::HOST_BUFFER_SIZE)
+        .expect("Host Buffer Size should be sent");
+    assert_eq!(
+        u16::from_le_bytes([host_buffers.packet[8], host_buffers.packet[9]]),
+        0,
+        "the host must advertise that it does not support SCO over HCI"
+    );
+    assert!(
+        outcome
+            .commands
+            .iter()
+            .all(|command| command.opcode != op::WRITE_SYNCHRONOUS_FLOW_CONTROL_ENABLE),
+        "synchronous flow control is not enabled without controller SCO support"
+    );
+    assert!(
+        outcome
+            .commands
+            .iter()
+            .all(|command| command.opcode != op::WRITE_SCO_PCM_INT_PARAM),
+        "SCO routing is not configured without controller SCO support"
+    );
+}
+
+#[test]
 fn rejected_synchronous_flow_control_reports_reduced_capability() {
     let now = Instant::from_micros(0);
     let config = HostConfig {

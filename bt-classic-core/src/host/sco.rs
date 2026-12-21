@@ -59,8 +59,14 @@ impl<
     /// not the over-air frame size). The core then enforces only the
     /// `SCO_MTU`/runtime MTU bounds for SCO links; eSCO links additionally
     /// enforce the negotiated `tx_packet_length`.
+    ///
+    /// Returns [`Error::Unsupported`] when the controller reported that it does
+    /// not support SCO or eSCO over HCI (Vol 4 Part E §7.4.5).
     pub fn sco_send(&mut self, handle: ConnHandle, data: &[u8]) -> Result<(), Error> {
         self.require_ready()?;
+        if !self.hci.controller_supports_sco_over_hci() {
+            return Err(Error::Unsupported);
+        }
         if let Some(link) = self.sco.link(handle)
             && link.tx_packet_length != 0
             && data.len() > usize::from(link.tx_packet_length)
@@ -103,6 +109,10 @@ impl<
     /// advertised count until the first completion. It is off by default, so
     /// the host never overruns the controller's synchronous buffers unless the
     /// caller accepts that risk for a specific controller.
+    ///
+    /// A controller that reports `Total_Num_Synchronous_Data_Packets == 0x0000`
+    /// does not support SCO or eSCO over HCI (Vol 4 Part E §7.4.5), so
+    /// `poll_sco` never returns a packet for it.
     pub fn poll_sco<'a>(&'a mut self, out: &'a mut [u8]) -> Option<ScoTx<'a>> {
         // A zero-length payload needs no output space, so an empty `out` still
         // lets a queued empty packet be returned. Non-empty packets are skipped
@@ -128,6 +138,15 @@ impl<
     }
 
     fn take_pending_sco(&mut self, out: &mut [u8], max: usize) -> Option<(ConnHandle, usize)> {
+        // Vol 4 Part E §7.4.5: a zero `Total_Num_Synchronous_Data_Packets`
+        // means the controller does not support SCO or eSCO over HCI. It is
+        // zero credit, not an unlimited budget, and the Host shall not send an
+        // HCI Synchronous Data packet without a free controller buffer
+        // (§4.1.1). This also covers an uninitialized host, where no link can
+        // legitimately exist yet.
+        if !self.hci.controller_supports_sco_over_hci() {
+            return None;
+        }
         let limit = self.hci.sco_total_packets;
         // `Total_Num_Synchronous_Data_Packets` is a single controller budget
         // shared by every synchronous link, so the gate uses the global count.
@@ -152,7 +171,7 @@ impl<
                 // first packet and is independent of whether synchronous flow
                 // control was enabled to report completions.
                 let mut exceeded_credit = false;
-                if limit != 0 && outstanding >= limit {
+                if outstanding >= limit {
                     // The opt-in quirk covers controllers that accept `Write
                     // Synchronous Flow Control Enable` but never report a
                     // completion for synchronous handles. Until the first
@@ -202,19 +221,19 @@ impl<
     /// Returns the current maximum synchronous packet size.
     ///
     /// This is the `SCO_MTU` const generic clamped to the controller's
-    /// advertised synchronous MTU. For SCO links the selected HV1/HV2/HV3
-    /// packet type and the per-packet length are not reported by the
-    /// controller, so the profile must size SCO payloads itself (see
+    /// advertised synchronous MTU. It is zero when the controller does not
+    /// support SCO or eSCO over HCI (Vol 4 Part E §7.4.5) or before `Read
+    /// Buffer Size` has supplied the limits. For SCO links the selected
+    /// HV1/HV2/HV3 packet type and the per-packet length are not reported by
+    /// the controller, so the profile must size SCO payloads itself (see
     /// [`Self::sco_send`]); eSCO links additionally enforce their negotiated
     /// `tx_packet_length`.
     #[must_use]
     pub fn max_sco_packet(&self) -> usize {
-        let runtime = if self.hci.sco_mtu == 0 {
-            SCO_MTU
-        } else {
-            usize::from(self.hci.sco_mtu)
-        };
-        runtime.min(SCO_MTU)
+        if !self.hci.controller_supports_sco_over_hci() {
+            return 0;
+        }
+        usize::from(self.hci.sco_mtu).min(SCO_MTU)
     }
 
     /// Returns the number of synchronous packets awaiting a completion event.
@@ -288,6 +307,9 @@ impl<
     /// Parameters that violate the synchronous setup constraints are refused
     /// with [`Error::InvalidParameter`] (see [`ScoParams::validate`]).
     ///
+    /// Returns [`Error::Unsupported`] when the controller reported that it does
+    /// not support SCO or eSCO over HCI (Vol 4 Part E §7.4.5).
+    ///
     /// A request whose `Packet_Type` selects no eSCO packet type is refused
     /// with [`Error::InsufficientSecurity`] when the ACL link uses AES-CCM
     /// encryption (Vol 4 Part E §7.1.26, Vol 2 Part B §6.5.2). The basic
@@ -302,6 +324,9 @@ impl<
     ) -> Result<(), Error> {
         self.now = now;
         self.require_ready()?;
+        if !self.hci.controller_supports_sco_over_hci() {
+            return Err(Error::Unsupported);
+        }
         let Some(addr) = self
             .gap
             .connection(handle)
@@ -354,6 +379,9 @@ impl<
     /// encryption (Vol 4 Part E §7.1.27, Vol 2 Part C §4.6.1); eSCO requests
     /// remain allowed. The pending request is left in place so the caller can
     /// reject it with `Status::REJECTED_DUE_TO_SECURITY_REASONS`.
+    ///
+    /// Returns [`Error::Unsupported`] when the controller reported that it does
+    /// not support SCO or eSCO over HCI (Vol 4 Part E §7.4.5).
     pub fn accept_sco(
         &mut self,
         now: Instant,
@@ -362,6 +390,9 @@ impl<
     ) -> Result<(), Error> {
         self.now = now;
         self.require_ready()?;
+        if !self.hci.controller_supports_sco_over_hci() {
+            return Err(Error::Unsupported);
+        }
         let Some(index) = self.sco.pending_incoming_for_acl(handle) else {
             return Err(Error::NotFound);
         };
@@ -501,6 +532,7 @@ impl<
         }
 
         let occupied = !self.sco.accept_incoming
+            || !self.hci.controller_supports_sco_over_hci()
             || self.sco.link_for_acl(acl_handle).is_some()
             || self.sco.pending_setup_for_acl(acl_handle).is_some()
             || self.sco.pending_incoming_for_addr(addr).is_some()
@@ -809,6 +841,7 @@ mod tests {
         let handle = ConnHandle::new(2).unwrap();
         let mut stack = TestHost::new(HostConfig::default());
         stack.hci.sco_total_packets = 1;
+        stack.hci.sco_mtu = 60;
         stack.hci.sco_flow_control_enabled = true;
         stack
             .sco
@@ -845,6 +878,7 @@ mod tests {
         };
         let mut stack = TestHost::new(config);
         stack.hci.sco_total_packets = 1;
+        stack.hci.sco_mtu = 60;
         stack.hci.sco_flow_control_enabled = true;
         stack
             .sco
@@ -890,7 +924,58 @@ mod tests {
         let mut stack = TestHost::new(HostConfig::default());
         stack.init = InitState::Complete;
         stack.hci.command_credits = 1;
+        // A controller that supports SCO/eSCO over HCI, as `Read Buffer Size`
+        // would have reported during initialization.
+        stack.hci.sco_mtu = 60;
+        stack.hci.sco_total_packets = 4;
         stack
+    }
+
+    #[test]
+    fn zero_synchronous_packets_is_zero_credit_not_unlimited() {
+        let handle = ConnHandle::new(2).unwrap();
+        let mut stack = TestHost::new(HostConfig::default());
+        // The controller reported zero synchronous packets; the length is
+        // ignored even if it was non-zero (Vol 4 Part E §7.4.5).
+        stack.hci.sco_total_packets = 0;
+        stack.hci.sco_mtu = 60;
+        stack
+            .sco
+            .insert(link(handle, &[&[0]]))
+            .expect("free SCO slot");
+
+        assert_eq!(stack.max_sco_packet(), 0);
+        let mut out = [0u8; 64];
+        assert!(
+            stack.poll_sco(&mut out).is_none(),
+            "zero synchronous buffers must not be treated as unlimited credit"
+        );
+        assert_eq!(stack.outstanding_sco_packets(), 0);
+    }
+
+    #[test]
+    fn controller_without_sco_over_hci_refuses_synchronous_operations() {
+        let now = Instant::from_micros(0);
+        let handle = ConnHandle::new(2).unwrap();
+        let mut stack = ready_host();
+        let acl_handle = acl_link(&mut stack, EncryptionEnabled::Off);
+        stack.hci.sco_total_packets = 0;
+        stack.hci.sco_mtu = 0;
+
+        assert_eq!(
+            stack.setup_sco(now, acl_handle, ScoParams::default()),
+            Err(Error::Unsupported)
+        );
+        let incoming_acl = pending_request(&mut stack, ScoLinkType::Sco);
+        assert_eq!(
+            stack.accept_sco(now, incoming_acl, ScoParams::default()),
+            Err(Error::Unsupported)
+        );
+        assert_eq!(stack.sco_send(handle, &[0]), Err(Error::Unsupported));
+        stack.sco.insert(link(handle, &[])).expect("free SCO slot");
+        let mut out = [0u8; 64];
+        assert!(stack.poll_sco(&mut out).is_none());
+        assert!(stack.commands.is_empty(), "no command may be sent");
     }
 
     #[test]

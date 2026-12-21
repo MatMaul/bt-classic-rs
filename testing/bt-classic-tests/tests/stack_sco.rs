@@ -158,9 +158,88 @@ fn read_buffer_size_retains_sco_limits() {
     let stack = initialized(&controller, now);
 
     assert_eq!(stack.controller_sco_mtu(), controller.sco_mtu);
+    assert_eq!(stack.controller_sco_packets(), controller.sco_packets);
+    assert!(stack.controller_supports_sco_over_hci());
     assert_eq!(stack.outstanding_sco_packets(), 0);
     assert_eq!(stack.max_sco_packet(), usize::from(controller.sco_mtu));
     assert_eq!(stack.sco_connections().count(), 0);
+}
+
+#[test]
+fn controller_without_sco_over_hci_refuses_synchronous_links() {
+    let now = Instant::from_micros(0);
+    // `Total_Num_Synchronous_Data_Packets == 0` means the controller does not
+    // support SCO or eSCO over HCI, and the reported length is ignored (Vol 4
+    // Part E §7.4.5).
+    let mut controller = FakeController::default();
+    controller.sco_packets = 0;
+    controller.sco_mtu = 60;
+    let config = HostConfig {
+        controller_to_host_flow_control: true,
+        sco_over_hci: true,
+        ..HostConfig::default()
+    };
+    let mut stack = initialized_with(&controller, config, now);
+    assert!(!stack.controller_supports_sco_over_hci());
+    assert_eq!(stack.controller_sco_packets(), 0);
+    assert_eq!(stack.controller_sco_mtu(), 0);
+    assert_eq!(stack.max_sco_packet(), 0);
+
+    establish_link(&mut stack, &controller, now, acl_handle(), PEER_A);
+    assert_eq!(
+        stack.setup_sco(now, acl_handle(), ScoParams::default()),
+        Err(Error::Unsupported)
+    );
+    assert!(controller.poll_commands(&mut stack).is_empty());
+
+    stack.set_sco_acceptance(true);
+    controller.connection_request(
+        &mut stack,
+        now,
+        PEER_A,
+        bt_core::ClassOfDevice::UNSPECIFIED,
+        0x00,
+    );
+    let commands = controller.poll_commands(&mut stack);
+    assert_eq!(commands.len(), 1);
+    assert_eq!(
+        commands[0].opcode,
+        op::REJECT_SYNCHRONOUS_CONNECTION_REQUEST
+    );
+    assert!(
+        stack.poll_event().is_none(),
+        "the application must not see an unsupported synchronous request"
+    );
+}
+
+#[test]
+fn unknown_synchronous_handle_returns_its_host_buffer() {
+    let now = Instant::from_micros(0);
+    let controller = FakeController::default();
+    let config = HostConfig {
+        controller_to_host_flow_control: true,
+        sco_over_hci: true,
+        ..HostConfig::default()
+    };
+    let mut stack = initialized_with(&controller, config, now);
+    assert!(stack.sco_controller_to_host_flow_control());
+    let unknown = ConnHandle::new(0x0abc).unwrap();
+
+    stack
+        .handle_sco_data(
+            now,
+            ScoHeader::new(unknown, PacketStatusFlag::CorrectlyReceived),
+            &[1],
+        )
+        .unwrap();
+
+    let command = stack
+        .poll_command()
+        .expect("a consumed synchronous buffer must be returned even for an unknown handle");
+    assert_eq!(command.opcode(), op::HOST_NUMBER_OF_COMPLETED_PACKETS);
+    let mut packet = [0u8; 259];
+    let len = command.encode(&mut packet).unwrap();
+    assert_eq!(&packet[3..len], &[1, 0xbc, 0x0a, 1, 0]);
 }
 
 #[test]

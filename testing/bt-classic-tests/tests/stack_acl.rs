@@ -2,7 +2,8 @@ mod support;
 
 use bt_classic_core::HostConfig;
 use bt_core::{
-    AclHeader, AclPacket, BroadcastFlag, ConnHandle, Error, Instant, PbFlag, Status, hci::codes::op,
+    AclHeader, AclPacket, BroadcastFlag, ConnHandle, Error, Instant, PbFlag, Status,
+    hci::codes::{event_code, op},
 };
 use support::{
     fake_controller::FakeController,
@@ -54,6 +55,49 @@ fn acl_credits_limit_and_restore_transmission() {
     assert_eq!(stack.outstanding_acl_packets(), 0);
 
     let second = stack.poll_acl(&mut out).unwrap();
+    assert_eq!(second.data, &[4, 5, 6]);
+}
+
+#[test]
+fn flush_occurred_does_not_return_acl_credit_twice() {
+    let now = Instant::from_micros(0);
+    let mut controller = FakeController::default();
+    controller.acl_packets = 1;
+    let mut stack = initialized(&controller, now);
+    let handle = ConnHandle::new(1).unwrap();
+    establish_link(&mut stack, &controller, now, handle, PEER_A);
+
+    stack
+        .queue_acl(handle, PbFlag::Complete, &[1, 2, 3])
+        .unwrap();
+    stack
+        .queue_acl(handle, PbFlag::Complete, &[4, 5, 6])
+        .unwrap();
+    let mut out = [0u8; 16];
+    assert!(stack.poll_acl(&mut out).is_some());
+    assert_eq!(stack.outstanding_acl_packets(), 1);
+    assert_eq!(stack.outstanding_acl_packets_for(handle), Some(1));
+
+    // Flush Occurred removes the controller's pending data, but the buffer is
+    // freed and reported through `Number Of Completed Packets` (Vol 4 Part E
+    // §4.1, §4.1.1, §7.7.17). It must not decrement the credit itself.
+    controller.event(
+        &mut stack,
+        now,
+        event_code::FLUSH_OCCURRED,
+        &handle.raw().to_le_bytes(),
+    );
+    assert_eq!(stack.outstanding_acl_packets(), 1);
+    assert_eq!(stack.outstanding_acl_packets_for(handle), Some(1));
+    assert!(
+        stack.poll_acl(&mut out).is_none(),
+        "the controller credit is still occupied until it reports completion"
+    );
+
+    controller.completed_packets(&mut stack, now, handle, 1);
+    assert_eq!(stack.outstanding_acl_packets(), 0);
+    assert_eq!(stack.outstanding_acl_packets_for(handle), Some(0));
+    let second = stack.poll_acl(&mut out).expect("credit restored");
     assert_eq!(second.data, &[4, 5, 6]);
 }
 
