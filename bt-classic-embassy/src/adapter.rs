@@ -146,11 +146,11 @@ impl PacketToController for RawAcl<'_> {
 impl RawAcl<'_> {
     fn raw_header(&self) -> u16 {
         // The core uses `Complete` as a host-side convenience for an
-        // unfragmented PDU. `0b11` is reserved for ACL data, so it is written
-        // as `FirstNonFlushable`, matching
-        // `bt_core::AclHeader::to_raw`.
+        // unfragmented PDU, and `Reserved` is the invalid `0b11` wire value.
+        // Raw ACL packets are sent point-to-point, so both are written as
+        // `FirstNonFlushable`, matching `bt_core::AclHeader::to_raw`.
         let pb = match self.pb {
-            PbFlag::Complete => PbFlag::FirstNonFlushable,
+            PbFlag::Complete | PbFlag::Reserved => PbFlag::FirstNonFlushable,
             other => other,
         };
         self.handle.raw() | ((pb.to_bits() as u16) << 12)
@@ -452,6 +452,24 @@ mod tests {
         assert_eq!(out[2], 0x03);
         assert_eq!(out[3], 0x00);
         assert_eq!(&out[4..7], &[1, 2, 3]);
+    }
+
+    #[test]
+    fn acl_reserved_pb_is_never_emitted_on_the_wire() {
+        let packet = RawAcl {
+            handle: ConnHandle::from_bits(0x0123),
+            pb: PbFlag::Reserved,
+            data: &[1, 2, 3],
+        };
+        let mut out = [0u8; 32];
+        let mut writer = FixedWriter::new(&mut out);
+        packet
+            .write_hci(&mut writer)
+            .unwrap_or_else(|never| match never {});
+        // Packet-boundary flag `0b00` (non-flushable first fragment), not the
+        // reserved `0b11` value (Vol 4 Part E §5.4.2).
+        assert_eq!(out[0], 0x23);
+        assert_eq!(out[1], 0x01);
     }
 
     #[test]

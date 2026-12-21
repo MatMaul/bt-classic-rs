@@ -1336,6 +1336,13 @@ mod tests {
         );
 
         let mut params = ScoParams::cvsd();
+        params.packet_type = ScoParams::SCO_PACKET_HV3 | 0x0400;
+        assert_eq!(
+            stack.setup_sco(now, acl_handle, params),
+            Err(Error::InvalidParameter)
+        );
+
+        let mut params = ScoParams::cvsd();
         params.voice_setting = VoiceSetting::new(0x0300);
         assert_eq!(
             stack.setup_sco(now, acl_handle, params),
@@ -1359,6 +1366,13 @@ mod tests {
 
         let mut params = ScoParams::cvsd();
         params.voice_setting = VoiceSetting::new(0x0400);
+        assert_eq!(
+            stack.accept_sco(now, acl_handle, params),
+            Err(Error::InvalidParameter)
+        );
+
+        let mut params = ScoParams::cvsd();
+        params.packet_type = ScoParams::SCO_PACKET_HV3 | 0x0400;
         assert_eq!(
             stack.accept_sco(now, acl_handle, params),
             Err(Error::InvalidParameter)

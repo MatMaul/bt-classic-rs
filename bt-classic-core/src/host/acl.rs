@@ -94,12 +94,13 @@ impl<
         let remaining = pending.data.len() - pending.offset;
         let len = remaining.min(max);
         let pb = if pending.offset == 0 {
-            if len == remaining {
-                pending.pb
-            } else if pending.pb.is_complete() {
-                PbFlag::FirstNonFlushable
-            } else {
-                pending.pb
+            match pending.pb {
+                // `Complete` is a host-side whole-PDU convenience and
+                // `Reserved` is the invalid `0b11` wire value; raw ACL packets
+                // are point-to-point, so both resolve to the non-flushable
+                // first-fragment flag instead of emitting `0b11`.
+                PbFlag::Complete | PbFlag::Reserved => PbFlag::FirstNonFlushable,
+                pb => pb,
             }
         } else {
             PbFlag::Continuing
@@ -139,8 +140,17 @@ impl<
     /// hatch for adapters and tests; higher-level code should normally use the
     /// L2CAP or profile APIs. The payload is split according to
     /// [`Self::max_acl_fragment`] when polled.
+    ///
+    /// Returns [`Error::InvalidParameter`] for a reserved connection handle or
+    /// [`PbFlag::Reserved`] (`0b11`), which Vol 4 Part E §5.4.2 does not allow
+    /// on the wire. [`PbFlag::Complete`] is accepted as the host-side
+    /// whole-PDU flag and is emitted as [`PbFlag::FirstNonFlushable`] by
+    /// [`Self::poll_acl`].
     #[cfg(feature = "raw-acl")]
     pub fn queue_acl(&mut self, handle: ConnHandle, pb: PbFlag, data: &[u8]) -> Result<(), Error> {
+        if handle.is_reserved() || pb.is_reserved() {
+            return Err(Error::InvalidParameter);
+        }
         if data.len() > ACL_MTU {
             return Err(Error::BufferTooSmall);
         }

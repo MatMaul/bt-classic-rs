@@ -1020,6 +1020,7 @@ fn validate_basic_synchronous_parameters(
 ) -> Result<(), Error> {
     voice_setting.validate()?;
     if !ScoParams::max_latency_valid(max_latency)
+        || !ScoParams::packet_type_bits_valid(packet_type)
         || packet_type & (ScoParams::SCO_PACKET_VALID_MASK | ScoParams::ESCO_PACKET_VALID_MASK) == 0
     {
         return Err(Error::InvalidParameter);
@@ -1569,6 +1570,11 @@ mod tests {
             setup(0xffff, VoiceSetting::CVSD, 0).encode(&mut buffer),
             Err(Error::InvalidParameter)
         );
+        // Bits 10-15 of Packet_Type are reserved for future use.
+        assert_eq!(
+            setup(0xffff, VoiceSetting::CVSD, 0x0404).encode(&mut buffer),
+            Err(Error::InvalidParameter)
+        );
 
         let accept = Command::AcceptSynchronousConnectionRequest {
             addr: BdAddr::NULL,
@@ -1578,6 +1584,16 @@ mod tests {
             voice_setting: VoiceSetting::new(0x0300),
             retransmission_effort: RetransmissionEffort::None,
             packet_type: 0x0004,
+        };
+        assert_eq!(accept.encode(&mut buffer), Err(Error::InvalidParameter));
+        let accept = Command::AcceptSynchronousConnectionRequest {
+            addr: BdAddr::NULL,
+            transmit_bandwidth: 8_000,
+            receive_bandwidth: 8_000,
+            max_latency: 0xffff,
+            voice_setting: VoiceSetting::CVSD,
+            retransmission_effort: RetransmissionEffort::None,
+            packet_type: 0x0404,
         };
         assert_eq!(accept.encode(&mut buffer), Err(Error::InvalidParameter));
         assert_eq!(
@@ -1595,6 +1611,16 @@ mod tests {
         let command = Command::EnhancedSetupSynchronousConnection {
             handle: ConnHandle::new(0x0123).unwrap(),
             params: ScoParams::transparent_esco(esco),
+        };
+        assert_eq!(command.encode(&mut buffer), Err(Error::InvalidParameter));
+
+        let esco =
+            EscoParams::transparent(8_000, 60, 0xffff, RetransmissionEffort::OptimizeLinkQuality);
+        let mut params = ScoParams::transparent_esco(esco);
+        params.packet_type |= 0x0400;
+        let command = Command::EnhancedSetupSynchronousConnection {
+            handle: ConnHandle::new(0x0123).unwrap(),
+            params,
         };
         assert_eq!(command.encode(&mut buffer), Err(Error::InvalidParameter));
     }

@@ -42,7 +42,7 @@ fn acl_credits_limit_and_restore_transmission() {
     let mut out = [0u8; 16];
     let first = stack.poll_acl(&mut out).unwrap();
     assert_eq!(first.handle, handle);
-    assert_eq!(first.pb, PbFlag::Complete);
+    assert_eq!(first.pb, PbFlag::FirstNonFlushable);
     assert_eq!(first.data, &[1, 2, 3]);
     assert_eq!(stack.outstanding_acl_packets(), 1);
 

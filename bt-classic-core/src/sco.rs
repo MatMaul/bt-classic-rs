@@ -563,6 +563,20 @@ impl ScoParams {
     /// its own `Packet_Type` field.
     pub const ESCO_PACKET_MASK: u16 = Self::ESCO_PACKET_EV3 | 0x0080 | 0x0100 | 0x0200;
 
+    /// The packet-type bits defined by Vol 4 Part E §7.1.26/§7.1.27/§7.1.45/
+    /// §7.1.46.
+    ///
+    /// Bits 0–5 select packet types and bits 6–9 are the "shall not be used"
+    /// flags for the EDR variants. Bits 10–15 are reserved for future use and
+    /// shall be transmitted as zero (Vol 1 Part E §2.4.1).
+    pub const PACKET_TYPE_DEFINED_MASK: u16 = 0x03ff;
+
+    /// Returns whether `packet_type` leaves all reserved bits clear.
+    #[must_use]
+    pub const fn packet_type_bits_valid(packet_type: u16) -> bool {
+        packet_type & !Self::PACKET_TYPE_DEFINED_MASK == 0
+    }
+
     /// The packet-type bits that select an SCO packet type (HV1, HV2, HV3).
     ///
     /// Vol 4 Part E §7.1.26/§7.1.27 define bits 0–2 as the SCO packet types
@@ -661,13 +675,16 @@ impl ScoParams {
 
     /// Rejects parameter combinations the controller must refuse.
     ///
-    /// Requires `packet_type` to select at least one packet type for
-    /// `link_type` (Vol 4 Part E §7.1.26/§7.1.27/§7.1.45/§7.1.46). Enhanced
+    /// Requires `packet_type` to leave the reserved bits clear and to select
+    /// at least one packet type for `link_type` (Vol 4 Part E
+    /// §7.1.26/§7.1.27/§7.1.45/§7.1.46, Vol 1 Part E §2.4.1). Enhanced
     /// parameters require [`ScoLinkType::Esco`] and are checked by
     /// [`EscoParams::validate`]; basic parameters check the `Voice_Setting`
     /// reserved fields and the `Max_Latency` reserved range.
     pub const fn validate(&self) -> Result<(), Error> {
-        if self.packet_type & Self::packet_type_mask(self.link_type) == 0 {
+        if !Self::packet_type_bits_valid(self.packet_type)
+            || self.packet_type & Self::packet_type_mask(self.link_type) == 0
+        {
             return Err(Error::InvalidParameter);
         }
         if let Some(esco) = self.esco {
@@ -1234,6 +1251,16 @@ mod tests {
 
         let mut params = ScoParams::cvsd();
         params.packet_type = ScoParams::ESCO_PACKET_EV3;
+        assert_eq!(params.validate(), Err(Error::InvalidParameter));
+
+        // Packet_Type bits 10-15 are reserved for future use.
+        assert!(ScoParams::packet_type_bits_valid(0x03ff));
+        assert!(!ScoParams::packet_type_bits_valid(0x0400));
+        let mut params = ScoParams::cvsd();
+        params.packet_type = ScoParams::SCO_PACKET_HV3 | 0x0400;
+        assert_eq!(params.validate(), Err(Error::InvalidParameter));
+        let mut params = ScoParams::transparent_esco(esco());
+        params.packet_type = ScoParams::ESCO_PACKET_MASK | 0x8000;
         assert_eq!(params.validate(), Err(Error::InvalidParameter));
 
         let mut params = ScoParams::cvsd();

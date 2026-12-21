@@ -609,6 +609,12 @@ pub struct AclTx<'a> {
     /// Connection handle.
     pub handle: ConnHandle,
     /// Packet-boundary flag.
+    ///
+    /// Always a wire-valid value: [`PbFlag::FirstNonFlushable`],
+    /// [`PbFlag::FirstFlushable`], or [`PbFlag::Continuing`]. The host-side
+    /// [`PbFlag::Complete`] convenience is resolved to
+    /// [`PbFlag::FirstNonFlushable`], and [`PbFlag::Reserved`] is never emitted
+    /// (Vol 4 Part E §5.4.2 marks `0b11` reserved).
     pub pb: PbFlag,
     /// Payload bytes.
     pub data: &'a [u8],
@@ -1784,7 +1790,7 @@ mod tests {
         let mut out = [0u8; 16];
         let tx = stack.poll_acl(&mut out).unwrap();
         assert_eq!(tx.handle, handle);
-        assert_eq!(tx.pb, PbFlag::Complete);
+        assert_eq!(tx.pb, PbFlag::FirstNonFlushable);
         assert_eq!(tx.data, &[1, 2, 3]);
         assert_eq!(stack.outstanding_acl_packets(), 1);
 
@@ -1796,6 +1802,56 @@ mod tests {
             .unwrap();
         assert_eq!(stack.outstanding_acl_packets(), 0);
         assert!(stack.poll_acl(&mut out).is_none());
+    }
+
+    #[test]
+    #[cfg(feature = "raw-acl")]
+    fn queue_acl_rejects_reserved_pb_and_reserved_handle() {
+        let mut stack = test_stack();
+        stack.hci.acl_total_packets = 1;
+        let handle = ConnHandle::new(1).unwrap();
+        let reserved_handle = ConnHandle::from_bits(0x0f00);
+
+        assert_eq!(
+            stack.queue_acl(handle, PbFlag::Reserved, &[1]),
+            Err(Error::InvalidParameter)
+        );
+        assert_eq!(
+            stack.queue_acl(reserved_handle, PbFlag::Complete, &[1]),
+            Err(Error::InvalidParameter)
+        );
+
+        let mut out = [0u8; 16];
+        assert!(stack.poll_acl(&mut out).is_none());
+        assert_eq!(stack.outstanding_acl_packets(), 0);
+    }
+
+    #[test]
+    #[cfg(feature = "raw-acl")]
+    fn raw_acl_never_emits_complete_or_reserved_on_the_wire() {
+        let mut stack = test_stack();
+        stack.hci.acl_mtu = 4;
+        stack.hci.acl_total_packets = 8;
+        let handle = ConnHandle::new(2).unwrap();
+
+        stack
+            .queue_acl(handle, PbFlag::Complete, &[1, 2, 3])
+            .unwrap();
+        stack
+            .queue_acl(handle, PbFlag::Complete, &[4, 5, 6, 7, 8])
+            .unwrap();
+
+        let mut out = [0u8; 4];
+        let single = stack.poll_acl(&mut out).unwrap();
+        assert_eq!(single.pb, PbFlag::FirstNonFlushable);
+        assert_ne!(single.pb.to_bits(), 0b11);
+
+        let first = stack.poll_acl(&mut out).unwrap();
+        assert_eq!(first.pb, PbFlag::FirstNonFlushable);
+        assert_ne!(first.pb.to_bits(), 0b11);
+
+        let second = stack.poll_acl(&mut out).unwrap();
+        assert_eq!(second.pb, PbFlag::Continuing);
     }
 
     #[test]
