@@ -16,8 +16,8 @@ the items its public API used to expose.
 ## Features
 
 - `default = []`
-- `alloc` — heap-backed bounded collections (storage only; capacity and errors
-  are unchanged).
+- `alloc` — heap-backed storage for the same bounded collection API (the
+  method surface, logical capacity, and errors are unchanged).
 - `log` — render log records through the `log` crate.
 - `defmt` — derive `defmt::Format` and render log records through `defmt`.
 

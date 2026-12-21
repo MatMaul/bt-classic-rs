@@ -7,10 +7,11 @@ Where the implementation lives. Paths are relative to the repository root.
 - `bt-core/src/wire.rs` — the bounded, fallible `Reader` and `Writer` cursors
   shared by the protocol decoders and slice encoders: rest-slice bounds checks,
   explicit-endianness accessors, and fixed-width arrays.
-- `bt-core/src/collections.rs` — the bounded collection facade: `heapless`
-  re-exports by default, and lazily heap-backed `alloc` wrappers under the
-  `alloc` feature. Capacity `N` and the fallible API are identical in both
-  builds. `ByteQueue` is the bounded byte ring shared by the profiles.
+- `bt-core/src/collections.rs` — the bounded collection facade: wrapper types
+  with an inline `heapless` backend by default and lazily heap-backed `alloc`
+  storage under the `alloc` feature. Both builds expose the same method,
+  trait, and error surface, and capacity `N` stays the logical length bound.
+  `ByteQueue` is the bounded byte ring shared by the profiles.
 - `bt-core/src/addr.rs` — protocol value types: `BdAddr`, `ConnHandle`,
   `ClassOfDevice`, and the security-related fixed-size values (`LinkKey`,
   `PinCode`, `Passkey`, and their enums).

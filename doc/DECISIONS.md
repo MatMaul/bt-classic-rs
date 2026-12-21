@@ -33,9 +33,9 @@ or transport and make deterministic tests harder.
 bound, and the default build must not allocate.
 
 **Decision:** Use `heapless` collections and const-generic capacities with
-fallible APIs. The `alloc` feature swaps the storage behind
-`bt_core::collections` for heap-backed containers, but keeps the same capacity
-`N`, error values, and overflow behavior.
+fallible APIs. The `alloc` feature swaps the storage behind the
+`bt_core::collections` wrapper types for heap-backed containers, but keeps the
+same API surface, capacity `N`, error values, and overflow behavior.
 
 **Consequences:** `size_of` is a worst-case budget in the default build. Capacity
 exhaustion is observable (`NoResources`, `WouldBlock`, or a dropped event), and

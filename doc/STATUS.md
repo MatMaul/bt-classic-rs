@@ -221,12 +221,14 @@ forward-looking plan is in [`PLAN.md`](../PLAN.md).
   extra operations (HFP/HSP SCO) add their own enum around it. `bt-classic-core`
   also provides the bounded `PendingActions` bundle (`PendingL2cap`,
   `PendingSco`, and `PendingSdp`) for operations returning `WouldBlock`.
-- Opt-in heap storage: `bt_core::collections` re-exports `heapless` in
-  the default build and switches to lazily heap-backed bounded wrappers over
-  `alloc::vec::Vec`, `alloc::collections::VecDeque`, and `alloc::string::String`
-  with the `alloc` feature. Capacity `N` stays a hard bound, so protocol limits,
-  overflow handling, and failure modes are unchanged; only the storage location
-  differs. The core, profiles, composed stack, and embassy adapter forward
+- Opt-in heap storage: `bt_core::collections` exposes the same bounded wrapper
+  types in every build. The default backend stores elements inline with
+  `heapless`; the `alloc` feature switches the storage to lazily heap-backed
+  `alloc::vec::Vec`, `alloc::collections::VecDeque`, and
+  `alloc::string::String` behind the same documented method and error surface.
+  Capacity `N` stays the logical length bound in both builds, so protocol
+  limits, overflow handling, and failure modes are unchanged; only the storage
+  location differs. The core, profiles, composed stack, and embassy adapter forward
   `alloc`; `bt-classic-sbc` has no `alloc` feature because its codec state is
   fixed-size. The `alloc` build's `DefaultHost` also uses larger table
   capacities (16 connections, 64 L2CAP channels, 128 events) while keeping the
