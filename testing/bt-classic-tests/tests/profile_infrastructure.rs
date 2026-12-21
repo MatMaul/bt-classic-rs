@@ -43,7 +43,9 @@ fn advertisement_from(vector: &EirEncodeVector) -> EirAdvertisement {
             }
             EirBuildOp::TxPower(power) => advertisement.add_tx_power(*power),
             EirBuildOp::ServiceData { uuid, data } => advertisement.add_service_data(*uuid, data),
-            EirBuildOp::ManufacturerData(data) => advertisement.add_manufacturer_data(data),
+            EirBuildOp::ManufacturerData { company_id, data } => {
+                advertisement.add_manufacturer_data(*company_id, data)
+            }
         };
         result.unwrap_or_else(|error| panic!("{}: {error:?}", vector.id));
     }

@@ -297,8 +297,16 @@ impl EirAdvertisement {
     }
 
     /// Appends a manufacturer-specific data record.
-    pub fn add_manufacturer_data(&mut self, data: &[u8]) -> Result<(), Error> {
-        self.add_record(EIR_MANUFACTURER_DATA, data)
+    ///
+    /// The payload is the 2-octet little-endian `company_id` followed by
+    /// `data`.
+    pub fn add_manufacturer_data(&mut self, company_id: u16, data: &[u8]) -> Result<(), Error> {
+        let payload_len = data.len().checked_add(2).ok_or(Error::InvalidParameter)?;
+        let mut bytes = [0u8; MAX_EIR_LEN];
+        let bytes = bytes.get_mut(..payload_len).ok_or(Error::BufferTooSmall)?;
+        bytes[..2].copy_from_slice(&company_id.to_le_bytes());
+        bytes[2..].copy_from_slice(data);
+        self.add_record(EIR_MANUFACTURER_DATA, bytes)
     }
 }
 
@@ -472,11 +480,17 @@ impl<'a> Eir<'a> {
             })
     }
 
-    /// Returns the first manufacturer-specific data payload, if present.
-    pub fn manufacturer_data(self) -> Option<&'a [u8]> {
+    /// Returns the first manufacturer-specific data entry as
+    /// `(company_id, data)`, if present.
+    ///
+    /// Records shorter than the 2-octet Company Identifier are ignored.
+    pub fn manufacturer_data(self) -> Option<(u16, &'a [u8])> {
         self.records()
-            .find(|record| record.data_type == EIR_MANUFACTURER_DATA)
-            .map(|record| record.data)
+            .find(|record| record.data_type == EIR_MANUFACTURER_DATA && record.data.len() >= 2)
+            .map(|record| {
+                let company_id = u16::from_le_bytes([record.data[0], record.data[1]]);
+                (company_id, &record.data[2..])
+            })
     }
 
     /// Returns the first service-data entry as `(uuid16, data)`, if present.
@@ -791,7 +805,19 @@ mod tests {
 
         let view = Eir::new(&raw);
         assert_eq!(view.service_data(), Some((0x1101, &[0xaa, 0xbb][..])));
-        assert_eq!(view.manufacturer_data(), Some(&[0x0f, 0x00, 0x42][..]));
+        assert_eq!(view.manufacturer_data(), Some((0x000f, &[0x42][..])));
+    }
+
+    #[test]
+    fn short_manufacturer_data_is_ignored() {
+        let raw = eir(&[
+            &[EIR_MANUFACTURER_DATA],
+            &[EIR_MANUFACTURER_DATA, 0x0f],
+            &[EIR_MANUFACTURER_DATA, 0x4c, 0x00],
+        ]);
+
+        let view = Eir::new(&raw);
+        assert_eq!(view.manufacturer_data(), Some((0x004c, &[][..])));
     }
 
     #[test]
@@ -948,7 +974,7 @@ mod tests {
             .add_service_uuids128(true, &[[0x11; 16]])
             .unwrap();
         advertisement.add_service_data(0x180f, &[0xaa]).unwrap();
-        advertisement.add_manufacturer_data(&[0x4c, 0x00]).unwrap();
+        advertisement.add_manufacturer_data(0x004c, &[]).unwrap();
 
         let view = Eir::new(advertisement.as_bytes());
         assert_eq!(
@@ -960,6 +986,6 @@ mod tests {
             vec![[0x11; 16]]
         );
         assert_eq!(view.service_data(), Some((0x180f, &[0xaa][..])));
-        assert_eq!(view.manufacturer_data(), Some(&[0x4c, 0x00][..]));
+        assert_eq!(view.manufacturer_data(), Some((0x004c, &[][..])));
     }
 }

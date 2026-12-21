@@ -159,7 +159,14 @@
                   "data": { "$ref": "#/$defs/hexBytes" }
                 }
               },
-              "manufacturer_data": { "$ref": "#/$defs/hexBytes" }
+              "manufacturer_data": {
+                "type": "object",
+                "required": ["company_id", "data"],
+                "properties": {
+                  "company_id": { "$ref": "#/$defs/numberOrHex" },
+                  "data": { "$ref": "#/$defs/hexBytes" }
+                }
+              }
             }
           }
         }
@@ -751,6 +758,7 @@
                 "complete": { "type": "boolean" },
                 "value": {},
                 "uuid": { "$ref": "#/$defs/numberOrHex" },
+                "company_id": { "$ref": "#/$defs/numberOrHex" },
                 "uuids": { "type": "array" },
                 "data": { "$ref": "#/$defs/hexBytes" }
               }

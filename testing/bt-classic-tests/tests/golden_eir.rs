@@ -80,7 +80,8 @@ fn eir_vectors_match_reference_decoding() {
             vector.id
         );
         assert_eq!(
-            eir.manufacturer_data().map(<[u8]>::to_vec),
+            eir.manufacturer_data()
+                .map(|(company_id, data)| (company_id, data.to_vec())),
             vector.expect.manufacturer_data,
             "{}: manufacturer data",
             vector.id

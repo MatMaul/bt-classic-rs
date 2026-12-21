@@ -583,8 +583,8 @@ pub struct EirExpect {
     pub service_uuids128: Vec<[u8; 16]>,
     /// First service-data entry.
     pub service_data: Option<(u16, Vec<u8>)>,
-    /// First manufacturer-specific payload.
-    pub manufacturer_data: Option<Vec<u8>>,
+    /// First manufacturer-specific entry as `(company_id, data)`.
+    pub manufacturer_data: Option<(u16, Vec<u8>)>,
 }
 
 /// One expected EIR length-type-value record.
@@ -1879,7 +1879,12 @@ pub enum EirBuildOp {
         data: Vec<u8>,
     },
     /// Manufacturer-specific data.
-    ManufacturerData(Vec<u8>),
+    ManufacturerData {
+        /// Company identifier.
+        company_id: u16,
+        /// Manufacturer data payload.
+        data: Vec<u8>,
+    },
 }
 
 /// A local EIR advertisement builder vector.
@@ -4768,7 +4773,18 @@ impl EirExpect {
                     ));
                 }
                 "manufacturer_data" => {
-                    expect.manufacturer_data = Some(bytes_value(ctx, value, key)?);
+                    let manufacturer = value
+                        .as_object()
+                        .ok_or_else(|| ctx.err("`manufacturer_data` must be an object"))?;
+                    check_known_keys(ctx, manufacturer, &["company_id", "data"])?;
+                    expect.manufacturer_data = Some((
+                        u16_value(
+                            ctx,
+                            required(ctx, manufacturer, "company_id")?,
+                            "company_id",
+                        )?,
+                        bytes_value(ctx, required(ctx, manufacturer, "data")?, "data")?,
+                    ));
                 }
                 other => return Err(ctx.err(format!("unhandled EIR expectation field `{other}`"))),
             }
@@ -5489,12 +5505,11 @@ fn parse_eir_build_op(ctx: Ctx, value: &Json) -> Result<EirBuildOp, LoadError> {
             })
         }
         "manufacturer_data" => {
-            check_known_keys(ctx, object, &["op", "data"])?;
-            Ok(EirBuildOp::ManufacturerData(bytes_value(
-                ctx,
-                required(ctx, object, "data")?,
-                "data",
-            )?))
+            check_known_keys(ctx, object, &["op", "company_id", "data"])?;
+            Ok(EirBuildOp::ManufacturerData {
+                company_id: required_u16(ctx, object, "company_id")?,
+                data: bytes_value(ctx, required(ctx, object, "data")?, "data")?,
+            })
         }
         other => Err(ctx.err(format!("unknown EIR build operation `{other}`"))),
     }

@@ -157,7 +157,7 @@ and payloads.
 | `service_uuids32`   | array             | `Eir::service_uuids32()`                     |
 | `service_uuids128`  | array of hex      | `Eir::service_uuids128()`                    |
 | `service_data`      | object            | `{ "uuid": 6167, "data": "a1b2" }`           |
-| `manufacturer_data` | hex string        | `Eir::manufacturer_data()`                   |
+| `manufacturer_data` | object            | `{ "company_id": 76, "data": "0215" }`      |
 
 Absent optional fields mean the corresponding accessor returns `None`; absent
 UUID arrays mean the iterator is empty. A malformed length chain stops record
@@ -367,7 +367,9 @@ Describes a local EIR advertisement as an ordered `build` array of operations:
 `flags`, `service_uuids16`, `service_uuids32`, `service_uuids128`, `local_name`,
 `shortened_local_name`, `class_of_device`, `tx_power`, `service_data`, and
 `manufacturer_data`. UUID lists take `complete` (default `true`) and `uuids`;
-128-bit UUIDs are written in EIR little-endian wire order. `raw` is the expected
+128-bit UUIDs are written in EIR little-endian wire order. `service_data` takes
+`uuid` and `data`; `manufacturer_data` takes `company_id` and `data`. `raw` is
+the expected
 encoded EIR, and `fec_required` defaults to `false`. The test rebuilds the
 advertisement with `EirAdvertisement` and compares it byte for byte.
 
