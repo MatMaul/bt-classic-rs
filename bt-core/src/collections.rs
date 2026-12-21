@@ -1075,8 +1075,14 @@ impl<const N: usize> ByteQueue<N> {
     }
 
     /// Removes up to `count` bytes from the front.
+    ///
+    /// Does nothing when the queue is empty or `count` is zero, so a
+    /// zero-capacity queue (`N == 0`) is handled without panicking.
     pub fn remove_prefix(&mut self, count: usize) {
         let count = count.min(self.len);
+        if count == 0 {
+            return;
+        }
         self.head = (self.head + count) % N;
         self.len -= count;
         if self.len == 0 {
@@ -1113,6 +1119,20 @@ mod byte_queue_tests {
         queue.push_slice(&[1, 2]).unwrap();
         assert!(queue.push_slice(&[3, 4, 5]).is_err());
         assert_eq!(queue.as_slice(), &[1, 2]);
+    }
+
+    #[test]
+    fn zero_capacity_queue_is_graceful() {
+        let mut queue = ByteQueue::<0>::new();
+        assert!(queue.is_empty());
+        assert_eq!(queue.as_slice(), &[]);
+        assert_eq!(queue.push(1), Err(super::ByteQueueError));
+        assert!(queue.push_slice(&[]).is_ok());
+        assert_eq!(queue.push_slice(&[1]), Err(super::ByteQueueError));
+        queue.remove_prefix(0);
+        queue.remove_prefix(1);
+        queue.clear();
+        assert!(queue.is_empty());
     }
 }
 
