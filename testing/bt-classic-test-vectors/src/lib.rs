@@ -2257,8 +2257,8 @@ impl Loader {
                     ],
                 )?;
                 let handle = required_u16(ctx, object, "handle")?;
-                if handle > 0x0fff {
-                    return Err(ctx.err("`handle` must fit in 12 bits"));
+                if handle > 0x0eff {
+                    return Err(ctx.err("`handle` must be in the 0x0000..=0x0eff range"));
                 }
                 let pb_name = required_string(ctx, object, "pb")?;
                 let pb = PbName::parse(&pb_name)

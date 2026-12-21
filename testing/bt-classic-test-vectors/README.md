@@ -130,9 +130,10 @@ Optional `outcome` values:
 
 ### `acl_header_encode`
 
-`handle`, `pb`, `bc`, `data_len`, and the expected four-byte `packet`. PB names
-are `FirstNonFlushable`, `Continuing`, `FirstFlushable`, and `Complete`; BC
-names are `PointToPoint`, `ActivePeripheral`, `Piconet`, and `Reserved`.
+`handle`, `pb`, `bc`, `data_len`, and the expected four-byte `packet`. The
+handle must be in the valid HCI range `0x0000..=0x0EFF`. PB names are
+`FirstNonFlushable`, `Continuing`, `FirstFlushable`, and `Complete`; BC names
+are `PointToPoint`, `ActivePeripheral`, `Piconet`, and `Reserved`.
 
 ### `acl_packet_decode`
 

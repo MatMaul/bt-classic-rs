@@ -145,6 +145,10 @@ impl AclHeader {
     }
 
     /// Decodes the 16-bit handle/flags field.
+    ///
+    /// Reserved connection handles (`0x0F00..=0x0FFF`) and reserved flag
+    /// values are preserved for inspection; check [`ConnHandle::is_reserved`]
+    /// before treating a decoded header as valid.
     #[must_use]
     pub const fn from_raw(raw: u16) -> Self {
         Self {
@@ -156,6 +160,11 @@ impl AclHeader {
 
     /// Encodes the 16-bit handle/flags field.
     ///
+    /// Returns [`Error::InvalidParameter`] when the connection handle is in
+    /// the reserved `0x0F00..=0x0FFF` range (Core spec, Vol 4, Part E,
+    /// section 5.4.2). A decoded header carrying a reserved handle is kept
+    /// for diagnostics but cannot be re-encoded.
+    ///
     /// [`PbFlag::Complete`] is a host-side convenience for an unfragmented
     /// higher-layer PDU. `0b11` is reserved for ACL data packets (Core spec,
     /// Vol 4, Part E, section 5.4.2), and peers such as Bumble and Zephyr
@@ -163,25 +172,30 @@ impl AclHeader {
     /// [`PbFlag::FirstNonFlushable`] (`0b00`). That is the safe default: a
     /// caller that wants the controller to be allowed to flush the PDU
     /// automatically must ask for [`PbFlag::FirstFlushable`] explicitly.
-    #[must_use]
-    pub const fn to_raw(self) -> u16 {
+    pub const fn to_raw(self) -> Result<u16, Error> {
+        if self.handle.is_reserved() {
+            return Err(Error::InvalidParameter);
+        }
         let pb = match self.pb {
             PbFlag::Complete | PbFlag::Reserved => PbFlag::FirstNonFlushable,
             pb => pb,
         };
-        self.handle.raw() | ((pb.to_bits() as u16) << 12) | ((self.bc.to_bits() as u16) << 14)
+        Ok(self.handle.raw() | ((pb.to_bits() as u16) << 12) | ((self.bc.to_bits() as u16) << 14))
     }
 
     /// Writes the complete four-byte ACL header.
     ///
-    /// Returns the number of bytes written.
+    /// Returns the number of bytes written, [`Error::InvalidParameter`] if the
+    /// header cannot be encoded for transmission, or [`Error::BufferTooSmall`]
+    /// if `out` is shorter than [`Self::LEN`].
     pub fn write(self, out: &mut [u8], data_len: u16) -> Result<usize, Error> {
+        let raw = self.to_raw()?;
         if out.len() < Self::LEN {
             return Err(Error::BufferTooSmall);
         }
 
         let mut writer = Writer::new(out);
-        writer.le_u16(self.to_raw())?;
+        writer.le_u16(raw)?;
         writer.le_u16(data_len)?;
         Ok(writer.written())
     }
@@ -200,6 +214,10 @@ impl<'a> AclPacket<'a> {
     /// Parses a complete ACL packet.
     ///
     /// Extra trailing bytes after the declared payload length are ignored.
+    /// Reserved fields are preserved rather than rejected so a packet from a
+    /// controller can be inspected; callers must check
+    /// [`ConnHandle::is_reserved`] (and the flag `is_reserved` helpers) before
+    /// treating the packet as valid.
     pub fn parse(packet: &'a [u8]) -> Result<Self, Error> {
         if packet.len() < AclHeader::LEN {
             return Err(Error::Malformed);
@@ -230,8 +248,29 @@ mod tests {
             PbFlag::FirstFlushable,
             BroadcastFlag::PointToPoint,
         );
-        assert_eq!(header.to_raw(), 0x2123);
+        assert_eq!(header.to_raw(), Ok(0x2123));
         assert_eq!(AclHeader::from_raw(0x2123), header);
+    }
+
+    #[test]
+    fn reserved_handle_is_decoded_but_cannot_be_encoded() {
+        let header = AclHeader::from_raw(0x0f23);
+        assert_eq!(header.handle.raw(), 0x0f23);
+        assert!(header.handle.is_reserved());
+        assert_eq!(header.to_raw(), Err(Error::InvalidParameter));
+
+        let mut out = [0xaa; 4];
+        assert_eq!(header.write(&mut out, 1), Err(Error::InvalidParameter));
+        assert_eq!(out, [0xaa; 4]);
+    }
+
+    #[test]
+    fn parse_preserves_reserved_handle_for_inspection() {
+        let packet = [0x00, 0x0f, 0x00, 0x00];
+        let parsed = AclPacket::parse(&packet).unwrap();
+        assert_eq!(parsed.header.handle.raw(), 0x0f00);
+        assert!(parsed.header.handle.is_reserved());
+        assert!(parsed.data.is_empty());
     }
 
     #[test]
@@ -270,9 +309,9 @@ mod tests {
             PbFlag::Complete,
             BroadcastFlag::PointToPoint,
         );
-        assert_eq!(header.to_raw(), 0x0123);
+        assert_eq!(header.to_raw(), Ok(0x0123));
         assert_eq!(
-            AclHeader::from_raw(header.to_raw()).pb,
+            AclHeader::from_raw(header.to_raw().unwrap()).pb,
             PbFlag::FirstNonFlushable
         );
     }
@@ -285,7 +324,11 @@ mod tests {
         assert!(header.pb.is_reserved());
         assert!(!header.pb.is_first());
         assert!(!header.pb.is_complete());
-        assert_eq!(header.to_raw(), 0x0123, "never re-emit the reserved value");
+        assert_eq!(
+            header.to_raw(),
+            Ok(0x0123),
+            "never re-emit the reserved value"
+        );
     }
 
     #[test]
@@ -323,7 +366,7 @@ mod tests {
         // usable broadcast mode.
         for bc in [BroadcastFlag::Reserved10, BroadcastFlag::Reserved11] {
             let header = AclHeader::new(ConnHandle::new(0x0abc).unwrap(), PbFlag::Continuing, bc);
-            assert_eq!(AclHeader::from_raw(header.to_raw()).bc, bc);
+            assert_eq!(AclHeader::from_raw(header.to_raw().unwrap()).bc, bc);
         }
     }
 }

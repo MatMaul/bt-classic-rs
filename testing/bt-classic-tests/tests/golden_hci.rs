@@ -1314,13 +1314,13 @@ fn acl_header_vectors_match_reference_encoding() {
     assert!(!corpus.acl_headers.is_empty());
 
     for vector in &corpus.acl_headers {
-        // The corpus covers the whole 12-bit handle field, including the
-        // reserved `0x0F00..=0x0FFF` encodings, to pin wire round-tripping.
-        let header = AclHeader::new(
-            ConnHandle::from_bits(vector.handle),
-            pb_flag(vector.pb),
-            bc_flag(vector.bc),
-        );
+        let handle = ConnHandle::new(vector.handle).unwrap_or_else(|| {
+            panic!(
+                "vector {}: handle is outside the valid 0x0000..=0x0EFF range",
+                vector.id
+            )
+        });
+        let header = AclHeader::new(handle, pb_flag(vector.pb), bc_flag(vector.bc));
         let mut out = [0u8; 4];
         header
             .write(&mut out, vector.data_len)
@@ -1328,12 +1328,12 @@ fn acl_header_vectors_match_reference_encoding() {
         assert_eq!(&out[..], vector.packet.as_slice(), "{}", vector.id);
 
         let raw = u16::from_le_bytes([vector.packet[0], vector.packet[1]]);
-        assert_eq!(header.to_raw(), raw, "{}", vector.id);
+        assert_eq!(header.to_raw(), Ok(raw), "{}", vector.id);
         // `Complete` is a host-side convenience that is written as
         // `FirstNonFlushable`, so compare the re-encoded wire value for that
         // case.
         let decoded = AclHeader::from_raw(raw);
-        assert_eq!(decoded.to_raw(), raw, "{}", vector.id);
+        assert_eq!(decoded.to_raw(), Ok(raw), "{}", vector.id);
         if header.pb != PbFlag::Complete {
             assert_eq!(decoded, header, "{}", vector.id);
         } else {
