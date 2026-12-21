@@ -17,8 +17,11 @@ pub enum PbFlag {
     /// Complete higher-layer PDU in a single packet (host-side convenience).
     ///
     /// This is not a wire value: a transmitted header encodes it as
-    /// [`Self::FirstNonFlushable`]. Inbound headers decode the wire value
-    /// `0b11` as [`Self::Reserved`] instead.
+    /// [`Self::FirstNonFlushable`] for point-to-point links, or as
+    /// [`Self::FirstFlushable`] for active-peripheral broadcast (APB-U),
+    /// where `0b10` is the only start-of-PDU value the specification allows
+    /// from a Host (Core spec, Vol 4, Part E, section 5.4.2). Inbound headers
+    /// decode the wire value `0b11` as [`Self::Reserved`] instead.
     Complete,
     /// The reserved wire value `0b11` ("Previously used" in Vol 4 Part E
     /// §5.4.2). It is never valid on ACL-U and must be dropped on receive.
@@ -167,26 +170,40 @@ impl AclHeader {
     /// Encodes the 16-bit handle/flags field.
     ///
     /// Returns [`Error::InvalidParameter`] when the connection handle is in
-    /// the reserved `0x0F00..=0x0FFF` range or when the broadcast flag is
-    /// reserved (`0b10` or `0b11`) (Core spec, Vol 4, Part E, section 5.4.2).
-    /// A decoded header carrying either is kept for diagnostics but cannot be
-    /// re-encoded.
+    /// the reserved `0x0F00..=0x0FFF` range, when the broadcast flag is
+    /// reserved (`0b10` or `0b11`), or when an explicit
+    /// [`PbFlag::FirstNonFlushable`] is paired with
+    /// [`BroadcastFlag::ActivePeripheral`] (Core spec, Vol 4, Part E, section
+    /// 5.4.2 marks PB `0b00` not allowed for APB-U). A decoded header carrying
+    /// any of those is kept for diagnostics but cannot be re-encoded.
     ///
     /// [`PbFlag::Complete`] is a host-side convenience for an unfragmented
     /// higher-layer PDU. `0b11` is reserved for ACL data packets (Core spec,
     /// Vol 4, Part E, section 5.4.2), and peers such as Bumble and Zephyr
     /// reject it on receive, so `Complete` is written as
-    /// [`PbFlag::FirstNonFlushable`] (`0b00`). That is the safe default: a
-    /// caller that wants the controller to be allowed to flush the PDU
+    /// [`PbFlag::FirstNonFlushable`] (`0b00`) for point-to-point links, or as
+    /// [`PbFlag::FirstFlushable`] (`0b10`) for APB-U
+    /// ([`BroadcastFlag::ActivePeripheral`]), where `0b00` is not allowed from
+    /// a Host and `0b10` is the only allowed start-of-PDU value. A caller that
+    /// wants the controller to be allowed to flush a point-to-point PDU
     /// automatically must ask for [`PbFlag::FirstFlushable`] explicitly.
     pub const fn to_raw(self) -> Result<u16, Error> {
         if self.handle.is_reserved() || self.bc.is_reserved() {
             return Err(Error::InvalidParameter);
         }
         let pb = match self.pb {
-            PbFlag::Complete | PbFlag::Reserved => PbFlag::FirstNonFlushable,
+            PbFlag::Complete => match self.bc {
+                BroadcastFlag::ActivePeripheral => PbFlag::FirstFlushable,
+                _ => PbFlag::FirstNonFlushable,
+            },
+            PbFlag::Reserved => PbFlag::FirstNonFlushable,
             pb => pb,
         };
+        if matches!(self.bc, BroadcastFlag::ActivePeripheral)
+            && matches!(pb, PbFlag::FirstNonFlushable)
+        {
+            return Err(Error::InvalidParameter);
+        }
         Ok(self.handle.raw() | ((pb.to_bits() as u16) << 12) | ((self.bc.to_bits() as u16) << 14))
     }
 
@@ -307,7 +324,7 @@ mod tests {
     }
 
     #[test]
-    fn complete_flag_is_encoded_as_non_flushable() {
+    fn complete_flag_is_encoded_as_non_flushable_for_point_to_point() {
         // Core spec, Vol 4, Part E, 5.4.2: `0b11` is reserved for ACL data, so
         // a whole PDU defaults to the non-flushable value on the wire. Basic
         // mode traffic that may be flushed requests `FirstFlushable` instead.
@@ -321,6 +338,39 @@ mod tests {
             AclHeader::from_raw(header.to_raw().unwrap()).pb,
             PbFlag::FirstNonFlushable
         );
+    }
+
+    #[test]
+    fn complete_flag_is_encoded_as_first_flushable_for_apb_u() {
+        // Core spec, Vol 4, Part E, 5.4.2: PB `0b00` is not allowed for APB-U,
+        // so a complete broadcast PDU uses the allowed automatically flushable
+        // value `0b10`.
+        let header = AclHeader::new(
+            ConnHandle::new(0x0abc).unwrap(),
+            PbFlag::Complete,
+            BroadcastFlag::ActivePeripheral,
+        );
+        let raw = header.to_raw().unwrap();
+        assert_eq!(raw, 0x6abc);
+        let decoded = AclHeader::from_raw(raw);
+        assert_eq!(decoded.pb, PbFlag::FirstFlushable);
+        assert_eq!(decoded.bc, BroadcastFlag::ActivePeripheral);
+    }
+
+    #[test]
+    fn non_flushable_apb_u_header_cannot_be_encoded() {
+        // Core spec, Vol 4, Part E, 5.4.2: PB `0b00` is marked not allowed for
+        // APB-U in both directions.
+        let header = AclHeader::new(
+            ConnHandle::new(0x0abc).unwrap(),
+            PbFlag::FirstNonFlushable,
+            BroadcastFlag::ActivePeripheral,
+        );
+        assert_eq!(header.to_raw(), Err(Error::InvalidParameter));
+
+        let mut out = [0xaa; 4];
+        assert_eq!(header.write(&mut out, 1), Err(Error::InvalidParameter));
+        assert_eq!(out, [0xaa; 4]);
     }
 
     #[test]

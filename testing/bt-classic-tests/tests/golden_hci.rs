@@ -1336,14 +1336,21 @@ fn acl_header_vectors_match_reference_encoding() {
         let raw = u16::from_le_bytes([vector.packet[0], vector.packet[1]]);
         assert_eq!(header.to_raw(), Ok(raw), "{}", vector.id);
         // `Complete` is a host-side convenience that is written as
-        // `FirstNonFlushable`, so compare the re-encoded wire value for that
-        // case.
+        // `FirstNonFlushable` for point-to-point links and `FirstFlushable`
+        // for active-peripheral broadcast, so compare the re-encoded wire
+        // value for that case.
         let decoded = AclHeader::from_raw(raw);
         assert_eq!(decoded.to_raw(), Ok(raw), "{}", vector.id);
         if header.pb != PbFlag::Complete {
             assert_eq!(decoded, header, "{}", vector.id);
         } else {
-            assert_eq!(decoded.pb, PbFlag::FirstNonFlushable, "{}", vector.id);
+            let expected_pb = if header.bc == BroadcastFlag::ActivePeripheral {
+                PbFlag::FirstFlushable
+            } else {
+                PbFlag::FirstNonFlushable
+            };
+            assert_eq!(decoded.pb, expected_pb, "{}", vector.id);
+            assert_eq!(decoded.bc, header.bc, "{}", vector.id);
         }
     }
 }

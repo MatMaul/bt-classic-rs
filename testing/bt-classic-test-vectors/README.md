@@ -133,7 +133,9 @@ Optional `outcome` values:
 `handle`, `pb`, `bc`, `data_len`, and the expected four-byte `packet`. The
 handle must be in the valid HCI range `0x0000..=0x0EFF`. PB names are
 `FirstNonFlushable`, `Continuing`, `FirstFlushable`, and `Complete`; BC names
-are `PointToPoint`, `ActivePeripheral`, `Piconet`, and `Reserved`.
+are `PointToPoint`, `ActivePeripheral`, `Piconet`, and `Reserved`. `Complete`
+encodes as `FirstNonFlushable` (`0b00`) except with `ActivePeripheral`, where
+it encodes as `FirstFlushable` (`0b10`) because APB-U does not allow PB `0b00`.
 
 ### `acl_packet_decode`
 

@@ -452,15 +452,18 @@ impl PbName {
         }
     }
 
-    /// Returns the two flag bits used when encoding a header.
+    /// Returns the two flag bits used when encoding a header with `bc`.
     ///
     /// `Complete` is a host-side convenience for an unfragmented PDU; it is
-    /// written as the first-non-flushable value because `0b11` is reserved for
-    /// ACL data packets.
-    pub const fn wire_bits(self) -> u8 {
-        match self {
-            Self::Complete => 0b00,
-            other => other.bits(),
+    /// written as the first-flushable value (`0b10`) for active-peripheral
+    /// broadcast (APB-U), where `0b00` is not allowed, and as the
+    /// first-non-flushable value (`0b00`) otherwise because `0b11` is reserved
+    /// for ACL data packets.
+    pub const fn wire_bits(self, bc: BcName) -> u8 {
+        match (self, bc) {
+            (Self::Complete, BcName::ActivePeripheral) => 0b10,
+            (Self::Complete, _) => 0b00,
+            (other, _) => other.bits(),
         }
     }
 
@@ -2269,7 +2272,8 @@ impl Loader {
                 let data_len = required_u16(ctx, object, "data_len")?;
                 let packet = required_fixed::<4>(ctx, object, "packet")?;
 
-                let raw = handle | (u16::from(pb.wire_bits()) << 12) | (u16::from(bc.bits()) << 14);
+                let raw =
+                    handle | (u16::from(pb.wire_bits(bc)) << 12) | (u16::from(bc.bits()) << 14);
                 if u16::from_le_bytes([packet[0], packet[1]]) != raw {
                     return Err(ctx.err("header packet does not match handle/pb/bc"));
                 }
