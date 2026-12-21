@@ -628,6 +628,7 @@ pub(super) enum EventMeta {
     },
     LinkKeyRequest {
         addr: BdAddr,
+        remote_supports_ssp: Option<bool>,
     },
     LinkKeyNotification {
         addr: BdAddr,
@@ -927,7 +928,13 @@ impl EventMeta {
                 first_seq,
                 last_seq,
             }),
-            Self::LinkKeyRequest { addr } => Some(Event::LinkKeyRequest { addr }),
+            Self::LinkKeyRequest {
+                addr,
+                remote_supports_ssp,
+            } => Some(Event::LinkKeyRequest {
+                addr,
+                remote_supports_ssp,
+            }),
             Self::LinkKeyNotification {
                 addr,
                 key,

@@ -8,7 +8,8 @@ use crate::{
     gap::RemoteVersion, gap::SecurityState,
 };
 use bt_core::addr::{
-    AuthenticationRequirements, BdAddr, ClassOfDevice, ConnHandle, IoCapabilities, Role,
+    AuthenticationRequirements, BdAddr, ClassOfDevice, ConnHandle, IoCapabilities, OobDataPresent,
+    Role,
 };
 use bt_core::time::Instant;
 use bt_core::{Eir, MAX_EIR_LEN};
@@ -223,11 +224,26 @@ pub(crate) struct Connection {
     /// was actually sent, which can differ from the configured default when
     /// the application answers `IO Capability Request` itself.
     pub local_io_capability: Option<IoCapabilities>,
+    /// Authentication requirements advertised for the current pairing attempt,
+    /// when known.
+    ///
+    /// Kept for the whole pairing attempt because the host must verify the
+    /// resulting link key against the requirements it actually reported (Vol 3
+    /// Part C §5.2.2.6), even after a one-shot MITM override has been consumed.
+    pub local_authentication_requirements: Option<AuthenticationRequirements>,
+    /// OOB data present flags advertised for the current pairing attempt,
+    /// when known.
+    pub local_oob_data_present: Option<OobDataPresent>,
     /// Peer IO capability from `IO Capability Response`, normalized to a
     /// defined BR/EDR value (`0x00`..=`0x03`); reserved values are recorded as
     /// `NoInputNoOutput`.
     pub remote_io_capability: Option<u8>,
-    pub remote_oob_data_present: u8,
+    /// Whether the peer reported OOB authentication data present.
+    ///
+    /// Vol 4 Part E §7.7.41 defines only `0x01` as "OOB authentication data
+    /// from remote device present" for BR/EDR; reserved values are recorded as
+    /// not present.
+    pub remote_oob_data_present: bool,
     pub remote_authentication_requirements: AuthenticationRequirements,
     pub features: Option<[u8; 8]>,
     /// Feature pages 0-2 from `Read Remote Extended Features`, indexed by
@@ -274,6 +290,55 @@ impl Connection {
     pub fn supports_extended_features(&self) -> bool {
         self.features
             .is_some_and(|page0| page0[7] & LMP_EXTENDED_FEATURES != 0)
+    }
+
+    /// Returns whether the peer supports Secure Simple Pairing, or `None` when
+    /// its remote feature pages are not available yet.
+    ///
+    /// Vol 3 Part C §5.2.2.8 determines the peer's support from the Secure
+    /// Simple Pairing (Host Support) feature bit, which is feature page 1 bit
+    /// 0 (Vol 2 Part C §3.3). A device without the extended features bit in
+    /// page 0 cannot expose page 1, so it does not support SSP.
+    #[must_use]
+    pub fn remote_ssp_supported(&self) -> Option<bool> {
+        let page0 = self.features?;
+        if page0[7] & LMP_EXTENDED_FEATURES == 0 {
+            return Some(false);
+        }
+        // Once extended page 0 is read, a peer that reports no higher page
+        // cannot expose the host-support bit in page 1.
+        if self.extended_features[0].is_some() && self.max_feature_page == 0 {
+            return Some(false);
+        }
+        let page1 = self.extended_features[1]?;
+        Some(page1[0] & 0x01 != 0)
+    }
+
+    /// Clears the Secure Simple Pairing parameters recorded for the current
+    /// pairing attempt.
+    pub fn clear_pairing_attempt(&mut self) {
+        self.local_io_capability = None;
+        self.local_authentication_requirements = None;
+        self.local_oob_data_present = None;
+        self.remote_io_capability = None;
+        self.remote_oob_data_present = false;
+        self.remote_authentication_requirements = AuthenticationRequirements::NONE;
+    }
+
+    /// Returns whether Secure Simple Pairing was attempted on this link.
+    #[must_use]
+    pub fn ssp_attempted(&self) -> bool {
+        self.local_io_capability.is_some()
+            || self.local_authentication_requirements.is_some()
+            || self.local_oob_data_present.is_some()
+            || self.remote_io_capability.is_some()
+            || self.remote_oob_data_present
+    }
+
+    /// Updates the peer-SSP column of the security snapshot from the remote
+    /// feature pages.
+    pub fn sync_remote_ssp_support(&mut self) {
+        self.security.remote_supports_ssp = self.remote_ssp_supported();
     }
 
     /// Returns a public snapshot of the connection.
@@ -933,8 +998,10 @@ mod tests {
             security_procedure: None,
             pairing_authorized: false,
             local_io_capability: None,
+            local_authentication_requirements: None,
+            local_oob_data_present: None,
             remote_io_capability: None,
-            remote_oob_data_present: 0,
+            remote_oob_data_present: false,
             remote_authentication_requirements: AuthenticationRequirements::NONE,
             features: None,
             extended_features: [None; MAX_FEATURE_PAGE as usize + 1],

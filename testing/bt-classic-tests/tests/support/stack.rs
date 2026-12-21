@@ -42,24 +42,29 @@ pub fn complete_link_info(
             match command.opcode {
                 op::READ_REMOTE_SUPPORTED_FEATURES => {
                     controller.command_status(stack, now, command.opcode, Status::SUCCESS);
+                    // Page 0 with the Extended Features bit (bit 63) set and
+                    // the Secure Simple Pairing controller bit (bit 51) set.
                     controller.read_remote_supported_features_complete(
                         stack,
                         now,
                         Status::SUCCESS,
                         handle,
-                        [0x11; 8],
+                        [0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x19, 0x91],
                     );
                 }
                 op::READ_REMOTE_EXTENDED_FEATURES => {
                     controller.command_status(stack, now, command.opcode, Status::SUCCESS);
+                    // Command packet: [opcode(2), len, handle(2), page].
+                    let page = command.packet.get(5).copied().unwrap_or(0);
+                    let features = if page == 0 { [0x22; 8] } else { [0x01; 8] };
                     controller.read_remote_extended_features_complete(
                         stack,
                         now,
                         Status::SUCCESS,
                         handle,
-                        0,
-                        0,
-                        [0x22; 8],
+                        page,
+                        1,
+                        features,
                     );
                 }
                 op::READ_REMOTE_VERSION_INFORMATION => {

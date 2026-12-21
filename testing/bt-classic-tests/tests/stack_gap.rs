@@ -397,13 +397,19 @@ fn outbound_connection_discovers_link_information_and_disconnects() {
     let connection = stack.connection(handle).unwrap();
     assert_eq!(connection.addr, PEER);
     assert_eq!(connection.role, Role::Central);
-    assert_eq!(connection.features.unwrap().page0, [0x11; 8]);
+    assert_eq!(
+        connection.features.unwrap().page0,
+        [0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x19, 0x91]
+    );
     assert_eq!(
         connection.version.unwrap().lmp_version,
         0x0b,
         "remote version should be cached"
     );
-    assert_eq!(stack.peer_features(handle), Some([0x11; 8]));
+    assert_eq!(
+        stack.peer_features(handle),
+        Some([0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x19, 0x91])
+    );
     assert_eq!(stack.connections().count(), 1);
 
     controller.role_change(&mut stack, now, Status::SUCCESS, PEER, Role::Peripheral);

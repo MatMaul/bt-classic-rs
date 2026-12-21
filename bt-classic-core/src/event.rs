@@ -323,6 +323,12 @@ pub enum Event<'a> {
     LinkKeyRequest {
         /// Remote address.
         addr: BdAddr,
+        /// Whether the remote device supports Secure Simple Pairing, from its
+        /// LMP feature bits (Vol 3 Part C §5.2.2.8), or `None` when unknown.
+        ///
+        /// Table 5.8 uses a separate link-key column for legacy peers, so the
+        /// stored-key sufficiency check depends on it.
+        remote_supports_ssp: Option<bool>,
     },
     /// The controller generated a link key.
     ///

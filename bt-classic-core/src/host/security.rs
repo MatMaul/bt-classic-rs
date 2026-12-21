@@ -180,6 +180,7 @@ impl<
         }
 
         let authentication_requirements = self.authentication_requirements_for(addr);
+        let oob_data_present = self.reported_oob_data_present_for(addr);
         self.enqueue_command(
             CommandContext::GapSecurity(SecurityReply::Request {
                 addr,
@@ -188,16 +189,16 @@ impl<
             Command::IoCapabilityRequestReply {
                 addr,
                 io_capability: caps,
-                oob_data_present: self
-                    .config
-                    .security
-                    .reported_oob_data_present_for(addr, self.hci.secure_connections_host_support),
+                oob_data_present,
                 authentication_requirements,
             },
         )?;
-        // Derive the association model from the capability actually advertised.
+        // Derive the association model and key verification from the values
+        // actually advertised.
         if let Some(connection) = self.gap.connection_mut_by_addr(addr) {
             connection.local_io_capability = Some(caps);
+            connection.local_authentication_requirements = Some(authentication_requirements);
+            connection.local_oob_data_present = Some(oob_data_present);
         }
         Ok(())
     }
@@ -210,7 +211,9 @@ impl<
     /// `IO Capability Request Reply`. The override is merged with the
     /// configured [`SecurityConfig::authentication_requirements`] and consumed
     /// by the next IO capability reply for `addr`, whether it is answered
-    /// automatically or through [`Self::reply_io_capability`].
+    /// automatically or through [`Self::reply_io_capability`]. The advertised
+    /// value is also retained on the link so the resulting link key is still
+    /// verified after the one-shot override is consumed.
     pub fn request_mitm_protection(&mut self, addr: BdAddr) {
         self.pairing_authentication_requirements = Some((
             addr,
@@ -378,11 +381,18 @@ impl<
         )?;
         // Remember the type of the key now in use so a subsequent changed
         // combination key inherits it (Vol 4 Part E §7.7.24 note). Keep an
-        // already known type when the caller passes `None`.
-        if key_type.is_some()
-            && let Some(connection) = self.gap.connection_mut_by_addr(addr)
-        {
-            connection.security.key_type = key_type;
+        // already known type when the caller passes `None`, and derive MITM
+        // protection from the effective type so reusing an authenticated key
+        // proves Level 3 while a weaker key clears a stale value.
+        if let Some(connection) = self.gap.connection_mut_by_addr(addr) {
+            if key_type.is_some() {
+                connection.security.key_type = key_type;
+            }
+            connection.security.mitm_protected = connection.security.authenticated
+                && connection
+                    .security
+                    .key_type
+                    .is_some_and(link_key_type_is_authenticated);
         }
         Ok(())
     }
@@ -521,10 +531,23 @@ impl<
             hex(&addr.octets())
         );
         self.record_security_request(addr, SecurityRequestKind::LinkKey);
-        self.push_event(EventMeta::LinkKeyRequest { addr });
+        let remote_supports_ssp = self
+            .gap
+            .connection_by_addr(addr)
+            .and_then(Connection::remote_ssp_supported);
+        self.push_event(EventMeta::LinkKeyRequest {
+            addr,
+            remote_supports_ssp,
+        });
     }
 
     pub(super) fn handle_pin_code_request(&mut self, addr: BdAddr) {
+        // A legacy pairing starts here, so any SSP parameters left from an
+        // earlier attempt on this link must not judge this pairing.
+        if let Some(connection) = self.gap.connection_mut_by_addr(addr) {
+            connection.clear_pairing_attempt();
+        }
+        self.consume_pairing_authentication_requirements(addr);
         if self.gate_pairing(addr, SecurityRequestKind::PinCode) {
             return;
         }
@@ -616,12 +639,21 @@ impl<
             return Some(IoCapabilityNegativeReplyReason::PAIRING_NOT_ALLOWED);
         }
 
-        let local_mitm = self.authentication_requirements_for(addr).require_mitm();
+        let local_requirements = self.authentication_requirements_for(addr);
+        let local_mitm = local_requirements.require_mitm();
         let remote_mitm = remote_requirements.require_mitm();
         if !local_mitm && !remote_mitm {
             return None;
         }
-        match self.expected_association_model(addr, local_io_capability) {
+        // Use the same filtered OOB value that will be reported on the wire
+        // (Vol 2 Part C §4.2.7.1 Table 4.24).
+        let local_oob_data = self.reported_oob_data_present_for(addr) != OobDataPresent::NONE;
+        match self.expected_association_model(
+            addr,
+            local_io_capability,
+            local_oob_data,
+            local_requirements,
+        ) {
             Some(model) if !model.is_authenticated() => {
                 Some(IoCapabilityNegativeReplyReason::INSUFFICIENT_SECURITY)
             }
@@ -631,20 +663,25 @@ impl<
 
     /// Returns the association model implied by both sides' recorded SSP
     /// parameters, if it can be determined.
+    ///
+    /// `local_oob_data` and `local_requirements` are the values advertised for
+    /// this pairing attempt, not the configured defaults.
     fn expected_association_model(
         &self,
         addr: BdAddr,
         local_io_capability: IoCapabilities,
+        local_oob_data: bool,
+        local_requirements: AuthenticationRequirements,
     ) -> Option<AssociationModel> {
         let connection = self.gap.connection_by_addr(addr)?;
         association_model(
             local_io_capability,
-            self.config.security.has_oob_data_for(addr),
-            self.authentication_requirements_for(addr),
+            local_oob_data,
+            local_requirements,
             connection
                 .remote_io_capability
                 .and_then(IoCapabilities::from_hci),
-            connection.remote_oob_data_present != 0,
+            connection.remote_oob_data_present,
             connection.remote_authentication_requirements,
         )
     }
@@ -661,14 +698,13 @@ impl<
             if self.security_reply_pending(addr, Some(kind)) {
                 return;
             }
+            let authentication_requirements = self.authentication_requirements_for(addr);
+            let oob_data_present = self.reported_oob_data_present_for(addr);
             let command = Command::IoCapabilityRequestReply {
                 addr,
-                io_capability: self.config.security.io_capability,
-                oob_data_present: self
-                    .config
-                    .security
-                    .reported_oob_data_present_for(addr, self.hci.secure_connections_host_support),
-                authentication_requirements: self.authentication_requirements_for(addr),
+                io_capability: capability,
+                oob_data_present,
+                authentication_requirements,
             };
             if self
                 .enqueue_command(
@@ -682,6 +718,9 @@ impl<
                 self.record_security_request(addr, kind);
                 if let Some(connection) = self.gap.connection_mut_by_addr(addr) {
                     connection.local_io_capability = Some(capability);
+                    connection.local_authentication_requirements =
+                        Some(authentication_requirements);
+                    connection.local_oob_data_present = Some(oob_data_present);
                 }
                 debug!(
                     "security",
@@ -717,7 +756,7 @@ impl<
     }
 
     /// Clears the pending MITM override once it has been reported.
-    fn consume_pairing_authentication_requirements(&mut self, addr: BdAddr) {
+    pub(super) fn consume_pairing_authentication_requirements(&mut self, addr: BdAddr) {
         if matches!(
             self.pairing_authentication_requirements,
             Some((pending, _)) if pending == addr
@@ -774,16 +813,18 @@ impl<
     ) {
         // Vol 4 Part E §7.7.41 defines only 0x00-0x03 for BR/EDR. Do not let a
         // reserved peer value select an undefined association model; record the
-        // conservative capability instead. The event itself still carries the
-        // raw byte for the application.
+        // conservative capability instead.
         let io_capability = if event::is_known_io_capability(io_capability) {
             io_capability
         } else {
             IoCapabilities::NoInputNoOutput.to_hci()
         };
+        // Only 0x01 is defined as OOB authentication data present for BR/EDR
+        // in §7.7.41; all other values are reserved and treated as not present.
+        let remote_oob_data_present = oob_data_present == 0x01;
         if let Some(connection) = self.gap.connection_mut_by_addr(addr) {
             connection.remote_io_capability = Some(io_capability);
-            connection.remote_oob_data_present = oob_data_present;
+            connection.remote_oob_data_present = remote_oob_data_present;
             connection.remote_authentication_requirements = authentication_requirements;
         }
     }
@@ -845,11 +886,8 @@ impl<
         // No static entry. When the host advertised OOB data for this peer,
         // let the application supply the values at request time; otherwise the
         // controller should not have asked, so reject the request.
-        let advertised = self
-            .config
-            .security
-            .reported_oob_data_present_for(addr, self.hci.secure_connections_host_support);
-        if advertised != bt_core::addr::OobDataPresent::NONE {
+        let advertised = self.reported_oob_data_present_for(addr);
+        if advertised != OobDataPresent::NONE {
             self.record_security_request(addr, SecurityRequestKind::RemoteOobData);
             self.push_event(EventMeta::RemoteOobDataRequest { addr });
             return;
@@ -926,28 +964,33 @@ impl<
             return;
         }
 
-        let local_io_capability = self
-            .gap
-            .connection_by_addr(addr)
+        let connection = self.gap.connection_by_addr(addr);
+        let local_io_capability = connection
             .and_then(|connection| connection.local_io_capability)
             .unwrap_or(self.config.security.io_capability);
-        let expected = self.expected_association_model(addr, local_io_capability);
-        let mitm_required = self.authentication_requirements_for(addr).require_mitm()
-            || self.gap.connection_by_addr(addr).is_some_and(|connection| {
-                connection.remote_authentication_requirements.require_mitm()
-            });
-        let handle = self
-            .gap
-            .connection_by_addr(addr)
-            .map(|connection| connection.handle);
+        let local_requirements = connection
+            .and_then(|connection| connection.local_authentication_requirements)
+            .unwrap_or_else(|| self.authentication_requirements_for(addr));
+        let local_oob_data = connection
+            .and_then(|connection| connection.local_oob_data_present)
+            .map(|present| present != OobDataPresent::NONE)
+            .unwrap_or_else(|| self.reported_oob_data_present_for(addr) != OobDataPresent::NONE);
+        let remote_requirements = connection
+            .map(|connection| connection.remote_authentication_requirements)
+            .unwrap_or(AuthenticationRequirements::NONE);
+        let remote_supports_ssp =
+            connection.and_then(|connection| connection.remote_ssp_supported());
+        let handle = connection.map(|connection| connection.handle);
+        let expected = self.expected_association_model(
+            addr,
+            local_io_capability,
+            local_oob_data,
+            local_requirements,
+        );
+        let mitm_required = local_requirements.require_mitm() || remote_requirements.require_mitm();
         // A pairing bonds when either side's Authentication_Requirements
         // requests dedicated or general bonding (Vol 3 Part C §6.5).
-        let bonded = self.authentication_requirements_for(addr).request_bonding()
-            || self.gap.connection_by_addr(addr).is_some_and(|connection| {
-                connection
-                    .remote_authentication_requirements
-                    .request_bonding()
-            });
+        let bonded = local_requirements.request_bonding() || remote_requirements.request_bonding();
 
         if let Some(connection) = self.gap.connection_mut_by_addr(addr) {
             connection.security.bonded = true;
@@ -966,35 +1009,14 @@ impl<
             if key_type != LinkKeyType::ChangedCombination {
                 connection.security.key_type = Some(key_type);
             }
-            match key_type {
-                LinkKeyType::AuthenticatedCombination
-                | LinkKeyType::AuthenticatedCombinationP256 => {
-                    connection.security.mitm_protected = true;
-                }
-                // A changed combination key keeps the MITM property of the key
-                // it replaces. An unreported prior type cannot prove MITM
-                // protection, so it leaves the flag alone.
-                LinkKeyType::ChangedCombination => {
-                    if let Some(previous) = connection.security.key_type {
-                        connection.security.mitm_protected = matches!(
-                            previous,
-                            LinkKeyType::AuthenticatedCombination
-                                | LinkKeyType::AuthenticatedCombinationP256
-                        );
-                    }
-                }
-                // Every other key type is either legacy (combination) or
-                // explicitly unauthenticated (Just Works / debug). It proves
-                // authentication but not MITM protection; the lower key rank
-                // keeps it from satisfying the higher GAP levels.
-                LinkKeyType::Combination
-                | LinkKeyType::DebugCombination
-                | LinkKeyType::UnauthenticatedCombination
-                | LinkKeyType::UnauthenticatedCombinationP256
-                | LinkKeyType::Unknown(_) => {
-                    connection.security.mitm_protected = false;
-                }
-            }
+            // MITM protection follows the effective key type: an authenticated
+            // combination key proves it, every other type does not. Deriving it
+            // here also clears a stale value left by an earlier stronger key
+            // (Vol 3 Part C §5.2.2.8).
+            connection.security.mitm_protected = connection
+                .security
+                .key_type
+                .is_some_and(link_key_type_is_authenticated);
         }
 
         // Vol 3 Part C §5.2.2.6 / Vol 4 Part E §7.1.29: a host that requested
@@ -1014,10 +1036,19 @@ impl<
             .gap
             .connection_by_addr(addr)
             .and_then(|connection| connection.security.key_type);
+        // The association model only exists for SSP pairing, so the SSP column
+        // of Table 5.8 applies whenever a model was determined. For a legacy
+        // pairing use the peer's recorded SSP capability to pick the non-SSP
+        // column.
+        let peer_ssp_column = if expected.is_some() {
+            Some(true)
+        } else {
+            remote_supports_ssp
+        };
         // An unreported or ambiguous key type cannot prove any level; it is
         // also not evidence of a downgrade, so only a reported type is checked.
         let mismatch = match (expected_level, kind) {
-            (Some(level), Some(kind)) => !link_key_meets_level(Some(kind), level),
+            (Some(level), Some(kind)) => !link_key_meets_level(Some(kind), level, peer_ssp_column),
             _ => false,
         };
         if mismatch {
@@ -1053,15 +1084,13 @@ impl<
             });
         }
 
-        // The peer's SSP parameters describe this pairing attempt only. Drop
-        // them so a later legacy re-pairing on the same link cannot be judged
-        // against stale IO capabilities.
+        // The pairing attempt is complete. Drop the SSP parameters now that
+        // both `Simple Pairing Complete` and `Link Key Notification` have been
+        // consumed, regardless of their order.
         if let Some(connection) = self.gap.connection_mut_by_addr(addr) {
-            connection.local_io_capability = None;
-            connection.remote_io_capability = None;
-            connection.remote_oob_data_present = 0;
-            connection.remote_authentication_requirements = AuthenticationRequirements::NONE;
+            connection.clear_pairing_attempt();
         }
+        self.consume_pairing_authentication_requirements(addr);
     }
 
     /// Discards the per-peer OOB authentication data after a failed pairing
@@ -1072,11 +1101,21 @@ impl<
     /// present, and to fall back to the in-band association model. Keeping the
     /// stale C and R values would make the next attempt advertise OOB again,
     /// select the OOB association model, and fail the same way -- the deadlock
-    /// the section exists to prevent. The application observes the removal
-    /// through [`Self::security_config`] and can provision fresh values with
-    /// [`Self::set_oob_data`].
+    /// the section exists to prevent. Both the per-peer entry and any global
+    /// advertisement for this peer are suppressed, so the next `IO Capability
+    /// Request Reply` necessarily reports OOB not present. The application
+    /// observes the removal through [`Self::security_config`] and can provision
+    /// fresh values with [`Self::set_oob_data`].
     fn discard_oob_data_after_pairing_failure(&mut self, addr: BdAddr) {
-        if self.config.security.remove_oob_data(addr) {
+        let connection_local_oob = self.gap.connection_by_addr(addr).is_some_and(|connection| {
+            connection
+                .local_oob_data_present
+                .is_some_and(|present| present != OobDataPresent::NONE)
+        });
+        let advertised = self.reported_oob_data_present_for(addr) != OobDataPresent::NONE;
+        let removed = self.remove_oob_data(addr);
+        if advertised || connection_local_oob || removed {
+            self.suppress_oob_data(addr);
             warn!(
                 "security",
                 "oob data discarded after failed pairing",
@@ -1091,6 +1130,14 @@ impl<
             .gap
             .connection_by_addr(addr)
             .map(|connection| connection.handle);
+        if !status.is_success() {
+            // Vol 3 Part C §5.2.2.7: a failed Secure Simple Pairing attempt
+            // discards the OOB data that was in use, so a retry uses the
+            // in-band association model instead of stale C/R values. Run this
+            // before the pairing parameters are cleared so the advertised OOB
+            // state is still known.
+            self.discard_oob_data_after_pairing_failure(addr);
+        }
         let mut changed = false;
         if let Some(connection) = self.gap.connection_mut_by_addr(addr) {
             // Vol 4 Part E §7.7.45: a successful `Simple Pairing Complete`
@@ -1103,14 +1150,18 @@ impl<
             connection.security.authenticated = status.is_success();
             if !status.is_success() {
                 connection.security.mitm_protected = false;
+                // The pairing attempt failed, so no `Link Key Notification`
+                // will consume its SSP parameters. Clear them now so a retry
+                // is never judged against the failed attempt's capabilities or
+                // requirements.
+                connection.clear_pairing_attempt();
             }
-            // The SSP parameters describe this pairing attempt only. Clear
-            // them on both outcomes so a retry is never judged against the
-            // previous attempt's capabilities or requirements.
-            connection.local_io_capability = None;
-            connection.remote_io_capability = None;
-            connection.remote_oob_data_present = 0;
-            connection.remote_authentication_requirements = AuthenticationRequirements::NONE;
+            // On success the SSP parameters are retained until the following
+            // `Link Key Notification` consumes them: Vol 4 Part E §7.7.24 and
+            // §7.7.45 impose no ordering between the two events, and the key
+            // verification and bonding decision need the pairing attempt's
+            // capabilities and requirements.
+            //
             // The pairing phase is over, but an `Authentication Requested`
             // procedure is still outstanding: the controller follows this event
             // with `Authentication Complete`. Clearing it here would let a host
@@ -1137,10 +1188,7 @@ impl<
         // any kind is accepted.
         self.gap.remove_security_requests(addr);
         if !status.is_success() {
-            // Vol 3 Part C §5.2.2.7: a failed Secure Simple Pairing attempt
-            // discards the OOB data that was in use, so a retry uses the
-            // in-band association model instead of stale C/R values.
-            self.discard_oob_data_after_pairing_failure(addr);
+            self.consume_pairing_authentication_requirements(addr);
             // Vol 3 Part C §5.2.2.2: a failed pairing is conclusive, so any
             // inbound request held with a Pending response is refused now.
             if let Some(handle) = handle {
@@ -1188,14 +1236,21 @@ impl<
         // An IO capability exchange was recorded for this link only when Secure
         // Simple Pairing was attempted, so a failure here may end an OOB
         // pairing attempt. Legacy authentication leaves these at their defaults.
-        let ssp_attempted = self.gap.connection(handle).is_some_and(|connection| {
-            connection.remote_io_capability.is_some() || connection.remote_oob_data_present != 0
-        });
+        let ssp_attempted = self
+            .gap
+            .connection(handle)
+            .is_some_and(Connection::ssp_attempted);
         if let Some(connection) = self.gap.connection_mut(handle) {
             connection.security.authenticated = status.is_success();
-            if !status.is_success() {
-                connection.security.mitm_protected = false;
-            }
+            // Derive MITM protection from the effective key type. Reusing an
+            // authenticated stored key sets its type in `reply_link_key`, so
+            // this preserves the MITM property across authentication; a weaker
+            // key clears it.
+            connection.security.mitm_protected = status.is_success()
+                && connection
+                    .security
+                    .key_type
+                    .is_some_and(link_key_type_is_authenticated);
             // Only the authentication procedure completes here. A pending
             // encryption request keeps its own deadline, so a late or lost
             // completion still surfaces through the security timeout instead of
@@ -1223,6 +1278,12 @@ impl<
                 // Vol 3 Part C §5.2.2.7: Secure Simple Pairing failed with OOB
                 // data in use, so discard it and fall back to in-band.
                 self.discard_oob_data_after_pairing_failure(addr);
+            }
+            if let Some(connection) = self.gap.connection_mut(handle) {
+                connection.clear_pairing_attempt();
+            }
+            if addr != BdAddr::NULL {
+                self.consume_pairing_authentication_requirements(addr);
             }
             // A failed authentication is conclusive for the security procedure
             // the retained channel was waiting on.
@@ -1621,8 +1682,10 @@ mod tests {
                     security_procedure: procedure,
                     pairing_authorized: false,
                     local_io_capability: None,
+                    local_authentication_requirements: None,
+                    local_oob_data_present: None,
                     remote_io_capability: None,
-                    remote_oob_data_present: 0,
+                    remote_oob_data_present: false,
                     remote_authentication_requirements: AuthenticationRequirements::NONE,
                     features: None,
                     extended_features: [None; MAX_FEATURE_PAGE as usize + 1],
@@ -1653,7 +1716,10 @@ mod tests {
         host.handle_link_key_request(link_addr());
         assert_eq!(
             host.poll_event(),
-            Some(Event::LinkKeyRequest { addr: link_addr() })
+            Some(Event::LinkKeyRequest {
+                addr: link_addr(),
+                remote_supports_ssp: None,
+            })
         );
     }
 
@@ -1905,34 +1971,55 @@ mod tests {
     }
 
     #[test]
-    fn simple_pairing_complete_clears_peer_ssp_parameters() {
-        for status in [Status::SUCCESS, Status::AUTHENTICATION_FAILURE] {
-            let mut host = ready_host_with(HostConfig::default());
-            host.handle_io_capability_response(
-                link_addr(),
-                IoCapabilities::DisplayOnly.to_hci(),
-                0,
-                AuthenticationRequirements::NONE,
-            );
-            assert!(
-                host.gap
-                    .connection_by_addr(link_addr())
-                    .unwrap()
-                    .remote_io_capability
-                    .is_some()
-            );
+    fn simple_pairing_complete_retains_peer_ssp_parameters_on_success() {
+        let mut host = ready_host_with(HostConfig::default());
+        host.handle_io_capability_response(
+            link_addr(),
+            IoCapabilities::DisplayOnly.to_hci(),
+            0,
+            AuthenticationRequirements::NONE,
+        );
+        assert!(
+            host.gap
+                .connection_by_addr(link_addr())
+                .unwrap()
+                .remote_io_capability
+                .is_some()
+        );
 
-            host.handle_simple_pairing_complete(status, link_addr());
+        host.handle_simple_pairing_complete(Status::SUCCESS, link_addr());
 
-            let connection = host.gap.connection_by_addr(link_addr()).unwrap();
-            assert_eq!(connection.local_io_capability, None);
-            assert_eq!(connection.remote_io_capability, None);
-            assert_eq!(connection.remote_oob_data_present, 0);
-            assert_eq!(
-                connection.remote_authentication_requirements,
-                AuthenticationRequirements::NONE
-            );
-        }
+        // Vol 4 Part E §7.7.24 and §7.7.45 impose no ordering between `Simple
+        // Pairing Complete` and `Link Key Notification`, so the pairing
+        // parameters must survive until the notification consumes them.
+        let connection = host.gap.connection_by_addr(link_addr()).unwrap();
+        assert!(connection.remote_io_capability.is_some());
+        assert_eq!(
+            connection.remote_authentication_requirements,
+            AuthenticationRequirements::NONE
+        );
+    }
+
+    #[test]
+    fn failed_simple_pairing_complete_clears_peer_ssp_parameters() {
+        let mut host = ready_host_with(HostConfig::default());
+        host.handle_io_capability_response(
+            link_addr(),
+            IoCapabilities::DisplayOnly.to_hci(),
+            0,
+            AuthenticationRequirements::NONE,
+        );
+
+        host.handle_simple_pairing_complete(Status::AUTHENTICATION_FAILURE, link_addr());
+
+        let connection = host.gap.connection_by_addr(link_addr()).unwrap();
+        assert_eq!(connection.local_io_capability, None);
+        assert_eq!(connection.remote_io_capability, None);
+        assert!(!connection.remote_oob_data_present);
+        assert_eq!(
+            connection.remote_authentication_requirements,
+            AuthenticationRequirements::NONE
+        );
     }
 
     #[test]
@@ -3214,5 +3301,311 @@ mod tests {
                 enable: true,
             }) if handle == link_handle()
         ));
+    }
+
+    #[test]
+    fn mitm_override_survives_the_io_capability_reply_for_key_verification() {
+        let mut host = ready_host_with(HostConfig::default());
+        host.handle_io_capability_request(link_addr());
+        assert_eq!(
+            host.poll_event(),
+            Some(Event::IoCapabilityRequest { addr: link_addr() })
+        );
+        host.request_mitm_protection(link_addr());
+        host.reply_io_capability(link_addr(), IoCapabilities::NoInputNoOutput)
+            .unwrap();
+        let command = host.poll_command().expect("io capability reply");
+        match command {
+            Command::IoCapabilityRequestReply {
+                authentication_requirements,
+                ..
+            } => assert!(authentication_requirements.require_mitm()),
+            other => panic!("unexpected command: {other:?}"),
+        }
+        host.handle_command_status(Status::SUCCESS, 1, command.opcode())
+            .unwrap();
+
+        // The one-shot override has been consumed, but the host still reported
+        // MITM Protection Required for this pairing and must verify the key.
+        assert_eq!(host.pairing_authentication_requirements, None);
+        host.handle_link_key_notification(
+            link_addr(),
+            LinkKey::new([0x12; 16]),
+            LinkKeyType::UnauthenticatedCombination,
+        );
+        assert!(matches!(
+            host.poll_event(),
+            Some(Event::LinkKeyNotification { .. })
+        ));
+        assert!(matches!(
+            host.poll_event(),
+            Some(Event::SecurityMismatch {
+                expected: None,
+                key_type: LinkKeyType::UnauthenticatedCombination,
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn link_key_request_reports_peer_ssp_support_from_features() {
+        let mut page0_ssp = [0u8; 8];
+        page0_ssp[7] = 0x80;
+        let cases = [
+            (None, None, None),
+            (Some([0u8; 8]), None, Some(false)),
+            (Some(page0_ssp), Some([0x01; 8]), Some(true)),
+            (Some(page0_ssp), Some([0x00; 8]), Some(false)),
+        ];
+        for (page0, page1, expected) in cases {
+            let mut host = ready_host_with(HostConfig::default());
+            {
+                let connection = host.gap.connection_mut(link_handle()).expect("connection");
+                connection.features = page0;
+                if let Some(page1) = page1 {
+                    connection.extended_features[1] = Some(page1);
+                    connection.max_feature_page = 1;
+                }
+            }
+            host.handle_link_key_request(link_addr());
+            assert_eq!(
+                host.poll_event(),
+                Some(Event::LinkKeyRequest {
+                    addr: link_addr(),
+                    remote_supports_ssp: expected,
+                })
+            );
+        }
+    }
+
+    #[test]
+    fn filtered_oob_data_is_used_for_association_model_checks() {
+        // Secure Connections enabled with only P-192 data means OOB is not
+        // advertised (Table 4.24), so the model must not be OOB.
+        let config = HostConfig {
+            security: SecurityConfig::new()
+                .with_io_capability(IoCapabilities::DisplayOnly)
+                .with_authentication_requirements(AuthenticationRequirements::from_hci(0x01))
+                .with_oob_data(link_addr(), p192())
+                .unwrap(),
+            ..HostConfig::default()
+        };
+        let mut host = ready_host_with(config);
+        host.hci.secure_connections_host_support = true;
+        host.handle_io_capability_response(
+            link_addr(),
+            IoCapabilities::DisplayOnly.to_hci(),
+            0,
+            AuthenticationRequirements::from_hci(0x01),
+        );
+        host.handle_io_capability_request(link_addr());
+        assert!(matches!(
+            host.poll_command(),
+            Some(Command::IoCapabilityRequestNegativeReply {
+                reason: IoCapabilityNegativeReplyReason::INSUFFICIENT_SECURITY,
+                ..
+            })
+        ));
+
+        // Without a MITM requirement the same peer maps to Just Works, so an
+        // unauthenticated key must not be flagged as a mismatch.
+        let config = HostConfig {
+            security: SecurityConfig::new()
+                .with_io_capability(IoCapabilities::DisplayOnly)
+                .with_auto_reply_io_capability(true)
+                .with_oob_data(link_addr(), p192())
+                .unwrap(),
+            ..HostConfig::default()
+        };
+        let mut host = ready_host_with(config);
+        host.hci.secure_connections_host_support = true;
+        host.handle_io_capability_response(
+            link_addr(),
+            IoCapabilities::DisplayOnly.to_hci(),
+            0,
+            AuthenticationRequirements::NONE,
+        );
+        host.handle_io_capability_request(link_addr());
+        let command = host.poll_command().expect("io capability reply");
+        match command {
+            Command::IoCapabilityRequestReply {
+                oob_data_present, ..
+            } => assert_eq!(oob_data_present, OobDataPresent::NONE),
+            other => panic!("unexpected command: {other:?}"),
+        }
+        host.handle_command_status(Status::SUCCESS, 1, command.opcode())
+            .unwrap();
+        host.handle_link_key_notification(
+            link_addr(),
+            LinkKey::new([0x13; 16]),
+            LinkKeyType::UnauthenticatedCombination,
+        );
+        assert!(matches!(
+            host.poll_event(),
+            Some(Event::LinkKeyNotification { .. })
+        ));
+        assert_eq!(host.poll_event(), None);
+    }
+
+    #[test]
+    fn reserved_peer_oob_present_is_not_treated_as_oob_data() {
+        let config = HostConfig {
+            security: SecurityConfig::new()
+                .with_io_capability(IoCapabilities::DisplayOnly)
+                .with_authentication_requirements(AuthenticationRequirements::from_hci(0x01)),
+            ..HostConfig::default()
+        };
+        let mut host = ready_host_with(config);
+        host.handle_io_capability_response(
+            link_addr(),
+            IoCapabilities::DisplayOnly.to_hci(),
+            0x02,
+            AuthenticationRequirements::NONE,
+        );
+        assert!(
+            !host
+                .gap
+                .connection_by_addr(link_addr())
+                .unwrap()
+                .remote_oob_data_present
+        );
+        host.handle_io_capability_request(link_addr());
+        assert!(matches!(
+            host.poll_command(),
+            Some(Command::IoCapabilityRequestNegativeReply {
+                reason: IoCapabilityNegativeReplyReason::INSUFFICIENT_SECURITY,
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn reply_link_key_derives_mitm_protection_from_the_key_type() {
+        let mut host = ready_host_with(HostConfig::default());
+        link_key_request(&mut host);
+        let key = LinkKey::new([0x14; 16]);
+        host.reply_link_key(
+            link_addr(),
+            &key,
+            Some(LinkKeyType::AuthenticatedCombination),
+        )
+        .unwrap();
+        assert!(
+            !host
+                .security(link_handle())
+                .expect("security")
+                .mitm_protected
+        );
+        host.handle_authentication_complete(Status::SUCCESS, link_handle());
+        let security = host.security(link_handle()).expect("security");
+        assert_eq!(
+            security.key_type,
+            Some(LinkKeyType::AuthenticatedCombination)
+        );
+        assert!(security.mitm_protected);
+
+        // A weaker stored key must clear the previous MITM property.
+        let mut host = ready_host_with(HostConfig::default());
+        {
+            let connection = host.gap.connection_mut(link_handle()).expect("connection");
+            connection.security.authenticated = true;
+            connection.security.mitm_protected = true;
+            connection.security.key_type = Some(LinkKeyType::AuthenticatedCombination);
+        }
+        link_key_request(&mut host);
+        host.reply_link_key(
+            link_addr(),
+            &key,
+            Some(LinkKeyType::UnauthenticatedCombination),
+        )
+        .unwrap();
+        let security = host.security(link_handle()).expect("security");
+        assert_eq!(
+            security.key_type,
+            Some(LinkKeyType::UnauthenticatedCombination)
+        );
+        assert!(!security.mitm_protected);
+    }
+
+    #[test]
+    fn simple_pairing_complete_before_link_key_notification_keeps_pairing_context() {
+        let config = HostConfig {
+            security: SecurityConfig::new()
+                .with_io_capability(IoCapabilities::KeyboardOnly)
+                .with_auto_reply_io_capability(true),
+            ..HostConfig::default()
+        };
+        let mut host = ready_host_with(config);
+        host.handle_io_capability_response(
+            link_addr(),
+            IoCapabilities::DisplayOnly.to_hci(),
+            0,
+            AuthenticationRequirements::DEDICATED_BONDING_MITM,
+        );
+        host.handle_io_capability_request(link_addr());
+        let command = host.poll_command().expect("io capability reply");
+        host.handle_command_status(Status::SUCCESS, 1, command.opcode())
+            .unwrap();
+
+        host.handle_simple_pairing_complete(Status::SUCCESS, link_addr());
+        assert!(matches!(
+            host.poll_event(),
+            Some(Event::SimplePairingComplete { .. })
+        ));
+        host.handle_link_key_notification(
+            link_addr(),
+            LinkKey::new([0x15; 16]),
+            LinkKeyType::UnauthenticatedCombination,
+        );
+        assert!(matches!(
+            host.poll_event(),
+            Some(Event::LinkKeyNotification { bonded: true, .. })
+        ));
+        assert!(matches!(
+            host.poll_event(),
+            Some(Event::SecurityMismatch {
+                expected: Some(AssociationModel::PasskeyEntry),
+                key_type: LinkKeyType::UnauthenticatedCombination,
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn failed_oob_pairing_suppresses_advertisement_until_fresh_data() {
+        let config = HostConfig {
+            security: SecurityConfig {
+                oob_data_present: OobDataPresent::P192,
+                auto_reply_io_capability: true,
+                ..SecurityConfig::new()
+            },
+            ..HostConfig::default()
+        };
+        let mut host = ready_host_with(config);
+        assert!(!host.hci.secure_connections_host_support);
+
+        host.handle_simple_pairing_complete(Status::AUTHENTICATION_FAILURE, link_addr());
+        host.handle_io_capability_request(link_addr());
+        let command = host.poll_command().expect("io capability reply");
+        match command {
+            Command::IoCapabilityRequestReply {
+                oob_data_present, ..
+            } => assert_eq!(oob_data_present, OobDataPresent::NONE),
+            other => panic!("unexpected command: {other:?}"),
+        }
+        host.handle_command_status(Status::SUCCESS, 1, command.opcode())
+            .unwrap();
+
+        // Fresh OOB data provisioned for the peer re-enables advertisement.
+        host.set_oob_data(crate::gap::PeerOobData::new(link_addr(), p192()))
+            .unwrap();
+        host.handle_io_capability_request(link_addr());
+        let command = host.poll_command().expect("io capability reply");
+        match command {
+            Command::IoCapabilityRequestReply {
+                oob_data_present, ..
+            } => assert_eq!(oob_data_present, OobDataPresent::P192),
+            other => panic!("unexpected command: {other:?}"),
+        }
     }
 }

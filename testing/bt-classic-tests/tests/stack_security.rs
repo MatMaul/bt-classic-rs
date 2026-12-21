@@ -48,7 +48,10 @@ fn link_key_request_before_connection_is_answered_and_notified() {
     controller.link_key_request(&mut stack, now, PEER);
     assert_eq!(
         stack.poll_event(),
-        Some(Event::LinkKeyRequest { addr: PEER })
+        Some(Event::LinkKeyRequest {
+            addr: PEER,
+            remote_supports_ssp: None,
+        })
     );
 
     let key = LinkKey::new([0x5a; 16]);
@@ -114,7 +117,10 @@ fn link_key_request_can_be_rejected() {
     controller.link_key_request(&mut stack, now, PEER);
     assert_eq!(
         stack.poll_event(),
-        Some(Event::LinkKeyRequest { addr: PEER })
+        Some(Event::LinkKeyRequest {
+            addr: PEER,
+            remote_supports_ssp: None,
+        })
     );
 
     stack
@@ -142,7 +148,10 @@ fn rejected_security_reply_is_reported_and_can_be_retried() {
     controller.link_key_request(&mut stack, now, PEER);
     assert_eq!(
         stack.poll_event(),
-        Some(Event::LinkKeyRequest { addr: PEER })
+        Some(Event::LinkKeyRequest {
+            addr: PEER,
+            remote_supports_ssp: None,
+        })
     );
 
     let key = LinkKey::new([0x5a; 16]);
@@ -613,7 +622,13 @@ fn security_manager_rejects_an_insufficient_link_key_and_requests_mitm() {
 
     controller.link_key_request(&mut stack, now, PEER);
     let event = stack.poll_event().expect("link key request");
-    assert_eq!(event, Event::LinkKeyRequest { addr: PEER });
+    assert_eq!(
+        event,
+        Event::LinkKeyRequest {
+            addr: PEER,
+            remote_supports_ssp: Some(true),
+        }
+    );
     security.handle_event(&event);
     security.service(now, &mut stack);
 
@@ -670,7 +685,13 @@ fn security_manager_returns_a_link_key_that_meets_the_level() {
 
     controller.link_key_request(&mut stack, now, PEER);
     let event = stack.poll_event().expect("link key request");
-    assert_eq!(event, Event::LinkKeyRequest { addr: PEER });
+    assert_eq!(
+        event,
+        Event::LinkKeyRequest {
+            addr: PEER,
+            remote_supports_ssp: Some(true),
+        }
+    );
     security.handle_event(&event);
     security.service(now, &mut stack);
 
@@ -1245,7 +1266,10 @@ fn security_prompt_expires_with_the_security_timeout() {
     controller.link_key_request(&mut stack, now, PEER);
     assert_eq!(
         stack.poll_event(),
-        Some(Event::LinkKeyRequest { addr: PEER })
+        Some(Event::LinkKeyRequest {
+            addr: PEER,
+            remote_supports_ssp: None,
+        })
     );
 
     // The unanswered prompt is the only active deadline.
@@ -1292,7 +1316,10 @@ fn simple_pairing_complete_clears_a_pending_security_prompt() {
     controller.link_key_request(&mut stack, now, PEER);
     assert_eq!(
         stack.poll_event(),
-        Some(Event::LinkKeyRequest { addr: PEER })
+        Some(Event::LinkKeyRequest {
+            addr: PEER,
+            remote_supports_ssp: None,
+        })
     );
 
     controller.simple_pairing_complete(&mut stack, now, Status::SUCCESS, PEER);
@@ -1313,7 +1340,10 @@ fn authentication_complete_clears_a_pending_security_prompt() {
     controller.link_key_request(&mut stack, now, PEER);
     assert_eq!(
         stack.poll_event(),
-        Some(Event::LinkKeyRequest { addr: PEER })
+        Some(Event::LinkKeyRequest {
+            addr: PEER,
+            remote_supports_ssp: Some(true),
+        })
     );
 
     controller.authentication_complete(&mut stack, now, Status::SUCCESS, handle);
@@ -1561,7 +1591,10 @@ fn disconnect_clears_security_state_and_pending_requests() {
     controller.link_key_request(&mut stack, now, PEER);
     assert_eq!(
         stack.poll_event(),
-        Some(Event::LinkKeyRequest { addr: PEER })
+        Some(Event::LinkKeyRequest {
+            addr: PEER,
+            remote_supports_ssp: Some(true),
+        })
     );
 
     controller.disconnection_complete(
@@ -2328,7 +2361,13 @@ fn security_manager_answers_two_reconnecting_peers_with_their_own_keys() {
         establish_link(&mut stack, &controller, now, handle, peer);
         controller.link_key_request(&mut stack, now, peer);
         let event = stack.poll_event().expect("link key request");
-        assert_eq!(event, Event::LinkKeyRequest { addr: peer });
+        assert_eq!(
+            event,
+            Event::LinkKeyRequest {
+                addr: peer,
+                remote_supports_ssp: Some(true),
+            }
+        );
         security.handle_event(&event);
         security.service(now, &mut stack);
 

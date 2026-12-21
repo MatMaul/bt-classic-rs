@@ -315,6 +315,9 @@ pub enum OwnedEvent {
     LinkKeyRequest {
         /// Remote address.
         addr: BdAddr,
+        /// Whether the remote device supports Secure Simple Pairing, from its
+        /// LMP feature bits (Vol 3 Part C §5.2.2.8), or `None` when unknown.
+        remote_supports_ssp: Option<bool>,
     },
     /// The controller generated a link key.
     LinkKeyNotification {
@@ -629,7 +632,13 @@ impl Event<'_> {
                 first_seq,
                 last_seq,
             },
-            Self::LinkKeyRequest { addr } => OwnedEvent::LinkKeyRequest { addr },
+            Self::LinkKeyRequest {
+                addr,
+                remote_supports_ssp,
+            } => OwnedEvent::LinkKeyRequest {
+                addr,
+                remote_supports_ssp,
+            },
             Self::LinkKeyNotification {
                 addr,
                 key,

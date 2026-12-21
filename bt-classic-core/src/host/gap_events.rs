@@ -361,8 +361,10 @@ impl<
             security_procedure: None,
             pairing_authorized: false,
             local_io_capability: None,
+            local_authentication_requirements: None,
+            local_oob_data_present: None,
             remote_io_capability: None,
-            remote_oob_data_present: 0,
+            remote_oob_data_present: false,
             remote_authentication_requirements: AuthenticationRequirements::NONE,
             features: None,
             extended_features: [None; MAX_FEATURE_PAGE as usize + 1],
@@ -494,6 +496,7 @@ impl<
                 .acl_outstanding
                 .saturating_sub(connection.outstanding_acl);
             self.gap.remove_security_requests(connection.addr);
+            self.consume_pairing_authentication_requirements(connection.addr);
             info!(
                 "gap",
                 "link lost",
@@ -577,6 +580,7 @@ impl<
         }
         if status.is_success() {
             connection.features = Some(features);
+            connection.sync_remote_ssp_support();
         }
 
         self.advance_link_info(handle, LinkInfoStage::Features, status.is_success());
@@ -618,6 +622,7 @@ impl<
                     {
                         *slot = Some(features);
                     }
+                    connection.sync_remote_ssp_support();
                 }
                 page
             }

@@ -184,6 +184,17 @@ const fn key_rank_at_least(key_type: Option<LinkKeyType>, minimum: u8) -> bool {
     rank >= minimum
 }
 
+/// Returns whether `key_type` is an authenticated link key (Vol 3 Part C
+/// §5.2.2.8), i.e. one created by the Numeric Comparison, Out-of-Band, or
+/// Passkey Entry Secure Simple Pairing association models.
+#[must_use]
+pub const fn link_key_type_is_authenticated(key_type: LinkKeyType) -> bool {
+    matches!(
+        key_type,
+        LinkKeyType::AuthenticatedCombination | LinkKeyType::AuthenticatedCombinationP256
+    )
+}
+
 /// Returns whether a link key of `key_type` proves the strength required by
 /// `level`.
 ///
@@ -192,11 +203,18 @@ const fn key_rank_at_least(key_type: Option<LinkKeyType>, minimum: u8) -> bool {
 /// Request`), when authentication, encryption, and key size are not known yet;
 /// the synthetic state therefore assumes those properties are present so the
 /// result depends only on the key type. Levels 0 and 1 do not constrain the key
-/// type, Level 2 requires at least an unauthenticated Secure Simple Pairing
-/// key, Level 3 an authenticated key, and Level 4 an authenticated P-256 key.
-/// An unknown or ambiguous key type never proves a requirement.
+/// type. For the SSP column (the default when `remote_supports_ssp` is `None`
+/// or `Some(true)`), Level 2 requires at least an unauthenticated Secure
+/// Simple Pairing key, Level 3 an authenticated key, and Level 4 an
+/// authenticated P-256 key. For the non-SSP column, Levels 2 and 3 accept a
+/// legacy `Combination` key and Level 4 is not applicable. An unknown or
+/// ambiguous key type never proves a requirement.
 #[must_use]
-pub const fn link_key_meets_level(key_type: Option<LinkKeyType>, level: SecurityLevel) -> bool {
+pub const fn link_key_meets_level(
+    key_type: Option<LinkKeyType>,
+    level: SecurityLevel,
+    remote_supports_ssp: Option<bool>,
+) -> bool {
     SecurityState {
         authenticated: true,
         encryption: EncryptionEnabled::OnAesCcm,
@@ -210,6 +228,7 @@ pub const fn link_key_meets_level(key_type: Option<LinkKeyType>, level: Security
         },
         bonded: true,
         key_type,
+        remote_supports_ssp,
     }
     .meets_level(level)
 }
@@ -239,6 +258,14 @@ pub struct SecurityState {
     /// levels. A `Changed Combination` key keeps the previously reported type
     /// because it preserves the strength of the key it replaces.
     pub key_type: Option<LinkKeyType>,
+    /// Whether the remote device supports Secure Simple Pairing, from its LMP
+    /// feature bits (Vol 2 Part C §3.3 feature page 1 bit 0, Vol 3 Part C
+    /// §5.2.2.8), or `None` when it has not been determined.
+    ///
+    /// Table 5.8 has separate link-key columns for remotes that support SSP
+    /// and for remotes that do not. `None` is treated as supporting SSP so the
+    /// stricter column applies until the peer's capability is known.
+    pub remote_supports_ssp: Option<bool>,
 }
 
 impl SecurityState {
@@ -250,6 +277,7 @@ impl SecurityState {
         key_size: 0,
         bonded: false,
         key_type: None,
+        remote_supports_ssp: None,
     };
 
     /// Creates an empty state.
@@ -295,6 +323,10 @@ impl SecurityState {
     /// unreported/ambiguous key type never satisfies a level that needs it.
     #[must_use]
     pub const fn meets_level(self, level: SecurityLevel) -> bool {
+        let ssp = match self.remote_supports_ssp {
+            Some(supported) => supported,
+            None => true,
+        };
         match level {
             SecurityLevel::Level0 => true,
             SecurityLevel::Level1 => {
@@ -305,17 +337,23 @@ impl SecurityState {
                 self.authenticated
                     && self.encrypted()
                     && self.key_size >= MIN_ENCRYPTION_KEY_SIZE
-                    && key_rank_at_least(self.key_type, 2)
+                    && key_rank_at_least(self.key_type, if ssp { 2 } else { 1 })
             }
             SecurityLevel::Level3 => {
                 self.authenticated
-                    && self.mitm_protected
                     && self.encrypted()
                     && self.key_size >= MIN_ENCRYPTION_KEY_SIZE
-                    && key_rank_at_least(self.key_type, 3)
+                    && (if ssp {
+                        self.mitm_protected && key_rank_at_least(self.key_type, 3)
+                    } else {
+                        // Table 5.8's non-SSP column accepts a legacy
+                        // Combination key for Level 3.
+                        key_rank_at_least(self.key_type, 1)
+                    })
             }
             SecurityLevel::Level4 => {
-                self.authenticated
+                // Table 5.8's non-SSP column is NA for Level 4.
+                ssp && self.authenticated
                     && self.mitm_protected
                     && self.encrypted()
                     && self.key_size >= STRONG_ENCRYPTION_KEY_SIZE
@@ -338,7 +376,19 @@ impl SecurityState {
         if !self.encrypted() {
             return SecurityLevel::Level1;
         }
-        if self.mitm_protected
+        let ssp = match self.remote_supports_ssp {
+            Some(supported) => supported,
+            None => true,
+        };
+        if !ssp {
+            // Table 5.8's non-SSP column caps the link at Level 3 and accepts
+            // a legacy Combination key for Levels 2 and 3.
+            if self.key_size >= MIN_ENCRYPTION_KEY_SIZE && key_rank_at_least(self.key_type, 1) {
+                SecurityLevel::Level3
+            } else {
+                SecurityLevel::Level1
+            }
+        } else if self.mitm_protected
             && self.key_size >= STRONG_ENCRYPTION_KEY_SIZE
             && key_rank_at_least(self.key_type, 4)
         {
@@ -742,59 +792,107 @@ mod tests {
         );
         assert!(!link_key_meets_level(
             Some(LinkKeyType::Combination),
-            AssociationModel::JustWorks.expected_level()
+            AssociationModel::JustWorks.expected_level(),
+            None
         ));
         assert!(link_key_meets_level(
             Some(LinkKeyType::UnauthenticatedCombination),
-            AssociationModel::JustWorks.expected_level()
+            AssociationModel::JustWorks.expected_level(),
+            None
         ));
     }
 
     #[test]
     fn link_key_type_ranks_follow_table_5_8() {
-        // Level 3 requires an authenticated key.
+        // Level 3 requires an authenticated key in the SSP column.
         assert!(link_key_meets_level(
             Some(LinkKeyType::AuthenticatedCombination),
-            SecurityLevel::Level3
+            SecurityLevel::Level3,
+            Some(true)
         ));
         assert!(link_key_meets_level(
             Some(LinkKeyType::AuthenticatedCombinationP256),
-            SecurityLevel::Level3
+            SecurityLevel::Level3,
+            Some(true)
         ));
         assert!(!link_key_meets_level(
             Some(LinkKeyType::UnauthenticatedCombination),
-            SecurityLevel::Level3
+            SecurityLevel::Level3,
+            Some(true)
         ));
 
         // Level 2 accepts an unauthenticated SSP key but not a legacy key.
         assert!(link_key_meets_level(
             Some(LinkKeyType::UnauthenticatedCombination),
-            SecurityLevel::Level2
+            SecurityLevel::Level2,
+            Some(true)
         ));
         assert!(!link_key_meets_level(
             Some(LinkKeyType::Combination),
-            SecurityLevel::Level2
+            SecurityLevel::Level2,
+            Some(true)
         ));
 
         // Level 4 requires an authenticated P-256 key.
         assert!(!link_key_meets_level(
             Some(LinkKeyType::AuthenticatedCombination),
-            SecurityLevel::Level4
+            SecurityLevel::Level4,
+            Some(true)
         ));
         assert!(link_key_meets_level(
             Some(LinkKeyType::AuthenticatedCombinationP256),
-            SecurityLevel::Level4
+            SecurityLevel::Level4,
+            Some(true)
         ));
 
         // Unknown or ambiguous types never prove a requirement, but Levels 0
         // and 1 do not constrain the key type.
-        assert!(!link_key_meets_level(None, SecurityLevel::Level2));
+        assert!(!link_key_meets_level(None, SecurityLevel::Level2, None));
         assert!(!link_key_meets_level(
             Some(LinkKeyType::ChangedCombination),
-            SecurityLevel::Level2
+            SecurityLevel::Level2,
+            None
         ));
-        assert!(link_key_meets_level(None, SecurityLevel::Level0));
-        assert!(link_key_meets_level(None, SecurityLevel::Level1));
+        assert!(link_key_meets_level(None, SecurityLevel::Level0, None));
+        assert!(link_key_meets_level(None, SecurityLevel::Level1, None));
+    }
+
+    #[test]
+    fn non_ssp_column_accepts_combination_keys_up_to_level_three() {
+        // Table 5.8's non-SSP column requires a Combination key for Levels 2
+        // and 3, and Level 4 is not applicable.
+        for level in [SecurityLevel::Level2, SecurityLevel::Level3] {
+            assert!(link_key_meets_level(
+                Some(LinkKeyType::Combination),
+                level,
+                Some(false)
+            ));
+            assert!(link_key_meets_level(
+                Some(LinkKeyType::AuthenticatedCombination),
+                level,
+                Some(false)
+            ));
+        }
+        assert!(!link_key_meets_level(
+            Some(LinkKeyType::Combination),
+            SecurityLevel::Level4,
+            Some(false)
+        ));
+        assert!(!link_key_meets_level(
+            Some(LinkKeyType::AuthenticatedCombinationP256),
+            SecurityLevel::Level4,
+            Some(false)
+        ));
+        assert!(!link_key_meets_level(
+            None,
+            SecurityLevel::Level2,
+            Some(false)
+        ));
+        assert!(!link_key_meets_level(
+            Some(LinkKeyType::ChangedCombination),
+            SecurityLevel::Level2,
+            Some(false)
+        ));
     }
 
     #[test]
@@ -920,6 +1018,7 @@ mod tests {
         key_size: STRONG_ENCRYPTION_KEY_SIZE,
         bonded: true,
         key_type: Some(LinkKeyType::AuthenticatedCombinationP256),
+        remote_supports_ssp: None,
     };
 
     #[test]
@@ -983,7 +1082,8 @@ mod tests {
         )));
         assert!(link_key_meets_level(
             Some(LinkKeyType::Combination),
-            SecurityLevel::Level1
+            SecurityLevel::Level1,
+            None
         ));
     }
 

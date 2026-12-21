@@ -183,23 +183,36 @@ operations remain in the controller.
 
 Per-connection `SecurityState`: `authenticated`, `encryption`
 (`EncryptionEnabled`: off, E0, AES-CCM, or a preserved reserved value),
-`mitm_protected`, `key_size`, `bonded`, `key_type`, and the derived
-`level()` and `encrypted()`. The v1 `Encryption Change` event carries no key
-size, so `key_size` stays zero (unknown) rather than assuming 16 octets;
-`Event::EncryptionChanged::key_size` is `None` in that case. `key_type` is
-`None` until the controller reports a `Link Key Notification`; a `Changed
-Combination` key keeps the previous type because it preserves the strength of
-the key it replaces, and re-applies that type's `authenticated` and
-`mitm_protected` state. An authenticated prior key restores both flags even
-when the change is reported before `Authentication Complete`; an
-unauthenticated prior key clears `mitm_protected` but leaves `authenticated`
-to the HCI authentication result. With no remembered type, the existing state
-is left unchanged.
+`mitm_protected`, `key_size`, `bonded`, `key_type`, `remote_supports_ssp`, and
+the derived `level()` and `encrypted()`. The v1 `Encryption Change` event
+carries no key size, so `key_size` stays zero (unknown) rather than assuming 16
+octets; `Event::EncryptionChanged::key_size` is `None` in that case. `key_type`
+is `None` until the controller reports a `Link Key Notification` or the host
+records the type supplied with a reused stored key; a `Changed Combination`
+key keeps the previous type because it preserves the strength of the key it
+replaces, and re-applies that type's `authenticated` and `mitm_protected`
+state. An authenticated prior key restores both flags even when the change is
+reported before `Authentication Complete`; an unauthenticated prior key clears
+`mitm_protected` but leaves `authenticated` to the HCI authentication result.
+With no remembered type, `mitm_protected` is cleared because an unknown key
+type cannot prove MITM protection. `remote_supports_ssp` records the peer's
+Secure Simple Pairing (Host Support) feature bit (Vol 3 Part C §5.2.2.8) once
+its feature pages are read, or `None` while unknown; `None` selects the
+stricter SSP column of Table 5.8.
 
 Link key handling:
 
-- `Link Key Request` is address-based; emit `Event::LinkKeyRequest`.
+- `Link Key Request` is address-based; emit `Event::LinkKeyRequest`, which
+also carries `remote_supports_ssp` from the peer's LMP feature pages so the
+stored-key check can select the correct Table 5.8 column.
 - The application calls `reply_link_key` or `reject_pairing`.
+- The peer's IO capability, OOB-present, and authentication-requirement values
+  are retained for the whole pairing attempt until `Link Key Notification`
+  consumes them, even when `Simple Pairing Complete` arrives first (Vol 4 Part
+  E §7.7.24/§7.7.45 impose no ordering). A failed pairing clears them.
+- The requirements advertised in `IO Capability Request Reply` are retained on
+  the link, so the MITM Protection Required verification still runs after a
+  one-shot `request_mitm_protection` override has been consumed.
 - `Link Key Notification` is emitted so the application can persist the key.
   An all-zero (NULL) link key is never reported: the host emits
   `Event::LinkKeyRejected`, records no bond, and disconnects the link with
@@ -239,7 +252,9 @@ SSP and legacy pairing:
   Part C §5.2.2.7) so a retry falls back to the in-band association model
   instead of reusing stale C/R values. This is triggered by a negative `Simple
   Pairing Complete` and by a failed `Authentication Complete` that follows an
-  SSP attempt. The application can observe the removal through
+  SSP attempt. Discarding also suppresses advertisement for that peer until
+  fresh values are provisioned, even when `SecurityConfig::oob_data_present`
+  is set globally. The application can observe the removal through
   `Host::security_config` and provision fresh values with `Host::set_oob_data`.
   Re-initiating authentication after the discard is left to the application.
 - The host does not issue `Read Local OOB Data` or `Read Local OOB Extended
@@ -269,10 +284,14 @@ Part E §7.1.29):
   Numeric Comparison, Numeric Comparison with automatic confirmation, Passkey
   Entry). BR/EDR defines only `0x00`–`0x03`; the LE-only `KeyboardDisplay`
   (`0x04`) and other reserved peer values are recorded as `NoInputNoOutput`
-  rather than mapped to an undefined model. When either side requires MITM
-  protection and the mapping yields an unauthenticated model, the IO capability
-  request is declined with `Insufficient Security` instead of pairing a key that
-  cannot satisfy the requirement.
+  rather than mapped to an undefined model. In `IO Capability Response`, only
+  `0x01` means OOB data present for BR/EDR (Vol 4 Part E §7.7.41); reserved
+  `OOB_Data_Present` values are treated as not present. The local OOB flag used
+  for the model calculation is the same Secure-Connections-filtered value that
+  is advertised on the wire (Vol 2 Part C §4.2.7.1 Table 4.24). When either
+  side requires MITM protection and the mapping yields an unauthenticated
+  model, the IO capability request is declined with `Insufficient Security`
+  instead of pairing a key that cannot satisfy the requirement.
 - On `Link Key Notification` the effective key type (honouring `Changed
   Combination`) is ranked with `link_key_meets_level` against the level implied
   by the model (Level 3 for authenticated, Level 2 for unauthenticated) or
@@ -346,30 +365,33 @@ Security requirements:
   booleans are ANDed with the level so existing callers keep their behaviour;
   `SecurityRequirements::at_level` sets only the level.
 
-Table 5.8 mapping used by `SecurityState::meets_level`. Levels 2-4 use the
-conservative SSP-column link-key ranking because remote SSP support is not
-tracked; Level 1 does not constrain the link-key type (a legacy `Combination`
-key satisfies an encrypted Level-1 link).
+Table 5.8 mapping used by `SecurityState::meets_level`. The SSP column applies
+when `remote_supports_ssp` is `Some(true)` or `None` (unknown); the non-SSP
+column applies when it is `Some(false)`. Level 1 does not constrain the
+link-key type (a legacy `Combination` key satisfies an encrypted Level-1
+link).
 
-| Level | Authentication | MITM | Encryption | Link key | Min encryption key |
-|---|---|---|---|---|---|
-| 0 | not required | not required | not required | none | — |
-| 1 | when encrypted | not required | not required | none | 56-bit when encrypted |
-| 2 | required | not required | required | unauthenticated or better | 56-bit |
-| 3 | required | required | required | authenticated or better | 56-bit |
-| 4 | required | required | required | authenticated P-256 | 128-bit |
+| Level | Authentication | MITM | Encryption | SSP peer link key | Non-SSP peer link key | Min encryption key |
+|---|---|---|---|---|---|---|
+| 0 | not required | not required | not required | none | none | — |
+| 1 | when encrypted | not required | not required | none | none | 56-bit when encrypted |
+| 2 | required | not required | required | unauthenticated or better | combination or better | 56-bit |
+| 3 | required | required | required | authenticated or better | combination or better | 56-bit |
+| 4 | required | required | required | authenticated P-256 | not applicable | 128-bit |
 
-Legacy combination keys rank below unauthenticated SSP keys (§5.2.2.8 line
-1592), so they do not satisfy Level 2 or higher. An unknown key size (zero,
-for example after a v1 `Encryption Change`) or an unreported/ambiguous key type
+For SSP peers, legacy combination keys rank below unauthenticated SSP keys
+(§5.2.2.8 line 1592), so they do not satisfy Level 2 or higher. For non-SSP
+peers, Table 5.8 accepts a combination key for Levels 2 and 3 (with a 16-digit
+PIN recommended) and Level 4 is not applicable. An unknown key size (zero, for
+example after a v1 `Encryption Change`) or an unreported/ambiguous key type
 never satisfies a level that requires it. `SecurityState::level()` reports the
 strongest level the link can prove; a stored key that is reused without a new
-`Link Key Notification` leaves `key_type` unknown and therefore caps the
-reported/required level.
+`Link Key Notification` and without a type supplied by `reply_link_key` leaves
+`key_type` unknown and therefore caps the reported/required level.
 
-`link_key_meets_level(key_type, level)` exposes the same Table 5.8 key-type
-ranking before a link exists, so a host can decide whether a stored key is
-good enough for a service.
+`link_key_meets_level(key_type, level, remote_supports_ssp)` exposes the same
+Table 5.8 key-type ranking before a link exists, so a host can decide whether a
+stored key is good enough for a service.
 
 `bt_classic_core::SecurityManager` is the bounded application-facing state
 machine that answers pairing prompts and drives authentication/encryption.
@@ -425,11 +447,12 @@ a persisted bond, and falls back to the least-recently used bond only when every
 entry is bonded. Re-pairing or re-seeding an existing peer refreshes its
 recency. The
 key is offered only when `link_key_meets_level` accepts its type for the active
-level. The active level is the configured `SecurityLevel`, raised by the most
-recent `Event::SecurityRequired` requirements (a MITM requirement implies
-Level 3). When the stored key is too weak, or no key is stored for the peer, the
-manager sends `Link Key Request Negative Reply` so the controller falls back to
-pairing and, if the active requirement needs an authenticated key, calls
+level and the peer's `remote_supports_ssp` column. The active level is the
+configured `SecurityLevel`, raised by the most recent `Event::SecurityRequired`
+requirements (a MITM requirement implies Level 3). When the stored key is too
+weak, or no key is stored for the peer, the manager sends `Link Key Request
+Negative Reply` so the controller falls back to pairing and, if the active
+requirement needs an authenticated key and the peer supports SSP, calls
 `Host::request_mitm_protection` so the next IO capability reply reports a
 `MITM Protection Required` authentication requirement.
 
@@ -456,11 +479,13 @@ the type it replaces, matching `SecurityState`.
 Vol 4 Part E §7.7.24 states that the host is responsible for remembering the
 key type before a link-key change. A reused stored bond does not produce a new
 `Link Key Notification`, so `Host::reply_link_key` takes the persisted type and
-records it on the link. A later `Changed Combination` notification then keeps
-that type instead of leaving the link untyped. When the type is passed as
-`None`, or when a changed-combination notification arrives with no prior type,
-the link stays untyped and cannot prove a Level 2+ requirement: the host must
-not invent a strength the controller never reported.
+records it on the link, deriving `mitm_protected` from that type (so reusing an
+authenticated key proves Level 3 and a weaker key clears a stale value). A
+later `Changed Combination` notification then keeps that type instead of
+leaving the link untyped. When the type is passed as `None`, or when a
+changed-combination notification arrives with no prior type, the link stays
+untyped and cannot prove a Level 2+ requirement: the host must not invent a
+strength the controller never reported.
 
 Pairing authorization:
 

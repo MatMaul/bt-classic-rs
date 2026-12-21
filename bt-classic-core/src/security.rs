@@ -43,7 +43,7 @@ use crate::hci::EncryptionEnabled;
 use crate::host::Host;
 use crate::{
     gap::SecurityLevel, gap::SecurityRequestKind, gap::SecurityRequirements, gap::SecurityState,
-    gap::link_key_meets_level,
+    gap::link_key_meets_level, gap::link_key_type_is_authenticated,
 };
 use bt_core::addr::{BdAddr, ConnHandle, LinkKey, LinkKeyType, Passkey, PinCode};
 use bt_core::error::Error;
@@ -853,12 +853,19 @@ impl SecurityManager {
                 // apply to a reconnection before the first controller prompt.
                 self.addr = Some(*addr);
             }
-            Event::LinkKeyRequest { addr } => {
+            Event::LinkKeyRequest {
+                addr,
+                remote_supports_ssp,
+            } => {
                 let required = self.link_key_level();
-                let require_mitm = required.as_u8() >= SecurityLevel::Level3.as_u8();
+                // Asking for MITM protection only makes sense for a pairing
+                // that uses Secure Simple Pairing; a known legacy peer uses the
+                // non-SSP column of Table 5.8.
+                let require_mitm = required.as_u8() >= SecurityLevel::Level3.as_u8()
+                    && remote_supports_ssp.unwrap_or(true);
                 let action = match self.link_key_entry(*addr) {
                     Some(entry) => {
-                        if link_key_meets_level(entry.key_type, required) {
+                        if link_key_meets_level(entry.key_type, required, *remote_supports_ssp) {
                             SecurityAction::ReplyLinkKey {
                                 addr: *addr,
                                 key: entry.key,
@@ -1360,8 +1367,13 @@ impl SecurityManager {
                 .and_then(|entry| entry.key_type)
         {
             state.key_type = Some(key_type);
-            state.mitm_protected = is_authenticated_key_type(key_type);
         }
+        // Derive MITM protection from the effective key type even when the
+        // event already carries one, so an authenticated stored key satisfies
+        // Level 3 and a weaker key clears any stale value (Vol 3 Part C
+        // §5.2.2.8).
+        state.mitm_protected =
+            state.authenticated && state.key_type.is_some_and(link_key_type_is_authenticated);
         self.security = state;
     }
 
@@ -1593,14 +1605,6 @@ impl Default for SecurityManager {
     }
 }
 
-/// Returns whether a link key type is an authenticated (MITM-protected) key.
-const fn is_authenticated_key_type(key_type: LinkKeyType) -> bool {
-    matches!(
-        key_type,
-        LinkKeyType::AuthenticatedCombination | LinkKeyType::AuthenticatedCombinationP256
-    )
-}
-
 /// Returns whether a security request can be retried on a later service pass.
 fn retryable(error: Error) -> bool {
     matches!(error, Error::WouldBlock | Error::NoResources)
@@ -1665,6 +1669,7 @@ mod tests {
             key_size: 0,
             bonded: true,
             key_type: Some(LinkKeyType::UnauthenticatedCombination),
+            remote_supports_ssp: None,
         }
     }
 
@@ -1912,7 +1917,10 @@ mod tests {
     fn link_key_requests_without_a_stored_key_are_rejected() {
         let mut security = manager();
 
-        security.handle_event(&Event::LinkKeyRequest { addr: PEER });
+        security.handle_event(&Event::LinkKeyRequest {
+            addr: PEER,
+            remote_supports_ssp: None,
+        });
         assert_eq!(
             security.pop_action(),
             Some(SecurityAction::RejectLinkKey {
@@ -1937,7 +1945,10 @@ mod tests {
             ))
         );
 
-        security.handle_event(&Event::LinkKeyRequest { addr: PEER });
+        security.handle_event(&Event::LinkKeyRequest {
+            addr: PEER,
+            remote_supports_ssp: None,
+        });
         assert_eq!(
             security.pop_action(),
             Some(SecurityAction::ReplyLinkKey {
@@ -1956,7 +1967,10 @@ mod tests {
         security.clear_link_key();
         assert_eq!(security.link_key(PEER), None);
 
-        security.handle_event(&Event::LinkKeyRequest { addr: PEER });
+        security.handle_event(&Event::LinkKeyRequest {
+            addr: PEER,
+            remote_supports_ssp: None,
+        });
         assert_eq!(
             security.pop_action(),
             Some(SecurityAction::RejectLinkKey {
@@ -1981,7 +1995,10 @@ mod tests {
             Some(LinkKeyType::AuthenticatedCombination)
         );
 
-        security.handle_event(&Event::LinkKeyRequest { addr: PEER });
+        security.handle_event(&Event::LinkKeyRequest {
+            addr: PEER,
+            remote_supports_ssp: None,
+        });
         assert_eq!(
             security.pop_action(),
             Some(SecurityAction::ReplyLinkKey {
@@ -2002,7 +2019,10 @@ mod tests {
             key_type: LinkKeyType::UnauthenticatedCombination,
             bonded: true,
         });
-        strict.handle_event(&Event::LinkKeyRequest { addr: PEER });
+        strict.handle_event(&Event::LinkKeyRequest {
+            addr: PEER,
+            remote_supports_ssp: None,
+        });
         assert_eq!(
             strict.pop_action(),
             Some(SecurityAction::RejectLinkKey {
@@ -2018,7 +2038,10 @@ mod tests {
             key_type: LinkKeyType::UnauthenticatedCombination,
             bonded: true,
         });
-        relaxed.handle_event(&Event::LinkKeyRequest { addr: PEER });
+        relaxed.handle_event(&Event::LinkKeyRequest {
+            addr: PEER,
+            remote_supports_ssp: None,
+        });
         assert_eq!(
             relaxed.pop_action(),
             Some(SecurityAction::ReplyLinkKey {
@@ -2030,7 +2053,7 @@ mod tests {
     }
 
     #[test]
-    fn legacy_combination_link_key_fails_level_two() {
+    fn legacy_combination_link_key_fails_level_two_for_ssp_peers() {
         let mut security = manager().with_level(SecurityLevel::Level2);
         security.handle_event(&Event::LinkKeyNotification {
             addr: PEER,
@@ -2039,14 +2062,48 @@ mod tests {
             bonded: true,
         });
 
-        security.handle_event(&Event::LinkKeyRequest { addr: PEER });
-        assert_eq!(
-            security.pop_action(),
-            Some(SecurityAction::RejectLinkKey {
+        for remote_supports_ssp in [None, Some(true)] {
+            security.handle_event(&Event::LinkKeyRequest {
                 addr: PEER,
-                require_mitm: false,
-            })
-        );
+                remote_supports_ssp,
+            });
+            assert_eq!(
+                security.pop_action(),
+                Some(SecurityAction::RejectLinkKey {
+                    addr: PEER,
+                    require_mitm: false,
+                })
+            );
+        }
+    }
+
+    #[test]
+    fn legacy_combination_link_key_meets_level_two_and_three_for_legacy_peers() {
+        // Table 5.8's non-SSP column requires a Combination key for Levels 2
+        // and 3.
+        for level in [SecurityLevel::Level2, SecurityLevel::Level3] {
+            let mut security = manager().with_level(level);
+            let key = LinkKey::new([0x7d; 16]);
+            security.handle_event(&Event::LinkKeyNotification {
+                addr: PEER,
+                key,
+                key_type: LinkKeyType::Combination,
+                bonded: true,
+            });
+
+            security.handle_event(&Event::LinkKeyRequest {
+                addr: PEER,
+                remote_supports_ssp: Some(false),
+            });
+            assert_eq!(
+                security.pop_action(),
+                Some(SecurityAction::ReplyLinkKey {
+                    addr: PEER,
+                    key,
+                    key_type: Some(LinkKeyType::Combination),
+                })
+            );
+        }
     }
 
     #[test]
@@ -2055,7 +2112,10 @@ mod tests {
         let mut strict = manager().with_level(SecurityLevel::Level2);
         strict.store_link_key(StoredLinkKey::new(PEER, key));
         assert_eq!(strict.link_key(PEER).and_then(|entry| entry.key_type), None);
-        strict.handle_event(&Event::LinkKeyRequest { addr: PEER });
+        strict.handle_event(&Event::LinkKeyRequest {
+            addr: PEER,
+            remote_supports_ssp: None,
+        });
         assert_eq!(
             strict.pop_action(),
             Some(SecurityAction::RejectLinkKey {
@@ -2067,7 +2127,10 @@ mod tests {
         // Level 1 does not constrain the key type, so an unranked key is used.
         let mut relaxed = manager().with_level(SecurityLevel::Level1);
         relaxed.store_link_key(StoredLinkKey::new(PEER, key));
-        relaxed.handle_event(&Event::LinkKeyRequest { addr: PEER });
+        relaxed.handle_event(&Event::LinkKeyRequest {
+            addr: PEER,
+            remote_supports_ssp: None,
+        });
         assert_eq!(
             relaxed.pop_action(),
             Some(SecurityAction::ReplyLinkKey {
@@ -2094,7 +2157,10 @@ mod tests {
             requirements: SecurityRequirements::at_level(SecurityLevel::Level3),
         });
 
-        security.handle_event(&Event::LinkKeyRequest { addr: PEER });
+        security.handle_event(&Event::LinkKeyRequest {
+            addr: PEER,
+            remote_supports_ssp: None,
+        });
         assert_eq!(
             security.pop_action(),
             Some(SecurityAction::RejectLinkKey {
@@ -2152,7 +2218,10 @@ mod tests {
             ))
         );
 
-        security.handle_event(&Event::LinkKeyRequest { addr: PEER });
+        security.handle_event(&Event::LinkKeyRequest {
+            addr: PEER,
+            remote_supports_ssp: None,
+        });
         assert_eq!(
             security.pop_action(),
             Some(SecurityAction::ReplyLinkKey {
@@ -2161,7 +2230,10 @@ mod tests {
                 key_type: Some(LinkKeyType::AuthenticatedCombination),
             })
         );
-        security.handle_event(&Event::LinkKeyRequest { addr: OTHER });
+        security.handle_event(&Event::LinkKeyRequest {
+            addr: OTHER,
+            remote_supports_ssp: None,
+        });
         assert_eq!(
             security.pop_action(),
             Some(SecurityAction::ReplyLinkKey {
@@ -2814,6 +2886,47 @@ mod tests {
     }
 
     #[test]
+    fn legacy_combination_key_satisfies_level_three_for_non_ssp_peers() {
+        let handle = handle();
+        let mut security = manager().with_level(SecurityLevel::Level3);
+        security.on_connected(handle);
+        security.handle_event(&Event::AuthenticationComplete {
+            handle: Some(handle),
+            addr: PEER,
+            status: Status::SUCCESS,
+            security: SecurityState {
+                authenticated: true,
+                encryption: EncryptionEnabled::OnAesCcm,
+                key_size: 16,
+                bonded: true,
+                key_type: Some(LinkKeyType::Combination),
+                remote_supports_ssp: Some(false),
+                ..SecurityState::NONE
+            },
+        });
+        assert!(security.is_ready());
+
+        // The same legacy key cannot prove Level 3 when the peer supports SSP.
+        let mut security = manager().with_level(SecurityLevel::Level3);
+        security.on_connected(handle);
+        security.handle_event(&Event::AuthenticationComplete {
+            handle: Some(handle),
+            addr: PEER,
+            status: Status::SUCCESS,
+            security: SecurityState {
+                authenticated: true,
+                encryption: EncryptionEnabled::OnAesCcm,
+                key_size: 16,
+                bonded: true,
+                key_type: Some(LinkKeyType::Combination),
+                remote_supports_ssp: Some(true),
+                ..SecurityState::NONE
+            },
+        });
+        assert!(security.failed());
+    }
+
+    #[test]
     fn level_three_is_not_ready_after_a_just_works_pairing() {
         let handle = handle();
         let mut security = manager().with_level(SecurityLevel::Level3);
@@ -2866,6 +2979,7 @@ mod tests {
             key_size: 7,
             bonded: true,
             key_type: Some(LinkKeyType::AuthenticatedCombination),
+            remote_supports_ssp: None,
         };
         security.handle_event(&Event::AuthenticationComplete {
             handle: Some(handle),
@@ -2891,6 +3005,49 @@ mod tests {
             security: strong_state,
         });
         assert!(strong.is_ready());
+    }
+
+    #[test]
+    fn readiness_derives_mitm_protection_from_an_authenticated_key_type() {
+        let handle = handle();
+        let mut security = manager().with_level(SecurityLevel::Level3);
+        security.on_connected(handle);
+
+        // The event carries an authenticated key type but a stale false MITM
+        // flag; the manager must derive the MITM property from the key type.
+        security.handle_event(&Event::AuthenticationComplete {
+            handle: Some(handle),
+            addr: PEER,
+            status: Status::SUCCESS,
+            security: SecurityState {
+                authenticated: true,
+                encryption: EncryptionEnabled::OnAesCcm,
+                key_size: 16,
+                bonded: true,
+                key_type: Some(LinkKeyType::AuthenticatedCombination),
+                ..SecurityState::NONE
+            },
+        });
+        assert!(security.is_ready());
+
+        // Conversely a weaker key clears a stale true MITM flag.
+        let mut security = manager().with_level(SecurityLevel::Level3);
+        security.on_connected(handle);
+        security.handle_event(&Event::AuthenticationComplete {
+            handle: Some(handle),
+            addr: PEER,
+            status: Status::SUCCESS,
+            security: SecurityState {
+                authenticated: true,
+                encryption: EncryptionEnabled::OnAesCcm,
+                mitm_protected: true,
+                key_size: 16,
+                bonded: true,
+                key_type: Some(LinkKeyType::UnauthenticatedCombination),
+                ..SecurityState::NONE
+            },
+        });
+        assert!(security.failed());
     }
 
     #[test]

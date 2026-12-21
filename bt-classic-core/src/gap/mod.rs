@@ -13,7 +13,7 @@ pub use config::{PairingAuthorization, SecurityConfig};
 pub use security::{
     AssociationModel, MAX_OOB_DATA, MIN_ENCRYPTION_KEY_SIZE, OobData, PeerOobData,
     STRONG_ENCRYPTION_KEY_SIZE, SecurityLevel, SecurityRequirements, SecurityState,
-    association_model, link_key_meets_level,
+    association_model, link_key_meets_level, link_key_type_is_authenticated,
 };
 pub use state::SecurityRequestKind;
 
