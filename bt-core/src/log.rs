@@ -34,7 +34,8 @@
 //! backend as one string. That keeps the firmware and host formats identical and
 //! bounds the work per record, at the cost of byte-for-byte ASCII hex instead of
 //! defmt's compact binary encoding. Records are truncated when they do not fit;
-//! the hex dump is cut at a byte boundary and marked with `..`.
+//! text is cut on a UTF-8 character boundary, and the hex dump is cut at a byte
+//! boundary and marked with `..`.
 //!
 //! Packet contents are not automatically secret-free. [`Line`] renders exactly
 //! the bytes it is given, so the HCI helpers redact secrets: an HCI event that
@@ -82,8 +83,9 @@ pub enum Level {
 
 /// A bounded single-line log record.
 ///
-/// Bytes that do not fit are dropped; [`Line::hex`] marks a truncated dump with
-/// a trailing `..`.
+/// Text that does not fit is truncated on a UTF-8 character boundary, so the
+/// rendered record is always valid UTF-8. [`Line::hex`] marks a truncated dump
+/// with a trailing `..`.
 pub struct Line {
     buf: [u8; LINE_LEN],
     len: usize,
@@ -173,6 +175,9 @@ impl Line {
     }
 
     /// Returns the rendered record.
+    ///
+    /// Truncation preserves UTF-8 character boundaries, so the buffer is valid
+    /// UTF-8; the fallback is defensive only.
     #[must_use]
     pub fn as_str(&self) -> &str {
         core::str::from_utf8(&self.buf[..self.len]).unwrap_or("<log>")
@@ -196,7 +201,18 @@ impl Line {
     }
 
     fn push(&mut self, text: &str) {
-        for &byte in text.as_bytes() {
+        let remaining = LINE_LEN - self.len;
+        if text.len() <= remaining {
+            for &byte in text.as_bytes() {
+                self.push_byte(byte);
+            }
+            return;
+        }
+        let mut end = remaining;
+        while !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        for &byte in &text.as_bytes()[..end] {
             self.push_byte(byte);
         }
     }
@@ -351,5 +367,18 @@ mod tests {
         line.hex(&[0xab; LINE_LEN]);
         assert!(line.as_str().ends_with(".."));
         assert_eq!(line.as_str().len(), LINE_LEN);
+    }
+
+    #[test]
+    fn truncates_text_at_a_character_boundary() {
+        let mut line = Line::new("x");
+        line.label("msg");
+        line.u16("id", 0x1234);
+        line.text(&"\u{e9}".repeat(LINE_LEN));
+        let rendered = line.as_str();
+        assert!(rendered.starts_with("x: msg id=0x1234 \u{e9}"));
+        assert_ne!(rendered, "<log>");
+        assert!(rendered.len() <= LINE_LEN);
+        assert!(rendered.chars().all(|ch| ch.is_ascii() || ch == '\u{e9}'));
     }
 }
