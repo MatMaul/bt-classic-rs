@@ -76,6 +76,8 @@ pub enum Uuid {
 
 - Encode 16/32-bit UUIDs compactly; encode custom UUIDs as 128-bit.
 - Expand 16/32-bit UUIDs to 128-bit using the Bluetooth base UUID.
+- Extract 16/32-bit aliases from 128-bit UUIDs in the Bluetooth base UUID
+  range.
 - Provide constants for common UUIDs.
 
 The core provides these profile UUID constants:

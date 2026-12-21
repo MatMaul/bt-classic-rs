@@ -5,6 +5,19 @@ pub const BLUETOOTH_BASE_UUID: [u8; 16] = [
     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x10, 0x00, 0x80, 0x00, 0x00, 0x80, 0x5f, 0x9b, 0x34, 0xfb,
 ];
 
+/// Returns whether `bytes[start..]` matches the same suffix of the Bluetooth
+/// base UUID.
+const fn matches_base_suffix(bytes: &[u8; 16], start: usize) -> bool {
+    let mut index = start;
+    while index < 16 {
+        if bytes[index] != BLUETOOTH_BASE_UUID[index] {
+            return false;
+        }
+        index += 1;
+    }
+    true
+}
+
 /// A Bluetooth UUID in its compact or 128-bit form.
 ///
 /// 16-bit and 32-bit UUIDs are aliases for a value in the Bluetooth base UUID
@@ -63,21 +76,34 @@ impl Uuid {
         reversed
     }
 
-    /// Returns the 16-bit alias when the UUID has the Bluetooth base prefix.
+    /// Returns the 16-bit alias of the UUID.
+    ///
+    /// A `Uuid32` is accepted when it fits in 16 bits (the zero-extended form
+    /// from Core Spec Vol 3 Part B §2.5.1). A `Uuid128` is accepted when its
+    /// 128-bit value lies in the Bluetooth base UUID range and its 32-bit alias
+    /// fits in 16 bits.
     pub const fn as_u16(self) -> Option<u16> {
-        match self {
-            Self::Uuid16(uuid) => Some(uuid),
-            Self::Uuid32(uuid) if uuid <= 0xffff => Some(uuid as u16),
+        match self.as_u32() {
+            Some(uuid) if uuid <= 0xffff => Some(uuid as u16),
             _ => None,
         }
     }
 
-    /// Returns the 32-bit alias when the UUID has the Bluetooth base prefix.
+    /// Returns the 32-bit alias of the UUID.
+    ///
+    /// This succeeds for a `Uuid16` (zero-extended), a `Uuid32`, and a
+    /// `Uuid128` whose 128-bit value lies in the Bluetooth base UUID range:
+    /// the base UUID with its top 32 bits replaced by the alias.
     pub const fn as_u32(self) -> Option<u32> {
         match self {
             Self::Uuid16(uuid) => Some(uuid as u32),
             Self::Uuid32(uuid) => Some(uuid),
-            _ => None,
+            Self::Uuid128(bytes) => {
+                if !matches_base_suffix(&bytes, 4) {
+                    return None;
+                }
+                Some(u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
+            }
         }
     }
 
@@ -258,5 +284,46 @@ mod tests {
         let mut custom = BLUETOOTH_BASE_UUID;
         custom[0] = 0x01;
         assert!(!Uuid::Uuid128(custom).matches(Uuid::Uuid16(0x1101)));
+    }
+
+    #[test]
+    fn extracts_aliases_from_compact_uuids() {
+        assert_eq!(Uuid::Uuid16(0x1101).as_u16(), Some(0x1101));
+        assert_eq!(Uuid::Uuid16(0x1101).as_u32(), Some(0x0000_1101));
+        assert_eq!(Uuid::Uuid32(0x0000_1101).as_u16(), Some(0x1101));
+        assert_eq!(Uuid::Uuid32(0x0001_0000).as_u16(), None);
+        assert_eq!(Uuid::Uuid32(0x0001_0000).as_u32(), Some(0x0001_0000));
+    }
+
+    #[test]
+    fn extracts_aliases_from_128_bit_uuids_in_base_range() {
+        let uuid16 = Uuid::Uuid16(0x1101);
+        let uuid128 = Uuid::Uuid128(uuid16.to_128());
+        assert_eq!(uuid128.as_u16(), Some(0x1101));
+        assert_eq!(uuid128.as_u32(), Some(0x0000_1101));
+
+        let uuid32 = Uuid::Uuid32(0x1234_5678);
+        let uuid128 = Uuid::Uuid128(uuid32.to_128());
+        assert_eq!(uuid128.as_u32(), Some(0x1234_5678));
+        assert_eq!(uuid128.as_u16(), None);
+
+        let uuid128 = Uuid::Uuid128(Uuid::Uuid32(0x0001_0000).to_128());
+        assert_eq!(uuid128.as_u32(), Some(0x0001_0000));
+        assert_eq!(uuid128.as_u16(), None);
+
+        let base = Uuid::Uuid128(BLUETOOTH_BASE_UUID);
+        assert_eq!(base.as_u16(), Some(0));
+        assert_eq!(base.as_u32(), Some(0));
+    }
+
+    #[test]
+    fn rejects_128_bit_uuids_outside_base_range() {
+        let mut custom = BLUETOOTH_BASE_UUID;
+        custom[15] = 0xfc;
+        assert_eq!(Uuid::Uuid128(custom).as_u16(), None);
+        assert_eq!(Uuid::Uuid128(custom).as_u32(), None);
+
+        assert_eq!(Uuid::Uuid128([0x11; 16]).as_u16(), None);
+        assert_eq!(Uuid::Uuid128([0x11; 16]).as_u32(), None);
     }
 }
