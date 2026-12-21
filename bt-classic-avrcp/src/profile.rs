@@ -285,18 +285,18 @@ pub struct AvrcpConfig {
     pub control_psm_fallback: bool,
     /// L2CAP parameters used for the AVCTP control channel.
     ///
-    /// The default asks for Basic mode but accepts either mode, so a peer that
-    /// requests Enhanced Retransmission mode (CSR-based sinks such as Bose
-    /// speakers, for example) is followed and the channel settles on ERTM. Set
-    /// [`bt_classic_core::L2capChannelParams::mode`] to ERTM to ask for it
-    /// first, or narrow
+    /// The default asks for Basic mode. Under the Vol 3 Part A §5.4 state-1
+    /// precedence rules Basic wins over a peer's Enhanced Retransmission or
+    /// Streaming proposal, so a peer that requires ERTM must be matched by
+    /// setting [`bt_classic_core::L2capChannelParams::mode`] to ERTM (or to
+    /// Streaming when the peer is a state-1 ERTM device). Narrow
     /// [`bt_classic_core::L2capChannelParams::accept_modes`] to enforce a mode.
     pub control_params: L2capChannelParams,
     /// L2CAP parameters used for the browsing channel.
     ///
-    /// The default asks for Basic mode and accepts either mode, which covers
-    /// peers that require Enhanced Retransmission mode (BlueKitchen BTstack,
-    /// for example) and peers that use Basic mode.
+    /// The default asks for Basic mode. Peers that require Enhanced
+    /// Retransmission mode (BlueKitchen BTstack, for example) need this mode
+    /// set to ERTM; Basic-preferring peers use Basic.
     pub browsing_params: L2capChannelParams,
     /// Maximum SDP response size.
     pub sdp_max_bytes: u16,

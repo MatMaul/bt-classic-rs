@@ -671,19 +671,20 @@ fn retransmitted_configure_request_is_answered_again() {
 }
 
 #[test]
-fn mode_switch_waits_for_a_sibling_signaling_transaction() {
+fn mode_switch_answers_immediately_and_waits_for_a_sibling_to_reissue() {
     // A responds to a second inbound channel while the first channel's
     // Configure Request still owns the connection's single outstanding
-    // signaling transaction. The second peer asks for ERTM. The response must
-    // wait for the sibling transaction and then be preceded by the replacement
-    // Configure Request; rejecting the request with Unacceptable Parameters
-    // makes a peer that does not retry abandon the channel.
+    // signaling transaction. The second channel prefers Streaming and the peer
+    // asks for ERTM, which has higher §5.4 precedence, so the Configure
+    // Response is sent immediately (§7.1 forbids blocking it) and the
+    // replacement Configure Request is reissued when the sibling transaction
+    // completes.
     let now = Instant::from_micros(0);
     let (mut stack, controller, handle) = setup_stack(now);
     stack
         .register_psm(
             bt_classic_core::Psm::new(PSM).unwrap(),
-            PsmPolicy::accepting(672),
+            PsmPolicy::accepting(672).with_streaming(SegmentedParams::new()),
         )
         .unwrap();
 
@@ -722,12 +723,22 @@ fn mode_switch_waits_for_a_sibling_signaling_transaction() {
         "the second Configure Request cannot start while the first is outstanding"
     );
 
-    // The peer asks for ERTM on channel 2.
+    // The peer asks for ERTM on channel 2. The response is not blocked by the
+    // sibling transaction.
     feed_ertm_configure_request(&mut stack, now, handle, cid2, 9);
+    let accepted = poll_pdu(&mut stack, &controller, now);
+    assert_eq!(
+        accepted[4], 0x05,
+        "expected an immediate Configure Response"
+    );
+    assert_eq!(accepted[5], 9, "the response keeps its identifier");
+    assert_eq!(&accepted[12..14], &[0x00, 0x00], "result Success");
     assert!(
         stack.poll_acl(&mut buffer).is_none(),
-        "the mode-switch response must wait for the sibling transaction"
+        "the replacement request must wait for the sibling transaction"
     );
+    let channel2 = stack.l2cap_channel(cid2).expect("second channel vanished");
+    assert_eq!(channel2.mode, L2capMode::EnhancedRetransmission);
 
     // Completing channel 1's configuration releases the signaling channel.
     accept_our_configure(&mut stack, now, handle, cid1, configure1_id);
@@ -735,17 +746,10 @@ fn mode_switch_waits_for_a_sibling_signaling_transaction() {
     let replacement = poll_pdu(&mut stack, &controller, now);
     assert_eq!(
         replacement[4], 0x04,
-        "the replacement Configure Request must reach the peer first"
+        "the replacement Configure Request is sent when the channel frees"
     );
     assert_eq!(&replacement[8..10], &0x0043u16.to_le_bytes());
-
-    let accepted = poll_pdu(&mut stack, &controller, now);
-    assert_eq!(
-        accepted[4], 0x05,
-        "expected the deferred Configure Response"
-    );
-    assert_eq!(accepted[5], 9, "the response keeps its identifier");
-    assert_eq!(&accepted[12..14], &[0x00, 0x00], "result Success");
+    assert_eq!(replacement[16], 0x04, "expected the ERTM RFC option");
 
     accept_our_configure(&mut stack, now, handle, cid2, replacement[5]);
 

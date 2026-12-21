@@ -304,6 +304,19 @@ impl L2capMode {
     pub const fn is_segmented(self) -> bool {
         matches!(self, Self::EnhancedRetransmission | Self::Streaming)
     }
+
+    /// Returns the mode's precedence in the §5.4 state-1 algorithm.
+    ///
+    /// Basic has the highest precedence, then Enhanced Retransmission, then
+    /// Streaming. A higher value wins over a lower one.
+    #[must_use]
+    pub(crate) const fn precedence(self) -> u8 {
+        match self {
+            Self::Basic => 2,
+            Self::EnhancedRetransmission => 1,
+            Self::Streaming => 0,
+        }
+    }
 }
 
 /// A set of L2CAP modes.
@@ -555,12 +568,16 @@ pub struct L2capChannelParams {
     /// ERTM flow-control parameters, used when `mode` is Enhanced
     /// Retransmission.
     pub ertm: ErtmParams,
-    /// Modes the channel may settle on when the peer asks for another one.
+    /// Modes the channel may settle on when the peer proposes a different one.
     ///
-    /// Defaults to every supported mode, so a channel follows a peer that
-    /// requests Enhanced Retransmission or Streaming instead of failing the
-    /// configuration. Narrow it with [`Self::with_accept_modes`] to force the
-    /// preferred mode.
+    /// The channel applies the §5.4 state-1 precedence algorithm: a peer's
+    /// proposal with higher precedence than [`Self::mode`] (Basic > Enhanced
+    /// Retransmission > Streaming) is adopted when it is in this mask, while a
+    /// lower-precedence proposal is rejected with a negative Configure Response
+    /// proposing the local mode. A channel whose mask excludes the peer's mode
+    /// behaves as a state-2 device: a conflict in initial configuration
+    /// disconnects the channel. Narrow the mask with
+    /// [`Self::with_accept_modes`] to require the preferred mode.
     ///
     /// For an inbound channel, [`PsmPolicy::accept_modes`] bounds the
     /// negotiation instead: the policy belongs to the listening service and is
@@ -614,9 +631,9 @@ impl L2capChannelParams {
 
     /// Sets the modes the channel may settle on during configuration.
     ///
-    /// The preferred [`Self::mode`] does not have to be part of `accept_modes`:
-    /// the request is still sent with it, but a peer preferring another mode is
-    /// followed instead of rejected.
+    /// The preferred [`Self::mode`] should be present in `accept_modes`; the
+    /// mask bounds which higher-precedence peer proposals can be adopted and
+    /// turning it into a single mode turns the channel into a state-2 device.
     #[must_use]
     pub const fn with_accept_modes(mut self, accept_modes: L2capModeMask) -> Self {
         self.accept_modes = accept_modes;
@@ -788,12 +805,12 @@ pub struct PsmPolicy {
     ///
     /// An application accepting manually can choose any mode in this set with
     /// [`crate::Host::l2cap_accept_with_params`]. Auto-accepted channels start
-    /// with [`Self::mode`]. The configuration procedure follows a peer that
-    /// requests another mode in this set.
+    /// with [`Self::mode`] and apply the §5.4 state-1 precedence rules: a
+    /// higher-precedence proposal in this mask is adopted, a lower-precedence
+    /// one is refused with the local mode proposed. Narrow the mask to a single
+    /// mode to make the channel a state-2 device that disconnects on a conflict.
     ///
-    /// Defaults to [`L2capModeMask::ALL`], so a service interoperates with
-    /// peers that request any supported mode. Narrow it when the default mode
-    /// must be enforced.
+    /// Defaults to [`L2capModeMask::ALL`].
     pub accept_modes: L2capModeMask,
     /// Flush timeout advertised for channels using this policy.
     pub flush_timeout: Option<u16>,
@@ -861,8 +878,8 @@ impl PsmPolicy {
 
     /// Sets the ERTM parameters and prefers Enhanced Retransmission mode.
     ///
-    /// The accepted modes are unchanged, so a peer that asks for Basic mode is
-    /// still followed unless [`Self::accept_modes`] is narrowed.
+    /// Basic has higher precedence in state 1, so a peer that proposes Basic
+    /// still wins unless [`Self::accept_modes`] is narrowed to require ERTM.
     #[must_use]
     pub const fn with_ertm(mut self, ertm: ErtmParams) -> Self {
         self.mode = L2capMode::EnhancedRetransmission;
@@ -875,9 +892,9 @@ impl PsmPolicy {
 
     /// Sets the segmentation parameters and prefers Streaming mode.
     ///
-    /// The accepted modes are unchanged, so a peer that asks for Basic or
-    /// Enhanced Retransmission mode is still followed unless
-    /// [`Self::accept_modes`] is narrowed.
+    /// Basic and Enhanced Retransmission have higher precedence in state 1, so
+    /// a peer that proposes either still wins unless [`Self::accept_modes`] is
+    /// narrowed to require Streaming.
     #[must_use]
     pub const fn with_streaming(mut self, segmented: SegmentedParams) -> Self {
         self.mode = L2capMode::Streaming;

@@ -149,10 +149,12 @@ impl<
     ///
     /// Channels in `Open` or `Config` send a Disconnection Request and enter
     /// `WaitDisconnect` (the request is deferred while another signaling
-    /// transaction is outstanding). Channels that never reached configuration
-    /// (`WaitConnect`, `WaitConnectRsp`) are closed locally: no remote CID is
-    /// available to name in a request, and the peer has no established channel
-    /// to tear down (Vol 3 Part A §6.1.2, §6.1.3).
+    /// transaction is outstanding, and its RTX timer starts only when it is
+    /// sent). An inbound channel still in `WaitConnect` is pending with the
+    /// peer: it sends the final Connection Response refusal required after a
+    /// `Pending` response and removes the channel (Vol 3 Part A §4.3, §6.1.3).
+    /// An outbound `WaitConnectRsp` channel is closed locally because the peer
+    /// has no established channel yet (§6.1.2).
     pub fn l2cap_disconnect(&mut self, cid: ChannelId) -> Result<(), Error> {
         self.require_ready()?;
         let effects = self.l2cap.disconnect(cid, self.now)?;

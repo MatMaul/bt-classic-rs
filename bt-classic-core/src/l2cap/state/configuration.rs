@@ -55,7 +55,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
     }
 
     pub(super) fn start_next_configuration(&mut self, conn_index: usize, now: Instant) -> Effects {
-        let mut effects = Effects::new();
+        let effects = Effects::new();
         let Some(handle) = self.connections[conn_index]
             .as_ref()
             .map(|conn| conn.handle)
@@ -66,38 +66,6 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
             .as_ref()
             .is_some_and(|conn| conn.pending.is_some())
         {
-            return effects;
-        }
-
-        // A mode switch asked for while a sibling channel owned the signaling
-        // channel kept its Configure Response waiting. The replacement request
-        // must reach the peer before that response, while the peer is still
-        // configuring, so send it first and answer immediately afterwards.
-        if let Some(index) = self.channels.iter().position(|slot| {
-            slot.as_ref().is_some_and(|channel| {
-                channel.handle == handle
-                    && channel.state == ChannelState::Config
-                    && !channel.local_cfg_sent
-                    && channel.deferred_config_response.is_some()
-            })
-        }) {
-            let identifier = self.channels[index]
-                .as_ref()
-                .and_then(|channel| channel.deferred_config_response);
-            if self.send_configure_request(index, conn_index, now).is_ok() {
-                if let Some(channel) = self.channels[index].as_mut() {
-                    channel.deferred_config_response = None;
-                }
-                if let Some(identifier) = identifier
-                    && self
-                        .send_configure_accept(index, conn_index, identifier, 0)
-                        .is_ok()
-                    && let Some(channel) = self.channels[index].as_mut()
-                {
-                    channel.remote_cfg_rsp_sent = true;
-                }
-                self.try_open(index, &mut effects);
-            }
             return effects;
         }
 
@@ -371,6 +339,88 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
         Ok(())
     }
 
+    /// Sends a Configure Response carrying `options`, fragmenting the option
+    /// list across Continuation responses (§4.5) when it cannot fit one command.
+    ///
+    /// Returns whether the final fragment was emitted by this call.
+    pub(super) fn send_configure_response_with_options(
+        &mut self,
+        index: usize,
+        conn_index: usize,
+        identifier: u8,
+        result: u16,
+        flags: u16,
+        options: Vec<u8, MAX_CONFIG_RESPONSE_OPTIONS>,
+    ) -> Result<bool, Error> {
+        let remote_cid = self.channels[index]
+            .as_ref()
+            .and_then(|channel| channel.remote_cid)
+            .ok_or(Error::UnexpectedEvent)?;
+        if let Some(channel) = self.channels[index].as_mut() {
+            channel.config_response_tail = options;
+            channel.config_response_tail_result = result;
+        }
+        self.send_configure_response_fragment(
+            index, conn_index, remote_cid, identifier, result, flags,
+        )
+    }
+
+    /// Sends the next fragment of a stored Configure Response option list.
+    ///
+    /// Returns `(result, complete)` where `complete` is true when this fragment
+    /// carried the final options and cleared the Continuation flag.
+    pub(super) fn send_configure_response_tail(
+        &mut self,
+        index: usize,
+        conn_index: usize,
+        identifier: u8,
+        flags: u16,
+    ) -> Result<(u16, bool), Error> {
+        let (remote_cid, result) = {
+            let channel = self.channels[index]
+                .as_ref()
+                .ok_or(Error::UnexpectedEvent)?;
+            (
+                channel.remote_cid.ok_or(Error::UnexpectedEvent)?,
+                channel.config_response_tail_result,
+            )
+        };
+        let complete = self.send_configure_response_fragment(
+            index, conn_index, remote_cid, identifier, result, flags,
+        )?;
+        Ok((result, complete))
+    }
+
+    fn send_configure_response_fragment(
+        &mut self,
+        index: usize,
+        conn_index: usize,
+        remote_cid: u16,
+        identifier: u8,
+        result: u16,
+        flags: u16,
+    ) -> Result<bool, Error> {
+        let (chunk, has_more) = {
+            let channel = self.channels[index]
+                .as_mut()
+                .ok_or(Error::UnexpectedEvent)?;
+            let chunk = take_config_response_chunk(&mut channel.config_response_tail);
+            let has_more = !channel.config_response_tail.is_empty();
+            if !has_more {
+                channel.config_response_tail_result = config_result::SUCCESS;
+            }
+            (chunk, has_more)
+        };
+        let flags = if has_more {
+            flags | signal::configure_flags::CONTINUATION
+        } else {
+            flags
+        };
+        let response = configure_response_data(remote_cid, result, flags, &chunk)?;
+        self.send_response(conn_index, identifier, code::CONFIGURE_RESPONSE, &response)?;
+        Ok(!has_more)
+    }
+
     /// Sends the positive Configure Response for a peer request.
     ///
     /// A positive response carries the agreed MTU (§5.1). A successful ERTM
@@ -438,7 +488,8 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
             }
         }
 
-        let response = configure_response_data(remote_cid, config_result::SUCCESS, flags, &options);
+        let response =
+            configure_response_data(remote_cid, config_result::SUCCESS, flags, &options)?;
         self.send_response(conn_index, identifier, code::CONFIGURE_RESPONSE, &response)
     }
 
@@ -449,8 +500,8 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
     /// request still has to be answered, and the local Configure Request for the
     /// reverse direction has not been sent. Both directions are renegotiated
     /// from scratch; [`Self::try_open`] reports `Reconfigured` once both
-    /// complete. An SDU already handed to the TX path keeps draining, so the
-    /// outgoing SDU is completed without accepting new data.
+    /// complete. The caller only enters reconfiguration after the outgoing SDU
+    /// has been transmitted (and acknowledged for ERTM).
     pub(super) fn enter_reconfiguration(
         &mut self,
         index: usize,
@@ -470,7 +521,10 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
         channel.local_cfg_rsp_received = false;
         channel.local_cfg_retried = false;
         channel.local_cfg_superseded = false;
-        channel.deferred_config_response = None;
+        channel.pending_reconfig = None;
+        channel.mode_conflict_rejected = false;
+        channel.config_response_tail.clear();
+        channel.config_response_tail_result = config_result::SUCCESS;
         channel.remote_cfg_received = false;
         channel.remote_cfg_rsp_sent = false;
         channel.remote_cfg_options.clear();
@@ -491,6 +545,67 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                 owner: channel.owner,
             },
         );
+    }
+
+    /// Resumes a Configure Request deferred while the channel's outgoing SDU
+    /// was still in flight, once that SDU has completed (Vol 3 Part A §6.1.5
+    /// Table 6.7).
+    pub(super) fn resume_deferred_configuration(
+        &mut self,
+        index: usize,
+        conn_index: usize,
+        now: Instant,
+        effects: &mut Effects,
+    ) {
+        let ready = self
+            .channels
+            .get(index)
+            .and_then(|slot| slot.as_ref())
+            .is_some_and(|channel| {
+                channel.state == ChannelState::Open
+                    && channel.pending_reconfig.is_some()
+                    && !channel.has_outgoing_sdu()
+            });
+        if !ready {
+            return;
+        }
+        let Some(pending) = self.channels[index]
+            .as_mut()
+            .and_then(|channel| channel.pending_reconfig.take())
+        else {
+            return;
+        };
+        if self
+            .process_configure_request_options(index, conn_index, pending, now, effects)
+            .is_err()
+        {
+            self.protocol_errors = self.protocol_errors.saturating_add(1);
+        }
+    }
+
+    /// Resumes every ready deferred Configure Request on a connection.
+    pub(super) fn resume_ready_configurations(
+        &mut self,
+        conn_index: usize,
+        now: Instant,
+        effects: &mut Effects,
+    ) {
+        let Some(handle) = self
+            .connections
+            .get(conn_index)
+            .and_then(|slot| slot.as_ref())
+            .map(|conn| conn.handle)
+        else {
+            return;
+        };
+        for index in 0..self.channels.len() {
+            let on_handle = self.channels[index]
+                .as_ref()
+                .is_some_and(|channel| channel.handle == handle);
+            if on_handle {
+                self.resume_deferred_configuration(index, conn_index, now, effects);
+            }
+        }
     }
 
     pub(super) fn try_open(&mut self, index: usize, effects: &mut Effects) {
@@ -610,6 +725,20 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
     }
 
     pub(super) fn remove_channel(&mut self, index: usize, reason: Status, effects: &mut Effects) {
+        // Abandon any connection-level reassembly targeting this slot. The slot
+        // allocator reuses the first free entry, so a stale `RxTarget` would
+        // otherwise route the old PDU's remaining fragments into a new channel.
+        if let Some(handle) = self.channels[index].as_ref().map(|channel| channel.handle)
+            && let Some(conn_index) = self.connection_index(handle)
+            && let Some(conn) = self.connections[conn_index].as_mut()
+            && conn.rx.active
+            && matches!(
+                conn.rx.target,
+                RxTarget::Channel(target) | RxTarget::Segmented(target) if target == index
+            )
+        {
+            conn.rx.reset();
+        }
         let Some(channel) = self.channels[index].take() else {
             return;
         };
@@ -687,6 +816,44 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
             },
         );
     }
+}
+
+/// Removes as many complete options as fit in one Configure Response command
+/// from `tail`.
+///
+/// Options are never split across response fragments (§4.5). An individual
+/// option larger than one response command (only possible for an oversized
+/// unknown option, since every known proposal is far smaller) cannot be sent
+/// at all and is dropped rather than producing a partial option.
+fn take_config_response_chunk(
+    tail: &mut Vec<u8, MAX_CONFIG_RESPONSE_OPTIONS>,
+) -> Vec<u8, MAX_CONFIGURE_RESPONSE_OPTION_FRAGMENT> {
+    const LIMIT: usize = MAX_CONFIGURE_RESPONSE_OPTION_FRAGMENT;
+    let mut chunk = Vec::new();
+    while tail.len() >= 2 {
+        let option_len = 2 + usize::from(tail[1]);
+        if option_len > tail.len() {
+            tail.clear();
+            break;
+        }
+        if option_len > LIMIT {
+            for _ in 0..option_len {
+                let _ = tail.remove(0);
+            }
+            continue;
+        }
+        if chunk.len() + option_len > LIMIT {
+            break;
+        }
+        for _ in 0..option_len {
+            let byte = tail.remove(0);
+            let _ = chunk.push(byte);
+        }
+    }
+    if tail.len() == 1 {
+        tail.clear();
+    }
+    chunk
 }
 
 #[cfg(test)]

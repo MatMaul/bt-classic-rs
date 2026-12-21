@@ -18,9 +18,10 @@ use super::{
     reliability::TxFrame,
 };
 use super::{
-    signal, signal::Command, signal::CommandIter, signal::MAX_CONFIG_OPTIONS, signal::MAX_PDU,
-    signal::code, signal::config_result, signal::extended_features, signal::info_result,
-    signal::info_type, signal::option,
+    signal, signal::Command, signal::CommandIter, signal::MAX_CONFIG_OPTIONS,
+    signal::MAX_CONFIG_RESPONSE_OPTIONS, signal::MAX_CONFIGURE_RESPONSE_OPTION_FRAGMENT,
+    signal::MAX_PDU, signal::code, signal::config_result, signal::extended_features,
+    signal::info_result, signal::info_type, signal::option,
 };
 use crate::{gap::SecurityRequirements, gap::SecurityState};
 use bt_core::addr::ConnHandle;
@@ -138,9 +139,8 @@ pub(crate) enum L2capEvent {
     /// An acceptable Configure Request arrived on an OPEN channel and started a
     /// reconfiguration (Vol 3 Part A §6.1.5 Table 6.7).
     ///
-    /// New SDUs are refused while the channel is re-configured; an SDU already
-    /// accepted continues to drain, so the owner should stop feeding the
-    /// channel until [`L2capEvent::Reconfigured`] reports the outcome.
+    /// Any SDU already accepted has completed before this event. New SDUs are
+    /// refused until [`L2capEvent::Reconfigured`] reports the outcome.
     Reconfiguring {
         handle: ConnHandle,
         cid: ChannelId,
@@ -482,6 +482,18 @@ impl ConnectionState {
     }
 }
 
+/// A received Configure Request's parsed-for-dispatch fields.
+///
+/// It is used directly for a request processed immediately and retained in
+/// `Channel::pending_reconfig` while an OPEN channel completes its outgoing SDU
+/// (Vol 3 Part A §6.1.5 Table 6.7 requires that completion before a
+/// reconfiguration is entered).
+struct ReceivedConfigureRequest {
+    identifier: u8,
+    response_flags: u16,
+    options: Vec<u8, MAX_CONFIG_OPTIONS>,
+}
+
 /// A connection-oriented L2CAP channel.
 struct Channel<const L2CAP_MTU: usize> {
     handle: ConnHandle,
@@ -526,15 +538,23 @@ struct Channel<const L2CAP_MTU: usize> {
     /// Its eventual response describes the mode this channel no longer uses, so
     /// it is ignored and a replacement request is sent in the current mode.
     local_cfg_superseded: bool,
-    /// The identifier of a Configure Request from the peer whose response is
-    /// deferred until the local Configure Request completes.
+    /// A Configure Request received on an OPEN channel while its outgoing SDU
+    /// was still in flight (Vol 3 Part A §6.1.5 Table 6.7).
+    pending_reconfig: Option<ReceivedConfigureRequest>,
+    /// The channel rejected the peer's lower-precedence mode and proposed its
+    /// own in a negative Configure Response (§5.4 state-1 part two).
     ///
-    /// When the peer requests another mode while our own Configure Request is
-    /// still outstanding, the channel cannot be re-requested yet. The response
-    /// waits so the replacement request reaches the peer before it leaves the
-    /// configuration state; a peer that is already open would treat it as a
-    /// reconfiguration and may close the channel.
-    deferred_config_response: Option<u8>,
+    /// A further Configure Request that still lacks the local desired mode, or
+    /// a negative Configure Response, disconnects the channel.
+    mode_conflict_rejected: bool,
+    /// Remaining option bytes of a fragmented negative Configure Response.
+    ///
+    /// §4.5 allows a Configure Response to set the Continuation flag and send
+    /// the rest of its complete options in later responses, collected by
+    /// null-option Configure Requests.
+    config_response_tail: Vec<u8, MAX_CONFIG_RESPONSE_OPTIONS>,
+    /// The Result code repeated in each fragment of `config_response_tail`.
+    config_response_tail_result: u16,
     /// Configuration option bytes received from the peer that are not yet
     /// complete: fragments whose Continuation flag (C) was set. They are joined
     /// with later fragments and parsed as a whole once C=0 arrives (§4.4). The
@@ -570,10 +590,13 @@ struct Channel<const L2CAP_MTU: usize> {
     ///
     /// Resolving it sends the final Connection Response and either starts
     /// configuration (auto-accept) or reports the request to the application.
-    /// The channel carries no local deadline while pending; the peer's ERTX
-    /// timer governs the request, and the channel is released when the ACL link
-    /// disconnects.
+    /// The request is bounded by the local ERTX timer and a timeout sends the
+    /// owed final refusal (§4.3, §6.2.2).
     security_pending: bool,
+    /// Whether the last inbound Connection Response sent for this channel was
+    /// `Pending`. Since §4.3 requires a final Connection Response afterwards,
+    /// every local release path must send another response when this is set.
+    pending_connection_response: bool,
     /// A local disconnect could not be sent yet because another signaling
     /// transaction was outstanding. It is sent when that transaction finishes.
     disconnect_deferred: bool,
@@ -629,7 +652,10 @@ impl<const L2CAP_MTU: usize> Channel<L2CAP_MTU> {
             local_cfg_retried: false,
             config_start: None,
             local_cfg_superseded: false,
-            deferred_config_response: None,
+            pending_reconfig: None,
+            mode_conflict_rejected: false,
+            config_response_tail: Vec::new(),
+            config_response_tail_result: config_result::SUCCESS,
             remote_cfg_options: Vec::new(),
             local_cfg_rsp_options: Vec::new(),
             local_cfg_rsp_result: config_result::SUCCESS,
@@ -639,6 +665,7 @@ impl<const L2CAP_MTU: usize> Channel<L2CAP_MTU> {
             reconfig_local_mtu_floor: None,
             connect_request_id: None,
             security_pending: false,
+            pending_connection_response: false,
             disconnect_deferred: false,
             close_reason: None,
             deadline,
@@ -719,6 +746,15 @@ impl<const L2CAP_MTU: usize> Channel<L2CAP_MTU> {
         self.mode = params.mode;
         self.local_mtu = params.mtu;
         self.params = params;
+    }
+
+    /// Whether an SDU accepted by the application still has to be transmitted
+    /// (or, for ERTM, acknowledged) before the channel may enter CONFIG.
+    fn has_outgoing_sdu(&self) -> bool {
+        match self.segmented.as_ref() {
+            Some(engine) => engine.tx_active(),
+            None => self.tx_pending || !self.tx_buf.is_empty(),
+        }
     }
 
     /// Whether this channel's PDUs must be marked non-automatically-flushable.
@@ -884,6 +920,46 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
         effects
     }
 
+    /// Sends the final Connection Response owed for an inbound request that was
+    /// answered with `Pending` (§4.3) before the channel is released locally.
+    ///
+    /// A pending security request is refused as `SecurityBlock`; any other
+    /// pending request is refused as `NoResourcesAvailable`. A full signaling
+    /// queue is logged and ignored so the channel can still be released.
+    fn send_pending_connection_refusal(&mut self, conn_index: usize, index: usize) {
+        let Some((remote_cid, request_id, security_pending)) = self
+            .channels
+            .get(index)
+            .and_then(|slot| slot.as_ref())
+            .filter(|channel| channel.pending_connection_response)
+            .and_then(|channel| {
+                Some((
+                    channel.remote_cid?,
+                    channel.connect_request_id?,
+                    channel.security_pending,
+                ))
+            })
+        else {
+            return;
+        };
+        let result = if security_pending {
+            ConnectionResult::SecurityBlock
+        } else {
+            ConnectionResult::NoResourcesAvailable
+        };
+        let response = response_data(0, remote_cid, result.as_raw(), 0);
+        if self
+            .send_response(conn_index, request_id, code::CONNECTION_RESPONSE, &response)
+            .is_err()
+        {
+            warn!(
+                "l2cap",
+                "connection response dropped",
+                u16("cid", remote_cid)
+            );
+        }
+    }
+
     /// Rejects inbound requests on `handle` that are waiting for link security
     /// after authentication or pairing conclusively failed.
     ///
@@ -1038,11 +1114,11 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
             self.send_response(conn_index, request_id, code::CONNECTION_RESPONSE, &response)?;
             if let Some(channel) = self.channels[index].as_mut() {
                 channel.security_pending = false;
+                channel.pending_connection_response = false;
                 channel.state = ChannelState::Config;
                 channel.local_cfg_sent = false;
                 channel.local_cfg_rsp_received = false;
                 channel.local_cfg_retried = false;
-                channel.deferred_config_response = None;
                 channel.remote_cfg_received = false;
                 channel.remote_cfg_rsp_sent = false;
                 channel.start_configuration(now, self.rtx);
@@ -1153,13 +1229,17 @@ fn configure_response_data(
     result: u16,
     flags: u16,
     echo: &[u8],
-) -> Vec<u8, MAX_PDU> {
+) -> Result<Vec<u8, MAX_PDU>, Error> {
     let mut data = Vec::new();
-    let _ = data.extend_from_slice(&source_cid.to_le_bytes());
-    let _ = data.extend_from_slice(&flags.to_le_bytes());
-    let _ = data.extend_from_slice(&result.to_le_bytes());
-    let _ = data.extend_from_slice(echo);
-    data
+    data.extend_from_slice(&source_cid.to_le_bytes())
+        .map_err(|_| Error::BufferTooSmall)?;
+    data.extend_from_slice(&flags.to_le_bytes())
+        .map_err(|_| Error::BufferTooSmall)?;
+    data.extend_from_slice(&result.to_le_bytes())
+        .map_err(|_| Error::BufferTooSmall)?;
+    data.extend_from_slice(echo)
+        .map_err(|_| Error::BufferTooSmall)?;
+    Ok(data)
 }
 
 #[cfg(test)]
@@ -1293,8 +1373,11 @@ mod tests {
         assert_eq!(channel.state, ChannelState::WaitConnect);
         assert_eq!(channel.remote_cid, Some(SOURCE_CID));
 
-        // No local deadline: the request is governed by the peer's ERTX timer.
-        assert_eq!(state.next_deadline(), None);
+        // The Pending response is bounded by the local ERTX timer too.
+        assert_eq!(
+            state.next_deadline(),
+            Some(now.wrapping_add(Duration::from_secs(300)))
+        );
 
         let effects = state.set_security(handle, encrypted(), now);
         assert!(effects.is_empty());

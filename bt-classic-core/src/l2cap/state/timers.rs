@@ -103,6 +103,14 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                     });
                 }
             });
+            if self.channels[index].as_ref().is_some_and(|channel| {
+                channel.state == ChannelState::WaitConnect && channel.pending_connection_response
+            }) && let Some(conn_index) = conn_index
+            {
+                // §4.3: a Pending Connection Response must be followed by
+                // another Connection Response even when the wait times out.
+                self.send_pending_connection_refusal(conn_index, index);
+            }
             self.remove_channel(index, Status::HOST_TIMEOUT, &mut effects);
             if let Some(conn_index) = conn_index {
                 merge_effects(&mut effects, self.start_next_configuration(conn_index, now));

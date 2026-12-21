@@ -908,9 +908,9 @@ fn configuration_rejection_closes_the_channel() {
         .handle_acl_data(now, handle, PbFlag::Complete, &packet)
         .unwrap();
 
-    // The stack now sends a Configure Request; reject it. The default channel
-    // accepts both modes, so the stack retries once in ERTM after querying the
-    // peer's Extended Feature Mask.
+    // The stack now sends a Basic Configure Request; reject it. Basic has the
+    // highest §5.4 state-1 precedence, so there is no lower-precedence mode to
+    // fall back to and the channel closes instead of retrying in ERTM.
     let configure_request = poll_pdu(&mut stack, &controller, now);
     let configure_request_id = configure_request[5];
     let mut configure_response = Vec::new();
@@ -923,19 +923,11 @@ fn configuration_rejection_closes_the_channel() {
         .handle_acl_data(now, handle, PbFlag::Complete, &packet)
         .unwrap();
 
-    let query = poll_pdu(&mut stack, &controller, now);
-    answer_feature_query(&mut stack, now, handle, &query);
-
-    let retry = poll_pdu(&mut stack, &controller, now);
-    assert_eq!(retry[4], 0x04, "expected a replacement Configure Request");
-    assert_eq!(retry[16], 0x04, "expected the RFC option in the ERTM retry");
-    let retry_id = retry[5];
-    let response = signal_command(0x05, retry_id, &configure_response);
-    let packet = l2cap_pdu(SIGNALING_CID, &response);
-    stack
-        .handle_acl_data(now, handle, PbFlag::Complete, &packet)
-        .unwrap();
-
+    let mut buffer = [0u8; 1024];
+    assert!(
+        stack.poll_acl(&mut buffer).is_none(),
+        "no lower-precedence fallback request may be sent"
+    );
     let events = drain(&mut stack);
     assert!(
         events

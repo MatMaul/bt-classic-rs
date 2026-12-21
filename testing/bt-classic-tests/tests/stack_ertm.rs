@@ -903,9 +903,9 @@ fn option_present(options: &[u8], wanted: u8) -> bool {
     false
 }
 
-/// Opens an outbound Basic channel and returns its local CID and the
+/// Opens an outbound Streaming channel and returns its local CID and the
 /// identifier of the Configure Request it emitted.
-fn open_outbound_basic(
+fn open_outbound_streaming(
     stack: &mut DefaultHost,
     controller: &FakeController,
     now: Instant,
@@ -916,7 +916,7 @@ fn open_outbound_basic(
             now,
             handle,
             bt_classic_core::Psm::new(PSM).unwrap(),
-            L2capChannelParams::basic(672),
+            L2capChannelParams::streaming(672, SegmentedParams::new()),
         )
         .unwrap();
 
@@ -933,9 +933,22 @@ fn open_outbound_basic(
         .handle_acl_data(now, handle, PbFlag::Complete, &packet)
         .unwrap();
 
+    // A segmented preference queries the peer's Extended Feature Mask first.
+    // Advertise ERTM, Streaming, and FCS so the initial request keeps Streaming.
+    let query = poll_pdu(stack, controller, now);
+    assert_eq!(query[4], 0x0a, "expected an Information Request");
+    answer_feature_query_with_mask(
+        stack,
+        now,
+        handle,
+        &query,
+        (1u32 << 3) | (1u32 << 4) | (1u32 << 5),
+    );
+
     let configure = poll_pdu(stack, controller, now);
     assert_eq!(configure[4], 0x04, "expected a Configure Request");
-    assert_eq!(&configure[12..], &[0x01, 0x02, 0xa0, 0x02]);
+    assert_eq!(configure[16], 0x04, "expected the Streaming RFC option");
+    assert_eq!(configure[18], L2capMode::Streaming.as_raw());
     (cid, configure[5])
 }
 
@@ -983,11 +996,11 @@ fn accept_our_configure(
 
 #[test]
 fn ertm_request_after_local_config_is_renegotiated_before_the_response() {
-    // Captured from a Bose speaker: it accepts our Basic request, then asks for
-    // ERTM. The replacement request must reach the peer before our Configure
-    // Response. Once the peer has that response it may open the channel, and a
-    // Configure Request on an open channel is a reconfiguration that it rejects
-    // by closing the link.
+    // The channel prefers Streaming and the peer requests ERTM, which has
+    // higher §5.4 state-1 precedence. The replacement request must reach the
+    // peer before our Configure Response. Once the peer has that response it
+    // may open the channel, and a Configure Request on an open channel is a
+    // reconfiguration that it rejects by closing the link.
     let now = Instant::from_micros(0);
     let controller = FakeController::default();
     let mut stack = initialized(&controller, now);
@@ -995,7 +1008,7 @@ fn ertm_request_after_local_config_is_renegotiated_before_the_response() {
     establish_link(&mut stack, &controller, now, handle, PEER_A);
     drain(&mut stack);
 
-    let (cid, configure_id) = open_outbound_basic(&mut stack, &controller, now, handle);
+    let (cid, configure_id) = open_outbound_streaming(&mut stack, &controller, now, handle);
     accept_our_configure(&mut stack, now, handle, cid, configure_id);
 
     feed_peers_ertm_request(&mut stack, now, handle, cid, 9);
@@ -1029,10 +1042,12 @@ fn ertm_request_after_local_config_is_renegotiated_before_the_response() {
 }
 
 #[test]
-fn ertm_request_while_a_configure_request_is_outstanding_is_deferred() {
-    // The peer asks for ERTM before answering our Basic request. The response
-    // to the peer must wait so the replacement request can be sent first, while
-    // the peer is still in the configuration state.
+fn ertm_request_while_a_configure_request_is_outstanding_answers_immediately() {
+    // The peer asks for ERTM before answering our Streaming request. Since
+    // ERTM has higher §5.4 precedence, the peer's request is accepted and its
+    // Configure Response is sent immediately (§7.1 forbids blocking it). The
+    // replacement Configure Request is reissued once our superseded request's
+    // response arrives.
     let now = Instant::from_micros(0);
     let controller = FakeController::default();
     let mut stack = initialized(&controller, now);
@@ -1040,25 +1055,24 @@ fn ertm_request_while_a_configure_request_is_outstanding_is_deferred() {
     establish_link(&mut stack, &controller, now, handle, PEER_A);
     drain(&mut stack);
 
-    let (cid, configure_id) = open_outbound_basic(&mut stack, &controller, now, handle);
+    let (cid, configure_id) = open_outbound_streaming(&mut stack, &controller, now, handle);
 
     feed_peers_ertm_request(&mut stack, now, handle, cid, 9);
 
-    let mut buffer = [0u8; 1024];
-    assert!(
-        stack.poll_acl(&mut buffer).is_none(),
-        "the response must wait for the outstanding request"
+    let accepted = poll_pdu(&mut stack, &controller, now);
+    assert_eq!(accepted[4], 0x05);
+    assert_eq!(
+        accepted[5], 9,
+        "the immediate response keeps its identifier"
     );
+    assert_eq!(&accepted[12..14], &[0x00, 0x00], "result Success");
 
     accept_our_configure(&mut stack, now, handle, cid, configure_id);
 
     let replacement = poll_pdu(&mut stack, &controller, now);
     assert_eq!(replacement[4], 0x04, "expected the replacement request");
-
-    let accepted = poll_pdu(&mut stack, &controller, now);
-    assert_eq!(accepted[4], 0x05);
-    assert_eq!(accepted[5], 9, "the deferred response keeps its identifier");
-    assert_eq!(&accepted[12..14], &[0x00, 0x00], "result Success");
+    assert_eq!(replacement[16], 0x04, "expected the ERTM RFC option");
+    assert_eq!(replacement[18], L2capMode::EnhancedRetransmission.as_raw());
 
     accept_our_configure(&mut stack, now, handle, cid, replacement[5]);
 

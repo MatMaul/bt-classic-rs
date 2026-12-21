@@ -400,12 +400,17 @@ fn command(command_code: u8, identifier: u8, data: &[u8]) -> std::vec::Vec<u8> {
 }
 
 fn basic_configure_request(destination_cid: u16, identifier: u8) -> std::vec::Vec<u8> {
-    let mut data = std::vec::Vec::new();
-    data.extend_from_slice(&destination_cid.to_le_bytes());
-    data.extend_from_slice(&0u16.to_le_bytes());
-    data.extend_from_slice(&[option::MTU, 2]);
-    data.extend_from_slice(&MIN_MTU.to_le_bytes());
-    signal_pdu(&command(code::CONFIGURE_REQUEST, identifier, &data))
+    let mut options = std::vec::Vec::new();
+    options.extend_from_slice(&[option::MTU, 2]);
+    options.extend_from_slice(&MIN_MTU.to_le_bytes());
+    // Spell out Basic mode so a reconfiguration of an ERTM channel explicitly
+    // requests the downgrade instead of inheriting the previous mode (§4.4).
+    options.extend_from_slice(&signal::encode_mode_option(
+        L2capMode::Basic,
+        &SegmentedParams::new(),
+        &ErtmParams::new(),
+    ));
+    configure_request_with_flags(destination_cid, identifier, 0, &options)
 }
 
 /// An ERTM Configure Request matching [`configure_state`]'s preference, so
@@ -619,11 +624,11 @@ fn state1_downgrade_is_accepted(direction: ChannelDirection) {
     assert!(!channel.local_cfg_rsp_received);
 }
 
-/// A mode the channel genuinely requires (state 2) is still refused, with
-/// the local mode proposed in the negative response.
+/// A mode the channel genuinely requires (state 2) is refused and the channel
+/// is disconnected, per §5.4 state 2.
 fn required_mode_is_rejected(direction: ChannelDirection) {
     let now = Instant::from_micros(0);
-    let (mut state, handle, local_cid, _) =
+    let (mut state, handle, local_cid, configure_id) =
         configure_state(direction, L2capModeMask::ENHANCED_RETRANSMISSION);
 
     state
@@ -649,12 +654,27 @@ fn required_mode_is_rejected(direction: ChannelDirection) {
     );
     assert_eq!(response[16], L2capMode::EnhancedRetransmission.as_raw());
 
-    // No replacement request is sent for a mode conflict that no retry can
-    // settle; the channel stays configurable until the peer answers.
-    let mut out = [0u8; 64];
-    assert!(state.poll_tx(&mut out, 64, now).is_none());
+    // §5.4 state 2: the channel must be disconnected. Our own Configure
+    // Request is still outstanding, so the Disconnection Request is deferred.
     let channel = state.channels.iter().flatten().next().unwrap();
     assert_eq!(channel.mode, L2capMode::EnhancedRetransmission);
+    assert_eq!(channel.state, ChannelState::WaitDisconnect);
+    assert!(channel.disconnect_deferred);
+    let mut out = [0u8; 64];
+    assert!(state.poll_tx(&mut out, 64, now).is_none());
+
+    // Its response releases the transaction and sends the Disconnection
+    // Request.
+    state
+        .receive(
+            handle,
+            PbFlag::Complete,
+            &configure_response(local_cid, configure_id, config_result::SUCCESS),
+            now,
+        )
+        .unwrap();
+    let request = poll_signaling(&mut state, now);
+    assert_eq!(request[4], code::DISCONNECTION_REQUEST);
 }
 
 #[test]
@@ -941,8 +961,15 @@ fn disconnect_in_wait_connect_is_local() {
             .flatten()
             .all(|channel| channel.local_cid != local_cid)
     );
-    // The channel never entered configuration, so no Disconnection Request is
-    // sent.
+    // §4.3: the Pending response must be followed by a final refusal; no
+    // Disconnection Request is sent because no channel was established.
+    let refusal = poll_signaling(&mut state, now);
+    assert_eq!(refusal[4], code::CONNECTION_RESPONSE);
+    assert_eq!(refusal[5], 1);
+    assert_eq!(
+        response_result(&refusal),
+        ConnectionResult::NoResourcesAvailable.as_raw()
+    );
     let mut out = [0u8; 64];
     assert!(state.poll_tx(&mut out, 64, now).is_none());
 }
@@ -1326,7 +1353,7 @@ fn configure_request_in_open_renegotiates_both_directions() {
     );
 }
 
-/// A mode change from Basic to ERTM on an OPEN channel follows the state-1
+/// A mode change from Streaming to ERTM on an OPEN channel follows the state-1
 /// precedence rule and reopens in the requested mode.
 #[test]
 fn mode_upgrade_in_open_is_accepted() {
@@ -1338,6 +1365,9 @@ fn mode_upgrade_in_open_is_accepted() {
         .flatten()
         .find(|channel| channel.local_cid == local_cid)
     {
+        let mut params = channel.params;
+        params.mode = L2capMode::Streaming;
+        channel.set_params(params);
         channel.accept_modes = L2capModeMask::ALL;
     }
     force_open(&mut state, handle, local_cid);
@@ -1395,6 +1425,57 @@ fn mode_upgrade_in_open_is_accepted() {
             .map(|channel| channel.mode),
         Some(L2capMode::EnhancedRetransmission)
     );
+}
+
+/// §5.4 state 1: Basic has the highest precedence. An ERTM proposal on an OPEN
+/// Basic channel is refused with a negative response proposing Basic, and the
+/// channel stays OPEN with its mode unchanged.
+#[test]
+fn basic_precedence_rejects_ertm_in_open_reconfiguration() {
+    let now = Instant::from_micros(0);
+    let (mut state, handle, local_cid) = basic_inbound_config();
+    if let Some(channel) = state
+        .channels
+        .iter_mut()
+        .flatten()
+        .find(|channel| channel.local_cid == local_cid)
+    {
+        channel.accept_modes = L2capModeMask::ALL;
+    }
+    force_open(&mut state, handle, local_cid);
+
+    let effects = state
+        .receive(
+            handle,
+            PbFlag::Complete,
+            &ertm_configure_request(local_cid, 5),
+            now,
+        )
+        .unwrap();
+    assert!(
+        effects.is_empty(),
+        "no reconfiguration may start: {effects:?}"
+    );
+
+    let response = poll_signaling(&mut state, now);
+    assert_eq!(response[4], code::CONFIGURE_RESPONSE);
+    assert_eq!(response[5], 5);
+    assert_eq!(
+        response_result(&response),
+        config_result::UNACCEPTABLE_PARAMETERS
+    );
+    assert_eq!(
+        response[16],
+        L2capMode::Basic.as_raw(),
+        "the rejection must propose the higher-precedence local mode"
+    );
+    let mut out = [0u8; 64];
+    assert!(state.poll_tx(&mut out, 64, now).is_none());
+
+    let channel = state.channels.iter().flatten().next().unwrap();
+    assert_eq!(channel.state, ChannelState::Open);
+    assert_eq!(channel.mode, L2capMode::Basic);
+    assert!(channel.mode_conflict_rejected);
 }
 
 /// A reconfiguration whose reverse request cannot be sent yet (a sibling
@@ -3894,4 +3975,645 @@ fn streaming_channel_reports_received_sdus() {
             .iframes_received,
         1
     );
+}
+
+/// §5.4 state-1 part two: a lower-precedence mode proposed to a state-1 channel
+/// is rejected with the local mode proposed, and a second request that still
+/// lacks the desired mode disconnects the channel.
+#[test]
+fn lower_precedence_mode_conflict_is_rejected_then_disconnected() {
+    let now = Instant::from_micros(0);
+    let (mut state, handle, local_cid, _) =
+        configure_state(ChannelDirection::Inbound, L2capModeMask::ALL);
+    let segmented = SegmentedParams::new();
+
+    state
+        .receive(
+            handle,
+            PbFlag::Complete,
+            &streaming_configure_request(local_cid, 9, &segmented),
+            now,
+        )
+        .unwrap();
+    let response = poll_signaling(&mut state, now);
+    assert_eq!(response[4], code::CONFIGURE_RESPONSE);
+    assert_eq!(response[5], 9);
+    assert_eq!(
+        response_result(&response),
+        config_result::UNACCEPTABLE_PARAMETERS
+    );
+    assert_eq!(response[16], L2capMode::EnhancedRetransmission.as_raw());
+    let channel = state.channels.iter().flatten().next().unwrap();
+    assert_eq!(channel.mode, L2capMode::EnhancedRetransmission);
+    assert!(channel.mode_conflict_rejected);
+
+    // A second Streaming proposal still lacks ERTM: disconnect.
+    state
+        .receive(
+            handle,
+            PbFlag::Complete,
+            &streaming_configure_request(local_cid, 10, &segmented),
+            now,
+        )
+        .unwrap();
+    let channel = state.channels.iter().flatten().next().unwrap();
+    assert_eq!(channel.state, ChannelState::WaitDisconnect);
+    let mut out = [0u8; 64];
+    assert!(state.poll_tx(&mut out, 64, now).is_none());
+}
+
+/// §5.4 state-1 part two: receiving a negative Configure Response while a lower
+/// mode conflict was rejected disconnects the channel.
+#[test]
+fn negative_configure_response_in_mode_conflict_disconnects() {
+    let now = Instant::from_micros(0);
+    let (mut state, handle, local_cid, configure_id) =
+        configure_state(ChannelDirection::Inbound, L2capModeMask::ALL);
+    let segmented = SegmentedParams::new();
+    state
+        .receive(
+            handle,
+            PbFlag::Complete,
+            &streaming_configure_request(local_cid, 9, &segmented),
+            now,
+        )
+        .unwrap();
+    let _ = poll_signaling(&mut state, now);
+
+    state
+        .receive(
+            handle,
+            PbFlag::Complete,
+            &configure_response(
+                local_cid,
+                configure_id,
+                config_result::UNACCEPTABLE_PARAMETERS,
+            ),
+            now,
+        )
+        .unwrap();
+    let request = poll_signaling(&mut state, now);
+    assert_eq!(request[4], code::DISCONNECTION_REQUEST);
+    assert_eq!(
+        state
+            .channels
+            .iter()
+            .flatten()
+            .next()
+            .map(|channel| channel.state),
+        Some(ChannelState::WaitDisconnect)
+    );
+}
+
+/// §4.4/§5.1: an omitted MTU or RFC option during a reconfiguration keeps the
+/// previously agreed value instead of reverting to the default.
+#[test]
+fn reconfiguration_omitted_options_keep_previous_values() {
+    let now = Instant::from_micros(0);
+
+    let (mut state, handle, local_cid) = open_ertm_channel();
+    if let Some(channel) = state
+        .channels
+        .iter_mut()
+        .flatten()
+        .find(|channel| channel.local_cid == local_cid)
+    {
+        channel.remote_mtu = Some(1000);
+    }
+    let previous_segmented = state
+        .channels
+        .iter()
+        .flatten()
+        .find(|channel| channel.local_cid == local_cid)
+        .and_then(|channel| channel.remote_segmented);
+    let effects = state
+        .receive(
+            handle,
+            PbFlag::Complete,
+            &configure_request_with_flags(local_cid, 9, 0, &[]),
+            now,
+        )
+        .unwrap();
+    assert!(
+        matches!(
+            effects.as_slice(),
+            [L2capEvent::Reconfiguring { cid, mtu, .. }]
+                if *cid == ChannelId::from_raw(local_cid) && *mtu == 1000
+        ),
+        "the omitted MTU must keep the previous value: {effects:?}"
+    );
+    let response = poll_signaling(&mut state, now);
+    assert_eq!(response[4], code::CONFIGURE_RESPONSE);
+    assert_eq!(response_result(&response), config_result::SUCCESS);
+    let channel = state
+        .channels
+        .iter()
+        .flatten()
+        .find(|channel| channel.local_cid == local_cid)
+        .unwrap();
+    assert_eq!(channel.mode, L2capMode::EnhancedRetransmission);
+    assert_eq!(channel.remote_mode, Some(L2capMode::EnhancedRetransmission));
+    assert_eq!(channel.remote_mtu, Some(1000));
+    assert_eq!(channel.remote_segmented, previous_segmented);
+    assert!(channel.remote_ertm.is_some());
+
+    // Completing the reverse direction reports the preserved MTU as well.
+    let reverse = poll_signaling(&mut state, now);
+    assert_eq!(reverse[4], code::CONFIGURE_REQUEST);
+    let effects = state
+        .receive(
+            handle,
+            PbFlag::Complete,
+            &configure_response(local_cid, reverse[5], config_result::SUCCESS),
+            now,
+        )
+        .unwrap();
+    assert!(
+        matches!(
+            effects.as_slice(),
+            [L2capEvent::Reconfigured { mtu, .. }] if *mtu == 1000
+        ),
+        "the completion must keep the previous MTU: {effects:?}"
+    );
+
+    // The same rule applies to a Basic channel whose previous MTU is not 672.
+    let (mut state, handle, local_cid) = basic_inbound_config();
+    if let Some(channel) = state
+        .channels
+        .iter_mut()
+        .flatten()
+        .find(|channel| channel.local_cid == local_cid)
+    {
+        channel.remote_mtu = Some(1500);
+        channel.remote_mode = Some(L2capMode::Basic);
+    }
+    force_open(&mut state, handle, local_cid);
+    let effects = state
+        .receive(
+            handle,
+            PbFlag::Complete,
+            &configure_request_with_flags(local_cid, 9, 0, &[]),
+            now,
+        )
+        .unwrap();
+    assert!(
+        matches!(
+            effects.as_slice(),
+            [L2capEvent::Reconfiguring { mtu, .. }] if *mtu == 1500
+        ),
+        "the omitted MTU must keep the previous value: {effects:?}"
+    );
+    let channel = state.channels.iter().flatten().next().unwrap();
+    assert_eq!(channel.remote_mtu, Some(1500));
+}
+
+/// §4.3/API-001: an inbound pending request timed out locally must still send
+/// the final Connection Response.
+#[test]
+fn timed_out_pending_inbound_request_sends_final_refusal() {
+    let now = Instant::from_micros(0);
+    let mut state = L2capState::<2, 4, 64>::new(Duration::from_secs(30), Duration::from_secs(300));
+    let handle = ConnHandle::new(1).unwrap();
+    state
+        .register_psm(TEST_PSM, PsmPolicy::manual(MIN_MTU))
+        .unwrap();
+    state.add_connection(handle).unwrap();
+
+    let mut data = std::vec::Vec::new();
+    data.extend_from_slice(&TEST_PSM.to_le_bytes());
+    data.extend_from_slice(&PEER_CID.to_le_bytes());
+    let effects = state
+        .receive(
+            handle,
+            PbFlag::Complete,
+            &signal_pdu(&command(code::CONNECTION_REQUEST, 4, &data)),
+            now,
+        )
+        .unwrap();
+    let cid = match effects.as_slice() {
+        [L2capEvent::ChannelRequest { cid, .. }] => *cid,
+        other => panic!("expected a channel request, got {other:?}"),
+    };
+    let pending = poll_signaling(&mut state, now);
+    assert_eq!(
+        response_result(&pending),
+        ConnectionResult::Pending.as_raw()
+    );
+
+    let expired = now.wrapping_add(Duration::from_secs(301));
+    let effects = state.handle_timeout(expired);
+    assert!(matches!(
+        effects.as_slice(),
+        [L2capEvent::ChannelClosed { cid: closed, .. }] if *closed == cid
+    ));
+    let refusal = poll_signaling(&mut state, expired);
+    assert_eq!(refusal[4], code::CONNECTION_RESPONSE);
+    assert_eq!(refusal[5], 4);
+    assert_eq!(
+        response_result(&refusal),
+        ConnectionResult::NoResourcesAvailable.as_raw()
+    );
+    assert!(state.channels.iter().flatten().next().is_none());
+}
+
+/// §4.3: a security-pending request gets an ERTX bound and sends the final
+/// Connection Response when it expires.
+#[test]
+fn timed_out_security_pending_request_sends_security_block() {
+    let now = Instant::from_micros(0);
+    let mut state = L2capState::<2, 4, 64>::new(Duration::from_secs(30), Duration::from_secs(300));
+    let handle = ConnHandle::new(1).unwrap();
+    state
+        .register_psm(
+            TEST_PSM,
+            PsmPolicy::accepting(MIN_MTU).with_security(SecurityRequirements::encrypted()),
+        )
+        .unwrap();
+    state.add_connection(handle).unwrap();
+    let mut data = std::vec::Vec::new();
+    data.extend_from_slice(&TEST_PSM.to_le_bytes());
+    data.extend_from_slice(&PEER_CID.to_le_bytes());
+    state
+        .receive(
+            handle,
+            PbFlag::Complete,
+            &signal_pdu(&command(code::CONNECTION_REQUEST, 6, &data)),
+            now,
+        )
+        .unwrap();
+    let pending = poll_signaling(&mut state, now);
+    assert_eq!(
+        response_result(&pending),
+        ConnectionResult::Pending.as_raw()
+    );
+    assert_eq!(
+        state.next_deadline(),
+        Some(now.wrapping_add(Duration::from_secs(300)))
+    );
+
+    let expired = now.wrapping_add(Duration::from_secs(301));
+    let effects = state.handle_timeout(expired);
+    assert!(matches!(
+        effects.as_slice(),
+        [L2capEvent::ChannelClosed { .. }]
+    ));
+    let refusal = poll_signaling(&mut state, expired);
+    assert_eq!(refusal[4], code::CONNECTION_RESPONSE);
+    assert_eq!(refusal[5], 6);
+    assert_eq!(
+        response_result(&refusal),
+        ConnectionResult::SecurityBlock.as_raw()
+    );
+}
+
+/// §6.1.5 Table 6.7: a reconfiguration on an OPEN Basic channel waits for the
+/// outgoing SDU to be transmitted before entering CONFIG and answering.
+#[test]
+fn reconfiguration_waits_for_outgoing_basic_sdu() {
+    let now = Instant::from_micros(0);
+    let (mut state, handle, local_cid) = basic_inbound_config();
+    force_open(&mut state, handle, local_cid);
+    state
+        .send(ChannelId::from_raw(local_cid), b"hello")
+        .unwrap();
+
+    let effects = state
+        .receive(
+            handle,
+            PbFlag::Complete,
+            &basic_configure_request(local_cid, 9),
+            now,
+        )
+        .unwrap();
+    assert!(
+        effects.is_empty(),
+        "the reconfiguration must be deferred: {effects:?}"
+    );
+    let channel = state
+        .channels
+        .iter()
+        .flatten()
+        .find(|channel| channel.local_cid == local_cid)
+        .unwrap();
+    assert_eq!(channel.state, ChannelState::Open);
+    assert!(channel.pending_reconfig.is_some());
+    assert!(!channel.remote_cfg_rsp_sent);
+
+    // The data PDU drains first.
+    let mut out = [0u8; 64];
+    let tx = state.poll_tx(&mut out, 64, now).expect("data PDU");
+    assert_eq!(tx.pb, PbFlag::FirstNonFlushable);
+
+    // The next poll resumes the reconfiguration and queues the response.
+    let response = poll_signaling(&mut state, now);
+    assert_eq!(response[4], code::CONFIGURE_RESPONSE);
+    assert_eq!(response[5], 9);
+    assert_eq!(response_result(&response), config_result::SUCCESS);
+    let effects = state.take_deferred_effects();
+    assert!(
+        effects.iter().any(|event| matches!(
+            event,
+            L2capEvent::Reconfiguring { cid, .. } if *cid == ChannelId::from_raw(local_cid)
+        )),
+        "the deferred reconfiguration must start: {effects:?}"
+    );
+    let channel = state
+        .channels
+        .iter()
+        .flatten()
+        .find(|channel| channel.local_cid == local_cid)
+        .unwrap();
+    assert_eq!(channel.state, ChannelState::Config);
+    assert!(channel.pending_reconfig.is_none());
+    assert!(channel.remote_cfg_rsp_sent);
+}
+
+/// §6.1.5 Table 6.7: an ERTM reconfiguration waits until the outgoing SDU is
+/// acknowledged by the peer.
+#[test]
+fn reconfiguration_waits_for_ertm_sdu_acknowledgement() {
+    let now = Instant::from_micros(0);
+    let (mut state, handle, local_cid) = open_ertm_channel();
+    state
+        .send(ChannelId::from_raw(local_cid), &[0x5a; 8])
+        .unwrap();
+    let mut out = [0u8; 64];
+    let tx = state.poll_tx(&mut out, 64, now).expect("I-frame");
+    assert_eq!(tx.pb, PbFlag::FirstNonFlushable);
+
+    let mut requested = ErtmParams::new();
+    requested.retransmission_timeout = 5_000;
+    let effects = state
+        .receive(
+            handle,
+            PbFlag::Complete,
+            &ertm_configure_request_with(local_cid, 11, &requested),
+            now,
+        )
+        .unwrap();
+    assert!(
+        effects.is_empty(),
+        "the reconfiguration must wait for the ack: {effects:?}"
+    );
+
+    let ack = TxFrame::S {
+        function: frame::Supervisory::Rr,
+        req_seq: 1,
+        poll: false,
+        final_bit: false,
+    };
+    let mut ack_buf = [0u8; 32];
+    let len = reliability::write_frame(&ack, local_cid, true, &[], 0, &mut ack_buf);
+    let effects = state
+        .receive(handle, PbFlag::Complete, &ack_buf[..len], now)
+        .unwrap();
+    assert!(
+        effects.iter().any(|event| matches!(
+            event,
+            L2capEvent::Reconfiguring { cid, .. } if *cid == ChannelId::from_raw(local_cid)
+        )),
+        "the acknowledged SDU must resume the reconfiguration: {effects:?}"
+    );
+    let response = poll_signaling(&mut state, now);
+    assert_eq!(response[4], code::CONFIGURE_RESPONSE);
+    assert_eq!(response_result(&response), config_result::SUCCESS);
+    let channel = state
+        .channels
+        .iter()
+        .flatten()
+        .find(|channel| channel.local_cid == local_cid)
+        .unwrap();
+    assert_eq!(channel.state, ChannelState::Config);
+    assert_eq!(channel.params.ertm.retransmission_timeout, 5_000);
+}
+
+/// §4.5: a negative Configure Response whose option list exceeds one command is
+/// sent as Continuation fragments instead of failing silently.
+#[test]
+fn negative_configure_response_fragments_unknown_options() {
+    let now = Instant::from_micros(0);
+    let (mut state, handle, local_cid) = basic_inbound_config();
+    let mut options = std::vec::Vec::new();
+    options.extend_from_slice(&[0x7f, 26]);
+    options.extend_from_slice(&[0x11; 26]);
+    options.extend_from_slice(&[0x7e, 26]);
+    options.extend_from_slice(&[0x22; 26]);
+    assert_eq!(options.len(), 56);
+
+    state
+        .receive(
+            handle,
+            PbFlag::Complete,
+            &configure_request_with_flags(local_cid, 9, 0, &options),
+            now,
+        )
+        .unwrap();
+    let first = poll_signaling(&mut state, now);
+    assert_eq!(first[4], code::CONFIGURE_RESPONSE);
+    assert_eq!(response_result(&first), config_result::UNKNOWN_OPTIONS);
+    assert_eq!(
+        response_flags(&first),
+        signal::configure_flags::CONTINUATION
+    );
+    assert_eq!(&first[14..], &options[..28]);
+
+    // The peer collects the remaining complete option with a null request.
+    state
+        .receive(
+            handle,
+            PbFlag::Complete,
+            &configure_request_with_flags(local_cid, 10, 0, &[]),
+            now,
+        )
+        .unwrap();
+    let second = poll_signaling(&mut state, now);
+    assert_eq!(second[4], code::CONFIGURE_RESPONSE);
+    assert_eq!(second[5], 10);
+    assert_eq!(response_result(&second), config_result::UNKNOWN_OPTIONS);
+    assert_eq!(response_flags(&second), 0);
+    assert_eq!(&second[14..], &options[28..]);
+    assert_eq!(state.protocol_errors(), 0);
+    assert_eq!(
+        state.channels.iter().flatten().next().map(|c| c.state),
+        Some(ChannelState::Config)
+    );
+}
+
+/// An unknown option too large to fit even one response command still produces
+/// a valid complete-option response instead of no response at all.
+#[test]
+fn oversized_single_unknown_option_still_gets_a_response() {
+    let now = Instant::from_micros(0);
+    let (mut state, handle, local_cid) = basic_inbound_config();
+    let mut options = std::vec::Vec::new();
+    options.extend_from_slice(&[0x7f, 54]);
+    options.extend_from_slice(&[0x33; 54]);
+    assert_eq!(options.len(), 56);
+
+    state
+        .receive(
+            handle,
+            PbFlag::Complete,
+            &configure_request_with_flags(local_cid, 9, 0, &options),
+            now,
+        )
+        .unwrap();
+    let response = poll_signaling(&mut state, now);
+    assert_eq!(response[4], code::CONFIGURE_RESPONSE);
+    assert_eq!(response[5], 9);
+    assert_eq!(response_result(&response), config_result::UNKNOWN_OPTIONS);
+    assert_eq!(response_flags(&response), 0);
+    assert_eq!(state.protocol_errors(), 0);
+    assert!(state.channels.iter().flatten().next().is_some());
+}
+
+/// §6.2.1: a deferred Disconnection Request must not arm RTX for a sibling's
+/// transaction; the timer starts only when the request is sent.
+#[test]
+fn deferred_disconnect_does_not_time_out_behind_a_sibling() {
+    let now = Instant::from_micros(0);
+    let (mut state, handle, local_cid) = open_channel(ChannelDirection::Inbound);
+    let sibling = state
+        .connect_with(handle, TEST_PSM, L2capChannelParams::basic(MIN_MTU), now)
+        .unwrap();
+    let request = poll_signaling(&mut state, now);
+    assert_eq!(request[4], code::CONNECTION_REQUEST);
+
+    // The sibling is answered Pending, so its transaction is bounded by ERTX.
+    let mut data = std::vec::Vec::new();
+    data.extend_from_slice(&PEER_CID.to_le_bytes());
+    data.extend_from_slice(&sibling.raw().to_le_bytes());
+    data.extend_from_slice(&ConnectionResult::Pending.as_raw().to_le_bytes());
+    data.extend_from_slice(&0u16.to_le_bytes());
+    state
+        .receive(
+            handle,
+            PbFlag::Complete,
+            &signal_pdu(&command(code::CONNECTION_RESPONSE, request[5], &data)),
+            now,
+        )
+        .unwrap();
+
+    let effects = state
+        .disconnect(ChannelId::from_raw(local_cid), now)
+        .unwrap();
+    assert!(effects.is_empty());
+    let channel = state
+        .channels
+        .iter()
+        .flatten()
+        .find(|channel| channel.local_cid == local_cid)
+        .unwrap();
+    assert_eq!(channel.state, ChannelState::WaitDisconnect);
+    assert!(channel.disconnect_deferred);
+    assert_eq!(channel.deadline, None, "no timer exists before sending");
+
+    let later = now.wrapping_add(Duration::from_secs(31));
+    let effects = state.handle_timeout(later);
+    assert!(
+        effects.is_empty(),
+        "the deferred disconnect must not time out at RTX: {effects:?}"
+    );
+    assert!(
+        state
+            .channels
+            .iter()
+            .flatten()
+            .any(|channel| channel.local_cid == local_cid)
+    );
+
+    // The sibling transaction ends; the deferred Disconnection Request is sent
+    // and only then arms RTX.
+    let mut data = std::vec::Vec::new();
+    data.extend_from_slice(&PEER_CID.to_le_bytes());
+    data.extend_from_slice(&sibling.raw().to_le_bytes());
+    data.extend_from_slice(
+        &ConnectionResult::NoResourcesAvailable
+            .as_raw()
+            .to_le_bytes(),
+    );
+    data.extend_from_slice(&0u16.to_le_bytes());
+    state
+        .receive(
+            handle,
+            PbFlag::Complete,
+            &signal_pdu(&command(code::CONNECTION_RESPONSE, request[5], &data)),
+            later,
+        )
+        .unwrap();
+    let disconnect_request = poll_signaling(&mut state, later);
+    assert_eq!(disconnect_request[4], code::DISCONNECTION_REQUEST);
+    let channel = state
+        .channels
+        .iter()
+        .flatten()
+        .find(|channel| channel.local_cid == local_cid)
+        .unwrap();
+    assert!(!channel.disconnect_deferred);
+    assert_eq!(
+        channel.deadline,
+        Some(later.wrapping_add(Duration::from_secs(30)))
+    );
+}
+
+/// §7.1: a Configure Response must not be withheld behind a sibling signaling
+/// transaction even when the mode switch also needs a replacement request.
+#[test]
+fn sibling_transaction_does_not_block_a_mode_upgrade_response() {
+    let now = Instant::from_micros(0);
+    let (mut state, handle, local_cid) = basic_inbound_config();
+    mark_peer_features(&mut state, handle);
+    if let Some(channel) = state
+        .channels
+        .iter_mut()
+        .flatten()
+        .find(|channel| channel.local_cid == local_cid)
+    {
+        let mut params = channel.params;
+        params.mode = L2capMode::Streaming;
+        channel.set_params(params);
+        channel.accept_modes = L2capModeMask::ALL;
+    }
+    force_open(&mut state, handle, local_cid);
+    let conn_index = state.connection_index(handle).unwrap();
+    let _sibling = state
+        .connect_with(handle, TEST_PSM, L2capChannelParams::basic(MIN_MTU), now)
+        .unwrap();
+
+    let effects = state
+        .receive(
+            handle,
+            PbFlag::Complete,
+            &ertm_configure_request(local_cid, 9),
+            now,
+        )
+        .unwrap();
+    assert!(matches!(
+        effects.as_slice(),
+        [L2capEvent::Reconfiguring { .. }]
+    ));
+
+    let sibling_request = poll_signaling(&mut state, now);
+    assert_eq!(sibling_request[4], code::CONNECTION_REQUEST);
+    // The response is queued immediately behind the sibling request, not
+    // withheld until the sibling transaction completes.
+    let response = poll_signaling(&mut state, now);
+    assert_eq!(response[4], code::CONFIGURE_RESPONSE);
+    assert_eq!(response[5], 9);
+    assert_eq!(response_result(&response), config_result::SUCCESS);
+    let channel = state
+        .channels
+        .iter()
+        .flatten()
+        .find(|channel| channel.local_cid == local_cid)
+        .unwrap();
+    assert_eq!(channel.mode, L2capMode::EnhancedRetransmission);
+    assert!(channel.remote_cfg_rsp_sent);
+
+    state.connections[conn_index].as_mut().unwrap().pending = None;
+    let _ = state.start_next_configuration(conn_index, now);
+    let replacement = poll_signaling(&mut state, now);
+    assert_eq!(replacement[4], code::CONFIGURE_REQUEST);
+    assert_eq!(replacement[12], option::MTU);
+    assert_eq!(replacement[16], option::RETRANSMISSION_AND_FLOW_CONTROL);
 }

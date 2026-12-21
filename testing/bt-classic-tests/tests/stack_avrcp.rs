@@ -88,21 +88,18 @@ impl Harness {
         )
     }
 
-    /// Creates a harness where the controller asks for Basic mode while the
-    /// target requests ERTM, mirroring a CSR-based sink.
+    /// Creates a harness where the controller prefers Streaming mode while
+    /// the target requests ERTM. ERTM has higher §5.4 state-1 precedence, so
+    /// both sides settle on ERTM.
     fn with_control_following_ertm() -> Self {
-        // The target requires ERTM (state 2), so the controller must follow the
-        // target's ERTM request even though it prefers Basic. ERTM is only
-        // offered after the target has queried the controller's feature mask.
         Self::with_params(
             true,
-            L2capChannelParams::basic(DEFAULT_MTU),
+            L2capChannelParams::streaming(DEFAULT_MTU, SegmentedParams::new()),
             L2capChannelParams::enhanced_retransmission(
                 DEFAULT_MTU,
                 SegmentedParams::new(),
                 ErtmParams::new(),
-            )
-            .with_accept_modes(L2capModeMask::ENHANCED_RETRANSMISSION),
+            ),
         )
     }
 
@@ -472,7 +469,7 @@ fn control_channel_follows_an_ertm_request() {
             .controller_seen
             .iter()
             .any(|event| matches!(event, Seen::PlayStatus(PlayStatus::Playing))),
-        "no play status over the followed ERTM channel: {:?}",
+        "no play status over the adopted ERTM channel: {:?}",
         harness.controller_seen
     );
 }

@@ -231,10 +231,10 @@ pub enum Event<'a> {
     /// A peer-initiated reconfiguration of an open channel started.
     ///
     /// The peer sent an acceptable Configure Request on a channel that was
-    /// already open (Vol 3 Part A §6.1.5 Table 6.7). The channel has moved back
-    /// to CONFIG and both directions are being renegotiated. New SDUs are
-    /// refused until [`Self::L2capChannelReconfigured`]; an SDU already accepted
-    /// still drains, so the application should stop feeding the channel.
+    /// already open (Vol 3 Part A §6.1.5 Table 6.7). Any SDU already accepted
+    /// was completed first, the channel has moved back to CONFIG, and both
+    /// directions are being renegotiated. New SDUs are refused until
+    /// [`Self::L2capChannelReconfigured`].
     L2capChannelReconfiguring {
         /// Connection handle.
         handle: ConnHandle,

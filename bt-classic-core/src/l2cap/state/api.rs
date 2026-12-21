@@ -267,11 +267,11 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
         if let Some(channel) = self.channels[index].as_mut() {
             channel.set_params(params);
             channel.state = ChannelState::Config;
+            channel.pending_connection_response = false;
             channel.local_cfg_sent = false;
             channel.local_cfg_rsp_received = false;
             channel.local_cfg_retried = false;
             channel.local_cfg_superseded = false;
-            channel.deferred_config_response = None;
             channel.remote_cfg_received = false;
             channel.remote_cfg_rsp_sent = false;
             channel.start_configuration(now, self.rtx);
@@ -312,6 +312,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
         if result == ConnectionResult::Pending {
             if let Some(channel) = self.channels[index].as_mut() {
                 // §6.2.2: the Pending response is governed by ERTX.
+                channel.pending_connection_response = true;
                 channel.deadline = Some(now.wrapping_add(self.ertx));
             }
         } else {
@@ -329,6 +330,11 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
 
         if channel.state != ChannelState::Open {
             return Err(Error::UnexpectedEvent);
+        }
+        if channel.pending_reconfig.is_some() {
+            // §6.1.5 Table 6.7: the outgoing SDU is completed before entering
+            // the reconfiguration; suspend new SDUs until it finishes.
+            return Err(Error::WouldBlock);
         }
         if data.len() > L2CAP_MTU {
             return Err(Error::BufferTooSmall);
@@ -415,6 +421,9 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
         };
         channel.tx_pending = false;
         channel.tx_buf.clear();
+        channel.pending_reconfig = None;
+        channel.config_response_tail.clear();
+        channel.config_response_tail_result = config_result::SUCCESS;
         if released {
             emit(
                 effects,
@@ -451,12 +460,21 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                     // owns the single outstanding signaling transaction. Keep
                     // the channel and send the Disconnection Request as soon as
                     // that transaction completes; dropping it locally would
-                    // leave the peer with a stale channel.
+                    // leave the peer with a stale channel. §6.2.1 starts RTX
+                    // only when the Disconnection Request is actually sent, so
+                    // do not arm a fresh deadline for a sibling's transaction.
+                    let own_pending = self.connections[conn_index].as_ref().is_some_and(|conn| {
+                        conn.pending
+                            .is_some_and(|pending| pending.kind.channel() == index)
+                    });
                     if let Some(channel) = self.channels[index].as_mut() {
                         channel.state = ChannelState::WaitDisconnect;
                         channel.config_start = None;
                         channel.disconnect_deferred = true;
-                        channel.deadline = Some(now.wrapping_add(self.rtx));
+                        channel.pending_reconfig = None;
+                        if !own_pending {
+                            channel.deadline = None;
+                        }
                     }
                     self.discard_queued_tx(index, &mut effects);
                     debug!("l2cap", "disconnect deferred", u16("cid", cid.raw()));
@@ -484,13 +502,19 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                 Ok(effects)
             }
             ChannelState::WaitDisconnect => Err(Error::WouldBlock),
-            // §6.1.2/§6.1.3: there is no established channel at the peer to
-            // tear down and no remote CID to name in a Disconnection Request.
-            // WAIT_CONNECT_RSP has only sent a Connection Request that the peer
-            // has not answered (its DCID is unknown); WAIT_CONNECT received a
-            // request this device never accepted. Withdraw the queued request
-            // and drop the channel locally, as §6.2.1 permits on RTX expiry.
-            ChannelState::WaitConnect | ChannelState::WaitConnectRsp | ChannelState::Closed => {
+            // §6.1.3 Table 6.3: refusing a pending inbound connection sends the
+            // final L2CAP_CONNECTION_RSP. §4.3 requires it after a Pending
+            // response, so the peer's ERTX wait ends promptly.
+            ChannelState::WaitConnect => {
+                self.send_pending_connection_refusal(conn_index, index);
+                self.remove_channel(index, Status::SUCCESS, &mut effects);
+                merge_effects(&mut effects, self.start_next_configuration(conn_index, now));
+                Ok(effects)
+            }
+            // §6.1.2: there is no established peer channel to tear down and no
+            // remote CID to name in a Disconnection Request. WAIT_CONNECT_RSP
+            // has only sent a Connection Request the peer has not answered.
+            ChannelState::WaitConnectRsp | ChannelState::Closed => {
                 debug!("l2cap", "disconnect before config", u16("cid", cid.raw()));
                 self.remove_channel(index, Status::SUCCESS, &mut effects);
                 merge_effects(&mut effects, self.start_next_configuration(conn_index, now));

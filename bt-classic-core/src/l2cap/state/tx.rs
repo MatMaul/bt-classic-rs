@@ -31,6 +31,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
             {
                 let mut resumed = Effects::new();
                 self.service_deferred(conn_index, now, &mut resumed);
+                self.resume_ready_configurations(conn_index, now, &mut resumed);
                 for effect in resumed {
                     let _ = self.deferred_effects.push(effect);
                 }
@@ -181,6 +182,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
             }
 
             let end = offset + len;
+            let mut completed_index = None;
             let completed = if end == total {
                 match source {
                     TxSource::Signal => {
@@ -191,6 +193,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                         let channel = self.channels[index].as_mut()?;
                         channel.tx_pending = false;
                         channel.tx_buf.clear();
+                        completed_index = Some(index);
                         Some(ChannelId::from_raw(channel.local_cid))
                     }
                     TxSource::Segmented { index, .. } => {
@@ -202,6 +205,9 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                             .segmented
                             .as_mut()
                             .is_some_and(SegmentedChannel::frame_complete);
+                        if completed {
+                            completed_index = Some(index);
+                        }
                         completed.then(|| ChannelId::from_raw(channel.local_cid))
                     }
                 }
@@ -219,6 +225,13 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                     })
                 };
             }
+            if let Some(index) = completed_index {
+                let mut resumed = Effects::new();
+                self.resume_deferred_configuration(index, conn_index, now, &mut resumed);
+                for effect in resumed {
+                    let _ = self.deferred_effects.push(effect);
+                }
+            }
 
             return Some(L2capTx {
                 handle,
@@ -234,14 +247,14 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
 
 /// Whether application PDUs may still be emitted on a channel in `state`.
 ///
-/// `OPEN` carries SDUs, and `CONFIG` keeps draining an SDU accepted before a
-/// peer-initiated reconfiguration (Vol 3 Part A §6.1.5 Table 6.7). Once the
-/// channel enters `WAIT_DISCONNECT`, §4.6 discards outgoing data, so no
-/// application PDU may follow the Disconnection Request; the earlier states
-/// have no accepted application data. Signaling PDUs are queued on the
-/// connection and are not affected by this check.
+/// Vol 3 Part A §6.1.5 Table 6.7 requires the outgoing SDU to be complete
+/// before the channel enters `CONFIG` for a reconfiguration, so application
+/// PDUs are emitted only in `OPEN`. Once the channel enters
+/// `WAIT_DISCONNECT`, §4.6 discards outgoing data; the earlier states have no
+/// accepted application data. Signaling PDUs are queued on the connection and
+/// are not affected by this check.
 fn application_tx_allowed(state: ChannelState) -> bool {
-    matches!(state, ChannelState::Open | ChannelState::Config)
+    state == ChannelState::Open
 }
 
 /// Writes the `offset`-relative slice of `header` followed by `payload` into
@@ -519,7 +532,8 @@ mod tests {
         let (mut state, _handle, local_cid) = state_with_channel(ChannelState::Config);
         let cid = ChannelId::from_raw(local_cid);
 
-        // An SDU accepted before a reconfiguration keeps draining in CONFIG.
+        // An SDU accepted before a reconfiguration is discarded when the
+        // channel is closed, regardless of the state it entered.
         let queued = state.channels.iter_mut().flatten().next().unwrap();
         queued
             .tx_buf

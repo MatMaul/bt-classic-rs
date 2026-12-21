@@ -170,9 +170,8 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
         };
         let local_mtu = self.clamp_mtu(policy.mtu);
         let params = L2capChannelParams::from_policy(policy, local_mtu);
-        // A request held for link security has no local deadline: the peer's
-        // ERTX timer (at least 60 s) governs it, Pending responses are repeated
-        // for retransmissions, and the ACL disconnect releases the channel.
+        // A security-held request is answered with Pending, so the peer's ERTX
+        // and the local ERTX bound govern it (§4.3, §6.2.2).
         let deadline = security_satisfied.then(|| now.wrapping_add(self.rtx));
 
         let mut channel = Channel::new(
@@ -207,6 +206,10 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                 code::CONNECTION_RESPONSE,
                 &response,
             )?;
+            if let Some(channel) = self.channels[channel_index].as_mut() {
+                channel.pending_connection_response = true;
+                channel.deadline = Some(now.wrapping_add(self.ertx));
+            }
             emit(
                 effects,
                 L2capEvent::SecurityRequired {
@@ -235,6 +238,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
             if let Some(channel) = self.channels[channel_index].as_mut() {
                 // §6.2.2: the Pending response replaces RTX with ERTX, giving
                 // the application up to 300 s to decide.
+                channel.pending_connection_response = true;
                 channel.deadline = Some(now.wrapping_add(self.ertx));
             }
             debug!("l2cap", "connection request", |line| {
@@ -385,7 +389,6 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
         channel.local_cfg_rsp_received = false;
         channel.local_cfg_retried = false;
         channel.local_cfg_superseded = false;
-        channel.deferred_config_response = None;
         channel.remote_cfg_received = false;
         channel.remote_cfg_rsp_sent = false;
         channel.start_configuration(now, self.rtx);

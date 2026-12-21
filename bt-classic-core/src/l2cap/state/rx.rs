@@ -551,6 +551,11 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                         emit(&mut effects, L2capEvent::TxReady { cid, owner });
                     }
                 }
+                if result.tx_complete && !result.fatal {
+                    // An acknowledged ERTM SDU completes the outgoing side of
+                    // a deferred reconfiguration (Vol 3 Part A §6.1.5).
+                    self.resume_deferred_configuration(index, conn_index, now, &mut effects);
+                }
                 if result.fatal {
                     // §8.6.5.9: an invalid ReqSeq, or an invalid TxSeq on a
                     // large window, is a protocol error that closes the channel
@@ -1120,5 +1125,54 @@ mod tests {
             .expect("ERTM counters");
         assert_eq!(counters.framing_errors, 0);
         assert!(poll_signaling(&mut state, now).is_none());
+    }
+
+    #[test]
+    fn removing_a_channel_abandons_its_in_progress_rx_reassembly() {
+        let now = Instant::from_micros(0);
+        let (mut state, handle, old_cid) = state_with_channel(ChannelState::Open);
+        let index = state
+            .channels
+            .iter()
+            .position(|slot| {
+                slot.as_ref()
+                    .is_some_and(|channel| channel.local_cid == old_cid)
+            })
+            .expect("channel slot");
+        let packet = channel_pdu(old_cid, &[0xaa; 10]);
+
+        // Start a multi-fragment PDU targeting the old channel's slot.
+        let effects = state
+            .receive(handle, PbFlag::FirstFlushable, &packet[..6], now)
+            .unwrap();
+        assert!(effects.is_empty());
+
+        let mut effects = Effects::new();
+        state.remove_channel(index, Status::SUCCESS, &mut effects);
+
+        // A new channel reuses the slot. The old PDU's continuation must not
+        // be routed into it.
+        let new_cid = MIN_DYNAMIC_CID + 1;
+        let params = L2capChannelParams::basic(672);
+        state.channels[index] = Some(Channel::new(
+            handle,
+            new_cid,
+            Some(0x0043),
+            0x1001,
+            OwnerId::UNOWNED,
+            ChannelDirection::Inbound,
+            ChannelState::Open,
+            params,
+            params.accept_modes,
+            None,
+        ));
+
+        assert_eq!(
+            state.receive(handle, PbFlag::Continuing, &packet[6..], now),
+            Err(Error::Malformed)
+        );
+        let new_cid = ChannelId::from_raw(new_cid);
+        assert!(!state.has_rx(new_cid));
+        assert!(state.rx_data(new_cid).is_none_or(|data| data.is_empty()));
     }
 }

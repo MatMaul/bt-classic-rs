@@ -33,6 +33,19 @@ pub(crate) const MAX_PDU: usize = 64;
 /// interleave.
 pub(crate) const MAX_CONFIG_OPTIONS: usize = 128;
 
+/// The largest negative Configure Response option list this stack builds.
+///
+/// It bounds the echoed unknown options (`MAX_CONFIG_OPTIONS`) plus the largest
+/// fixed set of locally acceptable proposals (MTU, RFC/mode, FCS, QoS).
+pub(crate) const MAX_CONFIG_RESPONSE_OPTIONS: usize = MAX_CONFIG_OPTIONS + 48;
+
+/// Maximum option bytes one Configure Response command can carry.
+///
+/// A signaling command is at most [`MAX_PDU`] including its 4-octet command
+/// header; a Configure Response then spends 6 octets on SCID, Flags, and
+/// Result, leaving this many for complete options (§4.5).
+pub(crate) const MAX_CONFIGURE_RESPONSE_OPTION_FRAGMENT: usize = MAX_PDU - HEADER_LEN - 6;
+
 /// Signaling command codes.
 pub(crate) mod code {
     pub const COMMAND_REJECT: u8 = 0x01;
@@ -326,7 +339,7 @@ pub(crate) struct ConfigOptions {
     /// golden vectors; a negative response must not echo it because the values
     /// were rejected. Use [`append_negative_response_options`] to build the
     /// response option list from locally acceptable values instead.
-    pub echo: Vec<u8, MAX_PDU>,
+    pub echo: Vec<u8, MAX_CONFIG_OPTIONS>,
     /// Whether the peer's MTU option was rejected.
     pub mtu_rejected: bool,
     /// Whether the peer's Retransmission and Flow Control option was rejected.
@@ -345,7 +358,7 @@ pub(crate) struct ConfigOptions {
     ///
     /// Hint options (`0x80`-`0xFF`) are ignored during parsing and never
     /// appear here.
-    pub unknown: Vec<u8, MAX_PDU>,
+    pub unknown: Vec<u8, MAX_CONFIG_OPTIONS>,
     /// Raw FCS option bytes, for negotiation failures detected by the channel
     /// state machine.
     pub fcs_bytes: Option<[u8; 3]>,
@@ -714,31 +727,36 @@ pub(crate) fn parse_config_options(data: &[u8]) -> Result<ConfigOptions, Error> 
 ///
 /// Negotiable options that were accepted are omitted, which §7.1.4 rule 5
 /// makes equivalent to accepting them.
-pub(crate) fn append_negative_response_options(
+pub(crate) fn append_negative_response_options<const N: usize>(
     options: &ConfigOptions,
     local_mtu: u16,
     local_mode: super::L2capMode,
     local_segmented: &SegmentedParams,
     local_ertm: &ErtmParams,
-    out: &mut Vec<u8, MAX_PDU>,
-) {
+    out: &mut Vec<u8, N>,
+) -> Result<(), Error> {
+    let mut append = |bytes: &[u8]| {
+        out.extend_from_slice(bytes)
+            .map_err(|_| Error::BufferTooSmall)
+    };
     if options.mtu_rejected {
-        let _ = out.extend_from_slice(&[option::MTU, 2]);
-        let _ = out.extend_from_slice(&local_mtu.max(MIN_MTU).to_le_bytes());
+        append(&[option::MTU, 2])?;
+        append(&local_mtu.max(MIN_MTU).to_le_bytes())?;
     }
     if options.rfc_rejected
         || options.efs_rejected
         || (options.fcs_rejected && !local_mode.is_segmented())
     {
-        let _ = out.extend_from_slice(&encode_mode_option(local_mode, local_segmented, local_ertm));
+        append(&encode_mode_option(local_mode, local_segmented, local_ertm))?;
     }
     if options.fcs_rejected && local_mode.is_segmented() {
-        let _ = out.extend_from_slice(&encode_fcs_option(local_segmented.fcs));
+        append(&encode_fcs_option(local_segmented.fcs))?;
     }
     if options.qos_rejected {
-        let _ = out.extend_from_slice(&encode_qos_best_effort_option());
+        append(&encode_qos_best_effort_option())?;
     }
-    let _ = out.extend_from_slice(&options.unknown);
+    append(&options.unknown)?;
+    Ok(())
 }
 
 fn mark_failure(options: &mut ConfigOptions, result: u16, raw: &[u8]) {
@@ -1184,7 +1202,8 @@ mod tests {
             &local_segmented,
             &local,
             &mut response,
-        );
+        )
+        .unwrap();
         // The negative response proposes the local Basic mode, never EFS.
         assert_eq!(
             response.as_slice(),
@@ -1215,7 +1234,8 @@ mod tests {
             &SegmentedParams::new(),
             &ErtmParams::new(),
             &mut response,
-        );
+        )
+        .unwrap();
         assert_eq!(response[0], option::RETRANSMISSION_AND_FLOW_CONTROL);
         assert_ne!(response.as_slice(), &data[..]);
     }
@@ -1242,7 +1262,8 @@ mod tests {
             &SegmentedParams::new(),
             &ErtmParams::new(),
             &mut response,
-        );
+        )
+        .unwrap();
         assert_eq!(response[0], option::RETRANSMISSION_AND_FLOW_CONTROL);
         assert_ne!(response.as_slice(), &data[..]);
     }
@@ -1286,7 +1307,8 @@ mod tests {
             &SegmentedParams::new(),
             &ErtmParams::new(),
             &mut response,
-        );
+        )
+        .unwrap();
         assert_eq!(response.as_slice(), &encode_qos_best_effort_option());
         assert_eq!(response[3], qos_service_type::BEST_EFFORT);
     }
@@ -1345,7 +1367,8 @@ mod tests {
             &SegmentedParams::new(),
             &local_ertm,
             &mut response,
-        );
+        )
+        .unwrap();
         // The response proposes the local receive MTU, never the rejected one.
         assert_eq!(response.as_slice(), &[option::MTU, 2, 0xa0, 0x02]);
         assert_ne!(response.as_slice(), &data[..]);
@@ -1363,7 +1386,8 @@ mod tests {
             &SegmentedParams::new(),
             &ErtmParams::new(),
             &mut response,
-        );
+        )
+        .unwrap();
         assert_eq!(response.as_slice(), &[option::MTU, 2, 48, 0]);
     }
 
@@ -1395,7 +1419,8 @@ mod tests {
             &local_segmented,
             &local,
             &mut response,
-        );
+        )
+        .unwrap();
         // The proposal carries the local mode and effective parameters, not
         // the peer's.
         assert_eq!(
@@ -1426,7 +1451,8 @@ mod tests {
             &SegmentedParams::new(),
             &ErtmParams::new(),
             &mut response,
-        );
+        )
+        .unwrap();
         assert_eq!(
             response.as_slice(),
             &[
@@ -1462,7 +1488,8 @@ mod tests {
             &SegmentedParams::new(),
             &ErtmParams::new(),
             &mut response,
-        );
+        )
+        .unwrap();
         // Only the offending 0x00-0x7F option is echoed; the hint is dropped.
         assert_eq!(response.as_slice(), &[0x7f, 2, 0xbb, 0xcc]);
     }

@@ -69,7 +69,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                 text("malformed options; closing channel")
             );
             let response =
-                configure_response_data(remote_cid, config_result::REJECTED, response_flags, &[]);
+                configure_response_data(remote_cid, config_result::REJECTED, response_flags, &[])?;
             self.send_response(
                 conn_index,
                 command.identifier,
@@ -77,6 +77,28 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                 &response,
             )?;
             self.remove_channel(index, Status::HOST_PROTOCOL_ERROR, effects);
+            return Ok(());
+        }
+
+        // A null-option Configure Request collects the remaining fragments of
+        // an outgoing Configure Response whose Continuation flag was set (§4.5).
+        let wants_response_tail = self.channels[index].as_ref().is_some_and(|channel| {
+            !channel.config_response_tail.is_empty() && channel.remote_cfg_options.is_empty()
+        });
+        if wants_response_tail && fragment.is_empty() && !continuation {
+            let (result, complete) = self.send_configure_response_tail(
+                index,
+                conn_index,
+                command.identifier,
+                response_flags,
+            )?;
+            if complete && result == config_result::SUCCESS {
+                if let Some(channel) = self.channels[index].as_mut() {
+                    channel.remote_cfg_rsp_sent = true;
+                }
+                self.try_open(index, effects);
+                merge_effects(effects, self.start_next_configuration(conn_index, now));
+            }
             return Ok(());
         }
 
@@ -98,7 +120,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                 text("options exceed the bound; closing channel")
             );
             let response =
-                configure_response_data(remote_cid, config_result::REJECTED, response_flags, &[]);
+                configure_response_data(remote_cid, config_result::REJECTED, response_flags, &[])?;
             self.send_response(
                 conn_index,
                 command.identifier,
@@ -113,7 +135,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
             // §4.4: answer each fragment, mirror C=1, and defer the options and
             // the state-machine event until the C=0 fragment arrives.
             let response =
-                configure_response_data(remote_cid, config_result::SUCCESS, response_flags, &[]);
+                configure_response_data(remote_cid, config_result::SUCCESS, response_flags, &[])?;
             self.send_response(
                 conn_index,
                 command.identifier,
@@ -124,11 +146,76 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
         }
 
         // C=0: the joined options form the request seen by the state machine.
-        let joined = {
-            let channel = self.channels[index].as_ref().ok_or(Error::NotFound)?;
-            signal::parse_config_options(&channel.remote_cfg_options)
+        let raw_options = {
+            let Some(channel) = self.channels[index].as_mut() else {
+                return Ok(());
+            };
+            core::mem::replace(&mut channel.remote_cfg_options, Vec::new())
         };
-        let mut parsed = match joined {
+
+        if self.channels[index]
+            .as_ref()
+            .is_some_and(|channel| channel.pending_reconfig.is_some())
+        {
+            let ready = self.channels[index].as_ref().is_some_and(|channel| {
+                channel.state == ChannelState::Open && !channel.has_outgoing_sdu()
+            });
+            if ready {
+                self.resume_deferred_configuration(index, conn_index, now, effects);
+            }
+            return Ok(());
+        }
+
+        // Vol 3 Part A §6.1.5 Table 6.7: an acceptable Configure Request on an
+        // OPEN channel starts a reconfiguration, but the outgoing SDU must be
+        // completed from the remote entity's view before entering CONFIG. Hold
+        // the request until the TX path reports the SDU drained.
+        if self.channels[index].as_ref().is_some_and(|channel| {
+            channel.state == ChannelState::Open && channel.has_outgoing_sdu()
+        }) {
+            if let Some(channel) = self.channels[index].as_mut() {
+                channel.pending_reconfig = Some(ReceivedConfigureRequest {
+                    identifier: command.identifier,
+                    response_flags,
+                    options: raw_options,
+                });
+            }
+            debug!(
+                "l2cap",
+                "configuration deferred",
+                text("waiting for the outgoing sdu")
+            );
+            return Ok(());
+        }
+
+        self.process_configure_request_options(
+            index,
+            conn_index,
+            ReceivedConfigureRequest {
+                identifier: command.identifier,
+                response_flags,
+                options: raw_options,
+            },
+            now,
+            effects,
+        )
+    }
+
+    pub(in crate::l2cap::state) fn process_configure_request_options(
+        &mut self,
+        index: usize,
+        conn_index: usize,
+        request: ReceivedConfigureRequest,
+        now: Instant,
+        effects: &mut Effects,
+    ) -> Result<(), Error> {
+        let identifier = request.identifier;
+        let response_flags = request.response_flags;
+        let remote_cid = self.channels[index]
+            .as_ref()
+            .and_then(|channel| channel.remote_cid)
+            .ok_or(Error::UnexpectedEvent)?;
+        let mut parsed = match signal::parse_config_options(request.options.as_slice()) {
             Ok(parsed) => parsed,
             Err(_) => {
                 warn!(
@@ -141,19 +228,15 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                     config_result::REJECTED,
                     response_flags,
                     &[],
-                );
-                self.send_response(
-                    conn_index,
-                    command.identifier,
-                    code::CONFIGURE_RESPONSE,
-                    &response,
                 )?;
+                self.send_response(conn_index, identifier, code::CONFIGURE_RESPONSE, &response)?;
                 self.remove_channel(index, Status::HOST_PROTOCOL_ERROR, effects);
                 return Ok(());
             }
         };
         if let Some(channel) = self.channels[index].as_mut() {
-            channel.remote_cfg_options.clear();
+            channel.config_response_tail.clear();
+            channel.config_response_tail_result = config_result::SUCCESS;
         }
 
         // A Configure Request that selects a segmented mode, or carries the FCS
@@ -176,6 +259,58 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
             }
         }
 
+        let (
+            local_mode,
+            state,
+            accept_modes,
+            reconfiguring,
+            previous_mtu,
+            previous_mode,
+            previous_segmented,
+            previous_ertm,
+        ) = {
+            let Some(channel) = self.channels[index].as_ref() else {
+                return Ok(());
+            };
+            (
+                channel.mode,
+                channel.state,
+                channel.accept_modes,
+                channel.reconfiguring,
+                channel.remote_mtu,
+                channel.remote_mode,
+                channel.remote_segmented,
+                channel.remote_ertm,
+            )
+        };
+
+        // §4.4: any missing configuration parameter retains its most recently
+        // accepted value (the default only for the initial configuration).
+        let requested_mode = parsed
+            .mode
+            .unwrap_or_else(|| previous_mode.unwrap_or(L2capMode::Basic));
+        let requested_mtu = parsed
+            .mtu
+            .unwrap_or_else(|| previous_mtu.unwrap_or(DEFAULT_MTU));
+        let requested_segmented = if requested_mode.is_segmented() {
+            if parsed.mode.is_some() {
+                parsed.segmented
+            } else {
+                previous_segmented
+            }
+        } else {
+            None
+        };
+        let requested_ertm = if requested_mode.is_ertm() {
+            if parsed.mode.is_some() {
+                parsed.ertm
+            } else {
+                previous_ertm
+            }
+        } else {
+            None
+        };
+
         // Vol 3 Part A §5.1/§5.4: after the channel has reached OPEN, a
         // reconfiguration may not shrink the MTU of an ERTM channel (§5.1) and
         // may change only the Retransmission and Monitor timeout fields of the
@@ -184,7 +319,12 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
         // the normal negative response; the channel stays OPEN with its
         // negotiated values. The function marks the rejected options so the
         // negative response proposes acceptable values (§7.1.4 rule 2).
-        if self.post_open_reconfiguration_forbidden(index, &mut parsed) {
+        if self.post_open_reconfiguration_forbidden(
+            index,
+            requested_mode,
+            requested_mtu,
+            &mut parsed,
+        ) {
             debug!(
                 "l2cap",
                 "configuration rejected",
@@ -225,7 +365,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
             // §7.1.4 rule 2: the rejected parameters must carry values that
             // are acceptable to this device, so propose the local MTU/mode
             // instead of echoing the peer's rejected options.
-            let mut response_options = Vec::<u8, MAX_PDU>::new();
+            let mut response_options = Vec::<u8, MAX_CONFIG_RESPONSE_OPTIONS>::new();
             signal::append_negative_response_options(
                 &parsed,
                 local_mtu,
@@ -233,22 +373,18 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                 &local_segmented,
                 &local_ertm,
                 &mut response_options,
-            );
-            let response = configure_response_data(
-                remote_cid,
+            )?;
+            let keep_configurable = parsed.result == config_result::UNACCEPTABLE_PARAMETERS
+                || parsed.result == config_result::UNKNOWN_OPTIONS;
+            let _ = self.send_configure_response_with_options(
+                index,
+                conn_index,
+                identifier,
                 parsed.result,
                 response_flags,
-                &response_options,
-            );
-            self.send_response(
-                conn_index,
-                command.identifier,
-                code::CONFIGURE_RESPONSE,
-                &response,
+                response_options,
             )?;
-            if parsed.result == config_result::UNACCEPTABLE_PARAMETERS
-                || parsed.result == config_result::UNKNOWN_OPTIONS
-            {
+            if keep_configurable {
                 // The requester may retry with different parameters, so keep
                 // the channel in the configuration state. The configuration
                 // deadline still bounds it. "Unknown Options" is a soft
@@ -261,73 +397,51 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
             return Ok(());
         }
 
-        let (local_mode, local_params, state, accept_modes, deferred) = {
-            let Some(channel) = self.channels[index].as_ref() else {
-                return Ok(());
-            };
-            (
-                channel.mode,
-                channel.params,
-                channel.state,
-                channel.accept_modes,
-                channel.deferred_config_response.is_some(),
-            )
-        };
-        let requested_mode = parsed.mode.unwrap_or(L2capMode::Basic);
-        // The peer's MPS describes the largest I-frame payload *it* can
-        // receive; it does not have to fit our channel buffer. Our own receive
-        // limit is advertised separately in `local.mps`, and outbound frames
-        // are additionally bounded by our MTU.
+        let initial_configuration = state == ChannelState::Config && !reconfiguring;
 
         if requested_mode != local_mode {
-            // §5.4 state 1: when the channel accepts the requested mode, the
-            // peer's mode takes precedence over the local preference. Follow it
-            // in either direction and re-issue our Configure Request in that
-            // mode so both directions agree. Only a genuinely required mode
-            // (state 2, `accept_modes` excludes the request) is refused.
-            //
-            // A mode switch requires a replacement Configure Request. Send it
-            // before answering the peer so the peer is still configuring when
-            // it arrives: once the peer has our response it may open the
-            // channel, and a Configure Request on an open channel is a
-            // reconfiguration that many peers ignore or reject. The same is
-            // true for a reconfiguration already in flight: the replacement
-            // request must reach the peer before it leaves CONFIG.
-            let pending = self.connections[conn_index]
+            if self.channels[index]
                 .as_ref()
-                .and_then(|conn| conn.pending);
-            let signaling_free = pending.is_none();
-            let own_config_pending = matches!(
-                pending,
-                Some(PendingRequest {
-                    kind: PendingKind::Configure(pending_index),
-                    ..
-                }) if pending_index == index
-            );
-            // Requests may cross on the wire: both sides send a Configure
-            // Request before seeing the other's. A downgrade to Basic cannot
-            // wait for our own request to be answered, because a peer that also
-            // follows the request would wait for ours: answer it now and
-            // supersede the outstanding request instead. Its response describes
-            // the old mode and is replaced when it arrives.
-            let supersede_outstanding = own_config_pending && local_mode.is_segmented();
-            let may_switch = matches!(state, ChannelState::Config | ChannelState::Open)
-                && !deferred
-                && accept_modes.contains(requested_mode);
-            if may_switch {
-                // Vol 3 Part A §6.1.5 Table 6.7: an acceptable Configure
-                // Request on an OPEN channel starts a reconfiguration. Move to
-                // CONFIG (WAIT_SEND_CONFIG), suspend new SDUs and tell the owner
-                // to finish its outgoing one before both directions are
-                // renegotiated.
+                .is_some_and(|channel| channel.mode_conflict_rejected)
+            {
+                // §5.4 state-1 part two: a second Configure Request that still
+                // does not propose the local desired mode disconnects the
+                // channel.
+                debug!(
+                    "l2cap",
+                    "mode conflict persisted",
+                    text("disconnecting channel")
+                );
+                self.disconnect_for_configuration_conflict(index, conn_index, now, effects);
+                return Ok(());
+            }
+
+            let accepted = accept_modes.contains(requested_mode);
+            let peer_higher = requested_mode.precedence() > local_mode.precedence();
+
+            if peer_higher && accepted {
+                // §5.4 state-1 part one: the peer proposes a higher-precedence
+                // mode. Accept it, move the local preference to the same mode,
+                // and re-issue our Configure Request in that mode so both
+                // directions agree.
                 if state == ChannelState::Open {
-                    self.enter_reconfiguration(
-                        index,
-                        parsed.mtu.unwrap_or(DEFAULT_MTU),
-                        now,
-                        effects,
-                    );
+                    self.enter_reconfiguration(index, requested_mtu, now, effects);
                 }
+                let pending = self.connections[conn_index]
+                    .as_ref()
+                    .and_then(|conn| conn.pending);
+                let signaling_free = pending.is_none();
+                let own_config_pending = matches!(
+                    pending,
+                    Some(PendingRequest {
+                        kind: PendingKind::Configure(pending_index),
+                        ..
+                    }) if pending_index == index
+                );
+                // Our own lower-precedence Configure Request is still
+                // outstanding: its eventual response is superseded by the new
+                // mode and a replacement is sent when it arrives.
+                let supersede_outstanding = own_config_pending && local_mode.is_segmented();
                 let mut dropped_counters = None;
                 let mut tx_released = false;
                 if let Some(channel) = self.channels[index].as_mut() {
@@ -348,22 +462,15 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                         params.flush_timeout = None;
                     }
                     channel.set_params(params);
+                    channel.mode_conflict_rejected = false;
                     channel.local_cfg_sent = false;
                     channel.local_cfg_rsp_received = false;
                     channel.local_cfg_retried = true;
                     channel.local_cfg_superseded |= supersede_outstanding;
-                    channel.remote_mtu = Some(parsed.mtu.unwrap_or(DEFAULT_MTU));
+                    channel.remote_mtu = Some(requested_mtu);
                     channel.remote_mode = Some(requested_mode);
-                    channel.remote_segmented = if requested_mode.is_segmented() {
-                        parsed.segmented
-                    } else {
-                        None
-                    };
-                    channel.remote_ertm = if requested_mode.is_ertm() {
-                        parsed.ertm
-                    } else {
-                        None
-                    };
+                    channel.remote_segmented = requested_segmented;
+                    channel.remote_ertm = requested_ertm;
                     channel.remote_cfg_received = true;
                     channel.remote_cfg_rsp_sent = false;
                     channel.set_configuration_deadline(now, self.rtx);
@@ -381,7 +488,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                     );
                 }
 
-                debug!("l2cap", "follower mode switch", |line| {
+                debug!("l2cap", "mode switch", |line| {
                     line.text(match requested_mode {
                         L2capMode::Basic => "following peer into basic",
                         L2capMode::EnhancedRetransmission => "following peer into ertm",
@@ -389,105 +496,58 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                     });
                 });
                 if signaling_free {
+                    // Queue the replacement request first so it reaches the
+                    // peer while it is still configuring, without ever
+                    // withholding the response (§7.1).
                     self.send_configure_request(index, conn_index, now)?;
-                    self.send_configure_accept(
-                        index,
-                        conn_index,
-                        command.identifier,
-                        response_flags,
-                    )?;
-                    if let Some(channel) = self.channels[index].as_mut() {
-                        channel.remote_cfg_rsp_sent = true;
-                    }
+                }
+                self.send_configure_accept(index, conn_index, identifier, response_flags)?;
+                if let Some(channel) = self.channels[index].as_mut() {
+                    channel.remote_cfg_rsp_sent = true;
+                }
+                if signaling_free {
                     self.try_open(index, effects);
-                } else if supersede_outstanding || matches!(requested_mode, L2capMode::Basic) {
-                    // Basic has the highest precedence in state 1, so answer the
-                    // peer now. Either its answer supersedes our outstanding
-                    // request (re-issued when that request completes), or this
-                    // channel has not sent a request yet and cannot be opened by
-                    // the peer until it does. Holding the response would
-                    // deadlock two peers that both follow each other.
-                    self.send_configure_accept(
-                        index,
-                        conn_index,
-                        command.identifier,
-                        response_flags,
-                    )?;
-                    if let Some(channel) = self.channels[index].as_mut() {
-                        channel.remote_cfg_rsp_sent = true;
-                    }
-                    debug!(
-                        "l2cap",
-                        "configuration response sent early",
-                        text("replacement request still pending")
-                    );
-                } else {
-                    // The connection's single outstanding signaling request
-                    // belongs to a sibling. The replacement request cannot be
-                    // sent yet, so hold the response until the signaling channel
-                    // is free again, then send the replacement before answering
-                    // the peer.
-                    if let Some(channel) = self.channels[index].as_mut() {
-                        channel.deferred_config_response = Some(command.identifier);
-                    }
-                    debug!(
-                        "l2cap",
-                        "configuration response deferred",
-                        text("waiting for the signaling channel")
-                    );
                 }
                 return Ok(());
             }
 
+            if !accepted && initial_configuration {
+                // §5.4 state 2: the channel requires its local mode and the
+                // peer proposes a different one in the initial configuration.
+                // Refuse it and disconnect the channel.
+                self.send_mode_conflict_response(index, conn_index, identifier, response_flags)?;
+                self.disconnect_for_configuration_conflict(index, conn_index, now, effects);
+                return Ok(());
+            }
+
+            // §5.4 state-1 part two (or an unacceptable reconfiguration option
+            // on an OPEN channel per Table 6.7): reject by proposing this
+            // device's desired mode instead of echoing the peer's option, and
+            // stay in the current state.
             debug!(
                 "l2cap",
                 "mode not acceptable",
                 text("keeping local preference; peer may retry")
             );
-            // §5.4 part two: reject by proposing this device's desired mode
-            // with valid parameters instead of echoing the peer's option.
-            let mut echo = Vec::<u8, 11>::new();
-            let _ = echo.extend_from_slice(&signal::encode_mode_option(
-                local_mode,
-                &local_params.segmented,
-                &local_params.ertm,
-            ));
-            let response = configure_response_data(
-                remote_cid,
-                config_result::UNACCEPTABLE_PARAMETERS,
-                response_flags,
-                &echo,
-            );
-            self.send_response(
-                conn_index,
-                command.identifier,
-                code::CONFIGURE_RESPONSE,
-                &response,
-            )?;
-            // The requester may retry with different parameters; do not tear
-            // the channel down. The configuration deadline still bounds it.
+            self.send_mode_conflict_response(index, conn_index, identifier, response_flags)?;
+            if !peer_higher && let Some(channel) = self.channels[index].as_mut() {
+                channel.mode_conflict_rejected = true;
+            }
             return Ok(());
         }
 
-        let remote_segmented = if requested_mode.is_segmented() {
-            parsed.segmented
-        } else {
-            None
-        };
-        let remote_ertm = if requested_mode.is_ertm() {
-            parsed.ertm
-        } else {
-            None
-        };
+        let remote_segmented = requested_segmented;
+        let remote_ertm = requested_ertm;
         // Vol 3 Part A §6.1.5 Table 6.7: an acceptable Configure Request on an
         // OPEN channel starts a reconfiguration even when the mode does not
         // change. MTU and mode changes are applied by the same two-phase
         // configuration as the initial exchange.
         let reconfiguring = state == ChannelState::Open;
         if reconfiguring {
-            self.enter_reconfiguration(index, parsed.mtu.unwrap_or(DEFAULT_MTU), now, effects);
+            self.enter_reconfiguration(index, requested_mtu, now, effects);
         }
         if let Some(channel) = self.channels[index].as_mut() {
+            channel.mode_conflict_rejected = false;
             if reconfiguring
                 && requested_mode.is_ertm()
                 && let Some(requested) = remote_ertm
@@ -509,13 +569,13 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                     engine.set_effective_timeouts(&params);
                 }
             }
-            channel.remote_mtu = Some(parsed.mtu.unwrap_or(DEFAULT_MTU));
+            channel.remote_mtu = Some(requested_mtu);
             channel.remote_mode = Some(requested_mode);
             channel.remote_segmented = remote_segmented;
             channel.remote_ertm = remote_ertm;
             channel.remote_cfg_received = true;
         }
-        self.send_configure_accept(index, conn_index, command.identifier, response_flags)?;
+        self.send_configure_accept(index, conn_index, identifier, response_flags)?;
         if let Some(channel) = self.channels[index].as_mut() {
             channel.remote_cfg_rsp_sent = true;
         }
@@ -526,6 +586,69 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
         merge_effects(effects, self.start_next_configuration(conn_index, now));
 
         Ok(())
+    }
+
+    /// Sends a negative Configure Response proposing the local mode.
+    fn send_mode_conflict_response(
+        &mut self,
+        index: usize,
+        conn_index: usize,
+        identifier: u8,
+        response_flags: u16,
+    ) -> Result<(), Error> {
+        let (remote_cid, local_mode, local_segmented, local_ertm) = {
+            let channel = self.channels[index].as_ref().ok_or(Error::NotFound)?;
+            (
+                channel.remote_cid.ok_or(Error::UnexpectedEvent)?,
+                channel.mode,
+                channel.params.segmented,
+                channel.params.ertm,
+            )
+        };
+        let mut echo = Vec::<u8, 11>::new();
+        echo.extend_from_slice(&signal::encode_mode_option(
+            local_mode,
+            &local_segmented,
+            &local_ertm,
+        ))
+        .map_err(|_| Error::BufferTooSmall)?;
+        let response = configure_response_data(
+            remote_cid,
+            config_result::UNACCEPTABLE_PARAMETERS,
+            response_flags,
+            &echo,
+        )?;
+        self.send_response(conn_index, identifier, code::CONFIGURE_RESPONSE, &response)
+    }
+
+    /// Tears down a channel after a §5.4 mode conflict.
+    fn disconnect_for_configuration_conflict(
+        &mut self,
+        index: usize,
+        conn_index: usize,
+        now: Instant,
+        effects: &mut Effects,
+    ) {
+        let Some((local_cid, state)) = self.channels[index]
+            .as_ref()
+            .map(|channel| (channel.local_cid, channel.state))
+        else {
+            return;
+        };
+        if state == ChannelState::WaitDisconnect {
+            return;
+        }
+        if let Some(channel) = self.channels[index].as_mut() {
+            channel.close_reason = Some(Status::INVALID_HCI_COMMAND_PARAMETERS);
+            channel.pending_reconfig = None;
+        }
+        match self.disconnect(ChannelId::from_raw(local_cid), now) {
+            Ok(disconnect_effects) => merge_effects(effects, disconnect_effects),
+            Err(_) => {
+                self.remove_channel(index, Status::INVALID_HCI_COMMAND_PARAMETERS, effects);
+                merge_effects(effects, self.start_next_configuration(conn_index, now));
+            }
+        }
     }
 
     /// Whether a Configure Request received on an OPEN ERTM channel changes a
@@ -541,6 +664,8 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
     fn post_open_reconfiguration_forbidden(
         &self,
         index: usize,
+        requested_mode: L2capMode,
+        requested_mtu: u16,
         parsed: &mut signal::ConfigOptions,
     ) -> bool {
         let Some(channel) = self.channels[index].as_ref() else {
@@ -549,15 +674,16 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
         if channel.state != ChannelState::Open || !channel.mode.is_segmented() {
             return false;
         }
-        if parsed.mode != Some(channel.mode) {
+        if requested_mode != channel.mode {
             return false;
         }
         let mut forbidden = false;
         // §5.1: a segmented channel's MTU may not be reconfigured to a smaller
-        // size. Compare the effective request value (an absent option means the
-        // default 672, §5.1) with the peer receive MTU already in force.
+        // size. Compare the effective request value (an absent option retains
+        // the previously agreed value, §4.4) with the peer receive MTU already
+        // in force.
         if let Some(current) = channel.remote_mtu
-            && parsed.mtu.unwrap_or(DEFAULT_MTU) < current
+            && requested_mtu < current
         {
             parsed.mtu = None;
             parsed.mtu_rejected = true;
@@ -638,21 +764,34 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
             return Ok(());
         }
 
+        // Table 6.8: a Configure Response in WAIT_DISCONNECT is ignored. Release
+        // the superseded Configure transaction so a deferred Disconnection
+        // Request can be sent.
+        if self.channels[index]
+            .as_ref()
+            .is_some_and(|channel| channel.state == ChannelState::WaitDisconnect)
+        {
+            self.connections[conn_index]
+                .as_mut()
+                .ok_or(Error::NotFound)?
+                .pending = None;
+            if let Some(channel) = self.channels[index].as_mut() {
+                channel.local_cfg_superseded = false;
+                channel.local_cfg_rsp_options.clear();
+                channel.local_cfg_rsp_result = config_result::SUCCESS;
+            }
+            merge_effects(effects, self.start_next_configuration(conn_index, now));
+            return Ok(());
+        }
+
         // A Configure Request from the peer may have switched this channel's
         // mode while our own Configure Request was still outstanding. Its
         // response describes the superseded mode, so ignore the result and
-        // finish the renegotiation: send the replacement request first, then
-        // answer the peer while it is still configuring.
-        let (deferred, superseded) =
-            self.channels[index]
-                .as_ref()
-                .map_or((None, false), |channel| {
-                    (
-                        channel.deferred_config_response,
-                        channel.local_cfg_superseded,
-                    )
-                });
-        if deferred.is_some() || superseded {
+        // finish the renegotiation with a replacement request in the new mode.
+        if self.channels[index]
+            .as_ref()
+            .is_some_and(|channel| channel.local_cfg_superseded)
+        {
             self.connections[conn_index]
                 .as_mut()
                 .ok_or(Error::NotFound)?
@@ -661,7 +800,6 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                 .as_ref()
                 .is_some_and(|channel| !channel.local_cfg_sent);
             if let Some(channel) = self.channels[index].as_mut() {
-                channel.deferred_config_response = None;
                 channel.local_cfg_superseded = false;
                 // This response described a superseded transaction; drop any
                 // partial response options collected for it.
@@ -670,13 +808,6 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
             }
             if reissue {
                 self.send_configure_request(index, conn_index, now)?;
-            }
-            if let Some(identifier) = deferred {
-                self.send_configure_accept(index, conn_index, identifier, 0)?;
-                if let Some(channel) = self.channels[index].as_mut() {
-                    channel.remote_cfg_rsp_sent = true;
-                }
-                self.try_open(index, effects);
             }
             return Ok(());
         }
@@ -775,6 +906,30 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
             self.reject_malformed_configure_response(conn_index, index, source_cid, now, effects);
             return Ok(());
         };
+
+        // §5.4 state-1 part two: receiving a negative Configure Response after
+        // rejecting the peer's lower-precedence mode disconnects the channel.
+        // A negative response that proposes a mode of lower precedence than the
+        // local mode is the same conflict.
+        if result != config_result::SUCCESS {
+            let conflict_rejected = self.channels[index]
+                .as_ref()
+                .is_some_and(|channel| channel.mode_conflict_rejected);
+            let lower_proposal = self.channels[index].as_ref().is_some_and(|channel| {
+                options.mode.is_some_and(|mode| {
+                    mode != channel.mode && mode.precedence() < channel.mode.precedence()
+                })
+            });
+            if conflict_rejected || lower_proposal {
+                debug!(
+                    "l2cap",
+                    "configuration rejected in mode conflict",
+                    text("disconnecting channel")
+                );
+                self.disconnect_for_configuration_conflict(index, conn_index, now, effects);
+                return Ok(());
+            }
+        }
 
         // A positive Configure Response may adjust the parameters we proposed.
         // The MTU option is the actual receive MTU for traffic into this
@@ -962,7 +1117,9 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
         // acceptable mode; prefer it over guessing the other mode. It is only
         // adopted when this channel may actually settle on it.
         if let Some(mode) = options.mode
-            && (mode == params.mode || channel.accept_modes.contains(mode))
+            && (mode == params.mode
+                || (channel.accept_modes.contains(mode)
+                    && mode.precedence() > params.mode.precedence()))
         {
             if mode != params.mode {
                 changed = true;
@@ -1025,22 +1182,19 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
         if channel.local_cfg_retried || channel.state != ChannelState::Config {
             return false;
         }
-        // Pick an accepted alternative mode, preferring Basic (the mandatory
-        // fallback), then ERTM, then Streaming.
-        let other = if !matches!(channel.mode, L2capMode::Basic)
-            && channel.params.accept_modes.contains(L2capMode::Basic)
-        {
+        // Pick an accepted mode with higher §5.4 precedence than the rejected
+        // one, preferring Basic (the mandatory fallback), then ERTM, then
+        // Streaming. A lower-precedence fallback would violate state 1.
+        let current = channel.mode;
+        let accept_modes = channel.accept_modes;
+        let higher = |mode: L2capMode| {
+            mode.precedence() > current.precedence() && accept_modes.contains(mode)
+        };
+        let other = if higher(L2capMode::Basic) {
             L2capMode::Basic
-        } else if !channel.mode.is_ertm()
-            && channel
-                .params
-                .accept_modes
-                .contains(L2capMode::EnhancedRetransmission)
-        {
+        } else if higher(L2capMode::EnhancedRetransmission) {
             L2capMode::EnhancedRetransmission
-        } else if !channel.mode.is_streaming()
-            && channel.params.accept_modes.contains(L2capMode::Streaming)
-        {
+        } else if higher(L2capMode::Streaming) {
             L2capMode::Streaming
         } else {
             return false;

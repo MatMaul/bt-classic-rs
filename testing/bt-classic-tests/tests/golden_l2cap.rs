@@ -44,7 +44,8 @@ fn drain_l2cap_events(stack: &mut DefaultHost) -> Vec<String> {
 /// identifier of the stack's Configure Request.
 ///
 /// The PSM only accepts Basic mode so the rejection vectors stay meaningful;
-/// [`setup_inbound_channel_any_mode`] registers a policy that follows ERTM too.
+/// [`setup_inbound_channel_any_mode`] registers a policy whose accept mask
+/// covers every mode while still preferring Basic (which wins in state 1).
 fn setup_inbound_channel(
     stack: &mut DefaultHost,
     controller: &FakeController,
