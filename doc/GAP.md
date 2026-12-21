@@ -377,15 +377,20 @@ link).
 | 1 | when encrypted | not required | not required | none | none | 56-bit when encrypted |
 | 2 | required | not required | required | unauthenticated or better | combination or better | 56-bit |
 | 3 | required | required | required | authenticated or better | combination or better | 56-bit |
-| 4 | required | required | required | authenticated P-256 | not applicable | 128-bit |
+| 4 | required | required | required (AES-CCM) | authenticated P-256 | not applicable | 128-bit |
 
 For SSP peers, legacy combination keys rank below unauthenticated SSP keys
 (§5.2.2.8 line 1592), so they do not satisfy Level 2 or higher. For non-SSP
 peers, Table 5.8 accepts a combination key for Levels 2 and 3 (with a 16-digit
-PIN recommended) and Level 4 is not applicable. An unknown key size (zero, for
-example after a v1 `Encryption Change`) or an unreported/ambiguous key type
-never satisfies a level that requires it. `SecurityState::level()` reports the
-strongest level the link can prove; a stored key that is reused without a new
+PIN recommended) and Level 4 is not applicable. Level 4 requires AES-CCM
+encryption: §5.2.2.8 mandates FIPS-approved algorithms and forbids E0 (as well
+as SAFER+ and P-192), while E0 remains acceptable at Levels 1-3. An unknown key
+size (zero, for example after a v1 `Encryption Change`) never satisfies an
+encrypted level—including Level 1, whose 56-bit minimum applies whenever
+encryption is on—and an unreported/ambiguous key type never satisfies a level
+that requires it. `SecurityState::level()` reports the strongest level the link
+can prove, so an encrypted link whose key size is unknown or below 56 bits
+reports `Level0`; a stored key that is reused without a new
 `Link Key Notification` and without a type supplied by `reply_link_key` leaves
 `key_type` unknown and therefore caps the reported/required level.
 

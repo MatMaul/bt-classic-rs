@@ -127,7 +127,9 @@ pub enum SecurityLevel {
     #[default]
     Level0 = 0,
     /// Level 1: authentication and at least 56-bit encryption are required
-    /// only when encryption is enabled. No link-key type is required.
+    /// only when encryption is enabled. No link-key type is required. An
+    /// encrypted link whose key size is unknown or below 56 bits does not
+    /// satisfy Level 1.
     Level1 = 1,
     /// Level 2: the remote device is authenticated, encryption is enabled
     /// with at least 56-bit strength, and the link key is at least an
@@ -137,8 +139,10 @@ pub enum SecurityLevel {
     /// Level 3: authentication, MITM protection, encryption with at least
     /// 56-bit strength, and an authenticated link key are required.
     Level3 = 3,
-    /// Level 4: authentication, MITM protection, encryption with at least
-    /// 128-bit strength, and an authenticated P-256 link key are required.
+    /// Level 4: authentication, MITM protection, encryption with AES-CCM and
+    /// at least 128-bit strength, and an authenticated P-256 link key are
+    /// required. §5.2.2.8 requires FIPS-approved algorithms at Level 4, so the
+    /// legacy E0 cipher is not allowed.
     Level4 = 4,
 }
 
@@ -287,9 +291,21 @@ impl SecurityState {
     }
 
     /// Returns whether link encryption is enabled.
+    ///
+    /// This is true for both the legacy E0 cipher and AES-CCM. Level 4
+    /// requires AES-CCM specifically; see [`Self::encrypted_with_aes_ccm`].
     #[must_use]
     pub const fn encrypted(self) -> bool {
         self.encryption.is_enabled()
+    }
+
+    /// Returns whether link encryption is enabled with AES-CCM.
+    ///
+    /// Level 4 requires FIPS-approved algorithms and forbids the legacy E0
+    /// cipher (Vol 3 Part C §5.2.2.8), so only AES-CCM proves it.
+    #[must_use]
+    pub const fn encrypted_with_aes_ccm(self) -> bool {
+        matches!(self.encryption, EncryptionEnabled::OnAesCcm)
     }
 
     /// Returns whether this state satisfies `requirements`.
@@ -319,8 +335,10 @@ impl SecurityState {
     /// encrypted it requires authentication and a 56-bit key size, but it does
     /// not constrain the link-key type (a legacy `Combination` key is
     /// accepted). Levels 2-4 require encryption and consult the reported key
-    /// size and link-key type. A zero (unknown) key size or an
-    /// unreported/ambiguous key type never satisfies a level that needs it.
+    /// size and link-key type; Level 4 additionally requires AES-CCM because
+    /// §5.2.2.8 forbids E0 at that level. A zero (unknown) or short key size
+    /// never satisfies an encrypted level, and an unreported/ambiguous key
+    /// type never satisfies a level that needs it.
     #[must_use]
     pub const fn meets_level(self, level: SecurityLevel) -> bool {
         let ssp = match self.remote_supports_ssp {
@@ -352,10 +370,12 @@ impl SecurityState {
                     })
             }
             SecurityLevel::Level4 => {
-                // Table 5.8's non-SSP column is NA for Level 4.
+                // Table 5.8's non-SSP column is NA for Level 4, and §5.2.2.8
+                // requires FIPS-approved algorithms at Level 4 (E0 not
+                // allowed).
                 ssp && self.authenticated
                     && self.mitm_protected
-                    && self.encrypted()
+                    && self.encrypted_with_aes_ccm()
                     && self.key_size >= STRONG_ENCRYPTION_KEY_SIZE
                     && key_rank_at_least(self.key_type, 4)
             }
@@ -366,7 +386,11 @@ impl SecurityState {
     ///
     /// An unauthenticated link reports `Level0`, and an authenticated but
     /// unencrypted link reports `Level1` (Level 1 does not mandate encryption).
-    /// This is a strength report, not a policy decision: use
+    /// Once encryption is enabled, however, §5.2.2.8 mandates a key of at least
+    /// 56-bit equivalent strength, so an encrypted link whose key size is
+    /// unknown (zero) or below 56 bits reports `Level0`: it proves no GAP
+    /// level. Level 4 additionally requires AES-CCM because §5.2.2.8 forbids
+    /// E0 at that level. This is a strength report, not a policy decision: use
     /// [`Self::satisfies`] to test specific requirements.
     #[must_use]
     pub const fn level(self) -> SecurityLevel {
@@ -376,6 +400,11 @@ impl SecurityState {
         if !self.encrypted() {
             return SecurityLevel::Level1;
         }
+        // With encryption enabled, Level 1 itself requires a 56-bit key; an
+        // unknown or shorter key proves no level at all.
+        if self.key_size < MIN_ENCRYPTION_KEY_SIZE {
+            return SecurityLevel::Level0;
+        }
         let ssp = match self.remote_supports_ssp {
             Some(supported) => supported,
             None => true,
@@ -383,22 +412,20 @@ impl SecurityState {
         if !ssp {
             // Table 5.8's non-SSP column caps the link at Level 3 and accepts
             // a legacy Combination key for Levels 2 and 3.
-            if self.key_size >= MIN_ENCRYPTION_KEY_SIZE && key_rank_at_least(self.key_type, 1) {
+            if key_rank_at_least(self.key_type, 1) {
                 SecurityLevel::Level3
             } else {
                 SecurityLevel::Level1
             }
         } else if self.mitm_protected
+            && self.encrypted_with_aes_ccm()
             && self.key_size >= STRONG_ENCRYPTION_KEY_SIZE
             && key_rank_at_least(self.key_type, 4)
         {
             SecurityLevel::Level4
-        } else if self.mitm_protected
-            && self.key_size >= MIN_ENCRYPTION_KEY_SIZE
-            && key_rank_at_least(self.key_type, 3)
-        {
+        } else if self.mitm_protected && key_rank_at_least(self.key_type, 3) {
             SecurityLevel::Level3
-        } else if self.key_size >= MIN_ENCRYPTION_KEY_SIZE && key_rank_at_least(self.key_type, 2) {
+        } else if key_rank_at_least(self.key_type, 2) {
             SecurityLevel::Level2
         } else {
             SecurityLevel::Level1
@@ -1085,6 +1112,15 @@ mod tests {
             SecurityLevel::Level1,
             None
         ));
+        // An encrypted link with an unknown (zero) key size cannot prove the
+        // mandatory 56-bit minimum, so it does not satisfy Level 1 either.
+        assert!(!requirement.is_satisfied_by(state(
+            true,
+            true,
+            false,
+            0,
+            Some(LinkKeyType::UnauthenticatedCombination)
+        )));
     }
 
     #[test]
@@ -1231,6 +1267,16 @@ mod tests {
             STRONG_ENCRYPTION_KEY_SIZE,
             Some(LinkKeyType::UnauthenticatedCombinationP256)
         )));
+        // §5.2.2.8 requires FIPS-approved algorithms at Level 4: legacy E0
+        // encryption is not allowed even with a P-256 key and 128-bit size.
+        let e0_strong = SecurityState {
+            encryption: EncryptionEnabled::OnE0,
+            ..STRONG
+        };
+        assert!(!requirement.is_satisfied_by(e0_strong));
+        assert!(!e0_strong.meets_level(SecurityLevel::Level4));
+        // E0 remains acceptable for Levels 2 and 3.
+        assert!(e0_strong.meets_level(SecurityLevel::Level3));
     }
 
     #[test]
@@ -1263,11 +1309,36 @@ mod tests {
             SecurityLevel::Level3
         );
         assert_eq!(STRONG.level(), SecurityLevel::Level4);
-        // An encrypted link whose key strength cannot be proven stays at 1.
+        // Once encrypted, an unknown or short key proves no level: Level 1
+        // itself requires at least 56-bit strength when encryption is on.
         assert_eq!(
             state(true, true, true, 0, None).level(),
+            SecurityLevel::Level0
+        );
+        assert_eq!(
+            state(
+                true,
+                true,
+                true,
+                MIN_ENCRYPTION_KEY_SIZE - 1,
+                Some(LinkKeyType::AuthenticatedCombinationP256)
+            )
+            .level(),
+            SecurityLevel::Level0
+        );
+        // An authenticated encrypted link with a 56-bit key and an unranked
+        // key type still proves Level 1 (Level 1 does not constrain the key
+        // type).
+        assert_eq!(
+            state(true, true, false, MIN_ENCRYPTION_KEY_SIZE, None).level(),
             SecurityLevel::Level1
         );
+        // The legacy E0 cipher is allowed below Level 4 but cannot prove it.
+        let e0_strong = SecurityState {
+            encryption: EncryptionEnabled::OnE0,
+            ..STRONG
+        };
+        assert_eq!(e0_strong.level(), SecurityLevel::Level3);
     }
 
     #[test]

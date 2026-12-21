@@ -3005,6 +3005,23 @@ mod tests {
             security: strong_state,
         });
         assert!(strong.is_ready());
+
+        // Legacy E0 encryption cannot prove Level 4 even with a P-256 key and a
+        // 128-bit key size: §5.2.2.8 requires FIPS-approved algorithms there.
+        let mut e0 = manager().with_level(SecurityLevel::Level4);
+        e0.on_connected(handle);
+        let e0_state = SecurityState {
+            encryption: EncryptionEnabled::OnE0,
+            ..strong_state
+        };
+        e0.handle_event(&Event::AuthenticationComplete {
+            handle: Some(handle),
+            addr: PEER,
+            status: Status::SUCCESS,
+            security: e0_state,
+        });
+        assert!(!e0.is_ready());
+        assert!(e0.failed());
     }
 
     #[test]
