@@ -891,7 +891,13 @@ fn decode_pair_element(input: &[u8]) -> Result<Option<(Element<'_>, usize)>, Sdp
     match Element::decode(input) {
         Ok((element, used)) => Ok(Some((element, used))),
         Err(_) => match super::element::header(input) {
-            Some((_, header_len, data_len)) if header_len + data_len > input.len() => Ok(None),
+            Some((_, header_len, data_len))
+                if header_len
+                    .checked_add(data_len)
+                    .is_none_or(|total| total > input.len()) =>
+            {
+                Ok(None)
+            }
             _ => Err(SdpError::Malformed),
         },
     }
@@ -1450,6 +1456,15 @@ mod tests {
             ranges.to_vec()
         );
         assert_eq!(request.continuation, &[1, 2, 3]);
+    }
+
+    #[test]
+    fn truncated_pair_element_with_u32_length_does_not_overflow() {
+        // Size index 7 declares a 0xffff_ffff-byte payload. Header plus length
+        // overflows usize on 32-bit targets; that must still be treated as a
+        // truncated element rather than panicking.
+        let bytes = [0x27, 0xff, 0xff, 0xff, 0xff];
+        assert_eq!(decode_pair_element(&bytes), Ok(None));
     }
 
     #[test]

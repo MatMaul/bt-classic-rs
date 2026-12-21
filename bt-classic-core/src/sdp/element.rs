@@ -502,7 +502,7 @@ impl<'a> Element<'a> {
             ));
         }
 
-        let (header_len, data_len) = match size_index {
+        let (header_len, data_len): (usize, usize) = match size_index {
             0 => (1, 1),
             1 => (1, 2),
             2 => (1, 4),
@@ -531,7 +531,9 @@ impl<'a> Element<'a> {
 
         validate_size(element_type, size_index, data_len)?;
 
-        let total = header_len + data_len;
+        let Some(total) = header_len.checked_add(data_len) else {
+            return Err(Error::Malformed);
+        };
         if total > input.len() {
             return Err(Error::Malformed);
         }
@@ -997,6 +999,16 @@ mod tests {
         assert!(Element::decode(&[0x0b, 0x00]).is_err());
         assert!(Element::decode(&[0x09, 0x00]).is_err());
         assert!(Element::decode(&[0x00, 0xff]).is_ok());
+    }
+
+    #[test]
+    fn rejects_u32_length_that_overflows_usize() {
+        // Text element with size index 7 declaring a 0xffff_ffff-byte payload.
+        // The header plus declared length overflows usize on 32-bit targets
+        // and must be rejected rather than wrapping into a valid slice range.
+        let bytes = [0x27, 0xff, 0xff, 0xff, 0xff];
+        assert_eq!(Element::decode(&bytes), Err(Error::Malformed));
+        assert!(Element::all(&bytes).next().is_none());
     }
 
     #[test]
