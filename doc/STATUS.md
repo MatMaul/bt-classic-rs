@@ -239,8 +239,9 @@ forward-looking plan is in [`PLAN.md`](../PLAN.md).
   Packet byte dumps are emitted once, at the HCI boundary; the core and every
   profile log layer decisions instead. The records are enabled by the `log`
   feature, which renders them through the host `log` crate, or by `defmt`,
-  which renders them through defmt; with neither feature the macros expand to
-  nothing. The examples and both test harnesses install a `log` logger gated by
+  which renders them through defmt; with neither feature the level macros
+  type-check their arguments but emit no code in release builds. The examples
+  and both test harnesses install a `log` logger gated by
   `BT_LOG`, which takes a global level plus per-module overrides. See
   [Logging](LOGGING.md).
 

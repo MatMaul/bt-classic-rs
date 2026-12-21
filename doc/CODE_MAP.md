@@ -25,11 +25,13 @@ Where the implementation lives. Paths are relative to the repository root.
   opcodes/event codes/status. The BR/EDR command and event codecs stay in
   `bt-classic-core/src/hci/`.
 - `bt-core/src/log.rs` — the opt-in logging module: the `Level` type, the
-  bounded `Line` renderer, the `log_at!` expansion behind the level macros, and
-  the target-aware `emit` used by the `log` backend.
-- `bt-core/src/log_noop.rs` — the same level macros expanding to nothing when
-  logging is off or no backend is selected, so library call sites stay
-  unconditional.
+  bounded `Line` renderer, the backend `log_at!` expansion behind the level
+  macros, and the backend-gated `record`/`emit` used by the `log`/`defmt`
+  backends.
+- `bt-core/src/log_noop.rs` — the no-backend `log_at!` expansion: the same
+  grammar as the backend, placed behind `if false` so arguments stay
+  type-checked and variables used only in log calls stay used, while release
+  builds emit no logging code.
 
 ## Core
 

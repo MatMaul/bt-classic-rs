@@ -97,8 +97,6 @@ impl<
     }
 
     fn trace_command(&self, command: &Command) {
-        // Without a logging backend the macro expands to nothing.
-        let _ = command;
         trace!("hci", "tx command", |line| {
             line.u16("opcode", command.opcode());
             if command.carries_secret() {

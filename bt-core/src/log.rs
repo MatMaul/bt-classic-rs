@@ -1,9 +1,11 @@
 //! Opt-in logging for the stack.
 //!
-//! Logging is opt-in at compile time. No-op definitions of the level macros are
-//! exported unless a backend is enabled, so call sites are unconditional;
-//! without a backend they expand to nothing and a release build contains no
-//! logging code at all: no buffers, no branches, and no calls. The backend
+//! Logging is opt-in at compile time. The level macros are always exported, so
+//! call sites are unconditional. Without a backend they still type-check and
+//! borrow-check their arguments, but the expansion is behind a statically false
+//! branch, so a release build eliminates it: no buffers, no branches, and no
+//! calls. Log argument expressions must be side-effect-free, because a build
+//! with a backend evaluates them while a no-backend build does not. The backend
 //! selects where the records go:
 //!
 //! - `log` renders through the `log` crate, for hosts, tests, and the embassy
@@ -12,6 +14,8 @@
 //!   logger. It requires a global defmt logger at link time.
 //!
 //! When both backends are enabled (as with `--all-features`), `log` wins.
+//! `record` and `emit` exist only with a backend; the level macros, [`Level`],
+//! and [`Line`] are always available.
 //!
 //! # What gets logged
 //!
@@ -240,6 +244,9 @@ const HEX: &[u8; 16] = b"0123456789abcdef";
 /// the layer as the record target, so host loggers can filter by module. It
 /// wins when both backends are enabled, so `--all-features` behaves like the
 /// host test configuration.
+///
+/// Only compiled with the `log` or `defmt` feature.
+#[cfg(any(feature = "log", feature = "defmt"))]
 pub fn emit(level: Level, _layer: &'static str, line: &str) {
     #[cfg(feature = "log")]
     match level {
@@ -257,15 +264,13 @@ pub fn emit(level: Level, _layer: &'static str, line: &str) {
         Level::Debug => defmt::debug!("{=str}", line),
         Level::Trace => defmt::trace!("{=str}", line),
     }
-    #[cfg(not(any(feature = "log", feature = "defmt")))]
-    {
-        // No backend: the level macros expand to nothing, so this is only
-        // reachable when an application calls `record`/`emit` directly.
-        let _ = (level, _layer, line);
-    }
 }
 
 /// Renders and emits one structured record.
+///
+/// Only compiled with the `log` or `defmt` feature. Without a backend the level
+/// macros use a type-checked no-op expansion instead.
+#[cfg(any(feature = "log", feature = "defmt"))]
 pub fn record(level: Level, layer: &'static str, what: &str, body: impl FnOnce(&mut Line)) {
     let mut line = Line::new(layer);
     line.label(what);
@@ -299,7 +304,6 @@ macro_rules! log_at {
 /// # use bt_core as core;
 /// core::error!("hci", "initialization failed");
 /// ```
-#[cfg(any(feature = "log", feature = "defmt"))]
 #[macro_export]
 macro_rules! error {
     ($($args:tt)*) => {{
@@ -308,7 +312,6 @@ macro_rules! error {
 }
 
 /// Logs at the warning level.
-#[cfg(any(feature = "log", feature = "defmt"))]
 #[macro_export]
 macro_rules! warn {
     ($($args:tt)*) => {{
@@ -317,7 +320,6 @@ macro_rules! warn {
 }
 
 /// Logs at the informational level.
-#[cfg(any(feature = "log", feature = "defmt"))]
 #[macro_export]
 macro_rules! info {
     ($($args:tt)*) => {{
@@ -326,7 +328,6 @@ macro_rules! info {
 }
 
 /// Logs at the debug level.
-#[cfg(any(feature = "log", feature = "defmt"))]
 #[macro_export]
 macro_rules! debug {
     ($($args:tt)*) => {{
@@ -335,7 +336,6 @@ macro_rules! debug {
 }
 
 /// Logs at the trace level (byte-level detail).
-#[cfg(any(feature = "log", feature = "defmt"))]
 #[macro_export]
 macro_rules! trace {
     ($($args:tt)*) => {{
@@ -380,5 +380,29 @@ mod tests {
         assert_ne!(rendered, "<log>");
         assert!(rendered.len() <= LINE_LEN);
         assert!(rendered.chars().all(|ch| ch.is_ascii() || ch == '\u{e9}'));
+    }
+
+    #[test]
+    #[deny(unused_variables)]
+    fn macros_mark_arguments_as_used() {
+        let cid = 0x0041u16;
+        crate::info!("test", "used", u16("cid", cid));
+    }
+
+    #[cfg(not(any(feature = "log", feature = "defmt")))]
+    #[test]
+    fn noop_macros_do_not_evaluate_arguments() {
+        use core::cell::Cell;
+
+        let calls = Cell::new(0u32);
+        let bump = || {
+            calls.set(calls.get() + 1);
+            1u16
+        };
+        crate::debug!("test", "noop", u16("cid", bump()), text("done"));
+        crate::warn!("test", "noop", |line| {
+            line.u16("cid", bump());
+        });
+        assert_eq!(calls.get(), 0);
     }
 }

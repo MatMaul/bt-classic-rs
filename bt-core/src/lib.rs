@@ -42,9 +42,11 @@ pub mod hci;
 pub mod time;
 pub mod uuid;
 pub mod wire;
-// The `log` module is always available; the level macros are feature-gated
-// internally so call sites stay unconditional. With `log` or `defmt` the macros
-// render records, otherwise they expand to nothing.
+// The `log` module is always available; the level macros and `Line`/`Level`
+// types are unconditional so call sites stay unconditional. Only the shared
+// `log_at!` expansion and the `record`/`emit` functions are backend-gated:
+// without `log` or `defmt`, `log_at!` type-checks its arguments behind a dead
+// branch instead of rendering a record.
 pub mod log;
 #[cfg(not(any(feature = "log", feature = "defmt")))]
 mod log_noop;

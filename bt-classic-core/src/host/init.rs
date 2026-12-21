@@ -603,8 +603,6 @@ impl<
             return false;
         }
 
-        // Without a logging backend the macro expands to nothing.
-        let _ = status;
         warn!(
             "hci",
             "synchronous flow control rejected; retrying ACL only",
@@ -757,8 +755,6 @@ impl<
     /// explicit fault instead of fabricating a credit. Recovery is the
     /// documented [`Self::retry_init`] path.
     pub(super) fn enter_transport_fault(&mut self, opcode: u16) {
-        // Without a logging backend the macro expands to nothing.
-        let _ = opcode;
         error!(
             "hci",
             "transport fault; controller must be reset",

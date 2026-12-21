@@ -1556,7 +1556,6 @@ const fn key_size_or_unknown(key_size: u8) -> Option<u8> {
 }
 
 /// A compact logging code for a security request kind.
-#[allow(dead_code)]
 const fn security_request_kind_code(kind: SecurityRequestKind) -> u8 {
     match kind {
         SecurityRequestKind::LinkKey => 0,

@@ -26,8 +26,8 @@ default = []
 alloc = []
 defmt = ["dep:defmt"]
 # Compile in log records and render them through the `log` crate. With neither
-# this nor `defmt` the macros expand to nothing, so the build carries no logging
-# cost.
+# this nor `defmt` the level macros type-check their arguments but expand to a
+# dead branch that release builds eliminate.
 log = ["dep:log"]
 
 [lints]

@@ -32,8 +32,8 @@ defmt = ["dep:defmt", "bt-core/defmt"]
 # only sends L2CAP data. Tests and adapters that use raw ACL enable it.
 raw-acl = []
 # Compile in log records and render them through the `log` crate. With neither
-# this nor `defmt` the macros expand to nothing, so the build carries no logging
-# cost.
+# this nor `defmt` the level macros type-check their arguments but expand to a
+# dead branch that release builds eliminate.
 log = ["bt-core/log"]
 
 [lints]

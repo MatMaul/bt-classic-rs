@@ -278,14 +278,18 @@ out of scope and would pull in cryptographic dependencies and policy.
 
 **Context:** Logging must cost nothing when disabled and must not leak secrets.
 
-**Decision:** The level macros expand to nothing without `log` or `defmt`. Packet
-bytes are dumped once, at the HCI boundary. Higher layers log decisions,
-negotiations, deferrals, rejections, and lifecycle transitions. Secret-carrying
-HCI commands and events log `<redacted>`.
+**Decision:** Without `log` or `defmt` the level macros type-check their
+arguments behind a statically false branch that release builds eliminate;
+`record` and `emit` are compiled only with a backend. Packet bytes are dumped
+once, at the HCI boundary. Higher layers log decisions, negotiations,
+deferrals, rejections, and lifecycle transitions. Secret-carrying HCI commands
+and events log `<redacted>`.
 
-**Consequences:** Call sites stay unconditional. Adding another hex dump of the
-same packet at a higher layer is redundant. A new secret-carrying command or
-event needs matching entries in `hci::event::carries_secret` or
+**Consequences:** Call sites stay unconditional and variables used only in log
+arguments do not trigger unused warnings. Log argument expressions must be
+side-effect-free because a backend build evaluates them. Adding another hex dump
+of the same packet at a higher layer is redundant. A new secret-carrying command
+or event needs matching entries in `hci::event::carries_secret` or
 `Command::carries_secret`.
 
 **Alternatives rejected:** runtime-selected logging would add code size and a

@@ -21,6 +21,11 @@ the items its public API used to expose.
 - `log` — render log records through the `log` crate.
 - `defmt` — derive `defmt::Format` and render log records through `defmt`.
 
+With neither `log` nor `defmt`, the level macros still type-check and
+borrow-check their arguments, but the expansion sits behind a statically false
+branch that release builds eliminate. Log argument expressions must be
+side-effect-free because a backend build evaluates them.
+
 ## Documentation
 
 - API reference: <https://docs.rs/bt-core>

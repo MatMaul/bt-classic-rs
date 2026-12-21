@@ -9,8 +9,11 @@ instrument:
 - `defmt` — render through `defmt`; the binary must also install a global defmt
   logger. When both backends are enabled, `log` wins.
 
-With neither backend selected, the macros expand to nothing, so the build
-carries no logging cost.
+With neither backend selected, the level macros still type-check and
+borrow-check their arguments, but the expansion sits behind a statically false
+branch that a release build eliminates, so the build carries no logging cost.
+Log argument expressions must be side-effect-free: a backend build evaluates
+them, a no-backend build does not.
 
 Packet bytes are dumped once, at the HCI boundary: every command, event, ACL
 fragment, and synchronous packet is rendered there. Higher layers log
@@ -77,15 +80,18 @@ selected like any other module.
 ## Known pitfalls
 
 - **Logging is compile-time gated:** the level macros (`error!`, `warn!`,
-  `info!`, `debug!`, `trace!`) and their shared `log_at!` expansion are defined
-  in `bt-core`, but without the `log` or `defmt` feature they expand to an empty
-  block, so call sites stay unconditional and a build without it contains no log
-  code (arguments are not evaluated). Two cfg-selected
-  definitions provide that: `#[cfg]` inside a single `macro_rules!` body would
-  be resolved against the *calling* crate. Core call sites import the same
-  macros, so they are unconditional too. The backend is the feature: `log`
-  renders through the `log` crate, `defmt` through defmt, and `log` wins when
-  both are on (which is what `--all-features` does).
+  `info!`, `debug!`, `trace!`) are always defined in `bt-core`, and their shared
+  `log_at!` expansion has two cfg-selected definitions: the backend version
+  renders and emits a record, while the no-backend version places the same
+  grammar behind `if false` so the arguments are still type-checked, borrow-
+  checked, and considered used, yet a release build eliminates the branch.
+  `#[cfg]` inside a single `macro_rules!` body would be resolved against the
+  *calling* crate, hence the two definitions. `record` and `emit` are compiled
+  only with a backend. Core call sites import the same macros, so they are
+  unconditional too. The backend is the feature: `log` renders through the
+  `log` crate, `defmt` through defmt, and `log` wins when both are on (which is
+  what `--all-features` does). Log argument expressions must be side-effect-free
+  because a backend build evaluates them.
 - **Log call-site shape:** import the level macros directly
   (`use bt_core::{debug, info, warn};` or `use crate::{debug, info,
   warn};` inside the core) and call them as `info!("l2cap", "channel opened",

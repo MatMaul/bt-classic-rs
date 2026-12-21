@@ -228,7 +228,9 @@ Every library crate is `no_std`, allocation-free by default, and denies
   [Logging](doc/LOGGING.md)).
 - `defmt` — derive `defmt::Format` for logging-friendly value types and render
   log records through `defmt`. Secret material (`LinkKey`, `PinCode`) stays
-  redacted. With neither `log` nor `defmt` the macros expand to nothing.
+  redacted. With neither `log` nor `defmt` the level macros type-check their
+  arguments but emit no code in release builds; log arguments must be
+  side-effect-free because backend builds evaluate them.
 - `raw-acl` (`bt-classic-core` only) — expose the low-level raw ACL send path.
   It stages up to two fragments inline, so leave it off for firmware that only
   sends L2CAP data.
