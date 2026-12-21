@@ -74,7 +74,10 @@ Activity` and `Write Inquiry/Page Scan Type`.
 - Expose both parsed fields and the raw EIR slice. `Eir::local_name_with_kind`
   distinguishes a complete local name (`0x09`) from a shortened one (`0x08`);
   the convenience `Eir::local_name` returns either (complete wins) without the
-  kind.
+  kind. Likewise `Eir::service_uuid_lists16` (and the 32/128-bit forms) yield
+  each list with its complete or incomplete kind preserved, while
+  `Eir::service_uuids16` (and the 32/128-bit forms) flatten both kinds in
+  record order for callers that do not need completeness.
 - `Eir::is_empty` means "no parseable records", not "no raw octets". An EIR
   whose significant part is empty, including the all-zero 240-octet sentinel a
   controller reports when it set the EIR bit but did not receive the response

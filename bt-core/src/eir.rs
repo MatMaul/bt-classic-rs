@@ -5,6 +5,11 @@
 //! remain terminates iteration, and truncated records are skipped. Unknown
 //! record types are exposed through [`Eir::records`] and otherwise ignored.
 //!
+//! [`Eir::service_uuid_lists16`] and its 32- and 128-bit counterparts preserve
+//! whether each service UUID list is complete or incomplete. The flattened
+//! [`Eir::service_uuids16`] / `32` / `128` iterators merge both kinds in record
+//! order and are convenience accessors.
+//!
 //! [`EirAdvertisement`] builds the local EIR written with `Write Extended
 //! Inquiry Response`. It owns a fixed 240-octet buffer and rejects records that
 //! do not fit or that would exceed the one-octet record length.
@@ -504,129 +509,336 @@ impl<'a> Eir<'a> {
     }
 
     /// Iterates over the 16-bit service UUIDs in incomplete and complete
-    /// lists.
+    /// lists, in record order.
+    ///
+    /// This flattens the lists and discards each list's completeness. Use
+    /// [`Eir::service_uuid_lists16`] when the complete/incomplete distinction
+    /// matters.
+    pub fn service_uuids16(self) -> impl Iterator<Item = u16> + 'a {
+        self.service_uuid_lists16()
+            .flat_map(ServiceUuidList16::uuids)
+    }
+
+    /// Iterates over the 16-bit service UUID list records, preserving whether
+    /// each list is complete or incomplete.
     #[must_use]
-    pub const fn service_uuids16(self) -> Uuids16<'a> {
-        Uuids16 {
+    pub const fn service_uuid_lists16(self) -> ServiceUuidLists16<'a> {
+        ServiceUuidLists16 {
             records: self.records(),
-            current: &[],
         }
     }
 
     /// Iterates over the 32-bit service UUIDs in incomplete and complete
-    /// lists.
+    /// lists, in record order.
+    ///
+    /// This flattens the lists and discards each list's completeness. Use
+    /// [`Eir::service_uuid_lists32`] when the complete/incomplete distinction
+    /// matters.
+    pub fn service_uuids32(self) -> impl Iterator<Item = u32> + 'a {
+        self.service_uuid_lists32()
+            .flat_map(ServiceUuidList32::uuids)
+    }
+
+    /// Iterates over the 32-bit service UUID list records, preserving whether
+    /// each list is complete or incomplete.
     #[must_use]
-    pub const fn service_uuids32(self) -> Uuids32<'a> {
-        Uuids32 {
+    pub const fn service_uuid_lists32(self) -> ServiceUuidLists32<'a> {
+        ServiceUuidLists32 {
             records: self.records(),
-            current: &[],
         }
     }
 
     /// Iterates over the 128-bit service UUIDs in incomplete and complete
-    /// lists.
+    /// lists, in record order.
+    ///
+    /// This flattens the lists and discards each list's completeness. Use
+    /// [`Eir::service_uuid_lists128`] when the complete/incomplete distinction
+    /// matters.
+    pub fn service_uuids128(self) -> impl Iterator<Item = [u8; 16]> + 'a {
+        self.service_uuid_lists128()
+            .flat_map(ServiceUuidList128::uuids)
+    }
+
+    /// Iterates over the 128-bit service UUID list records, preserving whether
+    /// each list is complete or incomplete.
     #[must_use]
-    pub const fn service_uuids128(self) -> Uuids128<'a> {
-        Uuids128 {
+    pub const fn service_uuid_lists128(self) -> ServiceUuidLists128<'a> {
+        ServiceUuidLists128 {
             records: self.records(),
-            current: &[],
         }
     }
 }
 
+/// Whether an EIR service UUID list is complete or incomplete.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub enum ServiceUuidListKind {
+    /// Incomplete list (`0x02`, `0x04`, `0x06`): the device has additional
+    /// service UUIDs that were not advertised.
+    Incomplete,
+    /// Complete list (`0x03`, `0x05`, `0x07`): every service UUID the device
+    /// offers is present in the list.
+    Complete,
+}
+
+/// One 16-bit service UUID list record in an EIR.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ServiceUuidList16<'a> {
+    kind: ServiceUuidListKind,
+    data: &'a [u8],
+}
+
+impl<'a> ServiceUuidList16<'a> {
+    /// Returns whether the list is complete or incomplete.
+    #[must_use]
+    pub const fn kind(self) -> ServiceUuidListKind {
+        self.kind
+    }
+
+    /// Returns whether the list is complete.
+    #[must_use]
+    pub const fn is_complete(self) -> bool {
+        matches!(self.kind, ServiceUuidListKind::Complete)
+    }
+
+    /// Iterates over the UUIDs in this list.
+    ///
+    /// A trailing partial UUID is ignored.
+    #[must_use]
+    pub const fn uuids(self) -> Uuids16<'a> {
+        Uuids16 { data: self.data }
+    }
+}
+
+/// Iterator over 16-bit EIR service UUID lists.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ServiceUuidLists16<'a> {
+    records: EirRecords<'a>,
+}
+
+impl<'a> Iterator for ServiceUuidLists16<'a> {
+    type Item = ServiceUuidList16<'a>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        loop {
+            let record = self.records.next()?;
+            let kind = match record.data_type {
+                EIR_UUID16_INCOMPLETE => ServiceUuidListKind::Incomplete,
+                EIR_UUID16_COMPLETE => ServiceUuidListKind::Complete,
+                _ => continue,
+            };
+            return Some(ServiceUuidList16 {
+                kind,
+                data: record.data,
+            });
+        }
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        (0, self.records.size_hint().1)
+    }
+}
+
+impl FusedIterator for ServiceUuidLists16<'_> {}
+
 /// Iterator over 16-bit EIR service UUIDs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Uuids16<'a> {
-    records: EirRecords<'a>,
-    current: &'a [u8],
+    data: &'a [u8],
 }
 
 impl Iterator for Uuids16<'_> {
     type Item = u16;
 
     fn next(&mut self) -> Option<Self::Item> {
-        loop {
-            if self.current.len() >= 2 {
-                let (value, rest) = self.current.split_at(2);
-                self.current = rest;
-                return Some(u16::from_le_bytes([value[0], value[1]]));
-            }
-
-            self.current = &[];
-            let record = self.records.next()?;
-            if matches!(
-                record.data_type,
-                EIR_UUID16_INCOMPLETE | EIR_UUID16_COMPLETE
-            ) {
-                self.current = record.data;
-            }
+        if self.data.len() < 2 {
+            self.data = &[];
+            return None;
         }
+        let (value, rest) = self.data.split_at(2);
+        self.data = rest;
+        Some(u16::from_le_bytes([value[0], value[1]]))
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        let remaining = self.data.len() / 2;
+        (remaining, Some(remaining))
     }
 }
 
 impl FusedIterator for Uuids16<'_> {}
 
+/// One 32-bit service UUID list record in an EIR.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ServiceUuidList32<'a> {
+    kind: ServiceUuidListKind,
+    data: &'a [u8],
+}
+
+impl<'a> ServiceUuidList32<'a> {
+    /// Returns whether the list is complete or incomplete.
+    #[must_use]
+    pub const fn kind(self) -> ServiceUuidListKind {
+        self.kind
+    }
+
+    /// Returns whether the list is complete.
+    #[must_use]
+    pub const fn is_complete(self) -> bool {
+        matches!(self.kind, ServiceUuidListKind::Complete)
+    }
+
+    /// Iterates over the UUIDs in this list.
+    ///
+    /// A trailing partial UUID is ignored.
+    #[must_use]
+    pub const fn uuids(self) -> Uuids32<'a> {
+        Uuids32 { data: self.data }
+    }
+}
+
+/// Iterator over 32-bit EIR service UUID lists.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ServiceUuidLists32<'a> {
+    records: EirRecords<'a>,
+}
+
+impl<'a> Iterator for ServiceUuidLists32<'a> {
+    type Item = ServiceUuidList32<'a>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        loop {
+            let record = self.records.next()?;
+            let kind = match record.data_type {
+                EIR_UUID32_INCOMPLETE => ServiceUuidListKind::Incomplete,
+                EIR_UUID32_COMPLETE => ServiceUuidListKind::Complete,
+                _ => continue,
+            };
+            return Some(ServiceUuidList32 {
+                kind,
+                data: record.data,
+            });
+        }
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        (0, self.records.size_hint().1)
+    }
+}
+
+impl FusedIterator for ServiceUuidLists32<'_> {}
+
 /// Iterator over 32-bit EIR service UUIDs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Uuids32<'a> {
-    records: EirRecords<'a>,
-    current: &'a [u8],
+    data: &'a [u8],
 }
 
 impl Iterator for Uuids32<'_> {
     type Item = u32;
 
     fn next(&mut self) -> Option<Self::Item> {
-        loop {
-            if self.current.len() >= 4 {
-                let (value, rest) = self.current.split_at(4);
-                self.current = rest;
-                return Some(u32::from_le_bytes([value[0], value[1], value[2], value[3]]));
-            }
-
-            self.current = &[];
-            let record = self.records.next()?;
-            if matches!(
-                record.data_type,
-                EIR_UUID32_INCOMPLETE | EIR_UUID32_COMPLETE
-            ) {
-                self.current = record.data;
-            }
+        if self.data.len() < 4 {
+            self.data = &[];
+            return None;
         }
+        let (value, rest) = self.data.split_at(4);
+        self.data = rest;
+        Some(u32::from_le_bytes([value[0], value[1], value[2], value[3]]))
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        let remaining = self.data.len() / 4;
+        (remaining, Some(remaining))
     }
 }
 
 impl FusedIterator for Uuids32<'_> {}
 
+/// One 128-bit service UUID list record in an EIR.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ServiceUuidList128<'a> {
+    kind: ServiceUuidListKind,
+    data: &'a [u8],
+}
+
+impl<'a> ServiceUuidList128<'a> {
+    /// Returns whether the list is complete or incomplete.
+    #[must_use]
+    pub const fn kind(self) -> ServiceUuidListKind {
+        self.kind
+    }
+
+    /// Returns whether the list is complete.
+    #[must_use]
+    pub const fn is_complete(self) -> bool {
+        matches!(self.kind, ServiceUuidListKind::Complete)
+    }
+
+    /// Iterates over the UUIDs in this list.
+    ///
+    /// A trailing partial UUID is ignored.
+    #[must_use]
+    pub const fn uuids(self) -> Uuids128<'a> {
+        Uuids128 { data: self.data }
+    }
+}
+
+/// Iterator over 128-bit EIR service UUID lists.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ServiceUuidLists128<'a> {
+    records: EirRecords<'a>,
+}
+
+impl<'a> Iterator for ServiceUuidLists128<'a> {
+    type Item = ServiceUuidList128<'a>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        loop {
+            let record = self.records.next()?;
+            let kind = match record.data_type {
+                EIR_UUID128_INCOMPLETE => ServiceUuidListKind::Incomplete,
+                EIR_UUID128_COMPLETE => ServiceUuidListKind::Complete,
+                _ => continue,
+            };
+            return Some(ServiceUuidList128 {
+                kind,
+                data: record.data,
+            });
+        }
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        (0, self.records.size_hint().1)
+    }
+}
+
+impl FusedIterator for ServiceUuidLists128<'_> {}
+
 /// Iterator over 128-bit EIR service UUIDs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Uuids128<'a> {
-    records: EirRecords<'a>,
-    current: &'a [u8],
+    data: &'a [u8],
 }
 
 impl Iterator for Uuids128<'_> {
     type Item = [u8; 16];
 
     fn next(&mut self) -> Option<Self::Item> {
-        loop {
-            if self.current.len() >= 16 {
-                let (value, rest) = self.current.split_at(16);
-                self.current = rest;
-                let mut uuid = [0u8; 16];
-                uuid.copy_from_slice(value);
-                return Some(uuid);
-            }
-
-            self.current = &[];
-            let record = self.records.next()?;
-            if matches!(
-                record.data_type,
-                EIR_UUID128_INCOMPLETE | EIR_UUID128_COMPLETE
-            ) {
-                self.current = record.data;
-            }
+        if self.data.len() < 16 {
+            self.data = &[];
+            return None;
         }
+        let (value, rest) = self.data.split_at(16);
+        self.data = rest;
+        let mut uuid = [0u8; 16];
+        uuid.copy_from_slice(value);
+        Some(uuid)
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        let remaining = self.data.len() / 16;
+        (remaining, Some(remaining))
     }
 }
 
@@ -706,6 +918,87 @@ mod tests {
         assert_eq!(
             view.service_uuids16().collect::<Vec<_>>(),
             vec![0x1101, 0x1102]
+        );
+        let lists: Vec<_> = view
+            .service_uuid_lists16()
+            .map(|list| (list.kind(), list.uuids().collect::<Vec<_>>()))
+            .collect();
+        assert_eq!(
+            lists,
+            vec![(ServiceUuidListKind::Complete, vec![0x1101, 0x1102])]
+        );
+    }
+
+    #[test]
+    fn service_uuid_lists_preserve_completeness() {
+        let raw = eir(&[
+            &[EIR_UUID16_INCOMPLETE, 0x01, 0x11],
+            &[EIR_UUID16_COMPLETE, 0x02, 0x11, 0x03, 0x11],
+            &[EIR_UUID16_INCOMPLETE],
+        ]);
+
+        let view = Eir::new(&raw);
+        let lists: Vec<_> = view
+            .service_uuid_lists16()
+            .map(|list| {
+                (
+                    list.kind(),
+                    list.is_complete(),
+                    list.uuids().collect::<Vec<_>>(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            lists,
+            vec![
+                (ServiceUuidListKind::Incomplete, false, vec![0x1101]),
+                (ServiceUuidListKind::Complete, true, vec![0x1102, 0x1103]),
+                (ServiceUuidListKind::Incomplete, false, vec![]),
+            ]
+        );
+        assert_eq!(
+            view.service_uuids16().collect::<Vec<_>>(),
+            vec![0x1101, 0x1102, 0x1103]
+        );
+    }
+
+    #[test]
+    fn wide_service_uuid_lists_preserve_completeness() {
+        let raw = eir(&[
+            &[EIR_UUID32_INCOMPLETE, 0x01, 0x00, 0x00, 0x00],
+            &[
+                EIR_UUID128_COMPLETE,
+                0,
+                1,
+                2,
+                3,
+                4,
+                5,
+                6,
+                7,
+                8,
+                9,
+                10,
+                11,
+                12,
+                13,
+                14,
+                15,
+            ],
+        ]);
+
+        let view = Eir::new(&raw);
+        let list32 = view.service_uuid_lists32().next().unwrap();
+        assert_eq!(list32.kind(), ServiceUuidListKind::Incomplete);
+        assert!(!list32.is_complete());
+        assert_eq!(list32.uuids().collect::<Vec<_>>(), vec![1]);
+
+        let list128 = view.service_uuid_lists128().next().unwrap();
+        assert_eq!(list128.kind(), ServiceUuidListKind::Complete);
+        assert!(list128.is_complete());
+        assert_eq!(
+            list128.uuids().collect::<Vec<_>>(),
+            vec![[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]]
         );
     }
 
@@ -827,6 +1120,7 @@ mod tests {
         assert_eq!(view.flags(), None);
         assert_eq!(view.local_name(), None);
         assert_eq!(view.service_uuids16().next(), None);
+        assert_eq!(view.service_uuid_lists16().next(), None);
     }
 
     #[test]

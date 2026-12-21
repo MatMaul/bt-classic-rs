@@ -57,7 +57,9 @@ pub use eir::{
     EIR_CLASS_OF_DEVICE, EIR_FLAGS, EIR_MANUFACTURER_DATA, EIR_NAME_COMPLETE, EIR_NAME_SHORT,
     EIR_SERVICE_DATA, EIR_TX_POWER, EIR_UUID16_COMPLETE, EIR_UUID16_INCOMPLETE,
     EIR_UUID32_COMPLETE, EIR_UUID32_INCOMPLETE, EIR_UUID128_COMPLETE, EIR_UUID128_INCOMPLETE, Eir,
-    EirAdvertisement, EirRecord, EirRecords, MAX_EIR_LEN, NameKind, Uuids16, Uuids32, Uuids128,
+    EirAdvertisement, EirRecord, EirRecords, MAX_EIR_LEN, NameKind, ServiceUuidList16,
+    ServiceUuidList32, ServiceUuidList128, ServiceUuidListKind, ServiceUuidLists16,
+    ServiceUuidLists32, ServiceUuidLists128, Uuids16, Uuids32, Uuids128,
 };
 pub use error::Error;
 pub use hci::{
