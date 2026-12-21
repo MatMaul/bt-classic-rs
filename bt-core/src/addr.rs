@@ -630,10 +630,16 @@ impl PinCode {
     /// The longest PIN code, in octets.
     pub const MAX_LEN: usize = 16;
 
-    /// The default legacy PIN, `0000`.
+    /// The default legacy PIN, a single zero octet.
+    ///
+    /// Vol 2 Part H §3.1: "If no PIN is available, a default value of zero
+    /// may be used. The length of this default PIN is one byte, PIN (default)
+    /// = 0x00." This is not the four-octet ASCII string `0000`; callers that
+    /// want a different fixed PIN must construct it explicitly with
+    /// [`Self::new`].
     pub const DEFAULT: Self = Self {
-        bytes: [b'0', b'0', b'0', b'0', 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
-        len: 4,
+        bytes: [0; 16],
+        len: 1,
     };
 
     /// Creates a PIN code from 1 to 16 octets.
@@ -667,12 +673,6 @@ impl PinCode {
     #[allow(clippy::len_without_is_empty)]
     pub const fn len(&self) -> usize {
         self.len as usize
-    }
-}
-
-impl Default for PinCode {
-    fn default() -> Self {
-        Self::DEFAULT
     }
 }
 
@@ -1175,7 +1175,13 @@ mod tests {
         assert!(PinCode::new(&[0u8; 1]).is_ok());
         assert!(PinCode::new(&[0u8; 16]).is_ok());
         assert_eq!(PinCode::new(&[0u8; 17]), Err(Error::InvalidParameter));
-        assert_eq!(PinCode::default().as_bytes(), b"0000");
+    }
+
+    #[test]
+    fn default_pin_is_the_spec_single_zero_octet() {
+        assert_eq!(PinCode::DEFAULT.len(), 1);
+        assert_eq!(PinCode::DEFAULT.as_bytes(), &[0x00]);
+        assert_eq!(PinCode::new(&[0x00]).unwrap(), PinCode::DEFAULT);
     }
 
     #[test]

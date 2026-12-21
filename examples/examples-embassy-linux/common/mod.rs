@@ -227,7 +227,7 @@ fn pin_from_env(pin_var: &str) -> PinCode {
     std::env::var(pin_var)
         .ok()
         .and_then(|value| PinCode::new(value.as_bytes()).ok())
-        .unwrap_or(PinCode::DEFAULT)
+        .unwrap_or_else(|| PinCode::new(b"0000").expect("0000 is a valid PIN"))
 }
 
 /// Creates the link-security manager shared by the example applications.

@@ -301,7 +301,9 @@ impl App {
         } else {
             stored
         };
-        let mut security = SecurityManager::new(PinCode::DEFAULT);
+        // Consumer audio devices commonly expect the legacy PIN `0000`.
+        let mut security =
+            SecurityManager::new(PinCode::new(b"0000").expect("0000 is a valid PIN"));
         if let Some(bond) = saved {
             // The core logs addresses in HCI order; print the conventional
             // form too, so the stored peer can be compared with a scan result.
