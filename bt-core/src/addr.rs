@@ -8,6 +8,16 @@ use crate::error::Error;
 /// The six octets are stored in HCI wire order, that is, least-significant
 /// octet first. [`core::fmt::Display`] prints them in conventional
 /// `AA:BB:CC:DD:EE:FF` order.
+///
+/// The low-order 24 bits form the LAP, UAP, and NAP fields (Vol 2 Part B
+/// §1.2). Per Vol 2 Part B §1.2.1, a BD_ADDR may take any value except a LAP
+/// in the reserved inquiry range `0x9E8B00..=0x9E8B3F` (64 LAPs for general
+/// and dedicated inquiry); the general inquiry LAP itself is `0x9E8B33`.
+///
+/// [`BdAddr::new`] is deliberately permissive so wire values received from a
+/// controller or peer can always be represented and displayed. Use
+/// [`BdAddr::try_new`] when validating a locally configured address, or
+/// [`BdAddr::is_reserved_inquiry_lap`] to inspect a value.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, derive_more::Display, derive_more::Debug)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 #[display(
@@ -23,13 +33,44 @@ use crate::error::Error;
 pub struct BdAddr([u8; 6]);
 
 impl BdAddr {
-    /// The all-zero address.
+    /// The first LAP reserved for general and dedicated inquiries.
+    pub const RESERVED_INQUIRY_LAP_START: u32 = 0x009e_8b00;
+
+    /// The last LAP reserved for general and dedicated inquiries.
+    pub const RESERVED_INQUIRY_LAP_END: u32 = 0x009e_8b3f;
+
+    /// The all-zero placeholder address.
+    ///
+    /// This is not an assigned address. It is used as a sentinel before the
+    /// local address is known, and an LE-only controller without a public
+    /// device address returns it from `Read BD_ADDR` (Vol 4 Part E §7.4.6).
+    /// Test for it with [`Self::is_null`].
     pub const NULL: Self = Self([0; 6]);
 
     /// Creates an address from HCI wire-order octets.
+    ///
+    /// This constructor accepts any octets, including the reserved inquiry
+    /// LAP range and [`Self::NULL`], so values received from a controller or
+    /// peer can always be represented. Use [`Self::try_new`] to validate an
+    /// address destined for local configuration.
     #[must_use]
     pub const fn new(octets: [u8; 6]) -> Self {
         Self(octets)
+    }
+
+    /// Creates an address from HCI wire-order octets after rejecting the
+    /// reserved inquiry LAP range `0x9E8B00..=0x9E8B3F`.
+    ///
+    /// Returns [`Error::InvalidParameter`] when the LAP is in that range,
+    /// which Vol 2 Part B §1.2/§1.2.1 forbids for a user BD_ADDR. Every other
+    /// value, including [`Self::NULL`], is accepted.
+    pub const fn try_new(octets: [u8; 6]) -> Result<Self, Error> {
+        let addr = Self(octets);
+        if addr.is_reserved_inquiry_lap() {
+            Err(Error::InvalidParameter)
+        } else {
+            Ok(addr)
+        }
     }
 
     /// Returns the address in HCI wire order.
@@ -42,6 +83,31 @@ impl BdAddr {
     #[must_use]
     pub const fn as_octets(&self) -> &[u8; 6] {
         &self.0
+    }
+
+    /// Returns the 24-bit LAP (low-order part of the address).
+    ///
+    /// The LAP occupies the first three wire-order octets, least-significant
+    /// octet first (Vol 2 Part B §1.2).
+    #[must_use]
+    pub const fn lap(self) -> u32 {
+        (self.0[0] as u32) | ((self.0[1] as u32) << 8) | ((self.0[2] as u32) << 16)
+    }
+
+    /// Returns whether the LAP is in the reserved inquiry range
+    /// `0x9E8B00..=0x9E8B3F`.
+    ///
+    /// Such a value is not allowed for a user BD_ADDR (Vol 2 Part B §1.2.1).
+    #[must_use]
+    pub const fn is_reserved_inquiry_lap(self) -> bool {
+        self.lap() >= Self::RESERVED_INQUIRY_LAP_START
+            && self.lap() <= Self::RESERVED_INQUIRY_LAP_END
+    }
+
+    /// Returns whether this is the all-zero placeholder address [`Self::NULL`].
+    #[must_use]
+    pub const fn is_null(self) -> bool {
+        matches!(self.0, [0, 0, 0, 0, 0, 0])
     }
 }
 
@@ -904,6 +970,57 @@ mod tests {
     fn address_display_uses_conventional_order() {
         let address = BdAddr::new([0x66, 0x55, 0x44, 0x33, 0x22, 0x11]);
         assert_eq!(address.to_string(), "11:22:33:44:55:66");
+    }
+
+    #[test]
+    fn address_lap_is_the_low_three_wire_octets() {
+        let address = BdAddr::new([0x33, 0x8b, 0x9e, 0xaa, 0xbb, 0xcc]);
+        assert_eq!(address.lap(), 0x009e_8b33);
+        assert_eq!(BdAddr::NULL.lap(), 0);
+    }
+
+    #[test]
+    fn reserved_inquiry_laps_are_rejected_only_at_construction_validation() {
+        for lap in [0x009e_8b00, 0x009e_8b33, 0x009e_8b3f] {
+            let octets = [
+                lap as u8,
+                (lap >> 8) as u8,
+                (lap >> 16) as u8,
+                0xaa,
+                0xbb,
+                0xcc,
+            ];
+            let address = BdAddr::new(octets);
+            assert_eq!(address.lap(), lap);
+            assert!(address.is_reserved_inquiry_lap(), "lap {lap:#08x}");
+            assert_eq!(BdAddr::try_new(octets), Err(Error::InvalidParameter));
+        }
+        for lap in [
+            0x009e_8aff,
+            0x009e_8b40,
+            0x009e_8bff,
+            0x0000_0000,
+            0x0100_0000,
+        ] {
+            let octets = [
+                lap as u8,
+                (lap >> 8) as u8,
+                (lap >> 16) as u8,
+                0xaa,
+                0xbb,
+                0xcc,
+            ];
+            let address = BdAddr::new(octets);
+            assert!(!address.is_reserved_inquiry_lap(), "lap {lap:#08x}");
+            assert_eq!(BdAddr::try_new(octets), Ok(address));
+        }
+    }
+
+    #[test]
+    fn null_address_is_detected_as_a_sentinel() {
+        assert!(BdAddr::NULL.is_null());
+        assert!(BdAddr::new([0; 6]).is_null());
+        assert!(!BdAddr::new([1, 0, 0, 0, 0, 0]).is_null());
     }
 
     #[test]
