@@ -264,6 +264,13 @@ SCO/eSCO support belongs to the core. Profiles use it as follows:
   `ConnHandle::from_bits` and the HCI decoders preserve reserved wire values
   so a value reported by a controller is tolerated rather than dropped.
   Check `ConnHandle::is_reserved()` before treating a decoded handle as valid.
+- **Reserved broadcast flags:** the ACL `Broadcast_Flag` values `0b10` and
+  `0b11` are reserved for future use (Vol 4 Part E §5.4.2) and are not valid
+  to transmit. `AclHeader::from_raw` and `AclPacket::parse` preserve them as
+  `BroadcastFlag::Reserved10`/`Reserved11` for diagnostics, while
+  `AclHeader::to_raw`/`AclHeader::write` return `Error::InvalidParameter` for a
+  header carrying one. Check `BroadcastFlag::is_reserved()` on decoded
+  headers.
 - **Inquiry mode:** a controller left in its default standard mode reports
   devices with the plain `Inquiry Result` event, which carries neither RSSI nor
   EIR data, so `DeviceInfo::rssi`, `DeviceInfo::name`, and `DeviceInfo::eir`

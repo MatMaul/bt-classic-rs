@@ -7,9 +7,9 @@
 use std::collections::{BTreeSet, HashSet};
 
 use bt_classic_test_vectors::{
-    AvdtpDecodeOutcome, AvdtpMediaType, AvdtpMessageType, AvdtpPacketType, AvdtpSepType, BcName,
-    EventOutcome, L2capConfigOutcome, L2capDecodeOutcome, L2capFrameControl, L2capFrameOutcome,
-    L2capSar, PbName, ProfileKind, RfcommFrameOutcome, RfcommMccOutcome, load,
+    AclOutcome, AvdtpDecodeOutcome, AvdtpMediaType, AvdtpMessageType, AvdtpPacketType,
+    AvdtpSepType, EventOutcome, L2capConfigOutcome, L2capDecodeOutcome, L2capFrameControl,
+    L2capFrameOutcome, L2capSar, ProfileKind, RfcommFrameOutcome, RfcommMccOutcome, load,
 };
 
 #[test]
@@ -213,8 +213,18 @@ fn event_corpus_has_positive_and_negative_cases() {
 #[test]
 fn acl_vectors_cover_every_flag_value() {
     let corpus = load().expect("embedded corpus must validate");
-    let pb: BTreeSet<PbName> = corpus.acl_headers.iter().map(|vector| vector.pb).collect();
-    let bc: BTreeSet<BcName> = corpus.acl_headers.iter().map(|vector| vector.bc).collect();
+    let mut pb = BTreeSet::new();
+    let mut bc = BTreeSet::new();
+    for vector in &corpus.acl_headers {
+        pb.insert(vector.pb);
+        bc.insert(vector.bc);
+    }
+    for vector in &corpus.acl_packets {
+        if let AclOutcome::Parsed(expect) = &vector.outcome {
+            pb.insert(expect.pb);
+            bc.insert(expect.bc);
+        }
+    }
     assert_eq!(pb.len(), 4);
     assert_eq!(bc.len(), 4);
 }

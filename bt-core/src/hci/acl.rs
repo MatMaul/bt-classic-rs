@@ -75,8 +75,9 @@ impl PbFlag {
 /// Core spec, Vol 4, Part E, section 5.4.2 defines only [`Self::PointToPoint`]
 /// (`0b00`) and [`Self::ActivePeripheral`] (`0b01`); `0b10` and `0b11` are
 /// reserved for future use. The reserved values are kept as distinct variants
-/// so a received packet can still be decoded and round-tripped, but they must
-/// not be transmitted.
+/// so a received packet can still be decoded and inspected, but they must not
+/// be transmitted: [`AclHeader::to_raw`] and [`AclHeader::write`] reject them
+/// with [`Error::InvalidParameter`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 #[repr(u8)]
@@ -107,6 +108,9 @@ impl BroadcastFlag {
     }
 
     /// Returns the two broadcast bits.
+    ///
+    /// Reserved values return their preserved wire bits for diagnostics;
+    /// encoding a header carrying one is rejected.
     #[must_use]
     pub const fn to_bits(self) -> u8 {
         self as u8
@@ -148,7 +152,9 @@ impl AclHeader {
     ///
     /// Reserved connection handles (`0x0F00..=0x0FFF`) and reserved flag
     /// values are preserved for inspection; check [`ConnHandle::is_reserved`]
-    /// before treating a decoded header as valid.
+    /// and [`BroadcastFlag::is_reserved`] before treating a decoded header as
+    /// valid. Reserved connection handles and broadcast flags cannot be
+    /// re-encoded.
     #[must_use]
     pub const fn from_raw(raw: u16) -> Self {
         Self {
@@ -161,9 +167,10 @@ impl AclHeader {
     /// Encodes the 16-bit handle/flags field.
     ///
     /// Returns [`Error::InvalidParameter`] when the connection handle is in
-    /// the reserved `0x0F00..=0x0FFF` range (Core spec, Vol 4, Part E,
-    /// section 5.4.2). A decoded header carrying a reserved handle is kept
-    /// for diagnostics but cannot be re-encoded.
+    /// the reserved `0x0F00..=0x0FFF` range or when the broadcast flag is
+    /// reserved (`0b10` or `0b11`) (Core spec, Vol 4, Part E, section 5.4.2).
+    /// A decoded header carrying either is kept for diagnostics but cannot be
+    /// re-encoded.
     ///
     /// [`PbFlag::Complete`] is a host-side convenience for an unfragmented
     /// higher-layer PDU. `0b11` is reserved for ACL data packets (Core spec,
@@ -173,7 +180,7 @@ impl AclHeader {
     /// caller that wants the controller to be allowed to flush the PDU
     /// automatically must ask for [`PbFlag::FirstFlushable`] explicitly.
     pub const fn to_raw(self) -> Result<u16, Error> {
-        if self.handle.is_reserved() {
+        if self.handle.is_reserved() || self.bc.is_reserved() {
             return Err(Error::InvalidParameter);
         }
         let pb = match self.pb {
@@ -360,13 +367,23 @@ mod tests {
     }
 
     #[test]
-    fn reserved_broadcast_values_round_trip_bits() {
-        // Core spec, Vol 4, Part E, 5.4.2: `0b10` and `0b11` are reserved, but a
-        // received packet still has to decode without being relabelled as a
-        // usable broadcast mode.
+    fn reserved_broadcast_values_decode_but_cannot_be_encoded() {
+        // Core spec, Vol 4, Part E, 5.4.2: `0b10` and `0b11` are reserved for
+        // future use, but a received packet still has to decode without being
+        // relabelled as a usable broadcast mode. Outbound encoding rejects
+        // those values instead of putting them on the wire.
         for bc in [BroadcastFlag::Reserved10, BroadcastFlag::Reserved11] {
             let header = AclHeader::new(ConnHandle::new(0x0abc).unwrap(), PbFlag::Continuing, bc);
-            assert_eq!(AclHeader::from_raw(header.to_raw().unwrap()).bc, bc);
+            assert_eq!(header.to_raw(), Err(Error::InvalidParameter));
+
+            let mut out = [0xaa; 4];
+            assert_eq!(header.write(&mut out, 1), Err(Error::InvalidParameter));
+            assert_eq!(out, [0xaa; 4]);
+
+            let raw = 0x0abc | (0b01 << 12) | (u16::from(bc.to_bits()) << 14);
+            let decoded = AclHeader::from_raw(raw);
+            assert_eq!(decoded.pb, PbFlag::Continuing);
+            assert_eq!(decoded.bc, bc);
         }
     }
 }

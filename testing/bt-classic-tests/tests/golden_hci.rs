@@ -1320,7 +1320,13 @@ fn acl_header_vectors_match_reference_encoding() {
                 vector.id
             )
         });
-        let header = AclHeader::new(handle, pb_flag(vector.pb), bc_flag(vector.bc));
+        let bc = bc_flag(vector.bc);
+        assert!(
+            !bc.is_reserved(),
+            "{}: header encode vectors must use a valid broadcast flag",
+            vector.id
+        );
+        let header = AclHeader::new(handle, pb_flag(vector.pb), bc);
         let mut out = [0u8; 4];
         header
             .write(&mut out, vector.data_len)
