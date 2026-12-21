@@ -302,10 +302,11 @@ pub enum Event<'a> {
     },
     /// The controller flushed ACL packets carrying ERTM frames.
     ///
-    /// The affected transmit SDU was aborted; `first_seq` and `last_seq`
-    /// identify the lost sequence range. The sequence numbers are never reused
-    /// for the aborted SDU. The channel remains open and reports
-    /// [`Self::L2capTxReady`] so the application can resend.
+    /// `first_seq` and `last_seq` identify the affected unacknowledged range.
+    /// The transmit SDU is retained: the unacknowledged frames are retransmitted
+    /// with their original sequence numbers (§8.3.1.1, §8.6.2.1), so
+    /// [`Self::L2capTxReady`] is not reported. If retransmitting would exceed
+    /// `MaxTransmit`, the channel is closed instead.
     L2capFlush {
         /// Connection handle.
         handle: ConnHandle,

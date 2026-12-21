@@ -34,7 +34,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                 conn.rx.start();
                 abandoned
             };
-            self.abort_ertm_rx(abandoned);
+            self.abort_ertm_rx(conn_index, abandoned);
         } else if !self.connections[conn_index]
             .as_ref()
             .is_some_and(|conn| conn.rx.active)
@@ -196,10 +196,11 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                                     .ok_or(Error::NotFound)?
                                     .rx
                                     .header;
-                                if let Some(channel) = self.channels[index].as_mut()
+                                if let Some(conn) = self.connections[conn_index].as_mut()
+                                    && let Some(channel) = self.channels[index].as_mut()
                                     && let Some(ertm) = channel.segmented.as_mut()
                                 {
-                                    ertm.begin_pdu(&header, info_len, fcs_len);
+                                    ertm.begin_pdu(&mut conn.rx_stage, &header, info_len, fcs_len);
                                     target = RxTarget::Segmented(index);
                                 }
                                 // Without an ERTM receive state the frame
@@ -253,10 +254,11 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                             .ok_or(Error::NotFound)?
                             .rx
                             .header;
-                        if let Some(channel) = self.channels[index].as_mut()
+                        if let Some(conn) = self.connections[conn_index].as_mut()
+                            && let Some(channel) = self.channels[index].as_mut()
                             && let Some(ertm) = channel.segmented.as_mut()
                         {
-                            ertm.begin_pdu(&header, info_len, fcs_len);
+                            ertm.begin_pdu(&mut conn.rx_stage, &header, info_len, fcs_len);
                             target = RxTarget::Segmented(index);
                         }
                     }
@@ -392,6 +394,9 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                 }
                 RxTarget::Segmented(index) => {
                     let payload_offset = received.saturating_sub(signal::HEADER_LEN);
+                    let conn = self.connections[conn_index]
+                        .as_mut()
+                        .ok_or(Error::NotFound)?;
                     if let Some(channel) = self.channels[index].as_mut() {
                         let ready = channel.rx_ready;
                         // The SDU Length in a Start frame is bounded by the local
@@ -403,6 +408,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                         } = channel;
                         if let Some(engine) = segmented.as_mut() {
                             engine.ingest(
+                                &mut conn.rx_stage,
                                 rx_buf,
                                 ready,
                                 local_mtu,
@@ -411,11 +417,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                             );
                         }
                     }
-                    self.connections[conn_index]
-                        .as_mut()
-                        .ok_or(Error::NotFound)?
-                        .rx
-                        .received += count;
+                    conn.rx.received += count;
                 }
                 RxTarget::None | RxTarget::Discard => {
                     self.connections[conn_index]
@@ -512,6 +514,9 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                 let mut cid = None;
                 let mut owner = OwnerId::UNOWNED;
                 let mut deliver = false;
+                let conn = self.connections[conn_index]
+                    .as_mut()
+                    .ok_or(Error::NotFound)?;
                 if let Some(channel) = self.channels[index].as_mut() {
                     cid = Some(ChannelId::from_raw(channel.local_cid));
                     owner = channel.owner;
@@ -524,7 +529,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                         ..
                     } = channel;
                     if let Some(engine) = segmented.as_mut() {
-                        result = engine.finish_pdu(rx_buf, now);
+                        result = engine.finish_pdu(&mut conn.rx_stage, rx_buf, now);
                     }
                     if result.tx_complete {
                         tx_buf.clear();

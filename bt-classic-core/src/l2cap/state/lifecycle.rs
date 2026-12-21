@@ -48,9 +48,9 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
         self.next_cid = MIN_DYNAMIC_CID;
     }
 
-    /// Discards in-flight TX state after a controller flush.
+    /// Recovers or releases in-flight TX state after a controller flush.
     #[must_use]
-    pub(crate) fn flush(&mut self, handle: ConnHandle) -> Effects {
+    pub(crate) fn flush(&mut self, handle: ConnHandle, now: Instant) -> Effects {
         let mut effects = Effects::new();
         if let Some(index) = self.connection_index(handle)
             && let Some(conn) = self.connections[index].as_mut()
@@ -59,13 +59,43 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
             conn.signal_tx.clear();
         }
 
-        for channel in self.channels.iter_mut().flatten() {
-            if channel.handle != handle {
-                continue;
-            }
-            if let Some(ertm) = channel.segmented.as_mut() {
-                let flushed = ertm.flush();
-                if flushed.aborted {
+        let conn_index = self.connection_index(handle);
+        for index in 0..self.channels.len() {
+            let mut fatal = false;
+            {
+                let Some(channel) = self.channels[index].as_mut() else {
+                    continue;
+                };
+                if channel.handle != handle {
+                    continue;
+                }
+                if let Some(ertm) = channel.segmented.as_mut() {
+                    let flushed = ertm.flush(now);
+                    if flushed.aborted {
+                        channel.tx_buf.clear();
+                        emit(
+                            &mut effects,
+                            L2capEvent::TxReady {
+                                cid: ChannelId::from_raw(channel.local_cid),
+                                owner: channel.owner,
+                            },
+                        );
+                    }
+                    if let Some((first_seq, last_seq)) = flushed.lost {
+                        emit(
+                            &mut effects,
+                            L2capEvent::FlushOutcome {
+                                handle,
+                                cid: ChannelId::from_raw(channel.local_cid),
+                                first_seq,
+                                last_seq,
+                                owner: channel.owner,
+                            },
+                        );
+                    }
+                    fatal = flushed.fatal;
+                } else if channel.tx_pending {
+                    channel.tx_pending = false;
                     channel.tx_buf.clear();
                     emit(
                         &mut effects,
@@ -75,27 +105,14 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                         },
                     );
                 }
-                if let Some((first_seq, last_seq)) = flushed.lost {
-                    emit(
-                        &mut effects,
-                        L2capEvent::FlushOutcome {
-                            handle,
-                            cid: ChannelId::from_raw(channel.local_cid),
-                            first_seq,
-                            last_seq,
-                            owner: channel.owner,
-                        },
-                    );
-                }
-            } else if channel.tx_pending {
-                channel.tx_pending = false;
-                channel.tx_buf.clear();
-                emit(
+            }
+            if fatal {
+                self.close_after_fatal(
+                    index,
+                    conn_index,
+                    now,
+                    Status::CONNECTION_TIMEOUT,
                     &mut effects,
-                    L2capEvent::TxReady {
-                        cid: ChannelId::from_raw(channel.local_cid),
-                        owner: channel.owner,
-                    },
                 );
             }
         }

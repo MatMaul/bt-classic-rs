@@ -906,11 +906,12 @@ fn peer_zero_max_transmit_overrides_a_finite_local_preference() {
 }
 
 #[test]
-fn flush_aborts_the_sdu_and_reports_the_lost_range() {
+fn flush_retransmits_the_sdu_with_its_original_sequence_numbers() {
     let sdu = [0x66u8; 150];
     let (mut pair, cid_a, cid_b) = establish_pair(1024, params(4, 64, 3, 200, 12_000));
     pair.a.l2cap_send(cid_a, &sdu).unwrap();
-    let _ = pair.poll_pdu(true).expect("no frame from A");
+    let first = pair.poll_pdu(true).expect("no frame from A");
+    let first_seq = ertm::tx_seq(&first.2);
 
     pair.ca.event(
         &mut pair.a,
@@ -929,25 +930,38 @@ fn flush_aborts_the_sdu_and_reports_the_lost_range() {
                 last_seq: 0,
             } if *cid == cid_a
         )),
-        "lost range was not reported: {events:?}"
+        "affected range was not reported: {events:?}"
     );
     assert!(
         events
             .iter()
-            .any(|event| matches!(event, TestEvent::TxReady { cid } if *cid == cid_a)),
-        "TX buffer was not released: {events:?}"
+            .all(|event| !matches!(event, TestEvent::TxReady { .. })),
+        "the retained SDU must not be released to the application: {events:?}"
     );
 
-    // The channel remains open and skips the lost sequence numbers when the
-    // application queues another SDU.
-    pair.a.l2cap_send(cid_a, &sdu).unwrap();
-    let (_, _, next) = pair.poll_pdu(true).expect("no frame after the flush");
-    let control = u16::from_le_bytes([next[4], next[5]]);
-    assert_eq!(control & 0x0001, 0, "expected an I-frame");
-    let seq = ((control >> 1) & 0x3f) as u8;
-    assert_ne!(seq, 0, "a flushed sequence number was reused");
+    // The flushed I-frame is retransmitted with its original TxSeq and the
+    // remaining segments continue from there; no sequence number is skipped.
+    let mut frames = Vec::new();
+    while let Some(frame) = pair.poll_pdu(true) {
+        frames.push(frame);
+    }
+    assert_eq!(frames.len(), 3, "expected the full SDU to be resent");
+    for (index, frame) in frames.iter().enumerate() {
+        assert!(!ertm::is_supervisory(&frame.2));
+        assert_eq!(ertm::tx_seq(&frame.2), index as u8);
+    }
+    assert_eq!(ertm::tx_seq(&frames[0].2), first_seq);
+
+    for frame in frames {
+        pair.deliver(true, frame);
+    }
+    pair.pump();
+    assert_eq!(
+        received_on_b(&mut pair, cid_b).as_deref(),
+        Some(sdu.as_slice()),
+        "the retransmitted SDU did not reassemble"
+    );
     assert!(pair.a.l2cap_channel(cid_a).is_some());
-    assert!(pair.b.l2cap_channel(cid_b).is_some());
 }
 
 #[test]

@@ -391,7 +391,7 @@ mod tests {
     }
 
     /// Sends one short SDU and emits its single I-frame, leaving it
-    /// unacknowledged so the next timeout is fatal with `max_transmit = 1`.
+    /// unacknowledged so the next timeout starts the poll handshake.
     fn send_unacked_frame(state: &mut TestState, local_cid: u16, now: Instant) {
         state
             .send(ChannelId::from_raw(local_cid), &[0x5a; 8])
@@ -401,6 +401,22 @@ mod tests {
         assert_ne!(frame[4], code::DISCONNECTION_REQUEST);
     }
 
+    /// Advances through the RetransTimer poll and the MonitorTimer retries
+    /// until the outstanding poll reaches `MaxTransmit` and closes the
+    /// channel. Returns the final fatal expiry.
+    fn expire_poll_to_max_transmit(state: &mut TestState, now: Instant) -> Instant {
+        // RetransTimer-Expires sends RR(P=1) and enters WAIT_F (§8.6.5.7).
+        let expired = now.wrapping_add(Duration::from_millis(2_500));
+        assert!(state.handle_timeout(expired).is_empty());
+        let poll = poll_pdu(state, expired);
+        assert!(poll[4] != code::DISCONNECTION_REQUEST);
+
+        // MonitorTimer-Expires with RetryCount >= MaxTransmit closes (§8.6.5.8).
+        let fatal = expired.wrapping_add(Duration::from_millis(12_100));
+        assert!(state.handle_timeout(fatal).is_empty());
+        fatal
+    }
+
     #[test]
     fn fatal_timeout_sends_a_disconnection_request_and_waits() {
         let now = Instant::from_micros(0);
@@ -408,14 +424,7 @@ mod tests {
         let peer_cid = remote_cid(&state, local_cid);
         send_unacked_frame(&mut state, local_cid, now);
 
-        // The Retransmission Timer expires with MaxTransmit already reached
-        // (one transmission), so the outcome is fatal.
-        let now = now.wrapping_add(Duration::from_millis(2_500));
-        let effects = state.handle_timeout(now);
-        assert!(
-            effects.is_empty(),
-            "the close must wait for the disconnection procedure"
-        );
+        let now = expire_poll_to_max_transmit(&mut state, now);
 
         let channel = state
             .channels
@@ -453,8 +462,7 @@ mod tests {
         let peer_cid = remote_cid(&state, local_cid);
         send_unacked_frame(&mut state, local_cid, now);
 
-        let now = now.wrapping_add(Duration::from_millis(2_500));
-        assert!(state.handle_timeout(now).is_empty());
+        let now = expire_poll_to_max_transmit(&mut state, now);
         let request = poll_pdu(&mut state, now);
         assert_eq!(request[4], code::DISCONNECTION_REQUEST);
 
@@ -496,8 +504,11 @@ mod tests {
         let (mut state, handle, local_cid) = open_ertm(1);
         send_unacked_frame(&mut state, local_cid, now);
 
-        // Exhaust the per-connection signaling queue so the Disconnection
-        // Request cannot be queued.
+        // Consume the RetransTimer poll, then exhaust the per-connection
+        // signaling queue so the fatal Disconnection Request cannot be queued.
+        let now = now.wrapping_add(Duration::from_millis(2_500));
+        assert!(state.handle_timeout(now).is_empty());
+        let _ = poll_pdu(&mut state, now);
         let conn_index = state.connection_index(handle).unwrap();
         let conn = state.connections[conn_index].as_mut().unwrap();
         while conn
@@ -509,7 +520,7 @@ mod tests {
             .is_ok()
         {}
 
-        let now = now.wrapping_add(Duration::from_millis(2_500));
+        let now = now.wrapping_add(Duration::from_millis(12_100));
         let effects = state.handle_timeout(now);
         assert!(
             matches!(

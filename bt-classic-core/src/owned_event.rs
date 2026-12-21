@@ -301,6 +301,9 @@ pub enum OwnedEvent {
         cid: Option<ChannelId>,
     },
     /// The controller flushed ACL packets carrying ERTM frames.
+    ///
+    /// The affected unacknowledged frames are retransmitted with their original
+    /// sequence numbers; the transmit SDU is not released.
     L2capFlush {
         /// Connection handle.
         handle: ConnHandle,

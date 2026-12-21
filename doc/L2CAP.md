@@ -416,8 +416,20 @@ exist in ERTM.
   duplicate discard, reordering recovery, RR/RNR, retransmission/monitor timers,
   maximum transmit (`MaxTransmit = 0` means unlimited), flush recovery, and
   per-channel counters.
-- A fatal ERTM outcome (a Retransmission or Monitor timeout reaching
-  `MaxTransmit`) closes the channel through the normal disconnection procedure
+- A RetransTimer expiry sends RR/RNR(P=1) and enters WAIT_F before any
+  I-frame retransmission (§8.6.5.7); it never closes the channel directly.
+  `MaxTransmit` is enforced when `Retransmit-I-frames` or
+  `Retransmit-Requested-I-frame` actually resends I-frames, including the
+  go-back range released by an F=1 response and a controller-flush recovery
+  (§8.6.5.6). The MonitorTimer bounds the poll retries in WAIT_F.
+- A received frame with F=1 while no local poll is unanswered (not in WAIT_F)
+  is ignored before its ReqSeq or payload is processed (§8.6.5.5
+  `With-Valid-F-bit`). An outstanding poll belongs to the channel rather than
+  the SDU: accepting a new SDU keeps WAIT_F and the Monitor Timer intact, and
+  new I-frames stay pending until F=1 (§8.6.1.5, §8.6.5.8).
+- A fatal ERTM outcome (the Monitor Timer reaching `MaxTransmit`, or an
+  I-frame retransmission exceeding `MaxTransmit`) closes the channel through
+  the normal disconnection procedure
   rather than removing it locally: the stack sends `L2CAP_DISCONNECTION_REQ`,
   enters `WAIT_DISCONNECT`, and reports `L2capChannelClosed` with
   `CONNECTION_TIMEOUT` once the peer answers (or RTX expires). If no signaling
@@ -440,7 +452,9 @@ exist in ERTM.
   normally. An SREJ(P=0) does not process ReqSeq as an acknowledgement, but its
   ReqSeq must still name an outstanding frame: a value outside
   `ExpectedAckSeq..=NextTxSeq` closes the channel through `With-Invalid-ReqSeq`,
-  and one that names no outstanding frame is counted in `sequence_errors`.
+  and one that names no outstanding frame is counted in `sequence_errors`. The
+  receiver likewise never advances its `BufferSeq` acknowledgement anchor from
+  the ReqSeq of an SREJ(P=0) it sends (§8.6.1.4).
 - An I-frame whose TxSeq is ahead of the receive window (`With-Invalid-TxSeq`)
   is distinguished from a behind-window duplicate using the window advertised
   to the peer (`BufferSeq .. BufferSeq + TxWindow`). A duplicate still only
@@ -462,9 +476,12 @@ exist in ERTM.
     shared receive buffer capacity is kept as a secondary bound; a valid SDU
     whose length is at most the MTU still reassembles and is delivered.
   These frames are never acknowledged, reassembled, or delivered, and are
-  counted in `framing_errors` (not `sequence_errors`). Only an FCS error
-  (step 2) and an unknown CID (step 1) remain rollback-and-ignore: the channel
-  stays open and `fcs_errors` records the FCS error. ERTM fixed channels do not
+  counted in `framing_errors` (not `sequence_errors`). An FCS error (step 2) is
+  ignored without altering the receive state: the incoming information payload
+  is staged separately and committed to the receive SDU only after FCS and all
+  framing checks pass, so a corrupted PDU cannot erase a previously delivered
+  or partially reassembled SDU. The channel stays open and `fcs_errors` records
+  the FCS error. ERTM fixed channels do not
   exist in this stack (only the signaling channel is fixed and it never uses
   ERTM), so the ACL-disconnection alternative in the specification is
   unreachable; connection-oriented channels use the channel disconnection.
@@ -491,8 +508,9 @@ frame format, sequence space, SAR, MPS, and FCS, but is not acknowledged.
   Feature Mask. Like ERTM, the stack queries and caches the mask, and falls
   back to Basic when the peer does not advertise the mode (§5.4).
 - Only I-frames are sent or accepted. S-frames (RR, RNR, REJ, SREJ) are never
-  generated; a received S-frame is ignored. ReqSeq is always sent as zero and
-  the received ReqSeq and F-bit are ignored (§8.7).
+  generated; a well-formed received S-frame is ignored, while one carrying an
+  information field is the §3.3.7 step 3c fatal framing error. ReqSeq is always
+  sent as zero and the received ReqSeq and F-bit are ignored (§8.7).
 - The Retransmission and Flow Control option reserves TxWindow, MaxTransmit,
   Retransmission Timeout, and Monitor Timeout. Only MPS and the FCS option are
   meaningful; parsers ignore the reserved wire values and encoders zero them.
@@ -507,9 +525,12 @@ frame format, sequence space, SAR, MPS, and FCS, but is not acknowledged.
   following Continue/End fragments to be dropped until the next Start or
   Complete arrives. A complete SDU that the application has not consumed is
   replaced by a newer one instead of being reported as an overrun (§8.7.2).
-- Framing errors close an ERTM channel but are non-fatal in Streaming mode: the
-  frame is dropped, counted, and the next Start/Complete resynchronises the
-  stream.
+- §3.3.7 invalid-frame conditions are fatal in Streaming mode as in ERTM: an
+  MPS-violating I-frame, an S-frame with an information field, or an in-sequence
+  invalid SAR transition (Continue/End without an active Start, a Start during
+  reassembly, or a Start SDU Length above the MTU) closes the channel. Only
+  frames after missing sequence numbers may be ignored (§3.3.7 step 5), and the
+  partial SDU is abandoned while the stream resynchronises.
 - Streaming mode is intended to run with a finite Flush Timeout on the
   transmitter (§8.7). The caller should set `L2capChannelParams::flush_timeout`;
   the stack advertises it but does not program the Controller's ACL flush
@@ -615,12 +636,13 @@ frame format, sequence space, SAR, MPS, and FCS, but is not acknowledged.
 - **ERTM `Flush_Occurred`:** ERTM ACL packets are marked non-automatic-flushable
   (`PbFlag::FirstNonFlushable`, §7.5), so a controller `Flush_Occurred` mid-stream
   can only come from an explicit host `HCI_Flush` (typically during teardown),
-  not from an automatic flush timeout. The stack does not keep flushed frames for
-  retransmission: on `Flush_Occurred` it aborts the active transmit SDU, releases
-  its buffer (`TxReady`), and advances the sequence space past the flushed
-  frames, reporting `ErtmFlush` with the affected sequence range (§8.6.2.1
-  permits immediate error recovery). This is a deliberate assumption; changing
-  it would require retaining sent frames until acknowledged.
+  not from an automatic flush timeout. §8.3.1.1 requires a retransmitted
+  I-frame to keep its original TxSeq, so on `Flush_Occurred` the stack retains
+  the transmit SDU and rewinds every unacknowledged frame for retransmission
+  from `ExpectedAckSeq`, reporting `ErtmFlush` with the affected range (§8.6.2.1
+  permits immediate error recovery). The SDU is not released with `TxReady`.
+  If a retransmission would exceed `MaxTransmit`, the channel is closed through
+  the normal disconnection procedure instead.
 - **ERTM MaxTransmit direction:** the sender of the Retransmission and Flow
   Control option in a Configure Request specifies the value its peer must use,
   and MaxTransmit values in a Configure Response are ignored (Vol 3 Part A

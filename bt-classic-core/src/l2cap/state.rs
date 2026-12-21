@@ -396,7 +396,7 @@ const fn response_code(request_code: u8) -> u8 {
 }
 
 /// Per-connection L2CAP state.
-struct ConnectionState {
+struct ConnectionState<const L2CAP_MTU: usize> {
     handle: ConnHandle,
     security: SecurityState,
     next_identifier: u8,
@@ -419,9 +419,13 @@ struct ConnectionState {
     recent_requests: Deque<AnsweredRequest, DUPLICATE_RESPONSE_DEPTH>,
     tx_active: Option<TxActive>,
     rx: RxPdu,
+    /// Staged information payload of the segmented PDU currently being
+    /// reassembled. It is committed to the channel receive buffer only after
+    /// the FCS and all receive checks succeed (§3.3.7 steps 2-4).
+    rx_stage: Vec<u8, L2CAP_MTU>,
 }
 
-impl ConnectionState {
+impl<const L2CAP_MTU: usize> ConnectionState<L2CAP_MTU> {
     fn new(handle: ConnHandle) -> Self {
         Self {
             handle,
@@ -435,6 +439,7 @@ impl ConnectionState {
             recent_requests: Deque::new(),
             tx_active: None,
             rx: RxPdu::new(),
+            rx_stage: Vec::new(),
         }
     }
 
@@ -785,7 +790,7 @@ pub(crate) struct L2capState<
     const L2CAP_MTU: usize,
 > {
     channels: Vec<Option<Channel<L2CAP_MTU>>, MAX_CHANNELS>,
-    connections: Vec<Option<ConnectionState>, MAX_CONNECTIONS>,
+    connections: Vec<Option<ConnectionState<L2CAP_MTU>>, MAX_CONNECTIONS>,
     psms: Vec<PsmEntry, MAX_PSMS>,
     next_cid: u16,
     /// Guards the first transmission of a request (Vol 3 Part A §6.2.1).

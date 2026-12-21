@@ -637,21 +637,22 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
             .ok_or(Error::NotFound)?
             .rx
             .reset();
-        self.abort_ertm_rx(target);
+        self.abort_ertm_rx(conn_index, target);
         Ok(())
     }
 
-    /// Discards a partial ERTM PDU and restores the SDU reassembly snapshot.
-    pub(super) fn abort_ertm_rx(&mut self, target: RxTarget) {
+    /// Discards a partial ERTM PDU. Its payload was staged and never applied to
+    /// the receive SDU, so only the staging buffer is cleared.
+    pub(super) fn abort_ertm_rx(&mut self, conn_index: usize, target: RxTarget) {
         if let RxTarget::Segmented(index) = target
+            && let Some(conn) = self
+                .connections
+                .get_mut(conn_index)
+                .and_then(Option::as_mut)
             && let Some(channel) = self.channels[index].as_mut()
+            && let Some(engine) = channel.segmented.as_mut()
         {
-            let Channel {
-                segmented, rx_buf, ..
-            } = channel;
-            if let Some(engine) = segmented.as_mut() {
-                engine.abort_pdu(rx_buf);
-            }
+            engine.abort_pdu(&mut conn.rx_stage);
         }
     }
 }

@@ -116,7 +116,7 @@ impl<
                 // count would also discard the fragments that were not flushed.
                 // Leave the credit counters to the completion and disconnection
                 // paths (Vol 4 Part E §4.3).
-                let effects = self.l2cap.flush(handle);
+                let effects = self.l2cap.flush(handle, self.now);
                 self.push_l2cap_effects(effects);
                 self.push_event(EventMeta::FlushOccurred { handle });
                 Ok(())
