@@ -8,7 +8,9 @@ use bt_core::addr::{
     OobDataPresent, Passkey, PinCode, Role,
 };
 use bt_core::error::Error;
-use bt_core::hci::codes::{self, Reason};
+use bt_core::hci::codes::{
+    self, DisconnectReason, HostRejectReason, IoCapabilityNegativeReplyReason,
+};
 use bt_core::wire::Writer;
 
 /// Scan enable modes for the `Write Scan Enable` command.
@@ -386,7 +388,7 @@ pub enum Command {
         /// Remote address.
         addr: BdAddr,
         /// Rejection reason.
-        reason: Reason,
+        reason: HostRejectReason,
     },
     /// Set up a synchronous connection to an established ACL link.
     SetupSynchronousConnection {
@@ -427,7 +429,7 @@ pub enum Command {
         /// Remote address.
         addr: BdAddr,
         /// Rejection reason.
-        reason: Reason,
+        reason: HostRejectReason,
     },
     /// Set up an enhanced synchronous connection.
     EnhancedSetupSynchronousConnection {
@@ -454,7 +456,7 @@ pub enum Command {
         /// Connection handle.
         handle: ConnHandle,
         /// Disconnect reason.
-        reason: Reason,
+        reason: DisconnectReason,
     },
     /// Read the remote supported features.
     ReadRemoteSupportedFeatures(ConnHandle),
@@ -516,7 +518,7 @@ pub enum Command {
         /// Remote address.
         addr: BdAddr,
         /// Rejection reason.
-        reason: Reason,
+        reason: IoCapabilityNegativeReplyReason,
     },
     /// Confirm a numeric comparison.
     UserConfirmationRequestReply(BdAddr),
@@ -1691,7 +1693,7 @@ mod tests {
             },
             Command::RejectSynchronousConnectionRequest {
                 addr: BdAddr::NULL,
-                reason: Reason::SUCCESS,
+                reason: HostRejectReason::REJECTED_DUE_TO_LIMITED_RESOURCES,
             },
             Command::EnhancedSetupSynchronousConnection {
                 handle: ConnHandle::new(1).unwrap(),

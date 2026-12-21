@@ -25,7 +25,7 @@ use bt_classic_avrcp::{
     PlayStatus,
 };
 use bt_classic_core::{sdp::BROWSE_GROUP_LIST, sdp::ENCODING_UTF8, sdp::LANGUAGE_BASE_ATTRIBUTE_ID_LIST, sdp::LANGUAGE_ENGLISH, sdp::SERVICE_CLASS_ID_LIST, sdp::SERVICE_NAME, sdp::SERVICE_RECORD_HANDLE};
-use bt_core::{AuthenticationRequirements, BdAddr, ClassOfDevice, ConnHandle, Duration, EirAdvertisement, Instant, IoCapabilities, LinkKey, PinCode, Reason, Role, Status, well_known};
+use bt_core::{AuthenticationRequirements, BdAddr, ClassOfDevice, ConnHandle, Duration, EirAdvertisement, HostRejectReason, Instant, IoCapabilities, LinkKey, PinCode, Role, Status, well_known};
 use bt_classic_core::{Attribute, DeviceInfo, Event, Host, HostConfig, InquiryMode, InquiryParams, OwnerId, PairingAuthorization, PendingActions, RoutedEvent, RoutedHandler, ScanEnable, SdpConfig, SecurityConfig, SecurityManager, ServiceRecord, ServiceSet, StoredLinkKey, Value, dispatch, sdp_services_from_records};
 use bt_classic_embassy::Application;
 use defmt::{debug, info, warn};
@@ -472,7 +472,7 @@ impl App {
         let result = if accept {
             stack.accept_connection(addr, Role::Central)
         } else {
-            stack.reject_connection(addr, Reason::REJECTED_DUE_TO_SECURITY_REASONS)
+            stack.reject_connection(addr, HostRejectReason::REJECTED_DUE_TO_SECURITY_REASONS)
         };
         match result {
             Ok(()) => {

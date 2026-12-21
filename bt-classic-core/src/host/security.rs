@@ -174,10 +174,7 @@ impl<
                     addr,
                     kind: SecurityRequestKind::IoCapability,
                 }),
-                Command::IoCapabilityRequestNegativeReply {
-                    addr,
-                    reason: io_capability_negative_reply_reason(reason),
-                },
+                Command::IoCapabilityRequestNegativeReply { addr, reason },
             )?;
             return Ok(());
         }
@@ -393,11 +390,15 @@ impl<
     /// Rejects the outstanding security request for `addr`.
     ///
     /// `reason` is used by the IO capability negative reply; the other negative
-    /// replies carry no reason parameter. The spec-forbidden Secure Simple
-    /// Pairing Not Supported by Host (0x37) is reported as `Pairing Not
-    /// Allowed` instead (Vol 4 Part E §7.1.36). This also rejects a pairing
+    /// replies carry no reason parameter. [`IoCapabilityNegativeReplyReason`]
+    /// already excludes the spec-forbidden Secure Simple Pairing Not Supported
+    /// by Host (0x37) (Vol 4 Part E §7.1.36). This also rejects a pairing
     /// prompt held for [`Event::PairingRequest`].
-    pub fn reject_pairing(&mut self, addr: BdAddr, reason: Reason) -> Result<(), Error> {
+    pub fn reject_pairing(
+        &mut self,
+        addr: BdAddr,
+        reason: IoCapabilityNegativeReplyReason,
+    ) -> Result<(), Error> {
         self.require_ready()?;
         if let Some(pending) = self
             .gap
@@ -555,9 +556,12 @@ impl<
 
     /// Sends `IO Capability Request Negative Reply` for `addr`, returning
     /// whether the command was queued.
-    fn reject_io_capability(&mut self, addr: BdAddr, reason: Reason) -> bool {
+    fn reject_io_capability(
+        &mut self,
+        addr: BdAddr,
+        reason: IoCapabilityNegativeReplyReason,
+    ) -> bool {
         let kind = SecurityRequestKind::IoCapability;
-        let reason = io_capability_negative_reply_reason(reason);
         if self.security_reply_pending(addr, Some(kind)) {
             // The previous reply for this prompt is still awaiting its command
             // status; do not queue a second one.
@@ -605,11 +609,11 @@ impl<
         &self,
         addr: BdAddr,
         local_io_capability: IoCapabilities,
-    ) -> Option<Reason> {
+    ) -> Option<IoCapabilityNegativeReplyReason> {
         let connection = self.gap.connection_by_addr(addr)?;
         let remote_requirements = connection.remote_authentication_requirements;
         if !self.config.security.bondable && remote_requirements.request_bonding() {
-            return Some(Reason::PAIRING_NOT_ALLOWED);
+            return Some(IoCapabilityNegativeReplyReason::PAIRING_NOT_ALLOWED);
         }
 
         let local_mitm = self.authentication_requirements_for(addr).require_mitm();
@@ -618,7 +622,9 @@ impl<
             return None;
         }
         match self.expected_association_model(addr, local_io_capability) {
-            Some(model) if !model.is_authenticated() => Some(Reason::INSUFFICIENT_SECURITY),
+            Some(model) if !model.is_authenticated() => {
+                Some(IoCapabilityNegativeReplyReason::INSUFFICIENT_SECURITY)
+            }
             _ => None,
         }
     }
@@ -901,7 +907,7 @@ impl<
                 CommandContext::GapDisconnectRaw(handle),
                 Command::Disconnect {
                     handle,
-                    reason: Reason::AUTHENTICATION_FAILURE,
+                    reason: DisconnectReason::AUTHENTICATION_FAILURE,
                 },
             );
         }
@@ -1562,33 +1568,18 @@ const fn security_request_kind_code(kind: SecurityRequestKind) -> u8 {
     }
 }
 
-/// The Reason value forbidden in `IO Capability Request Negative Reply`.
-///
-/// Vol 4 Part E §7.1.36: Secure Simple Pairing Not Supported by Host (0x37)
-/// shall not be used in the Reason parameter.
-const SECURE_SIMPLE_PAIRING_NOT_SUPPORTED_BY_HOST: u8 = 0x37;
-
-/// Returns a Reason value permitted in `IO Capability Request Negative Reply`.
-///
-/// The spec explicitly forbids only 0x37; replace it with `Pairing Not Allowed`,
-/// which is a valid rejection reason for this command.
-fn io_capability_negative_reply_reason(reason: Reason) -> Reason {
-    if reason.raw() == SECURE_SIMPLE_PAIRING_NOT_SUPPORTED_BY_HOST {
-        Reason::PAIRING_NOT_ALLOWED
-    } else {
-        reason
-    }
-}
-
 /// Builds the negative reply that aborts the controller prompt of `kind`.
-fn negative_security_reply(kind: SecurityRequestKind, addr: BdAddr, reason: Reason) -> Command {
+fn negative_security_reply(
+    kind: SecurityRequestKind,
+    addr: BdAddr,
+    reason: IoCapabilityNegativeReplyReason,
+) -> Command {
     match kind {
         SecurityRequestKind::LinkKey => Command::LinkKeyRequestNegativeReply(addr),
         SecurityRequestKind::PinCode => Command::PinCodeRequestNegativeReply(addr),
-        SecurityRequestKind::IoCapability => Command::IoCapabilityRequestNegativeReply {
-            addr,
-            reason: io_capability_negative_reply_reason(reason),
-        },
+        SecurityRequestKind::IoCapability => {
+            Command::IoCapabilityRequestNegativeReply { addr, reason }
+        }
         SecurityRequestKind::UserConfirmation => {
             Command::UserConfirmationRequestNegativeReply(addr)
         }
@@ -2300,7 +2291,7 @@ mod tests {
             match host.poll_command().expect("negative reply") {
                 Command::IoCapabilityRequestNegativeReply { addr, reason } => {
                     assert_eq!(addr, link_addr());
-                    assert_eq!(reason, Reason::PAIRING_NOT_ALLOWED);
+                    assert_eq!(reason, IoCapabilityNegativeReplyReason::PAIRING_NOT_ALLOWED);
                 }
                 other => panic!("unexpected command: {other:?}"),
             }
@@ -2347,7 +2338,7 @@ mod tests {
         assert!(matches!(
             host.poll_command(),
             Some(Command::IoCapabilityRequestNegativeReply {
-                reason: Reason::PAIRING_NOT_ALLOWED,
+                reason: IoCapabilityNegativeReplyReason::PAIRING_NOT_ALLOWED,
                 ..
             })
         ));
@@ -2410,7 +2401,10 @@ mod tests {
         match host.poll_command().expect("negative reply") {
             Command::IoCapabilityRequestNegativeReply { addr, reason } => {
                 assert_eq!(addr, link_addr());
-                assert_eq!(reason, Reason::INSUFFICIENT_SECURITY);
+                assert_eq!(
+                    reason,
+                    IoCapabilityNegativeReplyReason::INSUFFICIENT_SECURITY
+                );
             }
             other => panic!("unexpected command: {other:?}"),
         }
@@ -2481,30 +2475,10 @@ mod tests {
         match host.poll_command().expect("negative reply") {
             Command::IoCapabilityRequestNegativeReply { addr, reason } => {
                 assert_eq!(addr, link_addr());
-                assert_eq!(reason, Reason::INSUFFICIENT_SECURITY);
-            }
-            other => panic!("unexpected command: {other:?}"),
-        }
-    }
-
-    #[test]
-    fn reject_pairing_replaces_the_forbidden_io_capability_reason() {
-        // Vol 4 Part E §7.1.36: Secure Simple Pairing Not Supported by Host
-        // (0x37) shall not be used in the Reason parameter.
-        let mut host = ready_host_with(HostConfig::default());
-        host.handle_io_capability_request(link_addr());
-        assert_eq!(
-            host.poll_event(),
-            Some(Event::IoCapabilityRequest { addr: link_addr() })
-        );
-
-        host.reject_pairing(link_addr(), Reason::new(0x37).unwrap())
-            .unwrap();
-
-        match host.poll_command().expect("negative reply") {
-            Command::IoCapabilityRequestNegativeReply { addr, reason } => {
-                assert_eq!(addr, link_addr());
-                assert_eq!(reason, Reason::PAIRING_NOT_ALLOWED);
+                assert_eq!(
+                    reason,
+                    IoCapabilityNegativeReplyReason::INSUFFICIENT_SECURITY
+                );
             }
             other => panic!("unexpected command: {other:?}"),
         }
@@ -2519,13 +2493,19 @@ mod tests {
             Some(Event::IoCapabilityRequest { addr: link_addr() })
         );
 
-        host.reject_pairing(link_addr(), Reason::AUTHENTICATION_FAILURE)
-            .unwrap();
+        host.reject_pairing(
+            link_addr(),
+            IoCapabilityNegativeReplyReason::AUTHENTICATION_FAILURE,
+        )
+        .unwrap();
 
         match host.poll_command().expect("negative reply") {
             Command::IoCapabilityRequestNegativeReply { addr, reason } => {
                 assert_eq!(addr, link_addr());
-                assert_eq!(reason, Reason::AUTHENTICATION_FAILURE);
+                assert_eq!(
+                    reason,
+                    IoCapabilityNegativeReplyReason::AUTHENTICATION_FAILURE
+                );
             }
             other => panic!("unexpected command: {other:?}"),
         }
@@ -2697,7 +2677,7 @@ mod tests {
         match host.poll_command().expect("disconnect") {
             Command::Disconnect { handle, reason } => {
                 assert_eq!(handle, link_handle());
-                assert_eq!(reason, Reason::AUTHENTICATION_FAILURE);
+                assert_eq!(reason, DisconnectReason::AUTHENTICATION_FAILURE);
             }
             other => panic!("unexpected command: {other:?}"),
         }
@@ -2736,8 +2716,11 @@ mod tests {
         );
         // The prompt is still outstanding, so the application can reject it.
         assert_eq!(host.poll_command(), None);
-        host.reject_pairing(link_addr(), Reason::AUTHENTICATION_FAILURE)
-            .unwrap();
+        host.reject_pairing(
+            link_addr(),
+            IoCapabilityNegativeReplyReason::AUTHENTICATION_FAILURE,
+        )
+        .unwrap();
     }
 
     #[test]
@@ -3137,8 +3120,11 @@ mod tests {
             Err(Error::InvalidParameter)
         ));
         // The pending request survives so the application can still reject it.
-        host.reject_pairing(link_addr(), Reason::PAIRING_NOT_ALLOWED)
-            .unwrap();
+        host.reject_pairing(
+            link_addr(),
+            IoCapabilityNegativeReplyReason::PAIRING_NOT_ALLOWED,
+        )
+        .unwrap();
         assert!(matches!(
             host.poll_command(),
             Some(Command::RemoteOobDataRequestNegativeReply(addr)) if addr == link_addr()

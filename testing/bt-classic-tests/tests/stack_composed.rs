@@ -26,7 +26,7 @@ use bt_classic_hsp::HspConfig;
 #[cfg(feature = "sink")]
 use bt_classic_hsp::HspRole;
 use bt_classic_rfcomm::{MccType, Pn, ServerChannel, frame, mcc};
-use bt_core::{ConnHandle, Error, Reason, Role, Status, Uuid};
+use bt_core::{ConnHandle, Error, HostRejectReason, Role, Status, Uuid};
 
 const HFP_CHANNEL: u8 = 3;
 const HSP_CHANNEL: u8 = 4;
@@ -208,7 +208,7 @@ impl HostOps for FakeStack {
         Ok(())
     }
 
-    fn reject_sco(&mut self, _handle: ConnHandle, _reason: Reason) -> Result<(), Error> {
+    fn reject_sco(&mut self, _handle: ConnHandle, _reason: HostRejectReason) -> Result<(), Error> {
         Ok(())
     }
 

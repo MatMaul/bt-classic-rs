@@ -6,7 +6,9 @@ use bt_classic_core::{
     DefaultHost, EscoParams, Event, HostConfig, PacketStatusFlag, RetransmissionEffort, ScoHeader,
     ScoLinkType, ScoParams, VoiceSetting, hci::EncryptionEnabled,
 };
-use bt_core::{BdAddr, ConnHandle, Duration, Error, Instant, Reason, Status, hci::codes::op};
+use bt_core::{
+    BdAddr, ConnHandle, Duration, Error, HostRejectReason, Instant, Status, hci::codes::op,
+};
 use support::fake_controller::FakeController;
 use support::stack::{
     PEER_A, PEER_B, establish_link, initialized, initialized_with, service_sco_commands,
@@ -391,7 +393,7 @@ fn incoming_sco_request_is_rejected_on_an_aes_ccm_link() {
     );
     assert_eq!(
         commands[0].packet[9],
-        Reason::REJECTED_DUE_TO_SECURITY_REASONS.raw()
+        HostRejectReason::REJECTED_DUE_TO_SECURITY_REASONS.raw()
     );
     assert_eq!(
         stack.accept_sco(now, acl_handle(), ScoParams::default()),
@@ -1185,7 +1187,10 @@ fn incoming_sco_request_can_be_rejected() {
     while stack.poll_event().is_some() {}
 
     stack
-        .reject_sco(acl_handle(), Reason::REJECTED_DUE_TO_LIMITED_RESOURCES)
+        .reject_sco(
+            acl_handle(),
+            HostRejectReason::REJECTED_DUE_TO_LIMITED_RESOURCES,
+        )
         .unwrap();
     let commands = controller.poll_commands(&mut stack);
     assert_eq!(commands.len(), 1);

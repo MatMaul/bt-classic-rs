@@ -126,7 +126,7 @@ impl<
                 CommandContext::GapReject(addr),
                 Command::RejectConnectionRequest {
                     addr,
-                    reason: Reason::UNSUPPORTED_FEATURE,
+                    reason: HostRejectReason::REJECTED_DUE_TO_LIMITED_RESOURCES,
                 },
             );
             return Ok(());
@@ -140,7 +140,7 @@ impl<
                 CommandContext::GapReject(addr),
                 Command::RejectConnectionRequest {
                     addr,
-                    reason: Reason::REJECTED_DUE_TO_LIMITED_RESOURCES,
+                    reason: HostRejectReason::REJECTED_DUE_TO_LIMITED_RESOURCES,
                 },
             );
             return Ok(());
@@ -168,7 +168,7 @@ impl<
                 CommandContext::GapReject(addr),
                 Command::RejectConnectionRequest {
                     addr,
-                    reason: Reason::REJECTED_DUE_TO_LIMITED_RESOURCES,
+                    reason: HostRejectReason::REJECTED_DUE_TO_LIMITED_RESOURCES,
                 },
             );
             return Ok(());
@@ -208,7 +208,7 @@ impl<
                     CommandContext::GapReject(addr),
                     Command::RejectConnectionRequest {
                         addr,
-                        reason: Reason::REJECTED_DUE_TO_LIMITED_RESOURCES,
+                        reason: HostRejectReason::REJECTED_DUE_TO_LIMITED_RESOURCES,
                     },
                 );
             }
@@ -288,7 +288,7 @@ impl<
                 CommandContext::GapDisconnectRaw(handle),
                 Command::Disconnect {
                     handle,
-                    reason: Reason::UNSUPPORTED_FEATURE,
+                    reason: DisconnectReason::UNACCEPTABLE_CONNECTION_PARAMETERS,
                 },
             );
             return Ok(());
@@ -308,7 +308,7 @@ impl<
                 CommandContext::GapDisconnectRaw(handle),
                 Command::Disconnect {
                     handle,
-                    reason: Reason::REJECTED_DUE_TO_LIMITED_RESOURCES,
+                    reason: DisconnectReason::UNACCEPTABLE_CONNECTION_PARAMETERS,
                 },
             );
             return Ok(());
@@ -324,7 +324,7 @@ impl<
                 CommandContext::GapDisconnectRaw(handle),
                 Command::Disconnect {
                     handle,
-                    reason: Reason::MEMORY_CAPACITY_EXCEEDED,
+                    reason: DisconnectReason::REMOTE_DEVICE_TERMINATED_CONNECTION_LOW_RESOURCES,
                 },
             );
             self.push_event(EventMeta::ConnectionFailed {
@@ -339,7 +339,7 @@ impl<
                 CommandContext::GapDisconnectRaw(handle),
                 Command::Disconnect {
                     handle,
-                    reason: Reason::REJECTED_DUE_TO_LIMITED_RESOURCES,
+                    reason: DisconnectReason::UNACCEPTABLE_CONNECTION_PARAMETERS,
                 },
             );
             return Ok(());
@@ -381,7 +381,7 @@ impl<
                 CommandContext::GapDisconnectRaw(handle),
                 Command::Disconnect {
                     handle,
-                    reason: Reason::MEMORY_CAPACITY_EXCEEDED,
+                    reason: DisconnectReason::REMOTE_DEVICE_TERMINATED_CONNECTION_LOW_RESOURCES,
                 },
             );
             self.push_event(EventMeta::ConnectionFailed {
@@ -397,7 +397,7 @@ impl<
                 CommandContext::GapDisconnectRaw(handle),
                 Command::Disconnect {
                     handle,
-                    reason: Reason::MEMORY_CAPACITY_EXCEEDED,
+                    reason: DisconnectReason::REMOTE_DEVICE_TERMINATED_CONNECTION_LOW_RESOURCES,
                 },
             );
             self.push_event(EventMeta::ConnectionFailed {
@@ -771,7 +771,7 @@ mod tests {
         match command {
             Command::Disconnect { handle, reason } => {
                 assert_eq!(handle, wanted);
-                assert_eq!(reason, Reason::REJECTED_DUE_TO_LIMITED_RESOURCES);
+                assert_eq!(reason, DisconnectReason::UNACCEPTABLE_CONNECTION_PARAMETERS);
             }
             other => panic!("unexpected command: {other:?}"),
         }
@@ -941,7 +941,7 @@ mod tests {
             host.poll_event(),
             Some(Event::ConnectionRequest { .. })
         ));
-        host.reject_connection(peer(), Reason::REJECTED_DUE_TO_LIMITED_RESOURCES)
+        host.reject_connection(peer(), HostRejectReason::REJECTED_DUE_TO_LIMITED_RESOURCES)
             .unwrap();
 
         // The controller can still complete the link after the rejection.

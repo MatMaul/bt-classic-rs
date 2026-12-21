@@ -11,7 +11,10 @@ use bt_core::{debug, info, warn};
 use bt_classic_core::{
     AclTx, Command, Event, Host, OwnerId, PendingActions, RoutedEvent, ScoHeader, ScoTx,
 };
-use bt_core::{BdAddr, ConnHandle, Error as CoreError, Instant, PbFlag, Reason};
+use bt_core::{
+    BdAddr, ConnHandle, DisconnectReason, Error as CoreError, Instant,
+    IoCapabilityNegativeReplyReason, PbFlag,
+};
 use bt_hci::ControllerToHostPacket;
 use bt_hci::transport::Transport;
 use embassy_futures::select::{Either, select};
@@ -82,13 +85,18 @@ pub trait HostAccess {
     fn poll_routed_event(&mut self) -> Option<RoutedEvent<'_>>;
 
     /// Disconnects an established ACL link.
-    fn disconnect(&mut self, handle: ConnHandle, reason: Reason) -> Result<(), CoreError>;
+    fn disconnect(&mut self, handle: ConnHandle, reason: DisconnectReason)
+    -> Result<(), CoreError>;
 
     /// Accepts a pairing request reported as [`Event::PairingRequest`].
     fn accept_pairing(&mut self, addr: BdAddr) -> Result<(), CoreError>;
 
     /// Rejects a pairing request or an outstanding security prompt.
-    fn reject_pairing(&mut self, addr: BdAddr, reason: Reason) -> Result<(), CoreError>;
+    fn reject_pairing(
+        &mut self,
+        addr: BdAddr,
+        reason: IoCapabilityNegativeReplyReason,
+    ) -> Result<(), CoreError>;
 }
 
 impl<
@@ -202,7 +210,11 @@ impl<
         Host::poll_routed_event(self)
     }
 
-    fn disconnect(&mut self, handle: ConnHandle, reason: Reason) -> Result<(), CoreError> {
+    fn disconnect(
+        &mut self,
+        handle: ConnHandle,
+        reason: DisconnectReason,
+    ) -> Result<(), CoreError> {
         Host::disconnect(self, handle, reason)
     }
 
@@ -210,7 +222,11 @@ impl<
         Host::accept_pairing(self, addr)
     }
 
-    fn reject_pairing(&mut self, addr: BdAddr, reason: Reason) -> Result<(), CoreError> {
+    fn reject_pairing(
+        &mut self,
+        addr: BdAddr,
+        reason: IoCapabilityNegativeReplyReason,
+    ) -> Result<(), CoreError> {
         Host::reject_pairing(self, addr, reason)
     }
 }
@@ -288,7 +304,7 @@ pub enum HostAction {
         /// Connection handle.
         handle: ConnHandle,
         /// Disconnect reason.
-        reason: Reason,
+        reason: DisconnectReason,
     },
     /// Accept a pairing request reported as `Event::PairingRequest`.
     AcceptPairing {
@@ -300,7 +316,7 @@ pub enum HostAction {
         /// Remote address.
         addr: BdAddr,
         /// Rejection status, used by the IO capability negative reply.
-        reason: Reason,
+        reason: IoCapabilityNegativeReplyReason,
     },
 }
 

@@ -60,6 +60,9 @@ pub use eir::{
     EirAdvertisement, EirRecord, EirRecords, MAX_EIR_LEN, NameKind, Uuids16, Uuids32, Uuids128,
 };
 pub use error::Error;
-pub use hci::{AclHeader, AclPacket, BroadcastFlag, PbFlag, Reason, Status};
+pub use hci::{
+    AclHeader, AclPacket, BroadcastFlag, DisconnectReason, HostRejectReason,
+    IoCapabilityNegativeReplyReason, PbFlag, Status,
+};
 pub use time::{Duration, Instant, earliest};
 pub use uuid::{BLUETOOTH_BASE_UUID, Uuid, well_known};

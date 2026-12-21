@@ -342,17 +342,14 @@ pub const EVENT_MASK_PAGE_2_DEFAULT: u64 = 1u64 << 0x19;
 #[display("{}", self.name())]
 pub struct Status(u8);
 
-/// Defines the assigned HCI status codes once and mirrors them on [`Status`]
-/// (the general event/status type) and [`Reason`] (the wire-safe, controller-bound
-/// type). Defining the list once keeps the two views from drifting apart.
+/// Defines the assigned HCI status codes once as constants on [`Status`].
+///
+/// Command-specific reason wrappers only mirror the codes their command
+/// permits, so they define their own subsets below.
 macro_rules! wire_statuses {
     ($($(#[$doc:meta])* $name:ident = $value:literal;)*) => {
         impl Status {
             $($(#[$doc])* pub const $name: Self = Self($value);)*
-        }
-
-        impl Reason {
-            $($(#[$doc])* pub const $name: Self = Self(Status::$name);)*
         }
     };
 }
@@ -647,100 +644,181 @@ impl Status {
     }
 }
 
-/// An HCI error or reason code that may be sent to a controller.
+/// Defines a validated reason parameter for one HCI command.
 ///
-/// This is the wire-safe counterpart of [`Status`]. It cannot represent the
-/// host-synthesized sentinels [`Status::HOST_TIMEOUT`],
-/// [`Status::HOST_PROTOCOL_ERROR`], and [`Status::HOST_RX_OVERRUN`], so a
-/// host-internal failure can never be placed in a controller-bound reason field
-/// such as the one on `Disconnect`, `Reject Connection Request`, or `IO
-/// Capability Request Negative Reply`.
-///
-/// Codes that the Core specification leaves unassigned are accepted by
-/// [`Self::new`], matching the specification's forward-compatibility rule, but
-/// the host sentinels are rejected.
-#[derive(
-    Clone,
-    Copy,
-    Default,
-    PartialEq,
-    Eq,
-    Hash,
-    PartialOrd,
-    Ord,
-    derive_more::Debug,
-    derive_more::Display,
-)]
-#[cfg_attr(feature = "defmt", derive(defmt::Format))]
-#[debug("Reason(0x{:02x}: {})", _0.raw(), _0.name())]
-#[display("{}", _0)]
-pub struct Reason(Status);
+macro_rules! reason_type {
+    (
+        $(#[$meta:meta])*
+        $name:ident,
+        $debug:literal,
+        $code:ident,
+        $allowed:expr
+    ) => {
+        $(#[$meta])*
+        #[derive(
+            Clone,
+            Copy,
+            PartialEq,
+            Eq,
+            Hash,
+            PartialOrd,
+            Ord,
+            derive_more::Debug,
+            derive_more::Display,
+        )]
+        #[cfg_attr(feature = "defmt", derive(defmt::Format))]
+        #[debug($debug, _0.raw(), _0.name())]
+        #[display("{}", _0.name())]
+        pub struct $name(Status);
 
-impl Reason {
-    /// Creates a reason from its raw octet.
-    ///
-    /// Returns `None` for the host-synthesized sentinels
-    /// [`Status::HOST_TIMEOUT`], [`Status::HOST_PROTOCOL_ERROR`], and
-    /// [`Status::HOST_RX_OVERRUN`], which are never valid on the wire. All other
-    /// octets are accepted so that future assigned codes continue to work.
-    #[must_use]
-    pub const fn new(code: u8) -> Option<Self> {
-        if Status::new(code).is_host_internal() {
-            None
-        } else {
-            Some(Self(Status::new(code)))
+        impl $name {
+            /// Creates a reason from its raw octet.
+            ///
+            /// Returns `None` when the Core specification does not permit the
+            /// code in this command's Reason parameter, including `Success`
+            /// (`0x00`) and the host-synthesized status sentinels.
+            #[must_use]
+            pub const fn new(code: u8) -> Option<Self> {
+                let $code = code;
+                if $allowed {
+                    Some(Self(Status::new(code)))
+                } else {
+                    None
+                }
+            }
+
+            /// Converts a controller status into a reason for this command.
+            ///
+            /// Returns `None` when the code is not permitted in the command's
+            /// Reason parameter.
+            #[must_use]
+            pub const fn from_status(status: Status) -> Option<Self> {
+                let $code = status.raw();
+                if $allowed {
+                    Some(Self(status))
+                } else {
+                    None
+                }
+            }
+
+            /// Returns the raw reason octet.
+            #[must_use]
+            pub const fn raw(self) -> u8 {
+                self.0.raw()
+            }
+
+            /// Returns the underlying status.
+            #[must_use]
+            pub const fn status(self) -> Status {
+                self.0
+            }
+
+            /// Returns a human-readable name for the reason.
+            #[must_use]
+            pub const fn name(self) -> &'static str {
+                self.0.name()
+            }
         }
-    }
 
-    /// Converts a controller status into a wire reason.
-    ///
-    /// Returns `None` when `status` is a host-synthesized value.
-    #[must_use]
-    pub const fn from_status(status: Status) -> Option<Self> {
-        if status.is_host_internal() {
-            None
-        } else {
-            Some(Self(status))
+        impl From<$name> for Status {
+            fn from(reason: $name) -> Self {
+                reason.0
+            }
         }
-    }
 
-    /// Returns the raw reason octet.
-    #[must_use]
-    pub const fn raw(self) -> u8 {
-        self.0.raw()
-    }
+        impl TryFrom<Status> for $name {
+            type Error = crate::error::Error;
 
-    /// Returns whether the reason is success.
-    #[must_use]
-    pub const fn is_success(self) -> bool {
-        self.0.is_success()
-    }
-
-    /// Returns the underlying status.
-    #[must_use]
-    pub const fn status(self) -> Status {
-        self.0
-    }
-
-    /// Returns a human-readable name for common reason values.
-    #[must_use]
-    pub const fn name(self) -> &'static str {
-        self.0.name()
-    }
+            fn try_from(status: Status) -> Result<Self, Self::Error> {
+                Self::from_status(status).ok_or(crate::error::Error::InvalidParameter)
+            }
+        }
+    };
 }
 
-impl From<Reason> for Status {
-    fn from(reason: Reason) -> Self {
-        reason.0
-    }
+reason_type!(
+    /// Reason parameter for `HCI_Disconnect` (Vol 4 Part E §7.1.6).
+    ///
+    /// The Core specification permits only `0x05`, `0x13` to `0x15`, `0x1A`,
+    /// `0x29`, and `0x3B` in this field. Other codes, including `Success`, are
+    /// rejected at construction and cannot be encoded.
+    DisconnectReason,
+    "DisconnectReason(0x{:02x}: {})",
+    code,
+    matches!(code, 0x05 | 0x13..=0x15 | 0x1a | 0x29 | 0x3b)
+);
+
+impl DisconnectReason {
+    /// Authentication failure (`0x05`).
+    pub const AUTHENTICATION_FAILURE: Self = Self(Status::AUTHENTICATION_FAILURE);
+    /// Remote user terminated the connection (`0x13`).
+    pub const REMOTE_USER_TERMINATED_CONNECTION: Self =
+        Self(Status::REMOTE_USER_TERMINATED_CONNECTION);
+    /// Remote device terminated the connection due to low resources (`0x14`).
+    pub const REMOTE_DEVICE_TERMINATED_CONNECTION_LOW_RESOURCES: Self =
+        Self(Status::REMOTE_DEVICE_TERMINATED_CONNECTION_LOW_RESOURCES);
+    /// Remote device terminated the connection due to power off (`0x15`).
+    pub const REMOTE_DEVICE_TERMINATED_CONNECTION_POWER_OFF: Self =
+        Self(Status::REMOTE_DEVICE_TERMINATED_CONNECTION_POWER_OFF);
+    /// Unsupported remote feature (`0x1A`).
+    pub const UNSUPPORTED_REMOTE_FEATURE: Self = Self(Status::UNSUPPORTED_REMOTE_FEATURE);
+    /// Pairing with unit key not supported (`0x29`).
+    pub const PAIRING_WITH_UNIT_KEY_NOT_SUPPORTED: Self =
+        Self(Status::PAIRING_WITH_UNIT_KEY_NOT_SUPPORTED);
+    /// Unacceptable connection parameters (`0x3B`).
+    pub const UNACCEPTABLE_CONNECTION_PARAMETERS: Self =
+        Self(Status::UNACCEPTABLE_CONNECTION_PARAMETERS);
 }
 
-impl TryFrom<Status> for Reason {
-    type Error = crate::error::Error;
+reason_type!(
+    /// Reason parameter for `HCI_Reject_Connection_Request` (Vol 4 Part E
+    /// §7.1.9) and `HCI_Reject_Synchronous_Connection_Request` (§7.1.28).
+    ///
+    /// Both commands accept only the Host Reject error codes `0x0D` to `0x0F`.
+    HostRejectReason,
+    "HostRejectReason(0x{:02x}: {})",
+    code,
+    matches!(code, 0x0d..=0x0f)
+);
 
-    fn try_from(status: Status) -> Result<Self, Self::Error> {
-        Self::from_status(status).ok_or(crate::error::Error::InvalidParameter)
-    }
+impl HostRejectReason {
+    /// Rejected due to limited resources (`0x0D`).
+    pub const REJECTED_DUE_TO_LIMITED_RESOURCES: Self =
+        Self(Status::REJECTED_DUE_TO_LIMITED_RESOURCES);
+    /// Rejected due to security reasons (`0x0E`).
+    pub const REJECTED_DUE_TO_SECURITY_REASONS: Self =
+        Self(Status::REJECTED_DUE_TO_SECURITY_REASONS);
+    /// Rejected due to an unacceptable BD_ADDR (`0x0F`).
+    pub const REJECTED_DUE_TO_UNACCEPTABLE_BD_ADDR: Self =
+        Self(Status::REJECTED_DUE_TO_UNACCEPTABLE_BD_ADDR);
+}
+
+reason_type!(
+    /// Reason parameter for `HCI_IO_Capability_Request_Negative_Reply`
+    /// (Vol 4 Part E §7.1.36).
+    ///
+    /// The specification accepts any error code except `Secure Simple Pairing
+    /// Not Supported by Host` (`0x37`), which shall not be used. `Success`
+    /// (`0x00`) and the host-synthesized sentinels are also rejected because
+    /// they are not error reasons. Unassigned codes stay accepted for forward
+    /// compatibility.
+    IoCapabilityNegativeReplyReason,
+    "IoCapabilityNegativeReplyReason(0x{:02x}: {})",
+    code,
+    code != 0x00 && code != 0x37 && !Status::new(code).is_host_internal()
+);
+
+impl IoCapabilityNegativeReplyReason {
+    /// Authentication failure (`0x05`).
+    pub const AUTHENTICATION_FAILURE: Self = Self(Status::AUTHENTICATION_FAILURE);
+    /// PIN or key missing (`0x06`).
+    pub const PIN_OR_KEY_MISSING: Self = Self(Status::PIN_OR_KEY_MISSING);
+    /// Pairing not allowed (`0x18`).
+    pub const PAIRING_NOT_ALLOWED: Self = Self(Status::PAIRING_NOT_ALLOWED);
+    /// Insufficient security (`0x2F`).
+    pub const INSUFFICIENT_SECURITY: Self = Self(Status::INSUFFICIENT_SECURITY);
+    /// Unspecified error (`0x1F`).
+    pub const UNSPECIFIED_ERROR: Self = Self(Status::UNSPECIFIED_ERROR);
 }
 
 #[cfg(test)]
@@ -817,28 +895,119 @@ mod tests {
     }
 
     #[test]
-    fn reason_rejects_host_sentinels() {
-        assert_eq!(Reason::new(0x04), Some(Reason::PAGE_TIMEOUT));
-        assert_eq!(Reason::new(0xfe), None);
-        assert_eq!(Reason::new(0xfd), None);
-        assert_eq!(Reason::new(0xfc), None);
-        assert_eq!(Reason::from_status(Status::HOST_TIMEOUT), None);
-        assert_eq!(Reason::from_status(Status::HOST_PROTOCOL_ERROR), None);
-        assert_eq!(Reason::from_status(Status::HOST_RX_OVERRUN), None);
+    fn disconnect_reason_accepts_only_spec_values() {
+        for code in 0u8..=u8::MAX {
+            let expected = matches!(code, 0x05 | 0x13..=0x15 | 0x1a | 0x29 | 0x3b);
+            assert_eq!(
+                DisconnectReason::new(code).is_some(),
+                expected,
+                "code {code:#04x}"
+            );
+        }
+        assert_eq!(DisconnectReason::new(0x00), None);
+        assert_eq!(DisconnectReason::new(0x04), None);
         assert_eq!(
-            Reason::from_status(Status::CONNECTION_TERMINATED_BY_LOCAL_HOST),
-            Some(Reason::CONNECTION_TERMINATED_BY_LOCAL_HOST)
-        );
-        // Unassigned codes may be assigned by a future revision, so they stay
-        // usable; only the host-owned sentinels are rejected.
-        assert_eq!(Reason::new(0x40).map(Reason::raw), Some(0x40));
-        assert_eq!(Status::from(Reason::PAGE_TIMEOUT), Status::PAGE_TIMEOUT);
-        assert_eq!(
-            Reason::try_from(Status::UNSPECIFIED_ERROR),
-            Ok(Reason::UNSPECIFIED_ERROR)
+            DisconnectReason::from_status(Status::AUTHENTICATION_FAILURE),
+            Some(DisconnectReason::AUTHENTICATION_FAILURE)
         );
         assert_eq!(
-            Reason::try_from(Status::HOST_PROTOCOL_ERROR),
+            DisconnectReason::from_status(Status::CONNECTION_TERMINATED_BY_LOCAL_HOST),
+            None
+        );
+        assert_eq!(
+            DisconnectReason::UNACCEPTABLE_CONNECTION_PARAMETERS.raw(),
+            0x3b
+        );
+        assert_eq!(
+            DisconnectReason::UNACCEPTABLE_CONNECTION_PARAMETERS.name(),
+            "unacceptable connection parameters"
+        );
+        assert_eq!(
+            Status::from(DisconnectReason::REMOTE_USER_TERMINATED_CONNECTION),
+            Status::REMOTE_USER_TERMINATED_CONNECTION
+        );
+        assert_eq!(
+            DisconnectReason::try_from(Status::AUTHENTICATION_FAILURE),
+            Ok(DisconnectReason::AUTHENTICATION_FAILURE)
+        );
+        assert_eq!(
+            DisconnectReason::try_from(Status::SUCCESS),
+            Err(crate::error::Error::InvalidParameter)
+        );
+    }
+
+    #[test]
+    fn host_reject_reason_accepts_only_host_reject_codes() {
+        for code in 0u8..=u8::MAX {
+            let expected = matches!(code, 0x0d..=0x0f);
+            assert_eq!(
+                HostRejectReason::new(code).is_some(),
+                expected,
+                "code {code:#04x}"
+            );
+        }
+        assert_eq!(
+            HostRejectReason::new(0x0d),
+            Some(HostRejectReason::REJECTED_DUE_TO_LIMITED_RESOURCES)
+        );
+        assert_eq!(HostRejectReason::new(0x10), None);
+        assert_eq!(HostRejectReason::new(0x00), None);
+        assert_eq!(
+            HostRejectReason::from_status(Status::REJECTED_DUE_TO_SECURITY_REASONS),
+            Some(HostRejectReason::REJECTED_DUE_TO_SECURITY_REASONS)
+        );
+        assert_eq!(
+            HostRejectReason::from_status(Status::UNSUPPORTED_FEATURE),
+            None
+        );
+        assert_eq!(
+            HostRejectReason::try_from(Status::REJECTED_DUE_TO_UNACCEPTABLE_BD_ADDR),
+            Ok(HostRejectReason::REJECTED_DUE_TO_UNACCEPTABLE_BD_ADDR)
+        );
+        assert_eq!(
+            HostRejectReason::try_from(Status::HOST_PROTOCOL_ERROR),
+            Err(crate::error::Error::InvalidParameter)
+        );
+    }
+
+    #[test]
+    fn io_capability_negative_reply_reason_excludes_success_and_forbidden_code() {
+        // Success is not a rejection reason, and §7.1.36 forbids 0x37.
+        assert_eq!(IoCapabilityNegativeReplyReason::new(0x00), None);
+        assert_eq!(IoCapabilityNegativeReplyReason::new(0x37), None);
+        // Host-synthesized sentinels are not wire error codes.
+        assert_eq!(IoCapabilityNegativeReplyReason::new(0xfc), None);
+        assert_eq!(IoCapabilityNegativeReplyReason::new(0xfd), None);
+        assert_eq!(IoCapabilityNegativeReplyReason::new(0xfe), None);
+        assert_eq!(
+            IoCapabilityNegativeReplyReason::from_status(Status::HOST_TIMEOUT),
+            None
+        );
+        assert_eq!(
+            IoCapabilityNegativeReplyReason::new(0x05),
+            Some(IoCapabilityNegativeReplyReason::AUTHENTICATION_FAILURE)
+        );
+        assert_eq!(
+            IoCapabilityNegativeReplyReason::new(0x2f),
+            Some(IoCapabilityNegativeReplyReason::INSUFFICIENT_SECURITY)
+        );
+        // Unassigned codes may be assigned by a future revision.
+        assert_eq!(
+            IoCapabilityNegativeReplyReason::new(0x40).map(IoCapabilityNegativeReplyReason::raw),
+            Some(0x40)
+        );
+        assert_eq!(
+            IoCapabilityNegativeReplyReason::new(0xff).map(IoCapabilityNegativeReplyReason::raw),
+            Some(0xff)
+        );
+        assert_eq!(
+            IoCapabilityNegativeReplyReason::try_from(Status::PAIRING_NOT_ALLOWED),
+            Ok(IoCapabilityNegativeReplyReason::PAIRING_NOT_ALLOWED)
+        );
+        assert_eq!(
+            IoCapabilityNegativeReplyReason::try_from(
+                Status::SECURE_SIMPLE_PAIRING_NOT_SUPPORTED_BY_HOST
+            ),
             Err(crate::error::Error::InvalidParameter)
         );
     }

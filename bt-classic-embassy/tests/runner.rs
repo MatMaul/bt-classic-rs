@@ -16,7 +16,10 @@ use bt_classic_core::{
 };
 use bt_classic_embassy::{Application, BlockingRunner, Error, HostAction, Runner};
 use bt_classic_tests::support::{a2dp as a2dp_support, record::CoreRecord};
-use bt_core::{BdAddr, Instant, IoCapabilities, Reason, hci::codes::event_code, hci::codes::op};
+use bt_core::{
+    BdAddr, Instant, IoCapabilities, IoCapabilityNegativeReplyReason, hci::codes::event_code,
+    hci::codes::op,
+};
 use bt_hci::ReadHciError;
 use bt_hci::transport::{PacketKind, PacketToController, PacketToHost, Transport};
 use bt_hci_transport::blocking::TryError;
@@ -708,7 +711,7 @@ impl Application for PairingApp {
                 PairingDecision::Reject => {
                     self.action = Some(HostAction::RejectPairing {
                         addr: *addr,
-                        reason: Reason::AUTHENTICATION_FAILURE,
+                        reason: IoCapabilityNegativeReplyReason::AUTHENTICATION_FAILURE,
                     });
                     self.rejected = true;
                 }

@@ -202,6 +202,13 @@ exposes the supported-command mask when it was read.
 ## Status and error codes
 
 - `Status(u8)` with well-known constants and human-readable names.
+- Command `Reason` parameters use validated types that reject codes the Core
+  specification does not permit: `DisconnectReason` (§7.1.6: only `0x05`,
+  `0x13`–`0x15`, `0x1A`, `0x29`, `0x3B`), `HostRejectReason` for Reject
+  Connection Request and Reject Synchronous Connection Request (§7.1.9/§7.1.28:
+  only `0x0D`–`0x0F`), and `IoCapabilityNegativeReplyReason` (§7.1.36: any
+  error code except `0x37`). All three reject `Success` (`0x00`) and the
+  host-synthesized status sentinels (`0xFC`–`0xFE`).
 - No detailed error strings in the core; use `defmt`/`Debug` mappings.
 - Redact security-sensitive values.
 

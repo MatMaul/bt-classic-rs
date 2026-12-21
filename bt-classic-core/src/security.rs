@@ -48,7 +48,7 @@ use crate::{
 use bt_core::addr::{BdAddr, ConnHandle, LinkKey, LinkKeyType, Passkey, PinCode};
 use bt_core::error::Error;
 use bt_core::time::{Duration, Instant};
-use bt_core::{hci::Reason, hci::Status};
+use bt_core::{hci::DisconnectReason, hci::IoCapabilityNegativeReplyReason, hci::Status};
 
 /// Maximum number of security actions that can be queued at once.
 const MAX_SECURITY_ACTIONS: usize = 16;
@@ -195,14 +195,14 @@ pub enum SecurityAction {
         /// Remote address.
         addr: BdAddr,
         /// Reason used by the negative reply.
-        reason: Reason,
+        reason: IoCapabilityNegativeReplyReason,
     },
     /// Disconnect a link whose authentication failed.
     Disconnect {
         /// Connection handle.
         handle: ConnHandle,
         /// Disconnection reason.
-        reason: Reason,
+        reason: DisconnectReason,
     },
 }
 
@@ -946,7 +946,7 @@ impl SecurityManager {
                     }),
                     PasskeyPolicy::Reject => self.queue(SecurityAction::Reject {
                         addr: *addr,
-                        reason: Reason::PIN_OR_KEY_MISSING,
+                        reason: IoCapabilityNegativeReplyReason::PIN_OR_KEY_MISSING,
                     }),
                     PasskeyPolicy::Deferred => {
                         self.pending = Some(PendingInteraction::Passkey { addr: *addr });
@@ -1155,7 +1155,7 @@ impl SecurityManager {
     /// [`crate::Host::reject_pairing`]. It also declines a prompt left
     /// outstanding by [`UserConfirmationPolicy::Deferred`] or
     /// [`PasskeyPolicy::Deferred`].
-    pub fn reject_pairing(&mut self, addr: BdAddr, reason: Reason) {
+    pub fn reject_pairing(&mut self, addr: BdAddr, reason: IoCapabilityNegativeReplyReason) {
         self.pending = None;
         self.queue(SecurityAction::Reject { addr, reason });
     }
@@ -1164,7 +1164,7 @@ impl SecurityManager {
     ///
     /// Call this from the event handler; the disconnect is applied by the next
     /// [`Self::service`] pass.
-    pub fn disconnect(&mut self, handle: ConnHandle, reason: Reason) {
+    pub fn disconnect(&mut self, handle: ConnHandle, reason: DisconnectReason) {
         self.queue(SecurityAction::Disconnect { handle, reason });
     }
 
@@ -1273,7 +1273,7 @@ impl SecurityManager {
             if let Some(handle) = self.handle {
                 self.queue(SecurityAction::Disconnect {
                     handle,
-                    reason: Reason::AUTHENTICATION_FAILURE,
+                    reason: DisconnectReason::AUTHENTICATION_FAILURE,
                 });
             }
         }
@@ -1486,7 +1486,8 @@ impl SecurityManager {
                     key_type,
                 } => stack.reply_link_key(addr, &key, key_type),
                 SecurityAction::RejectLinkKey { addr, require_mitm } => {
-                    let result = stack.reject_pairing(addr, Reason::PIN_OR_KEY_MISSING);
+                    let result = stack
+                        .reject_pairing(addr, IoCapabilityNegativeReplyReason::PIN_OR_KEY_MISSING);
                     if result.is_ok() && require_mitm {
                         // §7.7.23: ask for MITM protection in the pairing that
                         // follows the negative link-key reply.
@@ -1735,7 +1736,7 @@ mod tests {
             security.pop_action(),
             Some(SecurityAction::Reject {
                 addr: PEER,
-                reason: Reason::PIN_OR_KEY_MISSING,
+                reason: IoCapabilityNegativeReplyReason::PIN_OR_KEY_MISSING,
             })
         );
     }
@@ -1750,21 +1751,24 @@ mod tests {
             Some(SecurityAction::AcceptPairing { addr: PEER })
         );
 
-        security.reject_pairing(PEER, Reason::AUTHENTICATION_FAILURE);
+        security.reject_pairing(
+            PEER,
+            IoCapabilityNegativeReplyReason::AUTHENTICATION_FAILURE,
+        );
         assert_eq!(
             security.pop_action(),
             Some(SecurityAction::Reject {
                 addr: PEER,
-                reason: Reason::AUTHENTICATION_FAILURE,
+                reason: IoCapabilityNegativeReplyReason::AUTHENTICATION_FAILURE,
             })
         );
 
-        security.disconnect(handle(), Reason::AUTHENTICATION_FAILURE);
+        security.disconnect(handle(), DisconnectReason::AUTHENTICATION_FAILURE);
         assert_eq!(
             security.pop_action(),
             Some(SecurityAction::Disconnect {
                 handle: handle(),
-                reason: Reason::AUTHENTICATION_FAILURE,
+                reason: DisconnectReason::AUTHENTICATION_FAILURE,
             })
         );
     }
@@ -1888,12 +1892,12 @@ mod tests {
         security.set_policy(policy);
 
         security.handle_event(&Event::UserPasskeyRequest { addr: PEER });
-        security.reject_pairing(PEER, Reason::PIN_OR_KEY_MISSING);
+        security.reject_pairing(PEER, IoCapabilityNegativeReplyReason::PIN_OR_KEY_MISSING);
         assert_eq!(
             security.pop_action(),
             Some(SecurityAction::Reject {
                 addr: PEER,
-                reason: Reason::PIN_OR_KEY_MISSING,
+                reason: IoCapabilityNegativeReplyReason::PIN_OR_KEY_MISSING,
             })
         );
 
@@ -2475,7 +2479,7 @@ mod tests {
             security.pop_action(),
             Some(SecurityAction::Disconnect {
                 handle,
-                reason: Reason::AUTHENTICATION_FAILURE,
+                reason: DisconnectReason::AUTHENTICATION_FAILURE,
             })
         );
     }

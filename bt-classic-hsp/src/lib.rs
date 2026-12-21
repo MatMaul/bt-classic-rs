@@ -47,7 +47,7 @@ use bt_classic_core::{
 };
 pub use bt_classic_rfcomm::ServerChannel;
 use bt_classic_rfcomm::{RfcommConfig, RfcommSession};
-use bt_core::{ConnHandle, Error as CoreError, Instant, Reason, Status};
+use bt_core::{ConnHandle, Error as CoreError, HostRejectReason, Instant, Status};
 
 mod at;
 mod audio_gateway;
@@ -239,7 +239,7 @@ pub enum HspAction<'a> {
         /// ACL connection handle.
         handle: ConnHandle,
         /// Rejection status.
-        reason: Reason,
+        reason: HostRejectReason,
     },
     /// Send one synchronous audio packet.
     ///

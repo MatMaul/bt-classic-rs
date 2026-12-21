@@ -648,7 +648,7 @@ impl<
                     CommandContext::GapReject(pending.addr),
                     Command::RejectConnectionRequest {
                         addr: pending.addr,
-                        reason: Reason::CONNECTION_ACCEPT_TIMEOUT_EXCEEDED,
+                        reason: HostRejectReason::REJECTED_DUE_TO_LIMITED_RESOURCES,
                     },
                 );
             } else {
@@ -698,7 +698,7 @@ impl<
                     CommandContext::ScoReject { addr: pending.addr },
                     Command::RejectSynchronousConnectionRequest {
                         addr: pending.addr,
-                        reason: Reason::CONNECTION_ACCEPT_TIMEOUT_EXCEEDED,
+                        reason: HostRejectReason::REJECTED_DUE_TO_LIMITED_RESOURCES,
                     },
                 );
             } else {

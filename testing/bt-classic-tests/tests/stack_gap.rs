@@ -4,8 +4,9 @@ use bt_classic_core::{
     ConfigKind, DefaultHost, Event, HostConfig, InquiryAccessCode, InquiryParams, ScanEnable,
 };
 use bt_core::{
-    BdAddr, ClassOfDevice, ConnHandle, Duration, EIR_NAME_COMPLETE, EIR_NAME_SHORT, Eir, Error,
-    Instant, MAX_EIR_LEN, Reason, Role, Status, hci::codes::op,
+    BdAddr, ClassOfDevice, ConnHandle, DisconnectReason, Duration, EIR_NAME_COMPLETE,
+    EIR_NAME_SHORT, Eir, Error, HostRejectReason, Instant, MAX_EIR_LEN, Role, Status,
+    hci::codes::op,
 };
 use support::{
     fake_controller::{FakeController, InquiryRecord},
@@ -417,7 +418,7 @@ fn outbound_connection_discovers_link_information_and_disconnects() {
     assert_eq!(stack.connection(handle).unwrap().role, Role::Peripheral);
 
     stack
-        .disconnect(handle, Reason::CONNECTION_TERMINATED_BY_LOCAL_HOST)
+        .disconnect(handle, DisconnectReason::REMOTE_USER_TERMINATED_CONNECTION)
         .unwrap();
     let commands = controller.poll_commands(&mut stack);
     assert_eq!(commands.len(), 1);
@@ -474,7 +475,7 @@ fn failed_disconnect_keeps_the_link_unless_the_controller_lost_it() {
         complete_link_info(&mut stack, &controller, now, handle);
 
         stack
-            .disconnect(handle, Reason::CONNECTION_TERMINATED_BY_LOCAL_HOST)
+            .disconnect(handle, DisconnectReason::REMOTE_USER_TERMINATED_CONNECTION)
             .unwrap();
         let commands = controller.poll_commands(&mut stack);
         assert_eq!(commands.len(), 1);
@@ -507,7 +508,7 @@ fn failed_disconnect_keeps_the_link_unless_the_controller_lost_it() {
             assert_eq!(stack.connections().count(), 1);
             assert!(stack.connection(handle).is_some());
             stack
-                .disconnect(handle, Reason::CONNECTION_TERMINATED_BY_LOCAL_HOST)
+                .disconnect(handle, DisconnectReason::REMOTE_USER_TERMINATED_CONNECTION)
                 .expect("a failed disconnect must be retryable");
             let commands = controller.poll_commands(&mut stack);
             assert_eq!(commands.len(), 1);
@@ -563,7 +564,7 @@ fn disconnect_completion_timeout_releases_the_link() {
     complete_link_info(&mut stack, &controller, now, handle);
 
     stack
-        .disconnect(handle, Reason::CONNECTION_TERMINATED_BY_LOCAL_HOST)
+        .disconnect(handle, DisconnectReason::REMOTE_USER_TERMINATED_CONNECTION)
         .unwrap();
     let commands = controller.poll_commands(&mut stack);
     assert_eq!(commands[0].opcode, op::DISCONNECT);
@@ -712,7 +713,7 @@ fn cancel_connect_tolerates_a_late_completion() {
 
     complete_link_info(&mut stack, &controller, now, handle);
     stack
-        .disconnect(handle, Reason::CONNECTION_TERMINATED_BY_LOCAL_HOST)
+        .disconnect(handle, DisconnectReason::REMOTE_USER_TERMINATED_CONNECTION)
         .unwrap();
     let commands = controller.poll_commands(&mut stack);
     controller.command_status(&mut stack, now, commands[0].opcode, Status::SUCCESS);
@@ -789,7 +790,7 @@ fn inbound_connection_can_be_rejected() {
     ));
 
     stack
-        .reject_connection(PEER, Reason::REJECTED_DUE_TO_LIMITED_RESOURCES)
+        .reject_connection(PEER, HostRejectReason::REJECTED_DUE_TO_LIMITED_RESOURCES)
         .unwrap();
     let commands = controller.poll_commands(&mut stack);
     assert_eq!(commands[0].opcode, op::REJECT_CONNECTION_REQUEST);
@@ -812,7 +813,7 @@ fn inbound_connection_can_be_rejected() {
     assert!(stack.poll_event().is_none());
     assert_eq!(stack.connections().count(), 0);
     assert_eq!(
-        stack.reject_connection(PEER, Reason::UNSPECIFIED_ERROR),
+        stack.reject_connection(PEER, HostRejectReason::REJECTED_DUE_TO_LIMITED_RESOURCES),
         Err(bt_core::Error::NotFound)
     );
 }

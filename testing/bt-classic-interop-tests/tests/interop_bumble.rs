@@ -90,7 +90,7 @@ use std::time::{Duration as StdDuration, Instant as StdInstant};
 
 use bt_classic_a2dp::SourceConfig;
 use bt_classic_core::{Event as CoreEvent, HostConfig};
-use bt_core::{ConnHandle, Reason};
+use bt_core::{ConnHandle, DisconnectReason};
 
 use support::a2dp::{PACKETS, SourceHarness};
 use support::avrcp::AvrcpCapabilities;
@@ -430,7 +430,7 @@ fn our_host_discovers_a_bumble_peer_name() {
 
     // The device cache is host state, so it outlives the ACL link.
     link.stack
-        .disconnect(handle, Reason::REMOTE_USER_TERMINATED_CONNECTION)
+        .disconnect(handle, DisconnectReason::REMOTE_USER_TERMINATED_CONNECTION)
         .expect("disconnect the peer");
     wait_for_disconnect(&mut link, &clock);
     assert_eq!(cached_name(&link).as_deref(), Some(PEER_NAME));

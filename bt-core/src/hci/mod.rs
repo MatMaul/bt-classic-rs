@@ -8,4 +8,4 @@ pub mod acl;
 pub mod codes;
 
 pub use acl::{AclHeader, AclPacket, BroadcastFlag, PbFlag};
-pub use codes::{Reason, Status};
+pub use codes::{DisconnectReason, HostRejectReason, IoCapabilityNegativeReplyReason, Status};

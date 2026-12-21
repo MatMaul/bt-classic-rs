@@ -27,7 +27,7 @@ use crate::{
     AttributeRange, ChannelId, ConnectionResult, Event, Host, L2capChannelParams, OwnerId, Psm,
     PsmPolicy, RoutedEvent, ScoParams,
 };
-use bt_core::{ConnHandle, Error, Instant, Reason, Uuid};
+use bt_core::{ConnHandle, Error, HostRejectReason, Instant, Uuid};
 
 /// A profile facade that consumes core events.
 ///
@@ -253,7 +253,7 @@ pub trait HostOps {
     ) -> Result<(), Error>;
 
     /// Rejects an inbound synchronous connection request on `handle`.
-    fn reject_sco(&mut self, handle: ConnHandle, reason: Reason) -> Result<(), Error>;
+    fn reject_sco(&mut self, handle: ConnHandle, reason: HostRejectReason) -> Result<(), Error>;
 
     /// Disconnects the synchronous audio link on `handle`.
     fn disconnect_sco(&mut self, handle: ConnHandle) -> Result<(), Error>;
@@ -381,7 +381,7 @@ impl<
         Host::accept_sco(self, now, handle, params)
     }
 
-    fn reject_sco(&mut self, handle: ConnHandle, reason: Reason) -> Result<(), Error> {
+    fn reject_sco(&mut self, handle: ConnHandle, reason: HostRejectReason) -> Result<(), Error> {
         Host::reject_sco(self, handle, reason)
     }
 

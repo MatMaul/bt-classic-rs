@@ -392,7 +392,11 @@ impl<
     }
 
     /// Rejects an incoming synchronous connection request for an ACL link.
-    pub fn reject_sco(&mut self, handle: ConnHandle, reason: Reason) -> Result<(), Error> {
+    pub fn reject_sco(
+        &mut self,
+        handle: ConnHandle,
+        reason: HostRejectReason,
+    ) -> Result<(), Error> {
         self.require_ready()?;
         let Some(index) = self.sco.pending_incoming_for_acl(handle) else {
             return Err(Error::NotFound);
@@ -403,7 +407,7 @@ impl<
         Ok(())
     }
 
-    fn reject_sco_request(&mut self, addr: BdAddr, reason: Reason) -> Result<(), Error> {
+    fn reject_sco_request(&mut self, addr: BdAddr, reason: HostRejectReason) -> Result<(), Error> {
         self.enqueue_command(
             CommandContext::ScoReject { addr },
             Command::RejectSynchronousConnectionRequest { addr, reason },
@@ -424,7 +428,7 @@ impl<
             CommandContext::ScoDisconnect { handle },
             Command::Disconnect {
                 handle,
-                reason: Reason::CONNECTION_TERMINATED_BY_LOCAL_HOST,
+                reason: DisconnectReason::REMOTE_USER_TERMINATED_CONNECTION,
             },
         )?;
         if let Some(link) = self.sco.link_mut(handle) {
@@ -471,7 +475,8 @@ impl<
         link_type: u8,
     ) -> Result<(), Error> {
         let Some(link_type) = ScoLinkType::from_hci(link_type) else {
-            let _ = self.reject_sco_request(addr, Reason::UNSUPPORTED_FEATURE);
+            let _ =
+                self.reject_sco_request(addr, HostRejectReason::REJECTED_DUE_TO_LIMITED_RESOURCES);
             return Ok(());
         };
 
@@ -480,7 +485,8 @@ impl<
             .connection_by_addr(addr)
             .map(|connection| connection.handle)
         else {
-            let _ = self.reject_sco_request(addr, Reason::REJECTED_DUE_TO_LIMITED_RESOURCES);
+            let _ =
+                self.reject_sco_request(addr, HostRejectReason::REJECTED_DUE_TO_LIMITED_RESOURCES);
             return Ok(());
         };
 
@@ -489,7 +495,8 @@ impl<
         // Do not expose it to the profile, which would otherwise have to
         // reject a request that can never be accepted.
         if link_type == ScoLinkType::Sco && self.acl_blocks_sco(acl_handle) {
-            let _ = self.reject_sco_request(addr, Reason::REJECTED_DUE_TO_SECURITY_REASONS);
+            let _ =
+                self.reject_sco_request(addr, HostRejectReason::REJECTED_DUE_TO_SECURITY_REASONS);
             return Ok(());
         }
 
@@ -500,12 +507,8 @@ impl<
             || !self.sco.has_free_slot()
             || self.sco.pending_incoming.is_full();
         if occupied {
-            let reason = if self.sco.accept_incoming {
-                Reason::REJECTED_DUE_TO_LIMITED_RESOURCES
-            } else {
-                Reason::UNSUPPORTED_FEATURE
-            };
-            let _ = self.reject_sco_request(addr, reason);
+            let _ =
+                self.reject_sco_request(addr, HostRejectReason::REJECTED_DUE_TO_LIMITED_RESOURCES);
             return Ok(());
         }
 
@@ -572,7 +575,7 @@ impl<
                 CommandContext::ScoDisconnectRaw(handle),
                 Command::Disconnect {
                     handle,
-                    reason: Reason::REJECTED_DUE_TO_LIMITED_RESOURCES,
+                    reason: DisconnectReason::UNACCEPTABLE_CONNECTION_PARAMETERS,
                 },
             );
             return;
@@ -587,7 +590,7 @@ impl<
                 CommandContext::ScoDisconnectRaw(handle),
                 Command::Disconnect {
                     handle,
-                    reason: Reason::UNSUPPORTED_FEATURE,
+                    reason: DisconnectReason::UNACCEPTABLE_CONNECTION_PARAMETERS,
                 },
             );
             return;
@@ -598,7 +601,7 @@ impl<
                 CommandContext::ScoDisconnectRaw(handle),
                 Command::Disconnect {
                     handle,
-                    reason: Reason::REJECTED_DUE_TO_LIMITED_RESOURCES,
+                    reason: DisconnectReason::UNACCEPTABLE_CONNECTION_PARAMETERS,
                 },
             );
             self.push_event(EventMeta::ScoConnectionFailed {
@@ -636,7 +639,7 @@ impl<
                 CommandContext::ScoDisconnectRaw(handle),
                 Command::Disconnect {
                     handle,
-                    reason: Reason::MEMORY_CAPACITY_EXCEEDED,
+                    reason: DisconnectReason::REMOTE_DEVICE_TERMINATED_CONNECTION_LOW_RESOURCES,
                 },
             );
             self.push_event(EventMeta::ScoConnectionFailed {
@@ -1206,7 +1209,7 @@ mod tests {
         assert!(matches!(
             stack.poll_command(),
             Some(Command::RejectSynchronousConnectionRequest { addr: a, reason })
-                if a == addr && reason == Reason::REJECTED_DUE_TO_SECURITY_REASONS
+                if a == addr && reason == HostRejectReason::REJECTED_DUE_TO_SECURITY_REASONS
         ));
         assert!(stack.poll_event().is_none(), "no request event expected");
     }

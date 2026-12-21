@@ -18,7 +18,7 @@ use bt_core::collections::Deque;
 
 use crate::ops::authorize_l2cap;
 use crate::{ChannelId, HostOps, L2capChannelParams, OwnerId, ScoParams};
-use bt_core::{ConnHandle, Error, Instant, Reason};
+use bt_core::{ConnHandle, Error, HostRejectReason, Instant};
 
 const MAX_PENDING_CONNECTS: usize = 4;
 const MAX_PENDING_DISCONNECTS: usize = 4;
@@ -318,7 +318,7 @@ enum PendingScoControl {
     },
     Reject {
         handle: ConnHandle,
-        reason: Reason,
+        reason: HostRejectReason,
     },
     Disconnect {
         handle: ConnHandle,
@@ -388,7 +388,7 @@ impl PendingSco {
         &mut self,
         stack: &mut impl HostOps,
         handle: ConnHandle,
-        reason: Reason,
+        reason: HostRejectReason,
     ) -> Result<(), Error> {
         if !self.control.is_empty() {
             return self.push_control(PendingScoControl::Reject { handle, reason });
@@ -663,7 +663,7 @@ mod tests {
         AttributeRange, ChannelId, ConnectionResult, HostOps, L2capChannelParams, PsmPolicy,
         ScoParams,
     };
-    use bt_core::{ConnHandle, Error, Instant, Reason, Uuid};
+    use bt_core::{ConnHandle, Error, HostRejectReason, Instant, Uuid};
     use std::cell::{Cell, RefCell};
 
     /// L2CAP behaviour scripted by the retry regression tests.
@@ -862,7 +862,11 @@ mod tests {
             }
         }
 
-        fn reject_sco(&mut self, _handle: ConnHandle, _reason: Reason) -> Result<(), Error> {
+        fn reject_sco(
+            &mut self,
+            _handle: ConnHandle,
+            _reason: HostRejectReason,
+        ) -> Result<(), Error> {
             self.record("reject");
             self.sco_result("reject")?;
             if self.missing.get() {
@@ -916,7 +920,11 @@ mod tests {
         pending.setup(&mut fake, now, handle, params).unwrap();
         pending.accept(&mut fake, now, handle, params).unwrap();
         pending
-            .reject(&mut fake, handle, Reason::REJECTED_DUE_TO_LIMITED_RESOURCES)
+            .reject(
+                &mut fake,
+                handle,
+                HostRejectReason::REJECTED_DUE_TO_LIMITED_RESOURCES,
+            )
             .unwrap();
         pending.disconnect(&mut fake, handle).unwrap();
         assert!(pending.is_empty());

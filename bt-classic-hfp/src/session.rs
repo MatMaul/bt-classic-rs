@@ -9,7 +9,7 @@ use bt_classic_core::{
 use bt_classic_rfcomm::{MAX_DATA_EVENT, RfcommEvent, RfcommSession, ServerChannel};
 use bt_classic_sbc::msbc::{MSBC_PACKET_LEN, MSBC_PCM_SAMPLES, MsbcDecoder, MsbcEncoder};
 use bt_core::collections::Deque;
-use bt_core::{BdAddr, ConnHandle, Duration, Instant, Reason, Status};
+use bt_core::{BdAddr, ConnHandle, Duration, HostRejectReason, Instant, Status};
 
 use super::at::{
     AtCommand, AtParser, IndicatorLayout, IndicatorValues, LineBuilder, PhoneNumber, push_line,
@@ -51,7 +51,7 @@ enum ControlAction {
     },
     Reject {
         handle: ConnHandle,
-        reason: Reason,
+        reason: HostRejectReason,
     },
     Disconnect {
         handle: ConnHandle,

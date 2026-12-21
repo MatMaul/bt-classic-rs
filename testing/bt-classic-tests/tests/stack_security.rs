@@ -7,7 +7,8 @@ use bt_classic_core::{
 };
 use bt_core::{
     AuthenticationRequirements, BdAddr, ClassOfDevice, ConnHandle, Duration, Error, Instant,
-    IoCapabilities, LinkKey, LinkKeyType, Passkey, PbFlag, PinCode, Reason, Status, hci::codes::op,
+    IoCapabilities, IoCapabilityNegativeReplyReason, LinkKey, LinkKeyType, Passkey, PbFlag,
+    PinCode, Status, hci::codes::op,
 };
 use support::{
     fake_controller::FakeController,
@@ -117,17 +118,17 @@ fn link_key_request_can_be_rejected() {
     );
 
     stack
-        .reject_pairing(PEER, Reason::PIN_OR_KEY_MISSING)
+        .reject_pairing(PEER, IoCapabilityNegativeReplyReason::PIN_OR_KEY_MISSING)
         .unwrap();
     let command = poll_one(&mut stack);
     assert_eq!(command.opcode(), op::LINK_KEY_REQUEST_NEGATIVE_REPLY);
     assert_eq!(
-        stack.reject_pairing(PEER, Reason::PIN_OR_KEY_MISSING),
+        stack.reject_pairing(PEER, IoCapabilityNegativeReplyReason::PIN_OR_KEY_MISSING),
         Err(Error::WouldBlock)
     );
     controller.command_status(&mut stack, now, command.opcode(), Status::SUCCESS);
     assert_eq!(
-        stack.reject_pairing(PEER, Reason::PIN_OR_KEY_MISSING),
+        stack.reject_pairing(PEER, IoCapabilityNegativeReplyReason::PIN_OR_KEY_MISSING),
         Err(Error::NotFound)
     );
 }
@@ -774,7 +775,10 @@ fn pairing_request_can_be_rejected() {
     );
 
     stack
-        .reject_pairing(PEER, Reason::AUTHENTICATION_FAILURE)
+        .reject_pairing(
+            PEER,
+            IoCapabilityNegativeReplyReason::AUTHENTICATION_FAILURE,
+        )
         .unwrap();
     assert_eq!(
         poll_one(&mut stack).opcode(),

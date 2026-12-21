@@ -50,7 +50,8 @@ use bt_core::error::Error;
 use bt_core::time::{Duration, Instant};
 use bt_core::{AuthenticationRequirements, Eir, EirAdvertisement, MAX_EIR_LEN, NameKind};
 use bt_core::{
-    hci::PbFlag, hci::Reason, hci::Status, hci::codes::EVENT_MASK_DEFAULT,
+    hci::DisconnectReason, hci::HostRejectReason, hci::IoCapabilityNegativeReplyReason,
+    hci::PbFlag, hci::Status, hci::codes::EVENT_MASK_DEFAULT,
     hci::codes::EVENT_MASK_PAGE_2_DEFAULT, hci::codes::manufacturer,
 };
 
