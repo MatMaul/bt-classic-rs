@@ -203,10 +203,14 @@ pub fn session_exercises_get_configuration_reconfigure_and_abort<B: Backend>() {
     session
         .abort(interop.clock.now(), seid)
         .expect("abort the stream");
-    assert!(session.stream().is_none(), "Abort kept a stream");
+    assert_eq!(
+        session.stream().expect("active stream").state,
+        StreamState::Aborting,
+        "Abort must stay in ABORTING until the response arrives"
+    );
     assert!(
-        session.media_cid().is_none(),
-        "Abort kept the media channel"
+        session.media_cid().is_some(),
+        "Abort released the media channel before the response"
     );
 
     // Let Abort complete on both sides before closing the signaling channel.
@@ -216,6 +220,14 @@ pub fn session_exercises_get_configuration_reconfigure_and_abort<B: Backend>() {
     while StdInstant::now() < settle && interop.link.stack.l2cap_channel(media_cid).is_some() {
         pump_avdtp(&mut interop.link, &mut session, &interop.clock).expect("pump abort");
     }
+    assert!(
+        session.stream().is_none(),
+        "Abort kept a stream after completion"
+    );
+    assert!(
+        session.media_cid().is_none(),
+        "Abort kept the media channel after completion"
+    );
     assert!(
         interop.link.stack.l2cap_channel(media_cid).is_none(),
         "the media channel did not close after Abort"

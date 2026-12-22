@@ -12,7 +12,7 @@ impl Session {
         if !signal.is_known() {
             self.counters.unsupported_signals = self.counters.unsupported_signals.saturating_add(1);
             warn!("avdtp", "unsupported signal", u8("signal", signal.as_raw()));
-            return self.send_general_reject(transaction, ProtocolError::NotSupportedCommand);
+            return self.send_general_reject(transaction, signal);
         }
 
         let body = match signal::decode_body(signal, MessageType::Command, data) {
@@ -78,7 +78,7 @@ impl Session {
             (SignalId::Start, Body::Seid(seid)) => self.handle_start(transaction, seid),
             (SignalId::Suspend, Body::Seid(seid)) => self.handle_suspend(transaction, seid),
             (SignalId::Close, Body::Seid(seid)) => self.handle_close(transaction, seid),
-            (SignalId::Abort, Body::Seid(seid)) => self.handle_abort(seid),
+            (SignalId::Abort, Body::Seid(seid)) => self.handle_abort(transaction, seid),
             (SignalId::SecurityControl, Body::Security { .. }) => {
                 self.counters.unsupported_signals =
                     self.counters.unsupported_signals.saturating_add(1);
@@ -413,6 +413,7 @@ impl Session {
         }
         let (local_seid, remote_seid) = (stream.local_seid, stream.remote_seid);
         self.send_accept(transaction, SignalId::Close, Body::Empty)?;
+        self.set_stream_state(StreamState::Closing);
         // The peer that sent Close owns the transport-channel teardown; closing
         // it here would race with the peer's L2CAP Disconnection Request.
         self.teardown_stream(false)?;
@@ -429,14 +430,32 @@ impl Session {
         Ok(())
     }
 
-    pub(super) fn handle_abort(&mut self, seid: u8) -> Result<(), Error> {
-        let Some(stream) = self.stream else {
-            return Ok(());
-        };
-        if stream.local_seid != seid {
+    pub(super) fn handle_abort(&mut self, transaction: u8, seid: u8) -> Result<(), Error> {
+        let active = self.stream.filter(|stream| stream.local_seid == seid);
+        let valid_sep = self.local_seps.iter().any(|sep| sep.seid == seid);
+        if active.is_none() && !valid_sep {
+            // §8.16.2: an Abort carrying an invalid SEID is not answered.
+            debug!(
+                "avdtp",
+                "abort ignored",
+                u8("local_seid", seid),
+                text("invalid SEID")
+            );
             return Ok(());
         }
+
+        let Some(stream) = active else {
+            // §9.9: an Abort received in IDLE is answered with an Abort
+            // Response and does not change state.
+            return self.send_accept(transaction, SignalId::Abort, Body::Empty);
+        };
+
+        // Abort resets both sides: cancel an outstanding outbound transaction,
+        // queued fragments, and any partially received message (§6.17, §8.3).
+        self.cancel_signaling_for_abort(stream.remote_seid);
+        self.set_stream_state(StreamState::Aborting);
         let (local_seid, remote_seid) = (stream.local_seid, stream.remote_seid);
+        self.send_accept(transaction, SignalId::Abort, Body::Empty)?;
         self.teardown_stream(true)?;
         warn!(
             "avdtp",
@@ -449,6 +468,21 @@ impl Session {
             remote_seid,
         });
         Ok(())
+    }
+
+    /// Cancels signaling state for a stream reset by an inbound Abort.
+    fn cancel_signaling_for_abort(&mut self, remote_seid: u8) {
+        let pending_label = self.pending_transaction.take().map(|pending| pending.label);
+        self.rx_fragment.reset();
+        self.tx_queue.retain(|message| {
+            if message.message_type != MessageType::Command {
+                return true;
+            }
+            let same_seid = message.seid == Some(remote_seid);
+            let same_pending = Some(message.label) == pending_label;
+            !same_seid && !same_pending
+        });
+        self.discard_pending_signaling_sends();
     }
 
     pub(super) fn handle_delay_reporting(
@@ -485,9 +519,15 @@ impl Session {
         data: &[u8],
     ) -> Result<(), Error> {
         let Some(pending) = self.pending_transaction else {
-            self.emit(Event::ProtocolError {
-                error: ProtocolError::BadState,
-            });
+            // §8.4.6: a response whose transaction label matches no previous
+            // command is discarded (for example after an Abort cancelled it).
+            self.counters.wrong_transaction_labels =
+                self.counters.wrong_transaction_labels.saturating_add(1);
+            warn!(
+                "avdtp",
+                "response discarded",
+                text("no matching transaction")
+            );
             return Ok(());
         };
         if pending.label != transaction {
@@ -521,6 +561,7 @@ impl Session {
                 Ok(Body::Error(raw)) => ProtocolError::from_raw(raw),
                 _ => ProtocolError::BadLength,
             };
+            self.restore_state_after_rejection(pending.context);
             warn!(
                 "avdtp",
                 "command rejected by peer",
@@ -593,8 +634,9 @@ impl Session {
             }
             (TxContext::Open { seid }, Body::Empty) => self.handle_open_response(seid),
             (TxContext::Start { seid }, Body::Empty) => self.handle_start_response(seid),
-            (TxContext::Close { seid }, Body::Empty) => self.handle_close_response(seid),
+            (TxContext::Close { seid, .. }, Body::Empty) => self.handle_close_response(seid),
             (TxContext::Suspend { seid }, Body::Empty) => self.handle_suspend_response(seid),
+            (TxContext::Abort { seid, .. }, Body::Empty) => self.handle_abort_response(seid),
             (TxContext::DelayReporting, Body::Empty) => Ok(()),
             (_, _) => self.protocol_failure(ProtocolError::BadLength),
         }
@@ -607,6 +649,8 @@ impl Session {
         data: &[u8],
     ) -> Result<(), Error> {
         let Some(pending) = self.pending_transaction else {
+            self.counters.wrong_transaction_labels =
+                self.counters.wrong_transaction_labels.saturating_add(1);
             return Ok(());
         };
         if pending.label != transaction {
@@ -618,16 +662,22 @@ impl Session {
             return Ok(());
         }
         self.pending_transaction = None;
-        let error = if data.len() == 1 {
-            ProtocolError::from_raw(data[0])
-        } else {
-            ProtocolError::BadLength
+        let error = match signal::decode_body(pending.signal, MessageType::GeneralReject, data) {
+            Ok(Body::InvalidSignal(invalid)) => {
+                warn!(
+                    "avdtp",
+                    "general reject received",
+                    u8(
+                        "signal",
+                        signal.map_or(pending.signal.as_raw(), SignalId::as_raw)
+                    ),
+                    u8("invalid_signal", invalid.as_raw())
+                );
+                self.restore_state_after_rejection(pending.context);
+                ProtocolError::NotSupportedCommand
+            }
+            _ => ProtocolError::BadLength,
         };
-        warn!(
-            "avdtp",
-            "general reject received",
-            u8("error", error.as_raw())
-        );
         self.emit(Event::Rejected {
             signal: signal.unwrap_or(pending.signal),
             error,
@@ -777,6 +827,9 @@ impl Session {
         if stream.remote_seid != seid {
             return self.protocol_failure(ProtocolError::BadAcpSeid);
         }
+        if stream.state != StreamState::Closing {
+            return self.protocol_failure(ProtocolError::BadState);
+        }
         let (local_seid, remote_seid) = (stream.local_seid, stream.remote_seid);
         self.teardown_stream(true)?;
         self.emit(Event::Closed {
@@ -784,5 +837,57 @@ impl Session {
             remote_seid,
         });
         Ok(())
+    }
+
+    pub(super) fn handle_abort_response(&mut self, seid: u8) -> Result<(), Error> {
+        let Some(stream) = self.stream else {
+            // Abort sent in IDLE: there is no stream or transport channel.
+            return Ok(());
+        };
+        if stream.remote_seid != seid {
+            return self.protocol_failure(ProtocolError::BadAcpSeid);
+        }
+        if stream.state != StreamState::Aborting {
+            return self.protocol_failure(ProtocolError::BadState);
+        }
+        let (local_seid, remote_seid) = (stream.local_seid, stream.remote_seid);
+        self.teardown_stream(true)?;
+        warn!(
+            "avdtp",
+            "stream abort complete",
+            u8("local_seid", local_seid),
+            u8("remote_seid", remote_seid)
+        );
+        self.emit(Event::Aborted {
+            local_seid,
+            remote_seid,
+        });
+        Ok(())
+    }
+
+    /// Restores a stream state that was waiting for a response which the peer
+    /// rejected or never sent.
+    pub(super) fn restore_state_after_rejection(&mut self, context: TxContext) {
+        match context {
+            TxContext::Close { previous, .. } => {
+                if let Some(stream) = self.stream
+                    && stream.state == StreamState::Closing
+                {
+                    self.set_stream_state(previous);
+                }
+            }
+            TxContext::Abort {
+                seid,
+                previous: Some(previous),
+            } => {
+                if let Some(stream) = self.stream
+                    && stream.remote_seid == seid
+                    && stream.state == StreamState::Aborting
+                {
+                    self.set_stream_state(previous);
+                }
+            }
+            _ => {}
+        }
     }
 }

@@ -29,6 +29,10 @@ pub enum StreamState {
     Open,
     /// Audio is streaming.
     Streaming,
+    /// The stream is being released (AVDTP_CLOSING).
+    Closing,
+    /// The stream is being aborted (AVDTP_ABORTING).
+    Aborting,
 }
 
 /// A bounded, validated service capability list.

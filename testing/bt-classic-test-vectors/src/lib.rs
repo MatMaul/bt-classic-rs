@@ -1448,8 +1448,10 @@ pub struct AvdtpBodyExpect {
     pub data: Option<Vec<u8>>,
     /// Reported delay.
     pub delay: Option<u16>,
-    /// AVDTP error code.
+    /// AVDTP error code (Reject response).
     pub error: Option<u8>,
+    /// Invalid Signal Identifier (General Reject response).
+    pub invalid_signal: Option<u8>,
 }
 
 /// An AVDTP signal-specific body vector.
@@ -3130,6 +3132,7 @@ impl Loader {
                         "data",
                         "delay",
                         "error",
+                        "invalid_signal",
                     ],
                 )?;
                 let bytes = required_bytes(ctx, object, "bytes")?;
@@ -4370,6 +4373,9 @@ fn parse_avdtp_body(
     let error = optional(object, "error")
         .map(|value| u8_value(ctx, value, "error"))
         .transpose()?;
+    let invalid_signal = optional(object, "invalid_signal")
+        .map(|value| u8_value(ctx, value, "invalid_signal"))
+        .transpose()?;
 
     let expect = AvdtpBodyExpect {
         acp_seid,
@@ -4378,6 +4384,7 @@ fn parse_avdtp_body(
         data: data.clone(),
         delay,
         error,
+        invalid_signal,
     };
 
     let no_extra = |fields: &[&str], ctx: Ctx| -> Result<(), LoadError> {
@@ -4401,11 +4408,23 @@ fn parse_avdtp_body(
         if error.is_some() && !fields.contains(&"error") {
             return Err(ctx.err("unexpected `error`"));
         }
+        if invalid_signal.is_some() && !fields.contains(&"invalid_signal") {
+            return Err(ctx.err("unexpected `invalid_signal`"));
+        }
         Ok(())
     };
 
     match message_type {
-        AvdtpMessageType::GeneralReject | AvdtpMessageType::Reject => {
+        AvdtpMessageType::GeneralReject => {
+            no_extra(&["invalid_signal"], ctx)?;
+            let invalid_signal = invalid_signal
+                .ok_or_else(|| ctx.err("general reject vectors require `invalid_signal`"))?;
+            if bytes != [invalid_signal] {
+                return Err(ctx.err("`bytes` does not match `invalid_signal`"));
+            }
+            return Ok(expect);
+        }
+        AvdtpMessageType::Reject => {
             no_extra(&["error"], ctx)?;
             let error = error.ok_or_else(|| ctx.err("reject vectors require `error`"))?;
             if bytes != [error] {
@@ -4515,15 +4534,13 @@ fn parse_avdtp_body(
             | AvdtpSignal::Start
             | AvdtpSignal::Close
             | AvdtpSignal::Suspend
+            | AvdtpSignal::Abort
             | AvdtpSignal::SecurityControl
             | AvdtpSignal::DelayReporting => {
                 no_extra(&[], ctx)?;
                 if !bytes.is_empty() {
                     return Err(ctx.err("accept response has an empty body"));
                 }
-            }
-            AvdtpSignal::Abort => {
-                return Err(ctx.err("Abort has no response"));
             }
         },
     }

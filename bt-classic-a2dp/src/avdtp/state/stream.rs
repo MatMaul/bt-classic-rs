@@ -3,6 +3,24 @@
 use super::*;
 
 impl Session {
+    /// Updates the active stream and its local SEP to `state`.
+    pub(super) fn set_stream_state(&mut self, state: StreamState) {
+        let Some(stream) = self.stream else {
+            return;
+        };
+        let local_seid = stream.local_seid;
+        if let Some(stream) = self.stream.as_mut() {
+            stream.state = state;
+        }
+        if let Some(local) = self
+            .local_seps
+            .iter_mut()
+            .find(|sep| sep.seid == local_seid)
+        {
+            local.state = state;
+        }
+    }
+
     pub(super) fn open_media_outbound(&mut self) -> Result<(), Error> {
         let Some(handle) = self.handle else {
             return Err(Error::UnexpectedState);
@@ -93,9 +111,19 @@ impl Session {
             );
             self.media = None;
             self.media_validated = false;
+            let releasing = self.stream.is_some_and(|stream| {
+                matches!(stream.state, StreamState::Closing | StreamState::Aborting)
+            });
             if let Some(stream) = self.stream.as_mut() {
                 stream.media = MediaState::None;
                 stream.media_cid = None;
+                if releasing {
+                    // Transport-channel release is part of the Close/Abort
+                    // procedure (§6.13, §6.17); keep the CLOSING/ABORTING
+                    // state until the signaling transaction completes.
+                    self.emit(Event::MediaClosed { cid, reason });
+                    return Ok(());
+                }
                 stream.state = StreamState::Idle;
             }
             if let Some(stream) = self.stream.take()

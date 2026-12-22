@@ -656,7 +656,8 @@ fn unknown_signal_gets_a_general_reject() {
     match action {
         L2capAction::Send { cid, data } => {
             assert_eq!(cid, signaling);
-            assert_eq!(data, &[0x01, 0x19]);
+            // General Reject echoes the invalid Signal Identifier (§8.18).
+            assert_eq!(data, &[0x01, 0x3f]);
         }
         other => panic!("unexpected action {other:?}"),
     }
@@ -797,7 +798,7 @@ fn security_control_is_rejected() {
 }
 
 #[test]
-fn malformed_signal_gets_a_general_reject() {
+fn malformed_signal_is_discarded() {
     let (mut pair, mut a, mut b) = setup();
     connect(&mut pair, &mut a, &mut b);
     let signaling = b.signaling_cid().unwrap();
@@ -812,15 +813,14 @@ fn malformed_signal_gets_a_general_reject() {
         },
     )
     .unwrap();
-    let action = b.poll_action().expect("general reject");
-    match action {
-        L2capAction::Send { cid, data } => {
-            assert_eq!(cid, signaling);
-            assert_eq!(data, &[0x01, 0x01]);
-        }
-        other => panic!("unexpected action {other:?}"),
-    }
+    // §8.4.6: corrupted messages are discarded without a signaling response.
+    assert!(b.poll_action().is_none());
     assert_eq!(b.counters().malformed_packets, 1);
+    assert!(
+        drain_events(&mut b)
+            .iter()
+            .any(|event| matches!(event, Event::ProtocolError { .. }))
+    );
     let _ = &mut a;
 }
 
@@ -953,8 +953,13 @@ fn abort_tears_down_both_sides() {
     a.start(pair.now, 1).unwrap();
     drive(&mut pair, &mut a, &mut b);
     assert_eq!(a.stream().unwrap().state, StreamState::Streaming);
+    let _ = drain_events(&mut a);
 
     a.abort(pair.now, 1).unwrap();
+    // Abort is transactional: it stays in ABORTING until the response arrives.
+    assert_eq!(a.stream().unwrap().state, StreamState::Aborting);
+    assert_eq!(a.local_seps()[0].state, StreamState::Aborting);
+    assert!(a.media_cid().is_some());
     drive(&mut pair, &mut a, &mut b);
     assert!(a.stream().is_none());
     assert!(b.stream().is_none());
@@ -962,6 +967,225 @@ fn abort_tears_down_both_sides() {
     assert!(b.media_cid().is_none());
     assert_eq!(a.local_seps()[0].state, StreamState::Idle);
     assert_eq!(b.local_seps()[0].state, StreamState::Idle);
+    assert!(
+        drain_events(&mut a)
+            .iter()
+            .any(|event| matches!(event, Event::Aborted { .. }))
+    );
+}
+
+#[test]
+fn abort_in_idle_is_acknowledged_and_invalid_seid_is_ignored() {
+    let (mut pair, mut a, mut b) = setup();
+    connect(&mut pair, &mut a, &mut b);
+    let signaling = b.signaling_cid().unwrap();
+    // Transaction 2, Command, Abort, ACP SEID 1 (valid local SEP).
+    let valid = [0x20, SignalId::Abort.as_raw(), 0x04];
+    b.handle_core_event(
+        pair.now,
+        &CoreEvent::L2capData {
+            handle: pair.handle,
+            cid: signaling,
+            data: &valid,
+        },
+    )
+    .unwrap();
+    match b.poll_action().expect("abort response") {
+        L2capAction::Send { cid, data } => {
+            assert_eq!(cid, signaling);
+            assert_eq!(data, &[0x22, SignalId::Abort.as_raw()]);
+        }
+        other => panic!("unexpected action {other:?}"),
+    }
+    assert!(b.stream().is_none());
+
+    // SEID 2 does not exist on b, so no response shall be sent (§8.16.2).
+    let invalid = [0x30, SignalId::Abort.as_raw(), 0x08];
+    b.handle_core_event(
+        pair.now,
+        &CoreEvent::L2capData {
+            handle: pair.handle,
+            cid: signaling,
+            data: &invalid,
+        },
+    )
+    .unwrap();
+    assert!(b.poll_action().is_none());
+    let _ = &mut a;
+}
+
+#[test]
+fn inbound_abort_cancels_pending_transaction_and_late_response() {
+    let (mut pair, mut a, mut b) = setup();
+    open_stream(&mut pair, &mut a, &mut b);
+    let signaling = a.signaling_cid().unwrap();
+
+    // Leave a Start transaction outstanding and its Send action unsent.
+    a.start(pair.now, 1).unwrap();
+    assert!(a.next_deadline().is_some());
+
+    // Peer aborts the stream (transaction 5, Abort, local SEID 1).
+    let abort = [0x50, SignalId::Abort.as_raw(), 0x04];
+    a.handle_core_event(
+        pair.now,
+        &CoreEvent::L2capData {
+            handle: pair.handle,
+            cid: signaling,
+            data: &abort,
+        },
+    )
+    .unwrap();
+
+    // The stale Start command is flushed and the Abort Response is sent.
+    match a.poll_action().expect("abort response") {
+        L2capAction::Send { cid, data } => {
+            assert_eq!(cid, signaling);
+            assert_eq!(data, &[0x52, SignalId::Abort.as_raw()]);
+        }
+        other => panic!("unexpected action {other:?}"),
+    }
+    assert!(a.next_deadline().is_none());
+    assert!(a.stream().is_none());
+    assert_eq!(a.local_seps()[0].state, StreamState::Idle);
+    assert!(
+        drain_events(&mut a)
+            .iter()
+            .any(|event| matches!(event, Event::Aborted { .. }))
+    );
+
+    // A late Start response after the abort is discarded, not a protocol error.
+    let late = [0x32, SignalId::Start.as_raw()];
+    a.handle_core_event(
+        pair.now,
+        &CoreEvent::L2capData {
+            handle: pair.handle,
+            cid: signaling,
+            data: &late,
+        },
+    )
+    .unwrap();
+    assert!(
+        !drain_events(&mut a)
+            .iter()
+            .any(|event| matches!(event, Event::ProtocolError { .. }))
+    );
+    let _ = &mut b;
+}
+
+#[test]
+fn outbound_abort_waits_for_the_abort_response() {
+    let (mut pair, mut a, mut b) = setup();
+    open_stream(&mut pair, &mut a, &mut b);
+    let signaling = a.signaling_cid().unwrap();
+
+    a.abort(pair.now, 1).unwrap();
+    assert_eq!(a.stream().unwrap().state, StreamState::Aborting);
+    assert_eq!(a.local_seps()[0].state, StreamState::Aborting);
+    let transaction = match a.poll_action().expect("abort command") {
+        L2capAction::Send { cid, data } => {
+            assert_eq!(cid, signaling);
+            assert_eq!(data[1..], [SignalId::Abort.as_raw(), 0x04]);
+            assert_eq!(data[0] & 0x0f, 0x00);
+            data[0] >> 4
+        }
+        other => panic!("unexpected action {other:?}"),
+    };
+    // The timeout is armed for the Abort transaction.
+    assert!(a.next_deadline().is_some());
+
+    let response = [(transaction << 4) | 0x02, SignalId::Abort.as_raw()];
+    a.handle_core_event(
+        pair.now,
+        &CoreEvent::L2capData {
+            handle: pair.handle,
+            cid: signaling,
+            data: &response,
+        },
+    )
+    .unwrap();
+    assert!(a.stream().is_none());
+    assert!(a.media_cid().is_none());
+    assert_eq!(a.local_seps()[0].state, StreamState::Idle);
+    assert!(
+        drain_events(&mut a)
+            .iter()
+            .any(|event| matches!(event, Event::Aborted { .. }))
+    );
+    let _ = &mut b;
+}
+
+#[test]
+fn close_enters_closing_and_rejects_start() {
+    let (mut pair, mut a, mut b) = setup();
+    open_stream(&mut pair, &mut a, &mut b);
+    let signaling = a.signaling_cid().unwrap();
+
+    a.close(pair.now, 1).unwrap();
+    assert_eq!(a.stream().unwrap().state, StreamState::Closing);
+    assert_eq!(a.local_seps()[0].state, StreamState::Closing);
+    // Consume the Close command and free the signaling channel for replies.
+    assert!(matches!(a.poll_action(), Some(L2capAction::Send { .. })));
+    a.handle_core_event(pair.now, &CoreEvent::L2capTxReady { cid: signaling })
+        .unwrap();
+
+    // Start is invalid while CLOSING.
+    let start = [0x40, SignalId::Start.as_raw(), 0x04];
+    a.handle_core_event(
+        pair.now,
+        &CoreEvent::L2capData {
+            handle: pair.handle,
+            cid: signaling,
+            data: &start,
+        },
+    )
+    .unwrap();
+    match a.poll_action().expect("reject") {
+        L2capAction::Send { data, .. } => {
+            assert_eq!(
+                data,
+                &[
+                    0x43,
+                    SignalId::Start.as_raw(),
+                    ProtocolError::BadState.as_raw()
+                ]
+            );
+        }
+        other => panic!("unexpected action {other:?}"),
+    }
+    let _ = &mut b;
+}
+
+#[test]
+fn general_reject_is_reported_as_a_rejection() {
+    let (mut pair, mut a, mut b) = setup();
+    open_stream(&mut pair, &mut a, &mut b);
+    let signaling = a.signaling_cid().unwrap();
+
+    a.start(pair.now, 1).unwrap();
+    let transaction = match a.poll_action().expect("start command") {
+        L2capAction::Send { data, .. } => data[0] >> 4,
+        other => panic!("unexpected action {other:?}"),
+    };
+    // General Reject echoes the invalid Signal Identifier (Start).
+    let packet = [(transaction << 4) | 0x01, SignalId::Start.as_raw()];
+    a.handle_core_event(
+        pair.now,
+        &CoreEvent::L2capData {
+            handle: pair.handle,
+            cid: signaling,
+            data: &packet,
+        },
+    )
+    .unwrap();
+    assert!(drain_events(&mut a).iter().any(|event| matches!(
+        event,
+        Event::Rejected {
+            signal: SignalId::Start,
+            error: ProtocolError::NotSupportedCommand,
+        }
+    )));
+    assert_eq!(a.stream().unwrap().state, StreamState::Open);
+    let _ = &mut b;
 }
 
 #[test]

@@ -356,9 +356,14 @@ enum TxContext {
     },
     Close {
         seid: u8,
+        previous: StreamState,
     },
     Suspend {
         seid: u8,
+    },
+    Abort {
+        seid: u8,
+        previous: Option<StreamState>,
     },
     DelayReporting,
 }
@@ -376,6 +381,8 @@ struct PendingSignal {
     label: u8,
     message_type: MessageType,
     signal: Option<SignalId>,
+    /// Stream endpoint addressed by this message, when it carries one.
+    seid: Option<u8>,
     body: [u8; MAX_SIGNAL_MESSAGE],
     body_len: usize,
     offset: usize,

@@ -218,10 +218,10 @@ impl Session {
         let packet = match signal::decode(data) {
             Ok(packet) => packet,
             Err(error) => {
+                // §8.4.6: corrupted messages are discarded and no signaling
+                // message is returned to the sender.
                 self.counters.malformed_packets = self.counters.malformed_packets.saturating_add(1);
                 self.emit(Event::ProtocolError { error });
-                let label = data.first().map_or(0, |octet| octet >> 4);
-                self.send_general_reject(label, ProtocolError::BadHeaderFormat)?;
                 return Ok(());
             }
         };

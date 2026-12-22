@@ -13,7 +13,8 @@
 //! after the header, then the signal identifier, then the signal-specific data;
 //! this implementation accepts the A2DP convention of one structure per
 //! message. Continue and end packets carry raw signal data only. General Reject
-//! packets carry no signal identifier.
+//! packets carry the rejected invalid Signal Identifier as their single body
+//! octet (§8.18).
 //!
 //! Service capabilities use AVDTP's `category, length, data` encoding. The
 //! codec never interprets the data bytes, so media-codec knowledge stays in the
@@ -75,7 +76,7 @@ impl PacketType {
 pub enum MessageType {
     /// A command.
     Command,
-    /// A general reject response without a signal identifier.
+    /// A general reject response carrying the invalid Signal Identifier.
     GeneralReject,
     /// A positive response.
     Accept,
@@ -135,7 +136,7 @@ pub enum SignalId {
     Close,
     /// Suspend a stream.
     Suspend,
-    /// Abort a stream without a response.
+    /// Abort a stream.
     Abort,
     /// Security control (unsupported).
     SecurityControl,
@@ -321,7 +322,8 @@ pub struct SignalPacket<'a> {
     pub packet_type: PacketType,
     /// Message type.
     pub message_type: MessageType,
-    /// Signal identifier, absent on continue/end fragments and General Reject.
+    /// Signal identifier, absent on continue/end fragments and General Reject
+    /// (whose single body octet is the rejected invalid Signal Identifier).
     pub signal: Option<SignalId>,
     /// Signal-specific data carried by this packet.
     pub data: &'a [u8],
@@ -759,11 +761,27 @@ pub enum Body<'a> {
         /// Reported delay in tenths of a millisecond.
         delay: u16,
     },
-    /// An AVDTP error code in a Reject or General Reject response.
+    /// The invalid Signal Identifier echoed by a General Reject response.
+    InvalidSignal(SignalId),
+    /// An AVDTP error code in a Reject response.
     Error(u8),
 }
 
 impl Body<'_> {
+    /// Returns the stream endpoint identifier addressed by this body, when it
+    /// carries one.
+    #[must_use]
+    pub const fn seid(self) -> Option<u8> {
+        match self {
+            Self::Seid(seid) => Some(seid),
+            Self::Configuration { acp_seid, .. } => Some(acp_seid),
+            Self::Security { acp_seid, .. } => Some(acp_seid),
+            Self::Delay { acp_seid, .. } => Some(acp_seid),
+            Self::Empty | Self::Capabilities(_) | Self::Discover(_) => None,
+            Self::InvalidSignal(_) | Self::Error(_) => None,
+        }
+    }
+
     /// Returns the encoded body length.
     #[must_use]
     pub const fn encoded_len(self) -> usize {
@@ -784,6 +802,7 @@ impl Body<'_> {
             Self::Capabilities(data) | Self::Discover(data) => data.len(),
             Self::Security { data, .. } => 1 + data.len(),
             Self::Delay { .. } => 3,
+            Self::InvalidSignal(_) => 1,
             Self::Error(_) => 1,
         }
     }
@@ -835,6 +854,9 @@ pub fn encode_body(out: &mut [u8], body: Body<'_>) -> Result<usize, ProtocolErro
                 .map_err(|_| ProtocolError::BadLength)?;
             writer.be_u16(delay).map_err(|_| ProtocolError::BadLength)?;
         }
+        Body::InvalidSignal(signal) => writer
+            .u8(signal.as_raw())
+            .map_err(|_| ProtocolError::BadLength)?,
         Body::Error(error) => writer.u8(error).map_err(|_| ProtocolError::BadLength)?,
     }
     Ok(writer.written())
@@ -867,11 +889,12 @@ pub fn decode_body(
     match message_type {
         MessageType::GeneralReject => {
             let mut reader = Reader::new(data);
-            let error = reader.u8().map_err(|_| ProtocolError::BadLength)?;
+            let signal = reader.u8().map_err(|_| ProtocolError::BadLength)?;
             if !reader.is_empty() {
                 return Err(ProtocolError::BadLength);
             }
-            Ok(Body::Error(error))
+            // Bits 7..6 are RFA and ignored on receive (§4.16).
+            Ok(Body::InvalidSignal(SignalId::from_raw(signal)))
         }
         MessageType::Reject => match signal {
             SignalId::SetConfiguration | SignalId::Reconfigure => {
@@ -978,6 +1001,7 @@ pub fn decode_body(
             | SignalId::Start
             | SignalId::Close
             | SignalId::Suspend
+            | SignalId::Abort
             | SignalId::SecurityControl
             | SignalId::DelayReporting => {
                 // AVDTP defines an empty Accept body for these signals, but
@@ -986,7 +1010,7 @@ pub fn decode_body(
                 // of failing the transaction.
                 Ok(Body::Empty)
             }
-            SignalId::Abort | SignalId::Unknown(_) => Err(ProtocolError::NotSupportedCommand),
+            SignalId::Unknown(_) => Err(ProtocolError::NotSupportedCommand),
         },
     }
 }
@@ -1074,13 +1098,33 @@ mod tests {
     }
 
     #[test]
-    fn general_reject_has_no_signal_identifier() {
+    fn general_reject_packet_has_no_signal_field() {
         let mut buffer = [0u8; 8];
         let header = header(PacketType::Single, MessageType::GeneralReject);
         let len = encode_single(&mut buffer, header, None, &[0x19]).unwrap();
         let decoded = decode(&buffer[..len]).unwrap();
         assert_eq!(decoded.signal, None);
         assert_eq!(decoded.data, &[0x19]);
+    }
+
+    #[test]
+    fn general_reject_body_carries_the_invalid_signal_identifier() {
+        assert_eq!(
+            decode_body(SignalId::Unknown(0x1f), MessageType::GeneralReject, &[0x1f]),
+            Ok(Body::InvalidSignal(SignalId::Unknown(0x1f)))
+        );
+        // RFA bits are ignored on receive.
+        assert_eq!(
+            decode_body(SignalId::Unknown(0x1f), MessageType::GeneralReject, &[0xc1]),
+            Ok(Body::InvalidSignal(SignalId::Discover))
+        );
+        assert_eq!(
+            decode_body(SignalId::Discover, MessageType::GeneralReject, &[]),
+            Err(ProtocolError::BadLength)
+        );
+        let mut buffer = [0u8; 4];
+        let len = encode_body(&mut buffer, Body::InvalidSignal(SignalId::Unknown(0x1f))).unwrap();
+        assert_eq!(&buffer[..len], &[0x1f]);
     }
 
     #[test]
@@ -1144,6 +1188,7 @@ mod tests {
                 acp_seid: 5,
                 delay: 200,
             },
+            Body::InvalidSignal(SignalId::Unknown(0x19)),
             Body::Error(0x19),
         ];
         for body in lengths {
@@ -1205,6 +1250,7 @@ mod tests {
             SignalId::Start,
             SignalId::Close,
             SignalId::Suspend,
+            SignalId::Abort,
             SignalId::DelayReporting,
         ] {
             assert_eq!(

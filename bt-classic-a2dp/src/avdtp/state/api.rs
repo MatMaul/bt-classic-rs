@@ -155,6 +155,7 @@ impl Session {
             && Instant::reached(now, transaction.deadline)
         {
             self.pending_transaction = None;
+            self.restore_state_after_rejection(transaction.context);
             self.counters.timeouts = self.counters.timeouts.saturating_add(1);
             warn!(
                 "avdtp",
@@ -446,7 +447,7 @@ impl Session {
         )
     }
 
-    /// Closes a stream.
+    /// Closes a stream and enters AVDTP_CLOSING until the peer responds.
     pub fn close(&mut self, now: Instant, seid: u8) -> Result<(), Error> {
         let Some(stream) = self.stream else {
             return Err(Error::UnexpectedState);
@@ -459,36 +460,37 @@ impl Session {
         {
             return Err(Error::UnexpectedState);
         }
+        let previous = stream.state;
         self.send_command(
             now,
             SignalId::Close,
-            TxContext::Close { seid },
+            TxContext::Close { seid, previous },
             Body::Seid(seid),
-        )
+        )?;
+        self.set_stream_state(StreamState::Closing);
+        Ok(())
     }
 
-    /// Aborts a stream. Abort has no response.
+    /// Aborts a stream and enters AVDTP_ABORTING until the peer acknowledges.
+    ///
+    /// Abort may be sent in any state, including IDLE (§8.16.1, §9.9). When an
+    /// active stream exists, its transport channel is released only after the
+    /// Abort Response arrives (§6.17).
     pub fn abort(&mut self, now: Instant, seid: u8) -> Result<(), Error> {
-        let Some(stream) = self.stream else {
-            return Err(Error::UnexpectedState);
+        let previous = match self.stream {
+            Some(stream) => {
+                if stream.remote_seid != seid || stream.state == StreamState::Aborting {
+                    return Err(Error::UnexpectedState);
+                }
+                Some(stream.state)
+            }
+            None => None,
         };
-        if stream.remote_seid != seid {
-            return Err(Error::UnexpectedState);
+        self.send_abort_command(now, seid, previous)?;
+        if previous.is_some() {
+            self.set_stream_state(StreamState::Aborting);
         }
-        self.now = now;
-        let mut body = [0u8; 1];
-        let len = signal::encode_body(&mut body, Body::Seid(seid))?;
-        let label = self.next_label();
-        let send_result = self
-            .enqueue_message(
-                label,
-                MessageType::Command,
-                Some(SignalId::Abort),
-                &body[..len],
-            )
-            .and_then(|()| self.schedule_tx());
-        self.teardown_stream(true)?;
-        send_result
+        Ok(())
     }
 
     /// Consumes one core event.

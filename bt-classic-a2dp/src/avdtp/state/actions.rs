@@ -15,6 +15,7 @@ impl Session {
             transaction,
             MessageType::Accept,
             Some(signal),
+            body.seid(),
             &buffer[..len],
         )?;
         self.schedule_tx()
@@ -34,19 +35,30 @@ impl Session {
             u8("error", error.as_raw())
         );
         let buffer = [error.as_raw()];
-        self.enqueue_message(transaction, MessageType::Reject, Some(signal), &buffer)?;
+        self.enqueue_message(
+            transaction,
+            MessageType::Reject,
+            Some(signal),
+            None,
+            &buffer,
+        )?;
         self.schedule_tx()
     }
 
+    /// Sends a General Reject (§8.18) echoing the invalid Signal Identifier.
     pub(super) fn send_general_reject(
         &mut self,
         transaction: u8,
-        error: ProtocolError,
+        signal: SignalId,
     ) -> Result<(), Error> {
         self.counters.rejected_commands = self.counters.rejected_commands.saturating_add(1);
-        warn!("avdtp", "general reject sent", u8("error", error.as_raw()));
-        let buffer = [error.as_raw()];
-        self.enqueue_message(transaction, MessageType::GeneralReject, None, &buffer)?;
+        warn!(
+            "avdtp",
+            "general reject sent",
+            u8("signal", signal.as_raw())
+        );
+        let buffer = [signal.as_raw()];
+        self.enqueue_message(transaction, MessageType::GeneralReject, None, None, &buffer)?;
         self.schedule_tx()
     }
 

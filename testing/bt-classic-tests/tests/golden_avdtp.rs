@@ -37,11 +37,13 @@ fn expected_body(
     message_type: MessageType,
     parameters: &AvdtpBodyExpect,
 ) -> Body<'_> {
-    if matches!(
-        message_type,
-        MessageType::Reject | MessageType::GeneralReject
-    ) {
+    if message_type == MessageType::Reject {
         return Body::Error(parameters.error.unwrap_or_default());
+    }
+    if message_type == MessageType::GeneralReject {
+        return Body::InvalidSignal(SignalId::from_raw(
+            parameters.invalid_signal.unwrap_or_default(),
+        ));
     }
     match message_type {
         MessageType::Command => match signal_id {
