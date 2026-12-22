@@ -320,6 +320,8 @@ pub(crate) struct ConfigOptions {
     pub mtu: Option<u16>,
     /// Peer flush timeout, if it sent the flush timeout option.
     pub flush_timeout: Option<u16>,
+    /// Whether the peer's Flush Timeout option was rejected.
+    pub flush_timeout_rejected: bool,
     /// Requested mode, if the peer sent a valid Retransmission and Flow Control
     /// option. `None` means the option was absent, which implies Basic mode.
     pub mode: Option<super::L2capMode>,
@@ -329,7 +331,9 @@ pub(crate) struct ConfigOptions {
     /// Requested ERTM flow-control parameters, when the mode is Enhanced
     /// Retransmission.
     pub ertm: Option<ErtmParams>,
-    /// FCS option value, when the peer sent a valid FCS option.
+    /// FCS option value, when the peer sent a valid FCS option in a segmented
+    /// mode. FCS is non-negotiable (§5.5), so an invalid use is fatal or is
+    /// ignored in Basic mode rather than placed in a negative response.
     pub fcs: Option<bool>,
     /// Result to place in the Configure Response.
     pub result: u16,
@@ -344,24 +348,13 @@ pub(crate) struct ConfigOptions {
     pub mtu_rejected: bool,
     /// Whether the peer's Retransmission and Flow Control option was rejected.
     pub rfc_rejected: bool,
-    /// Whether the peer's FCS option was rejected.
-    pub fcs_rejected: bool,
     /// Whether the peer's QoS option used a service type this host cannot honour.
     pub qos_rejected: bool,
-    /// Whether the peer's Extended Flow Specification option was rejected.
-    ///
-    /// This stack does not advertise the feature bit and does not implement
-    /// the Lockstep process, so it refuses the option instead of acknowledging
-    /// a flow specification it cannot honour (§5.6, §7.1).
-    pub efs_rejected: bool,
     /// Raw unknown non-hint options (types `0x00`-`0x7F`) to echo back.
     ///
     /// Hint options (`0x80`-`0xFF`) are ignored during parsing and never
     /// appear here.
     pub unknown: Vec<u8, MAX_CONFIG_OPTIONS>,
-    /// Raw FCS option bytes, for negotiation failures detected by the channel
-    /// state machine.
-    pub fcs_bytes: Option<[u8; 3]>,
 }
 
 /// Encodes a Retransmission and Flow Control option for `mode` with the raw
@@ -516,6 +509,7 @@ pub(crate) fn parse_config_options(data: &[u8]) -> Result<ConfigOptions, Error> 
     let mut options = ConfigOptions {
         mtu: None,
         flush_timeout: None,
+        flush_timeout_rejected: false,
         mode: None,
         segmented: None,
         ertm: None,
@@ -524,11 +518,8 @@ pub(crate) fn parse_config_options(data: &[u8]) -> Result<ConfigOptions, Error> 
         echo: Vec::new(),
         mtu_rejected: false,
         rfc_rejected: false,
-        fcs_rejected: false,
         qos_rejected: false,
-        efs_rejected: false,
         unknown: Vec::new(),
-        fcs_bytes: None,
     };
 
     let mut reader = Reader::new(data);
@@ -556,7 +547,16 @@ pub(crate) fn parse_config_options(data: &[u8]) -> Result<ConfigOptions, Error> 
                 if length != 2 {
                     return Err(Error::Malformed);
                 }
-                options.flush_timeout = Some(Reader::new(value).le_u16()?);
+                // §5.2 defines 0x0001-0xFFFE (finite), 0xFFFF (infinite) and
+                // leaves 0x0000 undefined. The option is negotiable, so an
+                // undefined value is rejected with an acceptable proposal.
+                let timeout = Reader::new(value).le_u16()?;
+                if timeout == 0 {
+                    options.flush_timeout_rejected = true;
+                    mark_failure(&mut options, config_result::UNACCEPTABLE_PARAMETERS, raw);
+                } else {
+                    options.flush_timeout = Some(timeout);
+                }
             }
             option::QOS => {
                 if length != QOS_OPTION_LEN {
@@ -583,11 +583,11 @@ pub(crate) fn parse_config_options(data: &[u8]) -> Result<ConfigOptions, Error> 
                 // This stack does not advertise the Extended Flow Specification
                 // feature bit (§4.12) and does not implement the Lockstep
                 // process (§7.1), so it cannot honour a flow specification.
-                // §5.6 also forbids combining this option with the Flush
-                // Timeout and QoS options. Refuse it and keep the channel
-                // configurable so the peer can retry without it.
-                options.efs_rejected = true;
-                mark_failure(&mut options, config_result::UNACCEPTABLE_PARAMETERS, raw);
+                // The option is non-negotiable (§5.6), so it may not be rejected
+                // with Unacceptable Parameters: fail the configuration instead
+                // without echoing it or proposing a negotiable option (§7.1.4
+                // rule 4).
+                mark_failure(&mut options, config_result::REJECTED, raw);
             }
             option::RETRANSMISSION_AND_FLOW_CONTROL => {
                 if length != RFC_OPTION_LEN {
@@ -659,15 +659,14 @@ pub(crate) fn parse_config_options(data: &[u8]) -> Result<ConfigOptions, Error> 
                 if length != FCS_OPTION_LEN {
                     return Err(Error::Malformed);
                 }
-                let bytes: [u8; 3] = Reader::new(raw).array()?;
-                options.fcs_bytes = Some(bytes);
+                // §5.5: FCS is non-negotiable. Values other than 0/1 are
+                // reserved, so the option is invalid rather than negotiable:
+                // treat it as a malformed option, which fails the
+                // configuration without listing FCS in a negative response.
                 match Reader::new(value).u8()? {
                     0 => options.fcs = Some(false),
                     1 => options.fcs = Some(true),
-                    _ => {
-                        options.fcs_rejected = true;
-                        mark_failure(&mut options, config_result::UNACCEPTABLE_PARAMETERS, raw);
-                    }
+                    _ => return Err(Error::Malformed),
                 }
             }
             _ => {
@@ -682,24 +681,18 @@ pub(crate) fn parse_config_options(data: &[u8]) -> Result<ConfigOptions, Error> 
         }
     }
 
-    if options.result == config_result::SUCCESS {
-        match options.mode {
-            Some(super::L2capMode::EnhancedRetransmission | super::L2capMode::Streaming) => {
-                if let (Some(params), Some(fcs)) = (options.segmented.as_mut(), options.fcs) {
-                    params.fcs = fcs;
-                }
-            }
-            _ => {
-                // The FCS option is only valid in ERTM and Streaming mode.
-                if options.fcs.is_some() {
-                    options.fcs_rejected = true;
-                    let raw = options
-                        .fcs_bytes
-                        .unwrap_or([option::FCS, FCS_OPTION_LEN as u8, 0]);
-                    mark_failure(&mut options, config_result::UNACCEPTABLE_PARAMETERS, &raw);
-                }
-            }
+    if let Some(mode) = options.mode
+        && mode.is_segmented()
+    {
+        if let (Some(params), Some(fcs)) = (options.segmented.as_mut(), options.fcs) {
+            params.fcs = fcs;
         }
+    } else {
+        // §5.5: the FCS option is only defined in ERTM and Streaming mode. It
+        // is non-negotiable, so a peer that includes it in a Basic-mode request
+        // receives a positive response; the meaningless option is ignored and
+        // the default FCS behaviour applies.
+        options.fcs = None;
     }
 
     Ok(options)
@@ -713,28 +706,32 @@ pub(crate) fn parse_config_options(data: &[u8]) -> Result<ConfigOptions, Error> 
 ///
 /// * a rejected MTU is answered with `local_mtu`, clamped to at least
 ///   [`MIN_MTU`];
+/// * a rejected Flush Timeout is answered with the local value (or the default
+///   infinite timeout when none is configured);
 /// * a rejected Retransmission and Flow Control option is answered with the
 ///   local mode and its validated parameters;
-/// * a rejected FCS option is answered with the local FCS preference when the
-///   local mode is ERTM, or with the local Basic-mode mode proposal otherwise
-///   (FCS is not valid in Basic mode);
 /// * a rejected QoS option is answered with a Best-effort proposal, the only
 ///   service type this host can honour without admission control;
-/// * a refused Extended Flow Specification is answered with the local mode
-///   option, since this stack does not implement Lockstep (§5.6, §7.1);
 /// * unknown non-hint options are echoed unchanged so the peer learns which
 ///   option types to drop before retrying.
 ///
+/// §7.1.4 rule 4 allows only negotiable options in a negative response. FCS
+/// and Extended Flow Specification are non-negotiable (§5.5/§5.6), so neither
+/// is ever included here; a fatal rejection (`Rejected`) carries no options.
 /// Negotiable options that were accepted are omitted, which §7.1.4 rule 5
 /// makes equivalent to accepting them.
 pub(crate) fn append_negative_response_options<const N: usize>(
     options: &ConfigOptions,
     local_mtu: u16,
+    local_flush_timeout: Option<u16>,
     local_mode: super::L2capMode,
     local_segmented: &SegmentedParams,
     local_ertm: &ErtmParams,
     out: &mut Vec<u8, N>,
 ) -> Result<(), Error> {
+    if options.result == config_result::REJECTED {
+        return Ok(());
+    }
     let mut append = |bytes: &[u8]| {
         out.extend_from_slice(bytes)
             .map_err(|_| Error::BufferTooSmall)
@@ -743,14 +740,16 @@ pub(crate) fn append_negative_response_options<const N: usize>(
         append(&[option::MTU, 2])?;
         append(&local_mtu.max(MIN_MTU).to_le_bytes())?;
     }
-    if options.rfc_rejected
-        || options.efs_rejected
-        || (options.fcs_rejected && !local_mode.is_segmented())
-    {
-        append(&encode_mode_option(local_mode, local_segmented, local_ertm))?;
+    if options.flush_timeout_rejected {
+        append(&[option::FLUSH_TIMEOUT, 2])?;
+        let timeout = match local_flush_timeout {
+            Some(0) | None => u16::MAX,
+            Some(timeout) => timeout,
+        };
+        append(&timeout.to_le_bytes())?;
     }
-    if options.fcs_rejected && local_mode.is_segmented() {
-        append(&encode_fcs_option(local_segmented.fcs))?;
+    if options.rfc_rejected {
+        append(&encode_mode_option(local_mode, local_segmented, local_ertm))?;
     }
     if options.qos_rejected {
         append(&encode_qos_best_effort_option())?;
@@ -760,7 +759,9 @@ pub(crate) fn append_negative_response_options<const N: usize>(
 }
 
 fn mark_failure(options: &mut ConfigOptions, result: u16, raw: &[u8]) {
-    if options.result == config_result::SUCCESS {
+    if options.result == config_result::SUCCESS
+        || (result == config_result::REJECTED && options.result != config_result::REJECTED)
+    {
         options.result = result;
     }
     let _ = options.echo.extend_from_slice(raw);
@@ -1065,7 +1066,11 @@ mod tests {
     }
 
     #[test]
-    fn config_options_reject_fcs_in_basic_mode() {
+    fn config_options_ignore_fcs_in_basic_mode() {
+        // §5.5: the FCS option is non-negotiable and only defined in ERTM or
+        // Streaming mode. A Basic-mode request carrying it still receives a
+        // positive response; the meaningless option is ignored, never echoed,
+        // and never rejected with Unacceptable Parameters.
         let data = [
             option::RETRANSMISSION_AND_FLOW_CONTROL,
             9,
@@ -1083,8 +1088,55 @@ mod tests {
             1,
         ];
         let options = parse_config_options(&data).unwrap();
+        assert_eq!(options.result, config_result::SUCCESS);
+        assert_eq!(options.fcs, None);
+        assert!(options.echo.is_empty());
+    }
+
+    #[test]
+    fn config_options_reject_reserved_fcs_value_as_malformed() {
+        let data = [
+            option::RETRANSMISSION_AND_FLOW_CONTROL,
+            9,
+            3,
+            8,
+            3,
+            0,
+            0,
+            0,
+            0,
+            0xa0,
+            0x02,
+            option::FCS,
+            1,
+            2,
+        ];
+        assert_eq!(parse_config_options(&data), Err(Error::Malformed));
+    }
+
+    #[test]
+    fn config_options_reject_undefined_flush_timeout_value() {
+        // §5.2: 0x0000 is not a defined Flush Timeout value. The option is
+        // negotiable, so it is rejected and answered with a local proposal.
+        let data = [option::FLUSH_TIMEOUT, 2, 0x00, 0x00];
+        let options = parse_config_options(&data).unwrap();
         assert_eq!(options.result, config_result::UNACCEPTABLE_PARAMETERS);
-        assert_eq!(options.echo.as_slice(), &[option::FCS, 1, 1]);
+        assert!(options.flush_timeout_rejected);
+        assert_eq!(options.flush_timeout, None);
+        assert_eq!(options.echo.as_slice(), &data[..]);
+
+        let mut response = Vec::<u8, MAX_PDU>::new();
+        append_negative_response_options(
+            &options,
+            672,
+            Some(500),
+            super::super::L2capMode::Basic,
+            &SegmentedParams::new(),
+            &ErtmParams::new(),
+            &mut response,
+        )
+        .unwrap();
+        assert_eq!(response.as_slice(), &[option::FLUSH_TIMEOUT, 2, 0xf4, 0x01]);
     }
 
     #[test]
@@ -1185,11 +1237,12 @@ mod tests {
     #[test]
     fn config_options_reject_extended_flow_specification() {
         // The feature bit is not advertised and Lockstep is not implemented, so
-        // the option is refused instead of acknowledged (§5.6, §7.1).
+        // the non-negotiable option cannot be honoured. It is refused with
+        // Rejected (not Unacceptable Parameters) and the response carries no
+        // non-negotiable option (§5.6, §7.1.4 rule 4).
         let data = efs_option();
         let options = parse_config_options(&data).unwrap();
-        assert_eq!(options.result, config_result::UNACCEPTABLE_PARAMETERS);
-        assert!(options.efs_rejected);
+        assert_eq!(options.result, config_result::REJECTED);
         assert_eq!(options.echo.as_slice(), &data[..]);
 
         let local = ErtmParams::new();
@@ -1198,46 +1251,41 @@ mod tests {
         append_negative_response_options(
             &options,
             672,
+            None,
             super::super::L2capMode::Basic,
             &local_segmented,
             &local,
             &mut response,
         )
         .unwrap();
-        // The negative response proposes the local Basic mode, never EFS.
-        assert_eq!(
-            response.as_slice(),
-            &encode_mode_option(super::super::L2capMode::Basic, &local_segmented, &local)
-        );
-        assert_eq!(response[0], option::RETRANSMISSION_AND_FLOW_CONTROL);
+        assert!(response.is_empty());
     }
 
     #[test]
     fn config_options_reject_extended_flow_specification_with_flush_timeout() {
         // §5.6 forbids combining the Extended Flow Specification with the
-        // Flush Timeout option.
+        // Flush Timeout option; the fatal rejection still carries no options.
         let mut data = Vec::<u8, MAX_PDU>::new();
         data.extend_from_slice(&efs_option()).unwrap();
         data.extend_from_slice(&[option::FLUSH_TIMEOUT, 2, 0xff, 0xff])
             .unwrap();
 
         let options = parse_config_options(&data).unwrap();
-        assert_eq!(options.result, config_result::UNACCEPTABLE_PARAMETERS);
-        assert!(options.efs_rejected);
+        assert_eq!(options.result, config_result::REJECTED);
         assert_eq!(options.echo.as_slice(), &efs_option()[..]);
 
         let mut response = Vec::<u8, MAX_PDU>::new();
         append_negative_response_options(
             &options,
             672,
+            None,
             super::super::L2capMode::Basic,
             &SegmentedParams::new(),
             &ErtmParams::new(),
             &mut response,
         )
         .unwrap();
-        assert_eq!(response[0], option::RETRANSMISSION_AND_FLOW_CONTROL);
-        assert_ne!(response.as_slice(), &data[..]);
+        assert!(response.is_empty());
     }
 
     #[test]
@@ -1250,22 +1298,21 @@ mod tests {
             .unwrap();
 
         let options = parse_config_options(&data).unwrap();
-        assert_eq!(options.result, config_result::UNACCEPTABLE_PARAMETERS);
-        assert!(options.efs_rejected);
+        assert_eq!(options.result, config_result::REJECTED);
         assert_eq!(options.echo.as_slice(), &efs_option()[..]);
 
         let mut response = Vec::<u8, MAX_PDU>::new();
         append_negative_response_options(
             &options,
             672,
+            None,
             super::super::L2capMode::Basic,
             &SegmentedParams::new(),
             &ErtmParams::new(),
             &mut response,
         )
         .unwrap();
-        assert_eq!(response[0], option::RETRANSMISSION_AND_FLOW_CONTROL);
-        assert_ne!(response.as_slice(), &data[..]);
+        assert!(response.is_empty());
     }
 
     fn qos_option(service_type: u8) -> [u8; QOS_OPTION_LEN + 2] {
@@ -1303,6 +1350,7 @@ mod tests {
         append_negative_response_options(
             &options,
             672,
+            None,
             super::super::L2capMode::Basic,
             &SegmentedParams::new(),
             &ErtmParams::new(),
@@ -1363,6 +1411,7 @@ mod tests {
         append_negative_response_options(
             &options,
             672,
+            None,
             super::super::L2capMode::Basic,
             &SegmentedParams::new(),
             &local_ertm,
@@ -1382,6 +1431,7 @@ mod tests {
             &options,
             // A channel MTU below the minimum is still clamped for the probe.
             16,
+            None,
             super::super::L2capMode::Basic,
             &SegmentedParams::new(),
             &ErtmParams::new(),
@@ -1415,6 +1465,7 @@ mod tests {
         append_negative_response_options(
             &options,
             672,
+            None,
             super::super::L2capMode::EnhancedRetransmission,
             &local_segmented,
             &local,
@@ -1447,6 +1498,7 @@ mod tests {
         append_negative_response_options(
             &options,
             672,
+            None,
             super::super::L2capMode::Basic,
             &SegmentedParams::new(),
             &ErtmParams::new(),
@@ -1484,6 +1536,7 @@ mod tests {
         append_negative_response_options(
             &options,
             672,
+            None,
             super::super::L2capMode::Basic,
             &SegmentedParams::new(),
             &ErtmParams::new(),

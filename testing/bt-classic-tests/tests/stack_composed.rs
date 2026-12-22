@@ -866,6 +866,8 @@ fn avrcp_events_do_not_touch_the_a2dp_source() {
                 bt_classic_core::Event::L2capChannelClosed {
                     handle: handle(),
                     cid: ChannelId::new(0x41).unwrap(),
+                    psm: 0x0017,
+                    direction: bt_classic_core::ChannelDirection::Outbound,
                     reason: Status::SUCCESS,
                 },
                 Some(AVRCP_OWNER),

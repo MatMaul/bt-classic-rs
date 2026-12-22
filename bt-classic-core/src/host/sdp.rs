@@ -1,4 +1,5 @@
 use super::*;
+use crate::sdp::PreparedSdpRequest;
 
 impl<
     const MAX_CONNECTIONS: usize,
@@ -30,6 +31,32 @@ impl<
         Ok(())
     }
 
+    /// Sends a prepared request, advancing the SDP client state only once
+    /// L2CAP accepts the PDU.
+    ///
+    /// A transient `WouldBlock` leaves the client in its previous state so the
+    /// same operation can be retried; any other error aborts the prepared
+    /// transaction.
+    fn send_prepared_sdp(
+        &mut self,
+        handle: ConnHandle,
+        cid: ChannelId,
+        prepared: PreparedSdpRequest<L2CAP_MTU>,
+    ) -> Result<(), Error> {
+        let length = self.sdp.tx_scratch().len();
+        match self.l2cap.send(cid, &self.sdp.tx_scratch()[..length]) {
+            Ok(()) => {
+                self.sdp.commit_prepared(prepared);
+                Ok(())
+            }
+            Err(Error::WouldBlock) => Err(Error::WouldBlock),
+            Err(error) => {
+                self.sdp.abort_request(handle);
+                Err(error)
+            }
+        }
+    }
+
     /// Issues a service search request.
     pub fn sdp_search(
         &mut self,
@@ -38,15 +65,10 @@ impl<
         max_records: u16,
     ) -> Result<(), Error> {
         self.require_ready()?;
-        let cid = self
+        let (cid, prepared) = self
             .sdp
             .prepare_search(handle, pattern, max_records, self.now)?;
-        let length = self.sdp.tx_scratch().len();
-        let result = self.l2cap.send(cid, &self.sdp.tx_scratch()[..length]);
-        if result.is_err() {
-            self.sdp.abort_request(handle);
-        }
-        result
+        self.send_prepared_sdp(handle, cid, prepared)
     }
 
     /// Issues a service attribute request.
@@ -58,19 +80,14 @@ impl<
         max_bytes: u16,
     ) -> Result<(), Error> {
         self.require_ready()?;
-        let cid = self.sdp.prepare_get_attributes(
+        let (cid, prepared) = self.sdp.prepare_get_attributes(
             handle,
             record_handle,
             attributes,
             max_bytes,
             self.now,
         )?;
-        let length = self.sdp.tx_scratch().len();
-        let result = self.l2cap.send(cid, &self.sdp.tx_scratch()[..length]);
-        if result.is_err() {
-            self.sdp.abort_request(handle);
-        }
-        result
+        self.send_prepared_sdp(handle, cid, prepared)
     }
 
     /// Issues a combined service search and attribute request.
@@ -82,22 +99,17 @@ impl<
         max_bytes: u16,
     ) -> Result<(), Error> {
         self.require_ready()?;
-        let cid = self
+        let (cid, prepared) = self
             .sdp
             .prepare_search_attributes(handle, pattern, attributes, max_bytes, self.now)?;
-        let length = self.sdp.tx_scratch().len();
-        let result = self.l2cap.send(cid, &self.sdp.tx_scratch()[..length]);
-        if result.is_err() {
-            self.sdp.abort_request(handle);
-        }
-        result
+        self.send_prepared_sdp(handle, cid, prepared)
     }
 
     /// Continues an SDP transaction after [`Event::SdpMore`].
     pub fn sdp_continue(&mut self, handle: ConnHandle) -> Result<(), Error> {
         self.require_ready()?;
-        let cid = match self.sdp.prepare_continue(handle, self.now) {
-            Ok(cid) => cid,
+        let (cid, prepared) = match self.sdp.prepare_continue(handle, self.now) {
+            Ok(prepared) => prepared,
             Err(Error::Timeout) => {
                 self.push_event(EventMeta::SdpError {
                     handle,
@@ -107,12 +119,7 @@ impl<
             }
             Err(error) => return Err(error),
         };
-        let length = self.sdp.tx_scratch().len();
-        let result = self.l2cap.send(cid, &self.sdp.tx_scratch()[..length]);
-        if result.is_err() {
-            self.sdp.abort_request(handle);
-        }
-        result
+        self.send_prepared_sdp(handle, cid, prepared)
     }
 
     /// Closes the SDP channel for `handle`.
@@ -128,13 +135,8 @@ impl<
     /// [`Event::SdpRawResponse`].
     pub fn sdp_send_raw_pdu(&mut self, handle: ConnHandle, pdu: &[u8]) -> Result<(), Error> {
         self.require_ready()?;
-        let cid = self.sdp.prepare_raw(handle, pdu, self.now)?;
-        let length = self.sdp.tx_scratch().len();
-        let result = self.l2cap.send(cid, &self.sdp.tx_scratch()[..length]);
-        if result.is_err() {
-            self.sdp.abort_request(handle);
-        }
-        result
+        let (cid, prepared) = self.sdp.prepare_raw(handle, pdu, self.now)?;
+        self.send_prepared_sdp(handle, cid, prepared)
     }
 
     /// Returns the number of malformed SDP requests observed by the server.
@@ -147,10 +149,12 @@ impl<
     ///
     /// The bytes include a response that failed to parse, which makes this a
     /// diagnostic aid when a peer sends an unexpected encoding. When an
-    /// attribute list spans continuation responses, the slice is the
-    /// reassembled PDU rather than the last fragment. The slice is cleared
-    /// when the next response arrives or the SDP channel closes, and it is
-    /// `None` when the connection has no SDP client.
+    /// attribute list spans continuation responses and fits the client's
+    /// reassembly buffer, the slice is the reassembled PDU; a streamed
+    /// multi-record Service Search Attribute response retains the current
+    /// record region instead. The slice is cleared when the next response
+    /// arrives or the SDP channel closes, and it is `None` when the connection
+    /// has no SDP client.
     pub fn sdp_last_response(&self, handle: ConnHandle) -> Option<&[u8]> {
         self.sdp.client_response(handle)
     }

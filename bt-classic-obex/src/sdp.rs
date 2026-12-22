@@ -399,8 +399,14 @@ impl<T: Copy> ObexDiscovery<T> {
     }
 
     /// Handles the close of the channel discovery owns.
-    pub fn on_channel_closed(&mut self, cid: ChannelId) -> Result<(), DiscoveryError> {
-        self.inner.on_channel_closed(cid)
+    pub fn on_channel_closed(
+        &mut self,
+        handle: ConnHandle,
+        cid: ChannelId,
+        psm: u16,
+        direction: ChannelDirection,
+    ) -> Result<(), DiscoveryError> {
+        self.inner.on_channel_closed(handle, cid, psm, direction)
     }
 
     /// Records a parsed service record.

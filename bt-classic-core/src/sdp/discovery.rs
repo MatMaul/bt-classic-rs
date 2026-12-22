@@ -76,6 +76,7 @@ impl Pattern {
 /// `T` is the profile's parsed record summary.
 pub struct Discovery<T: Copy> {
     phase: Phase,
+    handle: Option<ConnHandle>,
     cid: Option<ChannelId>,
     info: Option<T>,
     error: Option<DiscoveryError>,
@@ -90,6 +91,7 @@ impl<T: Copy> Discovery<T> {
     pub const fn new(pattern: Uuid, attributes: &'static [AttributeRange]) -> Self {
         Self {
             phase: Phase::Idle,
+            handle: None,
             cid: None,
             info: None,
             error: None,
@@ -141,6 +143,7 @@ impl<T: Copy> Discovery<T> {
             return Err(DiscoveryError::UnexpectedState);
         }
         self.phase = Phase::Connecting;
+        self.handle = Some(handle);
         self.cid = None;
         self.info = None;
         self.error = None;
@@ -165,6 +168,7 @@ impl<T: Copy> Discovery<T> {
     pub fn abort(&mut self, handle: ConnHandle) {
         if self.is_active() {
             self.phase = Phase::Idle;
+            self.handle = None;
             self.cid = None;
             let _ = self.pending.push_back(DiscoveryAction::Disconnect(handle));
         }
@@ -173,6 +177,7 @@ impl<T: Copy> Discovery<T> {
     /// Resets discovery without queueing an action.
     pub fn reset(&mut self) {
         self.phase = Phase::Idle;
+        self.handle = None;
         self.cid = None;
         self.info = None;
         self.error = None;
@@ -182,7 +187,8 @@ impl<T: Copy> Discovery<T> {
     /// Adopts a locally initiated SDP channel and queues the search.
     ///
     /// An inbound channel belongs to the core SDP server and is ignored; it can
-    /// complete concurrently with discovery on the same link.
+    /// complete concurrently with discovery on the same link. Channels on a
+    /// different connection are ignored as well.
     pub fn on_channel_opened(
         &mut self,
         handle: ConnHandle,
@@ -190,7 +196,11 @@ impl<T: Copy> Discovery<T> {
         psm: u16,
         direction: ChannelDirection,
     ) {
-        if !self.is_active() || psm != SDP_PSM || direction != ChannelDirection::Outbound {
+        if !self.is_active()
+            || psm != SDP_PSM
+            || direction != ChannelDirection::Outbound
+            || self.handle != Some(handle)
+        {
             return;
         }
         self.cid = Some(cid);
@@ -201,16 +211,51 @@ impl<T: Copy> Discovery<T> {
     }
 
     /// Handles the close of the channel discovery owns.
-    pub fn on_channel_closed(&mut self, cid: ChannelId) -> Result<(), DiscoveryError> {
-        if self.cid != Some(cid) {
+    ///
+    /// An outbound SDP connection can fail before a channel is opened (for
+    /// example when the peer refuses the L2CAP connection request). The
+    /// channel id is only learned from [`Self::on_channel_opened`], so nothing
+    /// can be matched by cid while `Connecting`; a close of an outbound SDP
+    /// channel on the target connection in that phase fails the active
+    /// discovery instead of leaving it stuck. Closes of other PSMs, inbound
+    /// channels, or channels on another connection are ignored.
+    pub fn on_channel_closed(
+        &mut self,
+        handle: ConnHandle,
+        cid: ChannelId,
+        psm: u16,
+        direction: ChannelDirection,
+    ) -> Result<(), DiscoveryError> {
+        if psm != SDP_PSM || direction != ChannelDirection::Outbound {
+            return Ok(());
+        }
+        if self.phase == Phase::Connecting {
+            if self.handle != Some(handle) {
+                return Ok(());
+            }
+            self.phase = Phase::Idle;
+            self.handle = None;
+            self.cid = None;
+            self.clear_pending_work();
+            return Err(DiscoveryError::NotFound);
+        }
+        if self.cid != Some(cid) || self.handle != Some(handle) {
             return Ok(());
         }
         self.cid = None;
+        self.handle = None;
         if self.is_active() {
             self.phase = Phase::Idle;
+            self.clear_pending_work();
             return Err(DiscoveryError::NotFound);
         }
         Ok(())
+    }
+
+    fn clear_pending_work(&mut self) {
+        self.pending.clear();
+        self.info = None;
+        self.error = None;
     }
 
     /// Records a parsed service record.
@@ -232,6 +277,7 @@ impl<T: Copy> Discovery<T> {
     /// Completes discovery, queues the channel close, and returns the record.
     pub fn on_complete(&mut self, handle: ConnHandle) -> Result<T, DiscoveryError> {
         self.phase = Phase::Idle;
+        self.handle = None;
         self.cid = None;
         let _ = self.pending.push_back(DiscoveryAction::Disconnect(handle));
         match self.info.take() {
@@ -395,6 +441,76 @@ mod tests {
     }
 
     #[test]
+    fn channel_close_while_connecting_fails_the_discovery() {
+        let handle = handle();
+        let mut discovery = Discovery::<u16>::new(Uuid::Uuid16(0x1101), &ATTRIBUTES);
+        discovery.start(handle).unwrap();
+        assert_eq!(
+            discovery.pop_action(),
+            Some(DiscoveryAction::Connect(handle))
+        );
+
+        // The peer refuses the connection before any channel is opened.
+        assert_eq!(
+            discovery.on_channel_closed(handle, cid(), SDP_PSM, ChannelDirection::Outbound),
+            Err(DiscoveryError::NotFound)
+        );
+        assert!(!discovery.is_active());
+        assert!(!discovery.has_action());
+        // The link can be retried once the failure has been reported.
+        discovery.start(handle).unwrap();
+        assert_eq!(
+            discovery.pop_action(),
+            Some(DiscoveryAction::Connect(handle))
+        );
+    }
+
+    #[test]
+    fn unrelated_channel_closes_do_not_fail_connecting_discovery() {
+        let handle = handle();
+        let other_handle = ConnHandle::new(2).unwrap();
+        let mut discovery = Discovery::<u16>::new(Uuid::Uuid16(0x1101), &ATTRIBUTES);
+        discovery.start(handle).unwrap();
+        let _ = discovery.pop_action();
+
+        // Another PSM, an inbound SDP channel, and a channel on another
+        // connection are all ignored while the SDP channel is connecting.
+        assert_eq!(
+            discovery.on_channel_closed(handle, cid(), 0x0019, ChannelDirection::Outbound,),
+            Ok(())
+        );
+        assert_eq!(
+            discovery.on_channel_closed(handle, cid(), SDP_PSM, ChannelDirection::Inbound,),
+            Ok(())
+        );
+        assert_eq!(
+            discovery.on_channel_closed(other_handle, cid(), SDP_PSM, ChannelDirection::Outbound,),
+            Ok(())
+        );
+        assert!(discovery.is_active());
+
+        // Only an outbound SDP channel close on the target connection fails it.
+        assert_eq!(
+            discovery.on_channel_closed(handle, cid(), SDP_PSM, ChannelDirection::Outbound),
+            Err(DiscoveryError::NotFound)
+        );
+        assert!(!discovery.is_active());
+    }
+
+    #[test]
+    fn other_connections_are_not_adopted() {
+        let handle = handle();
+        let other_handle = ConnHandle::new(2).unwrap();
+        let mut discovery = Discovery::<u16>::new(Uuid::Uuid16(0x1101), &ATTRIBUTES);
+        discovery.start(handle).unwrap();
+        let _ = discovery.pop_action();
+
+        discovery.on_channel_opened(other_handle, cid(), SDP_PSM, ChannelDirection::Outbound);
+        assert_eq!(discovery.cid(), None);
+        assert!(!discovery.has_action());
+    }
+
+    #[test]
     fn channel_loss_and_sdp_errors_release_the_channel() {
         let handle = handle();
 
@@ -404,7 +520,7 @@ mod tests {
         closed.on_channel_opened(handle, cid(), SDP_PSM, ChannelDirection::Outbound);
         let _ = closed.pop_action();
         assert_eq!(
-            closed.on_channel_closed(cid()),
+            closed.on_channel_closed(handle, cid(), SDP_PSM, ChannelDirection::Outbound),
             Err(DiscoveryError::NotFound)
         );
         assert!(!closed.is_active());

@@ -284,6 +284,10 @@ pub enum OwnedEvent {
         handle: ConnHandle,
         /// Local channel identifier.
         cid: ChannelId,
+        /// Channel PSM.
+        psm: u16,
+        /// Direction of the channel.
+        direction: ChannelDirection,
         /// Closure reason.
         reason: Status,
     },
@@ -616,10 +620,14 @@ impl Event<'_> {
             Self::L2capChannelClosed {
                 handle,
                 cid,
+                psm,
+                direction,
                 reason,
             } => OwnedEvent::L2capChannelClosed {
                 handle,
                 cid,
+                psm,
+                direction,
                 reason,
             },
             Self::L2capTxReady { cid } => OwnedEvent::L2capTxReady { cid },

@@ -82,6 +82,7 @@ fn drain(stack: &mut DefaultHost) -> Vec<TestEvent> {
                 handle,
                 cid,
                 reason,
+                ..
             } => TestEvent::Closed {
                 handle,
                 cid,

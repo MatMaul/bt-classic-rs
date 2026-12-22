@@ -10,6 +10,10 @@ impl Session {
             || config.signaling_mtu < 48
             || config.media_mtu < 48
             || config.response_timeout == Duration::ZERO
+            || (config.media_mode.is_streaming()
+                && !config
+                    .media_flush_timeout
+                    .is_some_and(|timeout| timeout != 0 && timeout != u16::MAX))
         {
             return Err(Error::InvalidParameter);
         }
@@ -548,6 +552,7 @@ impl Session {
                 handle,
                 cid,
                 reason,
+                ..
             } => self.handle_channel_closed(handle, cid, reason),
             L2capEvent::TxReady { cid } => {
                 if Some(cid) == self.signaling {

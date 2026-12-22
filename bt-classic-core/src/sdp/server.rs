@@ -395,12 +395,21 @@ enum RequestKind {
 }
 
 #[derive(Clone)]
-struct Transaction {
+struct Transaction<const MAX_ATTRIBUTE_LIST: usize> {
     cid: super::ChannelId,
     kind: RequestKind,
     token: [u8; 2],
     pattern: Vec<Uuid, MAX_SERVICE_UUIDS>,
     record_handle: u32,
+    /// Effective `AttributeIDList` bytes captured from the first request.
+    ///
+    /// Continuation requests reissue the original request (§4.3, §4.6.1,
+    /// §4.7.1); the response writers use these stored parameters with the
+    /// stored cursors instead of applying altered parameters from a
+    /// continuation request.
+    attributes: Vec<u8, MAX_ATTRIBUTE_LIST>,
+    /// Effective `MaximumAttributeByteCount` captured from the first request.
+    max_bytes: u16,
     total_matches: u16,
     db_cursor: usize,
     attr_cursor: usize,
@@ -420,7 +429,7 @@ struct Transaction {
     assembled_len: usize,
 }
 
-impl Transaction {
+impl<const MAX_ATTRIBUTE_LIST: usize> Transaction<MAX_ATTRIBUTE_LIST> {
     fn new(cid: super::ChannelId) -> Self {
         Self {
             cid,
@@ -428,6 +437,8 @@ impl Transaction {
             token: [0; 2],
             pattern: Vec::new(),
             record_handle: 0,
+            attributes: Vec::new(),
+            max_bytes: 0,
             total_matches: 0,
             db_cursor: 0,
             attr_cursor: 0,
@@ -442,13 +453,15 @@ impl Transaction {
 }
 
 /// The bounded SDP server state.
-pub(crate) struct ServerState<const MAX_CHANNELS: usize> {
-    transactions: Vec<Transaction, MAX_CHANNELS>,
+pub(crate) struct ServerState<const MAX_CHANNELS: usize, const MAX_ATTRIBUTE_LIST: usize = 672> {
+    transactions: Vec<Transaction<MAX_ATTRIBUTE_LIST>, MAX_CHANNELS>,
     next_token: u16,
     protocol_errors: u32,
 }
 
-impl<const MAX_CHANNELS: usize> ServerState<MAX_CHANNELS> {
+impl<const MAX_CHANNELS: usize, const MAX_ATTRIBUTE_LIST: usize>
+    ServerState<MAX_CHANNELS, MAX_ATTRIBUTE_LIST>
+{
     #[must_use]
     pub(crate) const fn new() -> Self {
         Self {
@@ -562,29 +575,28 @@ impl<const MAX_CHANNELS: usize> ServerState<MAX_CHANNELS> {
                 self.write_search_response(&mut transaction, records, mtu, out)
             }
             pdu::Request::ServiceAttribute(request) => {
-                if records
-                    .iter()
-                    .all(|record| record.handle != request.record_handle)
-                {
-                    return Err(SdpError::InvalidServiceRecordHandle);
-                }
                 let mut transaction = self.begin(
                     cid,
                     RequestKind::Attribute,
                     request.continuation,
                     |transaction| {
                         transaction.record_handle = request.record_handle;
+                        transaction.max_bytes = request.max_bytes;
+                        transaction.attributes.clear();
+                        transaction
+                            .attributes
+                            .extend_from_slice(request.attributes.as_bytes())
+                            .map_err(|_| SdpError::InsufficientResources)?;
                         Ok(())
                     },
                 )?;
-                self.write_attribute_response(
-                    &mut transaction,
-                    request.attributes,
-                    records,
-                    request.max_bytes,
-                    mtu,
-                    out,
-                )
+                if records
+                    .iter()
+                    .all(|record| record.handle != transaction.record_handle)
+                {
+                    return Err(SdpError::InvalidServiceRecordHandle);
+                }
+                self.write_attribute_response(&mut transaction, records, mtu, out)
             }
             pdu::Request::ServiceSearchAttribute(request) => {
                 let mut transaction = self.begin(
@@ -599,6 +611,12 @@ impl<const MAX_CHANNELS: usize> ServerState<MAX_CHANNELS> {
                                 .push(uuid)
                                 .map_err(|_| SdpError::InsufficientResources)?;
                         }
+                        transaction.max_bytes = request.max_bytes;
+                        transaction.attributes.clear();
+                        transaction
+                            .attributes
+                            .extend_from_slice(request.attributes.as_bytes())
+                            .map_err(|_| SdpError::InsufficientResources)?;
                         let total = records
                             .iter()
                             .filter(|record| record.matches(&transaction.pattern))
@@ -607,14 +625,7 @@ impl<const MAX_CHANNELS: usize> ServerState<MAX_CHANNELS> {
                         Ok(())
                     },
                 )?;
-                self.write_search_attribute_response(
-                    &mut transaction,
-                    request.attributes,
-                    records,
-                    request.max_bytes,
-                    mtu,
-                    out,
-                )
+                self.write_search_attribute_response(&mut transaction, records, mtu, out)
             }
         }
     }
@@ -625,9 +636,9 @@ impl<const MAX_CHANNELS: usize> ServerState<MAX_CHANNELS> {
         kind: RequestKind,
         continuation: &[u8],
         configure: F,
-    ) -> Result<Transaction, SdpError>
+    ) -> Result<Transaction<MAX_ATTRIBUTE_LIST>, SdpError>
     where
-        F: FnOnce(&mut Transaction) -> Result<(), SdpError>,
+        F: FnOnce(&mut Transaction<MAX_ATTRIBUTE_LIST>) -> Result<(), SdpError>,
     {
         if continuation.is_empty() {
             self.remove_channel(cid);
@@ -653,7 +664,7 @@ impl<const MAX_CHANNELS: usize> ServerState<MAX_CHANNELS> {
         }
     }
 
-    fn commit(&mut self, transaction: &Transaction, more: bool) -> [u8; 2] {
+    fn commit(&mut self, transaction: &Transaction<MAX_ATTRIBUTE_LIST>, more: bool) -> [u8; 2] {
         self.remove_channel(transaction.cid);
         if !more {
             return [0; 2];
@@ -668,7 +679,7 @@ impl<const MAX_CHANNELS: usize> ServerState<MAX_CHANNELS> {
 
     fn write_search_response(
         &mut self,
-        transaction: &mut Transaction,
+        transaction: &mut Transaction<MAX_ATTRIBUTE_LIST>,
         records: &Database<'_>,
         mtu: usize,
         out: &mut [u8],
@@ -723,13 +734,17 @@ impl<const MAX_CHANNELS: usize> ServerState<MAX_CHANNELS> {
 
     fn write_attribute_response(
         &mut self,
-        transaction: &mut Transaction,
-        ranges: AttributeRangeList<'_>,
+        transaction: &mut Transaction<MAX_ATTRIBUTE_LIST>,
         records: &Database<'_>,
-        requested_max: u16,
         mtu: usize,
         out: &mut [u8],
     ) -> Result<usize, SdpError> {
+        // Use the parameters captured from the first request; a continuation
+        // request reissues them (§4.3) and must not alter the stored cursors'
+        // selection or budget.
+        let stored_attributes = transaction.attributes.clone();
+        let ranges = AttributeRangeList::new(stored_attributes.as_slice());
+        let requested_max = transaction.max_bytes;
         let record = records
             .iter()
             .find(|record| record.handle == transaction.record_handle)
@@ -842,7 +857,7 @@ impl<const MAX_CHANNELS: usize> ServerState<MAX_CHANNELS> {
     /// reassembly consumes.
     fn write_attribute_response_stream(
         &mut self,
-        transaction: &mut Transaction,
+        transaction: &mut Transaction<MAX_ATTRIBUTE_LIST>,
         ranges: AttributeRangeList<'_>,
         record: &ServiceRecord,
         requested_max: u16,
@@ -907,13 +922,14 @@ impl<const MAX_CHANNELS: usize> ServerState<MAX_CHANNELS> {
 
     fn write_search_attribute_response(
         &mut self,
-        transaction: &mut Transaction,
-        ranges: AttributeRangeList<'_>,
+        transaction: &mut Transaction<MAX_ATTRIBUTE_LIST>,
         records: &Database<'_>,
-        requested_max: u16,
         mtu: usize,
         out: &mut [u8],
     ) -> Result<usize, SdpError> {
+        let stored_attributes = transaction.attributes.clone();
+        let ranges = AttributeRangeList::new(stored_attributes.as_slice());
+        let requested_max = transaction.max_bytes;
         if !transaction.continued && !transaction.streaming {
             transaction.streaming =
                 search_attribute_needs_streaming(records, transaction, ranges, requested_max, mtu);
@@ -962,7 +978,7 @@ impl<const MAX_CHANNELS: usize> ServerState<MAX_CHANNELS> {
     /// Appendix B.3 specifies.
     fn write_search_attribute_response_whole(
         &mut self,
-        transaction: &mut Transaction,
+        transaction: &mut Transaction<MAX_ATTRIBUTE_LIST>,
         ranges: AttributeRangeList<'_>,
         records: &Database<'_>,
         requested_max: u16,
@@ -1066,7 +1082,7 @@ impl<const MAX_CHANNELS: usize> ServerState<MAX_CHANNELS> {
     /// reassembles.
     fn write_search_attribute_response_split(
         &mut self,
-        transaction: &mut Transaction,
+        transaction: &mut Transaction<MAX_ATTRIBUTE_LIST>,
         ranges: AttributeRangeList<'_>,
         records: &Database<'_>,
         requested_max: u16,
@@ -1162,7 +1178,7 @@ impl<const MAX_CHANNELS: usize> ServerState<MAX_CHANNELS> {
     /// append raw bytes, as Appendix B.3 specifies.
     fn write_search_attribute_response_stream(
         &mut self,
-        transaction: &mut Transaction,
+        transaction: &mut Transaction<MAX_ATTRIBUTE_LIST>,
         ranges: AttributeRangeList<'_>,
         records: &Database<'_>,
         requested_max: u16,
@@ -1269,9 +1285,9 @@ fn attribute_needs_streaming(
 
 /// Returns whether a selected attribute pair or per-record header in a Service
 /// Search Attribute response is too large for any single response.
-fn search_attribute_needs_streaming(
+fn search_attribute_needs_streaming<const MAX_ATTRIBUTE_LIST: usize>(
     records: &Database<'_>,
-    transaction: &Transaction,
+    transaction: &Transaction<MAX_ATTRIBUTE_LIST>,
     ranges: AttributeRangeList<'_>,
     requested_max: u16,
     mtu: usize,
@@ -1374,9 +1390,9 @@ fn write_attribute_pair_bytes(
 
 /// Writes up to `out.len()` bytes of a Service Search Attribute payload,
 /// starting at byte `from` of the concatenated per-record encodings.
-fn write_search_attribute_bytes(
+fn write_search_attribute_bytes<const MAX_ATTRIBUTE_LIST: usize>(
     records: &Database<'_>,
-    transaction: &Transaction,
+    transaction: &Transaction<MAX_ATTRIBUTE_LIST>,
     ranges: AttributeRangeList<'_>,
     from: usize,
     out: &mut [u8],
@@ -1513,9 +1529,9 @@ impl Iterator for SelectedAttributes<'_> {
 
 /// Returns whether every matching record fits completely in one response,
 /// leaving room for the outer sequence header and a continuation token.
-fn whole_record_fits(
+fn whole_record_fits<const MAX_ATTRIBUTE_LIST: usize>(
     records: &Database<'_>,
-    transaction: &Transaction,
+    transaction: &Transaction<MAX_ATTRIBUTE_LIST>,
     ranges: AttributeRangeList<'_>,
     requested_max: u16,
     mtu: usize,
@@ -1559,9 +1575,9 @@ fn next_matching_record(
 /// Returns the total encoded size of every matching record's attribute list,
 /// including the per-record sequence headers. This is the length advertised by
 /// the outer sequence header of a Service Search Attribute response.
-fn search_attribute_payload_len(
+fn search_attribute_payload_len<const MAX_ATTRIBUTE_LIST: usize>(
     records: &Database<'_>,
-    transaction: &Transaction,
+    transaction: &Transaction<MAX_ATTRIBUTE_LIST>,
     ranges: AttributeRangeList<'_>,
 ) -> usize {
     records
@@ -1587,8 +1603,8 @@ fn search_attribute_payload_len(
 /// follows, and its declared length covers the whole record. Continuation
 /// chunks therefore append pairs directly to the sequence advertised by the
 /// first chunk.
-fn write_search_attribute_lists(
-    transaction: &mut Transaction,
+fn write_search_attribute_lists<const MAX_ATTRIBUTE_LIST: usize>(
+    transaction: &mut Transaction<MAX_ATTRIBUTE_LIST>,
     ranges: AttributeRangeList<'_>,
     records: &Database<'_>,
     out: &mut [u8],
@@ -2540,6 +2556,81 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn continuation_uses_the_stored_request_parameters() {
+        let handle = ConnHandle::new(1).unwrap();
+        let cid = crate::ChannelId::new(0x40).unwrap();
+        let mut server = ServerState::<8>::new();
+        let mut request = [0u8; 256];
+        let mut response = [0u8; 672];
+
+        let ranges = [
+            AttributeRange::single(0x0000),
+            AttributeRange::single(0x0001),
+            AttributeRange::single(0x0100),
+            AttributeRange::single(0x0101),
+        ];
+        let request_len = pdu::encode_service_attribute_request(
+            &mut request,
+            1,
+            RECORDS[0].handle,
+            20,
+            &ranges,
+            &[],
+        )
+        .unwrap();
+        let response_len = server.handle_pdu(
+            handle,
+            cid,
+            &request[..request_len],
+            &SERVICES,
+            672,
+            &mut response,
+        );
+        let (token, first_ids) = {
+            let (header, parameters) = pdu::parse_pdu(&response[..response_len]).unwrap();
+            let pdu::Response::ServiceAttribute(first) =
+                pdu::parse_response(header.pdu_id, parameters).unwrap()
+            else {
+                panic!("expected a service attribute response");
+            };
+            let ids: std::vec::Vec<u16> = first.attributes.iter().map(|(id, _)| id).collect();
+            (first.continuation.to_vec(), ids)
+        };
+        assert!(!token.is_empty(), "the small budget forces continuation");
+        assert_eq!(first_ids, std::vec![0x0000, 0x0001]);
+
+        // A continuation request that changes the attribute selection and
+        // budget must not alter the stored transaction (§4.3).
+        let altered = [AttributeRange::single(0x0101)];
+        let request_len = pdu::encode_service_attribute_request(
+            &mut request,
+            2,
+            RECORDS[0].handle,
+            672,
+            &altered,
+            &token,
+        )
+        .unwrap();
+        let response_len = server.handle_pdu(
+            handle,
+            cid,
+            &request[..request_len],
+            &SERVICES,
+            672,
+            &mut response,
+        );
+        let (header, parameters) = pdu::parse_pdu(&response[..response_len]).unwrap();
+        assert_eq!(header.pdu_id, pdu::PDU_SERVICE_ATTRIBUTE_RESPONSE);
+        let (region, continuation) = pdu::attribute_continuation(parameters).unwrap();
+        let ids: std::vec::Vec<u16> = pdu::AttributeList::new(region)
+            .iter()
+            .map(|(id, _)| id)
+            .collect();
+        assert_eq!(ids, std::vec![0x0100, 0x0101]);
+        assert!(continuation.is_empty());
     }
 
     static PNP_CLASSES: &[Value<'static>] = &[Value::Uuid(Uuid::Uuid16(0x1200))];

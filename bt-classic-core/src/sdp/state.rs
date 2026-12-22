@@ -9,6 +9,7 @@ use bt_core::addr::ConnHandle;
 use bt_core::error::Error;
 use bt_core::time::{Duration, Instant, earliest};
 
+use super::element::{ElementHeader, ElementType, header_state};
 use super::error::SdpError;
 use super::server::ServerState;
 use super::service::ServiceSet;
@@ -54,6 +55,15 @@ impl SdpConfig {
     }
 }
 
+/// Capacity of the per-client SDP response buffer.
+///
+/// This bounds one assembled attribute list (a Service Attribute record) or the
+/// bytes of one response PDU. Multi-record Service Search Attribute responses
+/// are delivered record by record and may span any number of continuations; a
+/// single record that does not fit this buffer fails with
+/// [`SdpError::NoResources`].
+pub(crate) const SDP_RESPONSE_CAPACITY: usize = 4096;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ClientState {
     /// The L2CAP channel is being opened.
@@ -68,13 +78,29 @@ pub(crate) enum ClientState {
     WaitingRaw,
 }
 
+/// State of a streaming Service Search Attribute response.
+///
+/// `response` holds complete record elements at `[0..records_end]` followed by
+/// the partial next element (if any). Records are delivered from the complete
+/// region before the next continuation is requested, so `records_end` is the
+/// compaction point when the next PDU arrives.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct SearchAttributeStream {
+    /// Declared payload length of the outer attribute-list sequence.
+    declared: usize,
+    /// Payload bytes received so far, including this PDU's segment.
+    received: usize,
+    /// End of the complete record elements in `response`.
+    records_end: usize,
+}
+
 struct Client<const L2CAP_MTU: usize> {
     handle: ConnHandle,
     cid: ChannelId,
     state: ClientState,
     transaction_id: u16,
     request: Option<RequestContext<L2CAP_MTU>>,
-    response: Vec<u8, L2CAP_MTU>,
+    response: Vec<u8, SDP_RESPONSE_CAPACITY>,
     pending_events: usize,
     records_seen: u16,
     deadline: Option<Instant>,
@@ -89,9 +115,32 @@ struct Client<const L2CAP_MTU: usize> {
     /// Header length of the sequence element at the start of `response`'s
     /// attribute region.
     accum_header_len: usize,
-    /// Records and the terminal `Complete`/`More` event that have been parsed
-    /// from `response` but not yet delivered to the application.
+    /// Streaming state for a Service Search Attribute sequence whose complete
+    /// reassembly does not fit `response`.
+    stream: Option<SearchAttributeStream>,
+    /// Records and the terminal `Complete`/`More`/`Error` event that have been
+    /// parsed from `response` but not yet delivered to the application.
     delivery: Option<Delivery>,
+}
+
+/// A prepared request whose wire PDU is in `SdpState::tx_scratch`.
+///
+/// The client state is only advanced by [`SdpState::commit_prepared`] after
+/// `l2cap.send` accepts the PDU, so a transient `WouldBlock` leaves the
+/// transaction in its previous state and can be retried.
+pub(crate) struct PreparedSdpRequest<const L2CAP_MTU: usize> {
+    handle: ConnHandle,
+    transaction_id: u16,
+    now: Instant,
+    timeout: Duration,
+    transaction_timeout: Duration,
+    kind: PreparedKind<L2CAP_MTU>,
+}
+
+enum PreparedKind<const L2CAP_MTU: usize> {
+    Begin(RequestContext<L2CAP_MTU>),
+    Continue,
+    Raw,
 }
 
 impl<const L2CAP_MTU: usize> Client<L2CAP_MTU> {
@@ -110,6 +159,7 @@ impl<const L2CAP_MTU: usize> Client<L2CAP_MTU> {
             accum_declared: 0,
             accum_have: 0,
             accum_header_len: 0,
+            stream: None,
             delivery: None,
         }
     }
@@ -142,6 +192,7 @@ impl<const L2CAP_MTU: usize> Client<L2CAP_MTU> {
         self.accum_declared = 0;
         self.accum_have = 0;
         self.accum_header_len = 0;
+        self.stream = None;
     }
 
     /// Appends a continuation response's raw attribute bytes to the sequence
@@ -258,6 +309,200 @@ impl<const L2CAP_MTU: usize> Client<L2CAP_MTU> {
         Ok(())
     }
 
+    /// Starts streaming a Service Search Attribute response whose complete
+    /// sequence does not fit `response`.
+    ///
+    /// `response` currently holds the raw first response PDU. The payload bytes
+    /// following the outer sequence header are moved to the start of the
+    /// buffer and parsed into complete record elements.
+    fn begin_search_attribute_stream(
+        &mut self,
+        header_len: usize,
+        declared: usize,
+        available: usize,
+        continuation: &[u8],
+        now: Instant,
+        timeout: Duration,
+    ) -> Result<(), SdpError> {
+        let start = pdu::HEADER_LEN
+            .checked_add(2)
+            .and_then(|value| value.checked_add(header_len))
+            .ok_or(SdpError::Malformed)?;
+        let end = start.checked_add(available).ok_or(SdpError::Malformed)?;
+        if end > self.response.len() {
+            return Err(SdpError::Malformed);
+        }
+        self.response.copy_within(start..end, 0);
+        self.response.truncate(available);
+        self.stream = Some(SearchAttributeStream {
+            declared,
+            received: available,
+            records_end: 0,
+        });
+        let scan = self.scan_search_attribute_stream();
+        self.apply_search_attribute_stream(scan, continuation, now, timeout);
+        Ok(())
+    }
+
+    /// Appends one continuation segment to a streaming Service Search Attribute
+    /// response and extracts the records that became complete.
+    fn continue_search_attribute_stream(
+        &mut self,
+        payload: &[u8],
+        continuation: &[u8],
+        now: Instant,
+        timeout: Duration,
+    ) -> Result<(), SdpError> {
+        let Some(stream) = self.stream.as_ref() else {
+            return Err(SdpError::Malformed);
+        };
+        let records_end = stream.records_end;
+        let declared = stream.declared;
+        let received = stream.received;
+        if records_end != 0 {
+            let len = self.response.len();
+            if records_end > len {
+                return Err(SdpError::Malformed);
+            }
+            let partial_len = len - records_end;
+            self.response.copy_within(records_end..len, 0);
+            self.response.truncate(partial_len);
+            if let Some(stream) = self.stream.as_mut() {
+                stream.records_end = 0;
+            }
+        }
+        let new_received = received
+            .checked_add(payload.len())
+            .ok_or(SdpError::Malformed)?;
+        if new_received > declared {
+            return Err(SdpError::Malformed);
+        }
+        self.response
+            .extend_from_slice(payload)
+            .map_err(|_| SdpError::NoResources)?;
+        if let Some(stream) = self.stream.as_mut() {
+            stream.received = new_received;
+        }
+        let scan = self.scan_search_attribute_stream();
+        self.apply_search_attribute_stream(scan, continuation, now, timeout);
+        Ok(())
+    }
+
+    /// Scans complete record elements at the start of `response`.
+    ///
+    /// The complete elements stay at `[0..records_end]`; a trailing partial
+    /// element follows them. An invalid element or one larger than the buffer
+    /// is reported in the result while keeping the records that were already
+    /// complete.
+    fn scan_search_attribute_stream(&mut self) -> StreamScan {
+        let mut pos = 0usize;
+        let mut count = 0u16;
+        let mut error = None;
+        let len = self.response.len();
+        while pos < len {
+            match header_state(&self.response[pos..]) {
+                ElementHeader::Incomplete => break,
+                ElementHeader::Invalid => {
+                    error = Some(SdpError::Malformed);
+                    break;
+                }
+                ElementHeader::Complete {
+                    element_type,
+                    header_len,
+                    data_len,
+                } => {
+                    if element_type != ElementType::Sequence {
+                        error = Some(SdpError::Malformed);
+                        break;
+                    }
+                    let Some(total) = header_len.checked_add(data_len) else {
+                        error = Some(SdpError::Malformed);
+                        break;
+                    };
+                    if total > self.response.capacity() {
+                        error = Some(SdpError::NoResources);
+                        break;
+                    }
+                    let Some(end) = pos.checked_add(total) else {
+                        error = Some(SdpError::Malformed);
+                        break;
+                    };
+                    if end > len {
+                        break;
+                    }
+                    pos = end;
+                    match count.checked_add(1) {
+                        Some(next) => count = next,
+                        None => {
+                            error = Some(SdpError::Malformed);
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(stream) = self.stream.as_mut() {
+            stream.records_end = pos;
+        }
+        StreamScan {
+            records_end: pos,
+            count,
+            error,
+        }
+    }
+
+    /// Installs the delivery cursor and next state after a streaming scan.
+    fn apply_search_attribute_stream(
+        &mut self,
+        scan: StreamScan,
+        continuation: &[u8],
+        now: Instant,
+        timeout: Duration,
+    ) {
+        self.records_seen = self.records_seen.saturating_add(scan.count);
+        let complete = self
+            .stream
+            .as_ref()
+            .is_some_and(|stream| stream.received == stream.declared || continuation.is_empty());
+        let terminal = if let Some(error) = scan.error {
+            self.response.truncate(scan.records_end);
+            self.state = ClientState::Idle;
+            self.request = None;
+            self.deadline = None;
+            self.transaction_deadline = None;
+            self.clear_accumulation();
+            Terminal::Error(error)
+        } else if complete {
+            // A peer may truncate the sequence without a token; keep the
+            // complete records and drop an incomplete trailing element.
+            self.response.truncate(scan.records_end);
+            self.state = ClientState::Idle;
+            self.request = None;
+            self.deadline = None;
+            self.transaction_deadline = None;
+            self.clear_accumulation();
+            Terminal::Complete {
+                total_records: self.records_seen,
+            }
+        } else {
+            if let Some(context) = self.request.as_mut() {
+                context.continuation.clear();
+                let _ = context.continuation.extend_from_slice(continuation);
+            }
+            self.state = ClientState::WaitingForContinue;
+            self.arm_response_deadline(now, timeout);
+            Terminal::More
+        };
+        self.delivery = Some(Delivery {
+            records: RecordCursor::SearchAttributes {
+                cursor: 0,
+                end: scan.records_end,
+            },
+            remaining: scan.count,
+            terminal,
+        });
+    }
+
     /// Returns the next parsed record, or the terminal event once every record
     /// has been delivered.
     ///
@@ -291,6 +536,13 @@ impl<const L2CAP_MTU: usize> Client<L2CAP_MTU> {
 enum ContinuationStep<'a> {
     Complete,
     More(&'a [u8]),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct StreamScan {
+    records_end: usize,
+    count: u16,
+    error: Option<SdpError>,
 }
 
 /// Where the next record of a parsed response can be found.
@@ -381,6 +633,7 @@ impl Delivery {
                 total_records,
             },
             Terminal::More => ClientEvent::More { handle },
+            Terminal::Error(error) => ClientEvent::Error { handle, error },
         }
     }
 }
@@ -389,6 +642,7 @@ impl Delivery {
 enum Terminal {
     Complete { total_records: u16 },
     More,
+    Error(SdpError),
 }
 
 /// The SDP state owned by the stack.
@@ -399,7 +653,7 @@ pub(crate) struct SdpState<
 > {
     config: SdpConfig,
     clients: Vec<Option<Client<L2CAP_MTU>>, MAX_CONNECTIONS>,
-    server: ServerState<MAX_CHANNELS>,
+    server: ServerState<MAX_CHANNELS, L2CAP_MTU>,
     tx_scratch: Vec<u8, L2CAP_MTU>,
     tx_len: usize,
     next_transaction_id: u16,
@@ -591,7 +845,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
         pattern: &[Uuid],
         max_records: u16,
         now: Instant,
-    ) -> Result<ChannelId, Error> {
+    ) -> Result<(ChannelId, PreparedSdpRequest<L2CAP_MTU>), Error> {
         if pattern.is_empty() || pattern.len() > MAX_SERVICE_UUIDS {
             return Err(Error::InvalidParameter);
         }
@@ -623,11 +877,17 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
             max_bytes: 0,
             continuation: Vec::new(),
         };
-        let timeout = self.config.response_timeout;
-        let transaction_timeout = self.config.transaction_timeout;
-        let client = self.clients[index].as_mut().ok_or(Error::NotFound)?;
-        client.begin(context, transaction_id, now, timeout, transaction_timeout);
-        Ok(cid)
+        Ok((
+            cid,
+            PreparedSdpRequest {
+                handle,
+                transaction_id,
+                now,
+                timeout: self.config.response_timeout,
+                transaction_timeout: self.config.transaction_timeout,
+                kind: PreparedKind::Begin(context),
+            },
+        ))
     }
 
     pub(crate) fn prepare_get_attributes(
@@ -637,7 +897,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
         attributes: &[AttributeRange],
         max_bytes: u16,
         now: Instant,
-    ) -> Result<ChannelId, Error> {
+    ) -> Result<(ChannelId, PreparedSdpRequest<L2CAP_MTU>), Error> {
         if max_bytes < MIN_MAX_ATTRIBUTE_BYTES {
             return Err(Error::InvalidParameter);
         }
@@ -664,11 +924,17 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
             max_bytes,
             continuation: Vec::new(),
         };
-        let timeout = self.config.response_timeout;
-        let transaction_timeout = self.config.transaction_timeout;
-        let client = self.clients[index].as_mut().ok_or(Error::NotFound)?;
-        client.begin(context, transaction_id, now, timeout, transaction_timeout);
-        Ok(cid)
+        Ok((
+            cid,
+            PreparedSdpRequest {
+                handle,
+                transaction_id,
+                now,
+                timeout: self.config.response_timeout,
+                transaction_timeout: self.config.transaction_timeout,
+                kind: PreparedKind::Begin(context),
+            },
+        ))
     }
 
     /// Encodes an `AttributeIDList` for retention across continuation requests.
@@ -696,7 +962,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
         attributes: &[AttributeRange],
         max_bytes: u16,
         now: Instant,
-    ) -> Result<ChannelId, Error> {
+    ) -> Result<(ChannelId, PreparedSdpRequest<L2CAP_MTU>), Error> {
         if pattern.is_empty() || pattern.len() > MAX_SERVICE_UUIDS {
             return Err(Error::InvalidParameter);
         }
@@ -730,18 +996,24 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
             max_bytes,
             continuation: Vec::new(),
         };
-        let timeout = self.config.response_timeout;
-        let transaction_timeout = self.config.transaction_timeout;
-        let client = self.clients[index].as_mut().ok_or(Error::NotFound)?;
-        client.begin(context, transaction_id, now, timeout, transaction_timeout);
-        Ok(cid)
+        Ok((
+            cid,
+            PreparedSdpRequest {
+                handle,
+                transaction_id,
+                now,
+                timeout: self.config.response_timeout,
+                transaction_timeout: self.config.transaction_timeout,
+                kind: PreparedKind::Begin(context),
+            },
+        ))
     }
 
     pub(crate) fn prepare_continue(
         &mut self,
         handle: ConnHandle,
         now: Instant,
-    ) -> Result<ChannelId, Error> {
+    ) -> Result<(ChannelId, PreparedSdpRequest<L2CAP_MTU>), Error> {
         let index = self.client_index(handle).ok_or(Error::NotFound)?;
         let (cid, context) = {
             let client = self.clients[index].as_ref().ok_or(Error::NotFound)?;
@@ -804,12 +1076,17 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
             }
         };
         self.tx_len = length;
-        let timeout = self.config.response_timeout;
-        let client = self.clients[index].as_mut().ok_or(Error::NotFound)?;
-        client.transaction_id = transaction_id;
-        client.state = ClientState::WaitingResponse;
-        client.arm_response_deadline(now, timeout);
-        Ok(cid)
+        Ok((
+            cid,
+            PreparedSdpRequest {
+                handle,
+                transaction_id,
+                now,
+                timeout: self.config.response_timeout,
+                transaction_timeout: self.config.transaction_timeout,
+                kind: PreparedKind::Continue,
+            },
+        ))
     }
 
     pub(crate) fn prepare_raw(
@@ -817,7 +1094,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
         handle: ConnHandle,
         pdu: &[u8],
         now: Instant,
-    ) -> Result<ChannelId, Error> {
+    ) -> Result<(ChannelId, PreparedSdpRequest<L2CAP_MTU>), Error> {
         if pdu.len() > L2CAP_MTU {
             return Err(Error::BufferTooSmall);
         }
@@ -825,14 +1102,46 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
         let cid = self.clients[index].as_ref().ok_or(Error::NotFound)?.cid;
         self.tx_scratch[..pdu.len()].copy_from_slice(pdu);
         self.tx_len = pdu.len();
-        let timeout = self.config.response_timeout;
-        let client = self.clients[index].as_mut().ok_or(Error::NotFound)?;
-        client.request = None;
-        client.state = ClientState::WaitingRaw;
-        client.transaction_deadline = None;
-        client.deadline = Some(now.wrapping_add(timeout));
-        client.clear_accumulation();
-        Ok(cid)
+        Ok((
+            cid,
+            PreparedSdpRequest {
+                handle,
+                transaction_id: 0,
+                now,
+                timeout: self.config.response_timeout,
+                transaction_timeout: self.config.transaction_timeout,
+                kind: PreparedKind::Raw,
+            },
+        ))
+    }
+
+    /// Advances the client state after the prepared PDU was accepted by L2CAP.
+    pub(crate) fn commit_prepared(&mut self, prepared: PreparedSdpRequest<L2CAP_MTU>) {
+        let Some(client) = self.client_mut(prepared.handle) else {
+            return;
+        };
+        match prepared.kind {
+            PreparedKind::Begin(context) => client.begin(
+                context,
+                prepared.transaction_id,
+                prepared.now,
+                prepared.timeout,
+                prepared.transaction_timeout,
+            ),
+            PreparedKind::Continue => {
+                client.transaction_id = prepared.transaction_id;
+                client.state = ClientState::WaitingResponse;
+                client.arm_response_deadline(prepared.now, prepared.timeout);
+            }
+            PreparedKind::Raw => {
+                client.request = None;
+                client.state = ClientState::WaitingRaw;
+                client.transaction_deadline = None;
+                client.deadline = Some(prepared.now.wrapping_add(prepared.timeout));
+                client.clear_accumulation();
+                client.delivery = None;
+            }
+        }
     }
 
     pub(crate) fn abort_request(&mut self, handle: ConnHandle) {
@@ -901,6 +1210,35 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                 error: SdpError::Malformed,
             });
             return effects;
+        }
+
+        // An oversized Service Search Attribute response is delivered record by
+        // record as continuations arrive.
+        if client.stream.is_some() {
+            let Some(context) = client.request.clone() else {
+                client.clear_accumulation();
+                client.state = ClientState::Idle;
+                client.deadline = None;
+                client.transaction_deadline = None;
+                let _ = effects.push(ClientEvent::Error {
+                    handle,
+                    error: SdpError::Malformed,
+                });
+                return effects;
+            };
+            if client.state != ClientState::WaitingResponse {
+                client.clear_accumulation();
+                client.state = ClientState::Idle;
+                client.request = None;
+                client.deadline = None;
+                client.transaction_deadline = None;
+                let _ = effects.push(ClientEvent::Error {
+                    handle,
+                    error: SdpError::Malformed,
+                });
+                return effects;
+            }
+            return receive_stream_continuation(client, handle, data, now, timeout, &context);
         }
 
         // An attribute-list sequence started by an earlier response is being
@@ -997,17 +1335,55 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
         match parsed {
             Ok(parsed) => {
                 if let Some(partial) = parsed.partial {
-                    // The sequence spans future continuations. Keep the bytes
-                    // received so far and append the rest as it arrives; emit
-                    // records only once the declared length is complete.
+                    // The sequence spans future continuations. When the complete
+                    // sequence fits the response buffer, keep it and emit
+                    // records once the declared length is complete; otherwise
+                    // stream per-record elements for Service Search Attribute.
                     let needed = pdu::HEADER_LEN
                         .checked_add(2)
                         .and_then(|value| value.checked_add(partial.header_len))
                         .and_then(|value| value.checked_add(partial.declared))
                         .and_then(|value| value.checked_add(1));
-                    if parsed.continuation_len == 0
-                        || !needed.is_some_and(|value| value <= client.response.capacity())
-                    {
+                    let fits = needed.is_some_and(|value| value <= client.response.capacity());
+                    if !fits {
+                        if context.kind == RequestKind::SearchAttributes
+                            && parsed.continuation_len != 0
+                        {
+                            let result = (
+                                partial.header_len,
+                                partial.declared,
+                                partial.available,
+                                &parsed.continuation[..parsed.continuation_len],
+                            );
+                            if let Err(error) = client.begin_search_attribute_stream(
+                                result.0, result.1, result.2, result.3, now, timeout,
+                            ) {
+                                client.clear_accumulation();
+                                client.state = ClientState::Idle;
+                                client.request = None;
+                                client.deadline = None;
+                                client.transaction_deadline = None;
+                                let _ = effects.push(ClientEvent::Error { handle, error });
+                            }
+                            return effects;
+                        }
+                        warn!(
+                            "sdp",
+                            "partial response exceeds the reassembly limit",
+                            u16("handle", handle.raw())
+                        );
+                        client.clear_accumulation();
+                        client.state = ClientState::Idle;
+                        client.request = None;
+                        client.deadline = None;
+                        client.transaction_deadline = None;
+                        let _ = effects.push(ClientEvent::Error {
+                            handle,
+                            error: SdpError::NoResources,
+                        });
+                        return effects;
+                    }
+                    if parsed.continuation_len == 0 {
                         warn!(
                             "sdp",
                             "partial response rejected",
@@ -1394,6 +1770,45 @@ fn receive_continuation<const L2CAP_MTU: usize>(
     effects
 }
 
+fn receive_stream_continuation<const L2CAP_MTU: usize>(
+    client: &mut Client<L2CAP_MTU>,
+    handle: ConnHandle,
+    data: &[u8],
+    now: Instant,
+    timeout: Duration,
+    _context: &RequestContext<L2CAP_MTU>,
+) -> Vec<ClientEvent, SDP_EFFECTS> {
+    let mut effects = Vec::new();
+    let result = (|| -> Result<(), SdpError> {
+        let (header, parameters) = pdu::parse_pdu(data)?;
+        if header.transaction_id != client.transaction_id {
+            return Err(SdpError::Malformed);
+        }
+        if header.pdu_id == pdu::PDU_ERROR_RESPONSE {
+            return match pdu::parse_response(header.pdu_id, parameters)? {
+                pdu::Response::Error(error) => Err(error.error),
+                _ => Err(SdpError::Malformed),
+            };
+        }
+        if header.pdu_id != pdu::PDU_SERVICE_SEARCH_ATTRIBUTE_RESPONSE {
+            return Err(SdpError::Malformed);
+        }
+        let (payload, continuation) = pdu::attribute_continuation(parameters)?;
+        client.continue_search_attribute_stream(payload, continuation, now, timeout)
+    })();
+    if let Err(error) = result {
+        warn!("sdp", "continuation rejected", u16("handle", handle.raw()));
+        client.clear_accumulation();
+        client.state = ClientState::Idle;
+        client.request = None;
+        client.deadline = None;
+        client.transaction_deadline = None;
+        client.delivery = None;
+        let _ = effects.push(ClientEvent::Error { handle, error });
+    }
+    effects
+}
+
 fn copy_continuation(
     destination: &mut [u8; MAX_CONTINUATION_STATE],
     source: &[u8],
@@ -1558,6 +1973,75 @@ mod tests {
             .any(|effect| matches!(effect, ClientEvent::Complete { .. }))
     }
 
+    trait Prepare {
+        fn start_search(
+            &mut self,
+            pattern: &[Uuid],
+            max_records: u16,
+            now: Instant,
+        ) -> Result<ChannelId, Error>;
+        fn start_get_attributes(
+            &mut self,
+            record_handle: u32,
+            attributes: &[AttributeRange],
+            max_bytes: u16,
+            now: Instant,
+        ) -> Result<ChannelId, Error>;
+        fn start_search_attributes(
+            &mut self,
+            pattern: &[Uuid],
+            attributes: &[AttributeRange],
+            max_bytes: u16,
+            now: Instant,
+        ) -> Result<ChannelId, Error>;
+        fn start_continue(&mut self, now: Instant) -> Result<ChannelId, Error>;
+    }
+
+    impl Prepare for SdpState<1, 1, 672> {
+        fn start_search(
+            &mut self,
+            pattern: &[Uuid],
+            max_records: u16,
+            now: Instant,
+        ) -> Result<ChannelId, Error> {
+            let (cid, prepared) = self.prepare_search(HANDLE, pattern, max_records, now)?;
+            self.commit_prepared(prepared);
+            Ok(cid)
+        }
+
+        fn start_get_attributes(
+            &mut self,
+            record_handle: u32,
+            attributes: &[AttributeRange],
+            max_bytes: u16,
+            now: Instant,
+        ) -> Result<ChannelId, Error> {
+            let (cid, prepared) =
+                self.prepare_get_attributes(HANDLE, record_handle, attributes, max_bytes, now)?;
+            self.commit_prepared(prepared);
+            Ok(cid)
+        }
+
+        fn start_search_attributes(
+            &mut self,
+            pattern: &[Uuid],
+            attributes: &[AttributeRange],
+            max_bytes: u16,
+            now: Instant,
+        ) -> Result<ChannelId, Error> {
+            let (cid, prepared) =
+                self.prepare_search_attributes(HANDLE, pattern, attributes, max_bytes, now)?;
+            self.commit_prepared(prepared);
+            Ok(cid)
+        }
+
+        fn start_continue(&mut self, now: Instant) -> Result<ChannelId, Error> {
+            let (cid, prepared) = self.prepare_continue(HANDLE, now)?;
+            self.commit_prepared(prepared);
+            Ok(cid)
+        }
+    }
+
     #[test]
     fn prepare_rejects_out_of_range_request_limits() {
         let (mut state, _cid) = client_state();
@@ -1565,12 +2049,11 @@ mod tests {
         let ranges = [AttributeRange::single(0)];
 
         assert_eq!(
-            state.prepare_search(HANDLE, &pattern, 0, Instant::ZERO),
+            state.start_search(&pattern, 0, Instant::ZERO),
             Err(Error::InvalidParameter)
         );
         assert_eq!(
-            state.prepare_get_attributes(
-                HANDLE,
+            state.start_get_attributes(
                 0x0001_2345,
                 &ranges,
                 MIN_MAX_ATTRIBUTE_BYTES - 1,
@@ -1579,8 +2062,7 @@ mod tests {
             Err(Error::InvalidParameter)
         );
         assert_eq!(
-            state.prepare_search_attributes(
-                HANDLE,
+            state.start_search_attributes(
                 &pattern,
                 &ranges,
                 MIN_MAX_ATTRIBUTE_BYTES - 1,
@@ -1599,7 +2081,7 @@ mod tests {
 
         let (mut state, _cid) = client_state();
         state
-            .prepare_get_attributes(HANDLE, 0x0001_2345, &ranges, 672, Instant::ZERO)
+            .start_get_attributes(0x0001_2345, &ranges, 672, Instant::ZERO)
             .expect("get attributes");
         let (header, parameters) = pdu::parse_pdu(state.tx_scratch()).expect("encoded request");
         let pdu::Request::ServiceAttribute(request) =
@@ -1614,7 +2096,7 @@ mod tests {
 
         let (mut state, _cid) = client_state();
         state
-            .prepare_search_attributes(HANDLE, &[Uuid::Uuid16(0x1101)], &ranges, 672, Instant::ZERO)
+            .start_search_attributes(&[Uuid::Uuid16(0x1101)], &ranges, 672, Instant::ZERO)
             .expect("search attributes");
         let (header, parameters) = pdu::parse_pdu(state.tx_scratch()).expect("encoded request");
         let pdu::Request::ServiceSearchAttribute(request) =
@@ -1637,10 +2119,10 @@ mod tests {
 
         let (mut state, cid) = client_state();
         state
-            .prepare_get_attributes(HANDLE, 0x0001_2345, &ranges, 672, Instant::ZERO)
+            .start_get_attributes(0x0001_2345, &ranges, 672, Instant::ZERO)
             .expect("get attributes");
         state.clients[0].as_mut().expect("client").state = ClientState::WaitingForContinue;
-        assert_eq!(state.prepare_continue(HANDLE, Instant::ZERO), Ok(cid));
+        assert_eq!(state.start_continue(Instant::ZERO), Ok(cid));
 
         let (header, parameters) = pdu::parse_pdu(state.tx_scratch()).expect("encoded request");
         let pdu::Request::ServiceAttribute(request) =
@@ -1658,8 +2140,7 @@ mod tests {
     fn search_attribute_continuation_resumes_mid_record() {
         let (mut state, cid) = client_state();
         state
-            .prepare_search_attributes(
-                HANDLE,
+            .start_search_attributes(
                 &[Uuid::Uuid16(0x1101)],
                 &[AttributeRange::range(0, 0xffff).unwrap()],
                 672,
@@ -1688,9 +2169,7 @@ mod tests {
         assert!(records(&state, &effects).is_empty());
         assert!(!complete(&effects));
 
-        state
-            .prepare_continue(HANDLE, Instant::ZERO)
-            .expect("continue");
+        state.start_continue(Instant::ZERO).expect("continue");
         let second = response_pdu(0x07, 2, &second_pair, &[]);
         let effects = receive(&mut state, cid, &second);
         let records = records(&state, &effects);
@@ -1703,8 +2182,7 @@ mod tests {
     fn search_attribute_continuation_starts_with_a_record_header() {
         let (mut state, cid) = client_state();
         state
-            .prepare_search_attributes(
-                HANDLE,
+            .start_search_attributes(
                 &[Uuid::Uuid16(0x1101)],
                 &[AttributeRange::range(0, 0xffff).unwrap()],
                 672,
@@ -1730,9 +2208,7 @@ mod tests {
         );
         assert!(records(&state, &effects).is_empty());
 
-        state
-            .prepare_continue(HANDLE, Instant::ZERO)
-            .expect("continue");
+        state.start_continue(Instant::ZERO).expect("continue");
         // The continuation begins with the next record's own sequence header.
         let second = response_pdu(0x07, 2, &second_record, &[]);
         let effects = receive(&mut state, cid, &second);
@@ -1749,8 +2225,7 @@ mod tests {
     fn service_attribute_continuation_assembles_the_sequence() {
         let (mut state, cid) = client_state();
         state
-            .prepare_get_attributes(
-                HANDLE,
+            .start_get_attributes(
                 0x0001_2345,
                 &[AttributeRange::range(0, 0xffff).unwrap()],
                 672,
@@ -1774,9 +2249,7 @@ mod tests {
         );
         assert!(records(&state, &effects).is_empty());
 
-        state
-            .prepare_continue(HANDLE, Instant::ZERO)
-            .expect("continue");
+        state.start_continue(Instant::ZERO).expect("continue");
         let second = response_pdu(0x05, 2, &second_pair, &[]);
         let effects = receive(&mut state, cid, &second);
         let records = records(&state, &effects);
@@ -1793,8 +2266,7 @@ mod tests {
         // path: the complete prefix is delivered and the sequence is clamped.
         let (mut state, cid) = client_state();
         state
-            .prepare_search_attributes(
-                HANDLE,
+            .start_search_attributes(
                 &[Uuid::Uuid16(0x1101)],
                 &[AttributeRange::range(0, 0xffff).unwrap()],
                 672,
@@ -1814,12 +2286,93 @@ mod tests {
         assert!(complete(&effects));
     }
 
+    fn request_transaction_id(state: &SdpState<1, 1, 672>) -> u16 {
+        pdu::parse_pdu(state.tx_scratch())
+            .expect("outgoing request")
+            .0
+            .transaction_id
+    }
+
     #[test]
-    fn oversized_assembled_sequence_is_rejected() {
+    fn uncommitted_prepare_leaves_the_client_retryable() {
+        let (mut state, _cid) = client_state();
+        let ranges = [AttributeRange::single(0x0000)];
+
+        // Simulate `l2cap.send` returning WouldBlock: the prepared request is
+        // dropped without commit and the client stays idle.
+        let (_cid, prepared) = state
+            .prepare_get_attributes(HANDLE, 0x0001_2345, &ranges, 672, Instant::ZERO)
+            .expect("prepare");
+        drop(prepared);
+        assert_eq!(state.clients[0].as_ref().unwrap().state, ClientState::Idle);
+
+        let (_cid, prepared) = state
+            .prepare_get_attributes(HANDLE, 0x0001_2345, &ranges, 672, Instant::ZERO)
+            .expect("retry prepare");
+        state.commit_prepared(prepared);
+        assert_eq!(
+            state.clients[0].as_ref().unwrap().state,
+            ClientState::WaitingResponse
+        );
+    }
+
+    #[test]
+    fn uncommitted_continue_keeps_the_partial_transaction() {
         let (mut state, cid) = client_state();
         state
-            .prepare_search_attributes(
-                HANDLE,
+            .start_search_attributes(
+                &[Uuid::Uuid16(0x1101)],
+                &[AttributeRange::range(0, 0xffff).unwrap()],
+                672,
+                Instant::ZERO,
+            )
+            .expect("request");
+        let txid = request_transaction_id(&state);
+        let pair = attribute_pair(0x0000, &uint32_value(1));
+        let record = sequence(&pair);
+        let mut region = sequence_header(record.len());
+        region.extend_from_slice(&record[..3]);
+        let first = response_pdu(0x07, txid, &region, &[0xcc]);
+        let effects = receive(&mut state, cid, &first);
+        assert!(
+            effects
+                .iter()
+                .any(|effect| matches!(effect, ClientEvent::More { .. }))
+        );
+        assert_eq!(
+            state.clients[0].as_ref().unwrap().state,
+            ClientState::WaitingForContinue
+        );
+
+        // A WouldBlock on the continuation leaves WaitingForContinue and the
+        // stored continuation state intact, so the same call can be retried.
+        let (_cid, prepared) = state
+            .prepare_continue(HANDLE, Instant::ZERO)
+            .expect("prepare continue");
+        drop(prepared);
+        assert_eq!(
+            state.clients[0].as_ref().unwrap().state,
+            ClientState::WaitingForContinue
+        );
+        let (_cid, prepared) = state
+            .prepare_continue(HANDLE, Instant::ZERO)
+            .expect("retry prepare continue");
+        state.commit_prepared(prepared);
+        assert_eq!(
+            state.clients[0].as_ref().unwrap().state,
+            ClientState::WaitingResponse
+        );
+        let txid = request_transaction_id(&state);
+        let second = response_pdu(0x07, txid, &pair, &[]);
+        let effects = receive(&mut state, cid, &second);
+        assert_eq!(records(&state, &effects).len(), 1);
+    }
+
+    #[test]
+    fn search_attribute_stream_delivers_records_beyond_the_reassembly_buffer() {
+        let (mut state, cid) = client_state();
+        state
+            .start_search_attributes(
                 &[Uuid::Uuid16(0x1101)],
                 &[AttributeRange::range(0, 0xffff).unwrap()],
                 672,
@@ -1827,13 +2380,88 @@ mod tests {
             )
             .expect("request");
 
-        let region = [0x36, 0xff, 0xff];
-        let response = response_pdu(0x07, 1, &region, &[0x01]);
+        // Every record is small, but the complete sequence exceeds the 4096
+        // byte reassembly buffer, so it must be delivered record by record.
+        let count = (SDP_RESPONSE_CAPACITY / 11 + 20) as u32;
+        let mut payload = std::vec::Vec::new();
+        for index in 0..count {
+            payload.extend_from_slice(&sequence(&attribute_pair(0x0000, &uint32_value(index))));
+        }
+        assert!(payload.len() > SDP_RESPONSE_CAPACITY);
+
+        let mut pos = 0usize;
+        let mut delivered = std::vec::Vec::new();
+        let mut first = true;
+        let mut total = 0u16;
+        while pos < payload.len() {
+            let end = (pos + 600).min(payload.len());
+            let chunk = &payload[pos..end];
+            let continuation = if end < payload.len() {
+                &[0xaa][..]
+            } else {
+                &[][..]
+            };
+            let txid = if first {
+                request_transaction_id(&state)
+            } else {
+                state.start_continue(Instant::ZERO).expect("continue");
+                request_transaction_id(&state)
+            };
+            let region = if first {
+                let mut region = sequence_header(payload.len());
+                region.extend_from_slice(chunk);
+                region
+            } else {
+                chunk.to_vec()
+            };
+            let response = response_pdu(0x07, txid, &region, continuation);
+            let effects = receive(&mut state, cid, &response);
+            delivered.extend(records(&state, &effects).into_iter().map(|record| record.0));
+            for effect in &effects {
+                if let ClientEvent::Complete { total_records, .. } = effect {
+                    total = *total_records;
+                }
+            }
+            first = false;
+            pos = end;
+        }
+
+        assert_eq!(
+            delivered,
+            (0..count).collect::<std::vec::Vec<_>>(),
+            "every record is delivered exactly once"
+        );
+        assert_eq!(total, u16::try_from(count).unwrap());
+    }
+
+    #[test]
+    fn oversized_single_record_is_rejected_after_delivering_complete_records() {
+        let (mut state, cid) = client_state();
+        state
+            .start_search_attributes(
+                &[Uuid::Uuid16(0x1101)],
+                &[AttributeRange::range(0, 0xffff).unwrap()],
+                672,
+                Instant::ZERO,
+            )
+            .expect("request");
+
+        let txid = request_transaction_id(&state);
+        let first_record = sequence(&attribute_pair(0x0000, &uint32_value(1)));
+        let second_record = sequence(&attribute_pair(0x0000, &uint32_value(2)));
+        let mut region = sequence_header(5000);
+        region.extend_from_slice(&first_record);
+        region.extend_from_slice(&second_record);
+        // The next record declares more than the reassembly buffer holds.
+        region.extend_from_slice(&sequence_header(SDP_RESPONSE_CAPACITY + 1));
+        let response = response_pdu(0x07, txid, &region, &[0x01]);
         let effects = receive(&mut state, cid, &response);
+
+        assert_eq!(delivered_handles(&effects), [1, 2]);
         assert!(effects.iter().any(|effect| matches!(
             effect,
             ClientEvent::Error {
-                error: SdpError::Malformed,
+                error: SdpError::NoResources,
                 ..
             }
         )));
@@ -1853,7 +2481,7 @@ mod tests {
     fn search_response_delivers_more_than_sixteen_records() {
         let (mut state, cid) = client_state();
         state
-            .prepare_search(HANDLE, &[Uuid::Uuid16(0x1101)], 32, Instant::ZERO)
+            .start_search(&[Uuid::Uuid16(0x1101)], 32, Instant::ZERO)
             .expect("request");
 
         let handles: std::vec::Vec<u32> = (0..24).map(|index| 0x1000 + index).collect();
@@ -1874,7 +2502,7 @@ mod tests {
     fn partial_search_response_delivers_more_than_sixteen_records_then_more() {
         let (mut state, cid) = client_state();
         state
-            .prepare_search(HANDLE, &[Uuid::Uuid16(0x1101)], 40, Instant::ZERO)
+            .start_search(&[Uuid::Uuid16(0x1101)], 40, Instant::ZERO)
             .expect("request");
 
         let handles: std::vec::Vec<u32> = (0..20).map(|index| 0x2000 + index).collect();
@@ -1889,7 +2517,7 @@ mod tests {
         );
         assert!(!complete(&effects));
         state
-            .prepare_continue(HANDLE, Instant::ZERO)
+            .start_continue(Instant::ZERO)
             .expect("continuation is available once every record has been delivered");
     }
 
@@ -1898,7 +2526,7 @@ mod tests {
         let (mut state, cid) = client_state();
         let total = 12u16;
         state
-            .prepare_search(HANDLE, &[Uuid::Uuid16(0x1101)], total, Instant::ZERO)
+            .start_search(&[Uuid::Uuid16(0x1101)], total, Instant::ZERO)
             .expect("request");
 
         for index in 0..total {
@@ -1918,7 +2546,7 @@ mod tests {
                         .any(|effect| matches!(effect, ClientEvent::More { .. }))
                 );
                 state
-                    .prepare_continue(HANDLE, Instant::ZERO)
+                    .start_continue(Instant::ZERO)
                     .expect("continuation rounds are bounded by time, not count");
             } else {
                 assert!(complete(&effects));
@@ -1936,7 +2564,7 @@ mod tests {
         state.start_connect(HANDLE, cid).expect("connect");
         state.on_channel_opened(HANDLE, cid);
         state
-            .prepare_search(HANDLE, &[Uuid::Uuid16(0x1101)], 4, Instant::ZERO)
+            .start_search(&[Uuid::Uuid16(0x1101)], 4, Instant::ZERO)
             .expect("request");
 
         let response = search_response_pdu(1, 4, &[0x1000], &[0x01]);
@@ -1948,10 +2576,7 @@ mod tests {
         );
         let deadline = Instant::from_micros(5_000_000);
         assert_eq!(state.next_deadline(), Some(deadline));
-        assert_eq!(
-            state.prepare_continue(HANDLE, deadline),
-            Err(Error::Timeout)
-        );
+        assert_eq!(state.start_continue(deadline), Err(Error::Timeout));
         assert_eq!(state.clients[0].as_ref().unwrap().state, ClientState::Idle);
     }
 
@@ -1959,8 +2584,7 @@ mod tests {
     fn search_attribute_response_delivers_more_than_sixteen_records() {
         let (mut state, cid) = client_state();
         state
-            .prepare_search_attributes(
-                HANDLE,
+            .start_search_attributes(
                 &[Uuid::Uuid16(0x1101)],
                 &[AttributeRange::range(0, 0xffff).unwrap()],
                 672,
@@ -1993,7 +2617,7 @@ mod tests {
     fn response_while_records_are_pending_is_reported_not_dropped() {
         let (mut state, cid) = client_state();
         state
-            .prepare_search(HANDLE, &[Uuid::Uuid16(0x1101)], 32, Instant::ZERO)
+            .start_search(&[Uuid::Uuid16(0x1101)], 32, Instant::ZERO)
             .expect("request");
 
         let handles: std::vec::Vec<u32> = (0..24).map(|index| 0x3000 + index).collect();

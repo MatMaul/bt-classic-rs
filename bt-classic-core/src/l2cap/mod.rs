@@ -190,6 +190,15 @@ pub const DEFAULT_MTU: u16 = 672;
 /// The minimum L2CAP MTU required by the specification.
 pub const MIN_MTU: u16 = 48;
 
+/// Returns whether `timeout` is a finite Flush Timeout option value.
+///
+/// Core Vol 3 Part A §5.2 defines `0x0001` through `0xFFFE` as finite baseband
+/// flush timeouts, `0xFFFF` as the infinite (reliable) default, and leaves
+/// `0x0000` undefined. A Streaming-mode channel requires a finite value (§8.7).
+pub(crate) const fn is_finite_flush_timeout(timeout: u16) -> bool {
+    timeout != 0 && timeout != u16::MAX
+}
+
 /// The smallest valid ERTM transmit window.
 pub const ERTM_MIN_TX_WINDOW: u8 = 1;
 
@@ -562,6 +571,10 @@ pub struct L2capChannelParams {
     /// specification minimum of 48 octets.
     pub mtu: u16,
     /// Flush timeout in milliseconds, when the option should be sent.
+    ///
+    /// `None` leaves the default `0xFFFF` (infinite) in force. The undefined
+    /// value `0x0000` is rejected, and a Streaming-mode channel requires a
+    /// finite timeout in `0x0001..=0xFFFE` (Core Vol 3 Part A §5.2, §8.7).
     pub flush_timeout: Option<u16>,
     /// Segmentation parameters (MPS and FCS), used by ERTM and Streaming mode.
     pub segmented: SegmentedParams,
@@ -616,13 +629,17 @@ impl L2capChannelParams {
         }
     }
 
-    /// Creates Streaming-mode parameters.
+    /// Creates Streaming-mode parameters with a finite flush timeout.
+    ///
+    /// Core Vol 3 Part A §8.7 requires a Streaming-mode channel to be
+    /// configured with a finite Flush Timeout on the transmitter. The value is
+    /// validated when the channel is created: `0` and `0xFFFF` are rejected.
     #[must_use]
-    pub const fn streaming(mtu: u16, segmented: SegmentedParams) -> Self {
+    pub const fn streaming(mtu: u16, segmented: SegmentedParams, flush_timeout: u16) -> Self {
         Self {
             mode: L2capMode::Streaming,
             mtu,
-            flush_timeout: None,
+            flush_timeout: Some(flush_timeout),
             segmented,
             ertm: ErtmParams::new(),
             accept_modes: L2capModeMask::ALL,
@@ -641,6 +658,10 @@ impl L2capChannelParams {
     }
 
     /// Sets the flush timeout option value.
+    ///
+    /// The value is validated when the channel is created: `0` is undefined
+    /// (§5.2), and a Streaming-mode channel requires a finite value in
+    /// `0x0001..=0xFFFE` (§8.7).
     #[must_use]
     pub const fn with_flush_timeout(mut self, timeout: u16) -> Self {
         self.flush_timeout = Some(timeout);
@@ -663,11 +684,16 @@ impl L2capChannelParams {
         self
     }
 
-    /// Sets the segmentation parameters and selects Streaming mode.
+    /// Sets the segmentation parameters and selects Streaming mode with a
+    /// finite flush timeout.
+    ///
+    /// Core Vol 3 Part A §8.7 requires a finite Flush Timeout on a Streaming
+    /// transmitter; the value is validated when the channel is created.
     #[must_use]
-    pub const fn with_streaming(mut self, segmented: SegmentedParams) -> Self {
+    pub const fn with_streaming(mut self, segmented: SegmentedParams, flush_timeout: u16) -> Self {
         self.mode = L2capMode::Streaming;
         self.segmented = segmented;
+        self.flush_timeout = Some(flush_timeout);
         self
     }
 
@@ -813,6 +839,10 @@ pub struct PsmPolicy {
     /// Defaults to [`L2capModeMask::ALL`].
     pub accept_modes: L2capModeMask,
     /// Flush timeout advertised for channels using this policy.
+    ///
+    /// `None` leaves the `0xFFFF` (infinite) default in force. A policy whose
+    /// preferred [`Self::mode`] is Streaming requires a finite value in
+    /// `0x0001..=0xFFFE` (Core Vol 3 Part A §5.2, §8.7).
     pub flush_timeout: Option<u16>,
     /// Segmentation parameters (MPS and FCS) for ERTM and Streaming channels.
     pub segmented: SegmentedParams,
@@ -863,6 +893,10 @@ impl PsmPolicy {
     }
 
     /// Sets the flush timeout option value.
+    ///
+    /// The value is validated when the policy is registered: `0` is undefined
+    /// (§5.2), and a Streaming preference requires a finite value in
+    /// `0x0001..=0xFFFE` (§8.7).
     #[must_use]
     pub const fn with_flush_timeout(mut self, timeout: u16) -> Self {
         self.flush_timeout = Some(timeout);
@@ -890,23 +924,33 @@ impl PsmPolicy {
         self
     }
 
-    /// Sets the segmentation parameters and prefers Streaming mode.
+    /// Sets the segmentation parameters and prefers Streaming mode with a
+    /// finite flush timeout.
+    ///
+    /// Core Vol 3 Part A §8.7 requires a finite Flush Timeout on a Streaming
+    /// transmitter; the value is validated when the policy is registered.
     ///
     /// Basic and Enhanced Retransmission have higher precedence in state 1, so
     /// a peer that proposes either still wins unless [`Self::accept_modes`] is
     /// narrowed to require Streaming.
     #[must_use]
-    pub const fn with_streaming(mut self, segmented: SegmentedParams) -> Self {
+    pub const fn with_streaming(mut self, segmented: SegmentedParams, flush_timeout: u16) -> Self {
         self.mode = L2capMode::Streaming;
         self.accept_modes = self.accept_modes.union(L2capModeMask::STREAMING);
         self.segmented = segmented;
+        self.flush_timeout = Some(flush_timeout);
         self
     }
 
-    /// Creates an auto-accept policy that prefers Streaming mode.
+    /// Creates an auto-accept policy that prefers Streaming mode with a finite
+    /// flush timeout.
     #[must_use]
-    pub const fn accepting_streaming(mtu: u16, segmented: SegmentedParams) -> Self {
-        Self::new(true, mtu).with_streaming(segmented)
+    pub const fn accepting_streaming(
+        mtu: u16,
+        segmented: SegmentedParams,
+        flush_timeout: u16,
+    ) -> Self {
+        Self::new(true, mtu).with_streaming(segmented, flush_timeout)
     }
 
     /// Creates an auto-accept policy that prefers Enhanced Retransmission mode.

@@ -128,8 +128,11 @@ Implementation notes:
 
 - Transaction IDs are client-selected and echoed.
 - Continuation state is at most 16 bytes and opaque to the client.
-- The server retains the original request context because continuation requests
-  do not repeat it.
+- The server retains the effective request context from the first request
+  (pattern, record handle, `AttributeIDList`, `MaximumAttributeByteCount`).
+  A continuation reissues the original request (§4.3, §4.6.1, §4.7.1), and
+  the stored parameters are used with the stored cursors even if a peer
+  repeats altered values.
 - The server may return fewer attributes to fit the maximum byte count and must
   include continuation state if more remain.
 - `ServiceRecordHandle` (`0x0000`) is always available: a record that omits the
@@ -223,11 +226,15 @@ States: `Idle`, `ConnectingL2cap`, `WaitingResponse`, `Parsing`,
   fixed-size event array. Every record of a response is surfaced, followed by
   exactly one terminal `Complete` or `More`, regardless of how many records
   the response carries (up to the `0xFFFF` record count the specification
-  allows, bounded in practice by the `L2CAP_MTU` response buffer).
+  allows, bounded in practice by the response buffer for one record and by the
+  transaction timeout across continuations).
 - Reject a new response while records from the previous one are still awaiting
   delivery instead of overwriting the bytes they reference.
 - `sdp_continue(handle)` resends the original request with the returned
-  continuation state.
+  continuation state. A prepared request or continuation is committed only
+  after L2CAP accepts the PDU, so a transient `WouldBlock` leaves the previous
+  transaction state intact and the operation can be retried; `PendingSdp`
+  queues `SdpSearch` and `SdpContinue` actions that return `WouldBlock`.
 - Enforce a per-response timeout and an overall transaction timeout
   (`SdpConfig::transaction_timeout`, default 120 s). Continuation rounds are
   bounded by that deadline, not by a fixed round count.
@@ -253,14 +260,23 @@ discovery at a time per link.
   attributes.
 - Choose the default maximum response size to fit the default 672-byte L2CAP
   MTU.
-- A client reassembles an attribute list that spans continuation responses in
-  its `L2CAP_MTU`-sized response buffer. The first response's declared sequence
-  length must fit that buffer; a larger sequence is rejected as `Malformed`
-  rather than growing the buffer. Continuation payloads are appended raw, as
-  Appendix B.3 specifies (no repeated outer data-element header). A valid
-  multi-round result therefore completes as long as it fits that buffer (and,
-  for search responses, the `u16` total record count) within
-  `transaction_timeout`.
+- A client keeps a dedicated 4096-byte SDP response buffer
+  (`SDP_RESPONSE_CAPACITY`) independent of the L2CAP MTU. A
+  `ServiceAttribute` response is reassembled into that buffer; a complete
+  attribute list larger than the buffer fails with `SdpError::NoResources`.
+  A `ServiceSearchAttribute` response whose complete sequence does not fit is
+  streamed record by record: complete per-record sequence elements are
+  delivered as they arrive across continuations, and only the in-flight
+  record is retained, so the total attribute list may exceed the buffer. A
+  single record larger than the buffer fails with `SdpError::NoResources`
+  after any complete records already delivered. Continuation payloads are
+  appended raw, as Appendix B.3 specifies (no repeated outer data-element
+  header). A valid multi-round result therefore completes within
+  `transaction_timeout` regardless of the reassembled size (and, for search
+  responses, the `u16` total record count).
+- `sdp_last_response` retains the raw response PDU for diagnostics; on a
+  streamed Service Search Attribute response it contains the current record
+  region rather than the complete reassembled sequence.
 - Parsed records are not buffered in the client event queue. The client keeps
   the response and a small cursor, and the stack pulls one record (or the
   terminal event) at a time as the application polls. A response may therefore
@@ -386,7 +402,13 @@ const ATTRIBUTES: &[AttributeRange] = sdp_discovery_attributes![
 `Discovery::new` and `start_with` take a single UUID;
 `start_with_pattern` takes a slice for an AND search where every UUID must
 appear in the record. An empty or oversized pattern is rejected with
-`DiscoveryError::Malformed`.
+`DiscoveryError::Malformed`. A close of the outbound SDP channel on the
+discovery's target connection while it is still connecting (for example the
+peer refuses the SDP L2CAP connection) fails the discovery with
+`DiscoveryError::NotFound`, clears queued actions, and returns it to idle so it
+can be retried. `Event::L2capChannelClosed` carries the channel PSM and
+direction so closes of other PSMs, inbound channels, or channels on another
+connection are ignored.
 
 The universal attribute IDs have a single definition in
 `bt_classic_core::sdp`: `SERVICE_NAME` (`0x0100`), `PROVIDER_NAME` (`0x0102`),

@@ -18,21 +18,25 @@ fn mark_peer_features(state: &mut L2capState<2, 4, 64>, handle: ConnHandle) {
     state.connections[index].as_mut().unwrap().peer_features = Some(extended_features::SUPPORTED);
 }
 
-/// Returns whether a signaling command carries `option_type` in its
-/// configuration options.
-fn has_option(pdu: &[u8], option_type: u8) -> bool {
-    // L2CAP header (4) | Code (1) | Identifier (1) | Length (2) |
-    // DCID (2) | Flags (2) | options.
+/// Returns the offset of `option_type` in a signaling command's configuration
+/// options.
+fn option_offset(pdu: &[u8], option_type: u8) -> Option<usize> {
     let mut index = 12;
     while index + 2 <= pdu.len() {
         let kind = pdu[index];
         let len = usize::from(pdu[index + 1]);
         if kind == option_type {
-            return true;
+            return Some(index);
         }
         index += 2 + len;
     }
-    false
+    None
+}
+
+/// Returns whether a signaling command carries `option_type` in its
+/// configuration options.
+fn has_option(pdu: &[u8], option_type: u8) -> bool {
+    option_offset(pdu, option_type).is_some()
 }
 
 /// Auto-accepts an inbound ERTM channel with the given cached peer mask and
@@ -1367,6 +1371,7 @@ fn mode_upgrade_in_open_is_accepted() {
     {
         let mut params = channel.params;
         params.mode = L2capMode::Streaming;
+        params.flush_timeout = Some(100);
         channel.set_params(params);
         channel.accept_modes = L2capModeMask::ALL;
     }
@@ -3818,19 +3823,71 @@ fn streaming_configure_request(
     configure_request_with_flags(destination_cid, identifier, 0, &options)
 }
 
+#[test]
+fn streaming_requires_a_finite_flush_timeout() {
+    let now = Instant::from_micros(0);
+    let mut state = L2capState::<2, 4, 64>::new(Duration::from_secs(30), Duration::from_secs(300));
+    let handle = ConnHandle::new(1).unwrap();
+    state.add_connection(handle).unwrap();
+    let segmented = SegmentedParams::new();
+
+    // §8.7: a Streaming transmitter needs a finite Flush Timeout; 0x0000 is
+    // undefined for every mode (§5.2) and 0xFFFF is infinite.
+    for timeout in [None, Some(0), Some(u16::MAX)] {
+        let mut params = L2capChannelParams::streaming(MIN_MTU, segmented, 100);
+        params.flush_timeout = timeout;
+        assert_eq!(
+            state.connect_with(handle, TEST_PSM, params, now),
+            Err(Error::InvalidParameter),
+            "streaming flush timeout {timeout:?}"
+        );
+    }
+    let mut basic = L2capChannelParams::basic(MIN_MTU);
+    basic.flush_timeout = Some(0);
+    assert_eq!(
+        state.connect_with(handle, TEST_PSM, basic, now),
+        Err(Error::InvalidParameter)
+    );
+    assert!(
+        state
+            .connect_with(
+                handle,
+                TEST_PSM,
+                L2capChannelParams::streaming(MIN_MTU, segmented, 100),
+                now,
+            )
+            .is_ok()
+    );
+
+    let mut policy = PsmPolicy::accepting_streaming(MIN_MTU, segmented, 100);
+    state.register_psm(TEST_PSM, policy).unwrap();
+    for timeout in [None, Some(0), Some(u16::MAX)] {
+        policy.flush_timeout = timeout;
+        assert_eq!(
+            state.register_psm(TEST_PSM, policy),
+            Err(Error::InvalidParameter),
+            "streaming policy flush timeout {timeout:?}"
+        );
+    }
+    policy.flush_timeout = Some(100);
+    state.register_psm(TEST_PSM, policy).unwrap();
+}
+
 /// Opens a Streaming-mode channel through the full two-phase exchange.
 fn open_streaming_channel() -> (L2capState<2, 4, 64>, ConnHandle, u16) {
     let now = Instant::from_micros(0);
     let mut segmented = SegmentedParams::new();
     segmented.mps = MIN_MTU;
     let (mut state, handle, local_cid, configure_id, request) =
-        outbound_config_with(L2capChannelParams::streaming(MIN_MTU, segmented));
+        outbound_config_with(L2capChannelParams::streaming(MIN_MTU, segmented, 0x0100));
     assert!(
         has_option(&request, option::RETRANSMISSION_AND_FLOW_CONTROL),
         "the Streaming RFC option must be offered"
     );
+    let rfc = option_offset(&request, option::RETRANSMISSION_AND_FLOW_CONTROL)
+        .expect("the Streaming RFC option must be offered");
     assert_eq!(
-        request[18],
+        request[rfc + 2],
         L2capMode::Streaming.as_raw(),
         "the RFC mode byte must select Streaming"
     );
@@ -3884,7 +3941,7 @@ fn peer_without_the_streaming_bit_falls_back_to_basic() {
         .unwrap()
         .peer_features = Some(extended_features::ENHANCED_RETRANSMISSION | extended_features::FCS);
 
-    let policy = PsmPolicy::accepting_streaming(MIN_MTU, SegmentedParams::new());
+    let policy = PsmPolicy::accepting_streaming(MIN_MTU, SegmentedParams::new(), 100);
     state.register_psm(TEST_PSM, policy).unwrap();
     let data = [TEST_PSM.to_le_bytes(), PEER_CID.to_le_bytes()].concat();
     state
@@ -4571,6 +4628,7 @@ fn sibling_transaction_does_not_block_a_mode_upgrade_response() {
     {
         let mut params = channel.params;
         params.mode = L2capMode::Streaming;
+        params.flush_timeout = Some(100);
         channel.set_params(params);
         channel.accept_modes = L2capModeMask::ALL;
     }

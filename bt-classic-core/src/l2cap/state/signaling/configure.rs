@@ -351,12 +351,13 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                     text("peer refused; closing channel")
                 );
             }
-            let (local_mtu, local_mode, local_segmented, local_ertm) = {
+            let (local_mtu, local_flush_timeout, local_mode, local_segmented, local_ertm) = {
                 let Some(channel) = self.channels[index].as_ref() else {
                     return Ok(());
                 };
                 (
                     channel.local_mtu,
+                    channel.params.flush_timeout,
                     channel.mode,
                     channel.params.segmented,
                     channel.params.ertm,
@@ -369,6 +370,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
             signal::append_negative_response_options(
                 &parsed,
                 local_mtu,
+                local_flush_timeout,
                 local_mode,
                 &local_segmented,
                 &local_ertm,
@@ -821,6 +823,12 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
             self.reject_malformed_configure_response(conn_index, index, source_cid, now, effects);
             return Ok(());
         };
+        if fragment_options.result == config_result::REJECTED {
+            // A non-negotiable option this stack cannot honour (Extended Flow
+            // Specification) is a fatal rejection, never a positive response.
+            self.reject_malformed_configure_response(conn_index, index, source_cid, now, effects);
+            return Ok(());
+        }
 
         // §4.5 Table 4.8 / §7.1.3: a Pending result is not final. The Lockstep
         // process answers Pending while the peer's Controller arbitrates QoS and

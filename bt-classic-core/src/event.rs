@@ -272,6 +272,10 @@ pub enum Event<'a> {
         handle: ConnHandle,
         /// Local channel identifier.
         cid: ChannelId,
+        /// Channel PSM.
+        psm: u16,
+        /// Direction of the channel.
+        direction: ChannelDirection,
         /// Closure reason. Clean local or remote disconnects use
         /// [`Status::SUCCESS`]; timeouts and protocol errors use the
         /// corresponding status. A Basic-mode channel torn down because the
@@ -633,10 +637,14 @@ impl<'a> Event<'a> {
             Self::L2capChannelClosed {
                 handle,
                 cid,
+                psm,
+                direction,
                 reason,
             } => L2capEvent::Closed {
                 handle: *handle,
                 cid: *cid,
+                psm: *psm,
+                direction: *direction,
                 reason: *reason,
             },
             Self::L2capTxReady { cid } => L2capEvent::TxReady { cid: *cid },
@@ -763,6 +771,10 @@ pub enum L2capEvent<'a> {
         handle: ConnHandle,
         /// Local channel identifier.
         cid: ChannelId,
+        /// Channel PSM.
+        psm: u16,
+        /// Direction of the channel.
+        direction: ChannelDirection,
         /// Closure reason.
         reason: Status,
     },
@@ -902,10 +914,14 @@ mod tests {
             Event::L2capChannelClosed {
                 handle: HANDLE,
                 cid,
+                psm: 0x0019,
+                direction: ChannelDirection::Outbound,
                 reason: Status::SUCCESS,
             }
             .l2cap(),
             Some(L2capEvent::Closed {
+                psm: 0x0019,
+                direction: ChannelDirection::Outbound,
                 reason: Status::SUCCESS,
                 ..
             })

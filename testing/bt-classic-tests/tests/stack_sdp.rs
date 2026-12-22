@@ -647,6 +647,51 @@ fn search_attributes_continues_across_records() {
 }
 
 #[test]
+fn search_attributes_delivers_more_than_l2cap_mtu_of_attributes() {
+    // The complete reassembled attribute list exceeds the 672-octet L2CAP
+    // MTU; the client must still consume every record from its own server.
+    let mut pair = connected_pair(MANY_SERVICE_SET, 1024);
+    pair.a
+        .sdp_search_attributes(
+            pair.handle,
+            &[well_known::SERIAL_PORT],
+            &[AttributeRange::range(0, 0xffff).unwrap()],
+            672,
+        )
+        .unwrap();
+
+    let mut records = Vec::new();
+    let mut rounds = 0;
+    loop {
+        pair.pump();
+        let events = drain(&mut pair.a);
+        rounds += 1;
+        assert!(
+            !events
+                .iter()
+                .any(|event| matches!(event, TestEvent::SdpError(_))),
+            "oversized response failed: {events:?}"
+        );
+        records.extend(record_events(&events));
+        if events
+            .iter()
+            .any(|event| matches!(event, TestEvent::Complete { .. }))
+        {
+            break;
+        }
+        assert!(
+            events.iter().any(|event| matches!(event, TestEvent::More)),
+            "expected a continuation: {events:?}"
+        );
+        assert!(rounds < 8, "continuation never completed");
+        pair.a.sdp_continue(pair.handle).unwrap();
+    }
+
+    assert!(rounds > 1, "the response was not split");
+    assert_eq!(records.len(), MANY_RECORD_COUNT);
+}
+
+#[test]
 fn request_timeout_is_reported() {
     let mut pair = connected_pair(sdp_services_from_records![RECORDS[0]], 1024);
     pair.a

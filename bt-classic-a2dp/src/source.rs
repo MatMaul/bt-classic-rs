@@ -576,7 +576,10 @@ impl<'a, const MEDIA_LEN: usize> A2dpSource<'a, MEDIA_LEN> {
         if let Some(l2cap) = event.l2cap() {
             return match l2cap {
                 L2capEvent::Opened { psm, .. } if psm == bt_classic_core::sdp::SDP_PSM => true,
-                L2capEvent::Closed { cid, .. } => self.discovery.cid() == Some(cid),
+                L2capEvent::Closed { psm, direction, .. } => {
+                    psm == bt_classic_core::sdp::SDP_PSM
+                        && direction == bt_classic_core::ChannelDirection::Outbound
+                }
                 _ => false,
             };
         }

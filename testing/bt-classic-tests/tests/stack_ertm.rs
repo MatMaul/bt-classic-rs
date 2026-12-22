@@ -916,7 +916,7 @@ fn open_outbound_streaming(
             now,
             handle,
             bt_classic_core::Psm::new(PSM).unwrap(),
-            L2capChannelParams::streaming(672, SegmentedParams::new()),
+            L2capChannelParams::streaming(672, SegmentedParams::new(), 100),
         )
         .unwrap();
 
@@ -947,8 +947,9 @@ fn open_outbound_streaming(
 
     let configure = poll_pdu(stack, controller, now);
     assert_eq!(configure[4], 0x04, "expected a Configure Request");
-    assert_eq!(configure[16], 0x04, "expected the Streaming RFC option");
-    assert_eq!(configure[18], L2capMode::Streaming.as_raw());
+    // MTU (4 bytes) then Flush Timeout (4 bytes) precede the RFC option.
+    assert_eq!(configure[20], 0x04, "expected the Streaming RFC option");
+    assert_eq!(configure[22], L2capMode::Streaming.as_raw());
     (cid, configure[5])
 }
 

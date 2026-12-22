@@ -94,7 +94,7 @@ impl Harness {
     fn with_control_following_ertm() -> Self {
         Self::with_params(
             true,
-            L2capChannelParams::streaming(DEFAULT_MTU, SegmentedParams::new()),
+            L2capChannelParams::streaming(DEFAULT_MTU, SegmentedParams::new(), 100),
             L2capChannelParams::enhanced_retransmission(
                 DEFAULT_MTU,
                 SegmentedParams::new(),

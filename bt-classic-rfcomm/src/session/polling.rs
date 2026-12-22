@@ -274,6 +274,7 @@ impl<
                 handle,
                 cid,
                 reason,
+                ..
             } => {
                 if self.handle.is_some() && self.handle != Some(handle) {
                     return Ok(());

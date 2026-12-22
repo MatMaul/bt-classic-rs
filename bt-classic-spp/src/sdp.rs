@@ -150,10 +150,14 @@ pub(crate) fn handle_input(
                 discovery.on_channel_opened(handle, cid, psm, direction);
                 Ok(None)
             }
-            L2capEvent::Closed { cid, .. } => {
-                if discovery.cid() == Some(cid) {
-                    discovery.on_channel_closed(cid)?;
-                }
+            L2capEvent::Closed {
+                handle,
+                cid,
+                psm,
+                direction,
+                ..
+            } => {
+                discovery.on_channel_closed(handle, cid, psm, direction)?;
                 Ok(None)
             }
             _ => Ok(None),

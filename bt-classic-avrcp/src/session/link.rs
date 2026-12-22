@@ -310,6 +310,8 @@ impl<
         &mut self,
         handle: ConnHandle,
         cid: ChannelId,
+        psm: u16,
+        direction: ChannelDirection,
         reason: Status,
     ) -> Result<(), Error> {
         if self.control.cid == Some(cid) {
@@ -342,6 +344,8 @@ impl<
             let event = Event::L2capChannelClosed {
                 handle,
                 cid,
+                psm,
+                direction,
                 reason,
             };
             let _ = sdp::handle_input(&mut self.discovery, &event);

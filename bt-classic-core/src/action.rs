@@ -97,7 +97,9 @@ impl L2capAction<'_> {
     /// The connect, disconnect, accept, reject, and send variants treat
     /// [`Error::NotFound`] as a no-op: a peer may close a channel or link
     /// before the action reaches the stack. `SdpSearch` and `SdpContinue`
-    /// return the core error because they have no deferred form.
+    /// return the core error, and all variants queue [`Error::WouldBlock`] in
+    /// `pending` for a later retry. `SdpDisconnect` also treats `NotFound` as a
+    /// no-op.
     pub fn apply<S: HostOps>(
         self,
         stack: &mut S,
@@ -127,8 +129,10 @@ impl L2capAction<'_> {
                 pattern,
                 attributes,
                 max_bytes,
-            } => stack.sdp_search_attributes(handle, pattern, attributes, max_bytes),
-            Self::SdpContinue { handle } => stack.sdp_continue(handle),
+            } => pending
+                .sdp
+                .search_attributes(stack, now, handle, pattern, attributes, max_bytes),
+            Self::SdpContinue { handle } => pending.sdp.continue_transaction(stack, now, handle),
             Self::SdpDisconnect { handle } => pending.sdp.disconnect(stack, handle),
             Self::Connect {
                 handle,

@@ -433,7 +433,13 @@ impl<
                     direction,
                 } => self.on_channel_opened(handle, cid, psm, mtu, direction),
                 L2capEvent::Data { cid, data, .. } => self.on_data(cid, data),
-                L2capEvent::Closed { cid, reason, .. } => self.on_channel_closed(cid, reason),
+                L2capEvent::Closed {
+                    handle,
+                    cid,
+                    psm,
+                    direction,
+                    reason,
+                } => self.on_channel_closed(handle, cid, psm, direction, reason),
                 L2capEvent::TxReady { .. } => Ok(()),
             };
         }
@@ -815,15 +821,26 @@ impl<
         Ok(())
     }
 
-    fn on_channel_closed(&mut self, cid: ChannelId, reason: Status) -> Result<(), Error> {
+    fn on_channel_closed(
+        &mut self,
+        handle: ConnHandle,
+        cid: ChannelId,
+        psm: u16,
+        direction: ChannelDirection,
+        reason: Status,
+    ) -> Result<(), Error> {
         for index in 0..self.links.len() {
-            if self.links[index].discovery.cid() == Some(cid) {
-                if self.links[index].discovery.on_channel_closed(cid).is_err() {
-                    self.links[index].state = PanState::Idle;
-                    self.links[index].deadline = None;
-                    self.emit(QueuedEvent::Error(Error::NotFound));
-                }
-                return Ok(());
+            if self.links[index].handle != handle {
+                continue;
+            }
+            if self.links[index]
+                .discovery
+                .on_channel_closed(handle, cid, psm, direction)
+                .is_err()
+            {
+                self.links[index].state = PanState::Idle;
+                self.links[index].deadline = None;
+                self.emit(QueuedEvent::Error(Error::NotFound));
             }
         }
 

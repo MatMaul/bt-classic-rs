@@ -6,7 +6,9 @@ impl<'a, const SCO_PACKET: usize, const EVENTS: usize> Engine<'a, SCO_PACKET, EV
     pub(super) fn is_sdp_input(&self, event: &Event<'_>) -> bool {
         if let Some(l2cap) = event.l2cap() {
             return match l2cap {
-                L2capEvent::Closed { cid, .. } => self.discovery.cid() == Some(cid),
+                L2capEvent::Closed { psm, direction, .. } => {
+                    psm == SDP_PSM && direction == ChannelDirection::Outbound
+                }
                 L2capEvent::Opened { psm, direction, .. } => {
                     psm == SDP_PSM && direction == ChannelDirection::Outbound
                 }

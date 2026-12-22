@@ -220,30 +220,42 @@ stateDiagram-v2
 ## Configuration
 
 - Send a Configure Request with the MTU option carrying the local RX MTU.
-- Parse MTU, flush timeout, QoS, Retransmission/Flow Control, and Extended
-  Flow Specification options. Basic-mode peers keep working unchanged; ERTM is
-  requested only by callers that need it. The QoS option's Service Type is
-  checked: No traffic and Best effort are accepted, while Guaranteed (and
-  reserved values) is rejected because this sans-IO host performs no admission
-  control (§5.3). The Extended Flow Specification option is refused with
-  `Unacceptable Parameters`: this stack does not advertise the feature bit and
-  does not implement the Lockstep process (§5.6, §7.1), and §5.6 forbids
-  combining it with the Flush Timeout or QoS option. The channel stays in the
-  configuration state so the peer can retry without it.
+- Parse MTU, flush timeout, QoS, Retransmission/Flow Control, FCS, and
+  Extended Flow Specification options. Basic-mode peers keep working
+  unchanged; ERTM is requested only by callers that need it. The QoS option's
+  Service Type is checked: No traffic and Best effort are accepted, while
+  Guaranteed (and reserved values) is rejected because this sans-IO host
+  performs no admission control (§5.3). Flush Timeout `0x0000` is undefined
+  (§5.2) and is rejected with `Unacceptable Parameters` proposing the local
+  value. The Extended Flow Specification option is non-negotiable (§5.6) and
+  is not supported because this stack does not advertise the feature bit and
+  does not implement the Lockstep process (§7.1), so it fails the
+  configuration with `Rejected` (0x0002), carries no options, and closes the
+  channel (§7.1.4 rule 4).
+- The FCS option is non-negotiable (§5.5). A valid 0/1 value is applied in
+  ERTM or Streaming mode; a reserved value is a malformed option and fails the
+  configuration; a Basic-mode request that carries it is answered positively
+  and the meaningless option is ignored. Neither FCS nor Extended Flow
+  Specification is ever placed in a negative Configure Response.
 - Unknown option types (`0x00`-`0x7F`) receive an "Unknown Options" response
   containing only those offending option bytes. Hint options (`0x80`-`0xFF`)
   are ignored and never echoed.
 - A negative Configure Response proposes values this device accepts rather than
   echoing the rejected ones (§7.1.4 rule 2): a rejected MTU is answered with the
-  local receive MTU (at least 48), a rejected mode with the local
+  local receive MTU (at least 48), a rejected Flush Timeout with the local
+  value (or the `0xFFFF` default), a rejected mode with the local
   preferred/required Retransmission and Flow Control option and its validated
-  parameters (§5.4), a rejected QoS service type with a Best-effort QoS
-  proposal, and a refused Extended Flow Specification with the local mode
-  option. Accepted options are omitted, which the peer treats as accepted
+  parameters (§5.4), and a rejected QoS service type with a Best-effort QoS
+  proposal. Accepted options are omitted, which the peer treats as accepted
   (§7.1.4 rule 5); a Best-effort QoS may also be omitted from a positive
   response (§5.3). `ConfigOptions::echo` still records the raw rejected bytes
   for diagnostics and the golden vectors; the response is built from
-  `mtu_rejected`/`rfc_rejected`/`fcs_rejected`/`qos_rejected`/`efs_rejected`/`unknown`.
+  `mtu_rejected`/`flush_timeout_rejected`/`rfc_rejected`/`qos_rejected`/`unknown`.
+  A `Rejected` result carries no options at all.
+- Streaming mode requires a finite Flush Timeout on the transmitter (§8.7):
+  the Streaming constructors and policy builders take the timeout explicitly,
+  and validation rejects a Streaming channel or PSM policy whose timeout is
+  absent, `0x0000`, or `0xFFFF` (§5.2).
 - Option-list capacity is checked, never silently truncated. If a negative
   Configure Response's complete options exceed one command, the first chunk is
   sent with the Continuation flag and the rest is returned from null-option
@@ -531,10 +543,11 @@ frame format, sequence space, SAR, MPS, and FCS, but is not acknowledged.
   reassembly, or a Start SDU Length above the MTU) closes the channel. Only
   frames after missing sequence numbers may be ignored (§3.3.7 step 5), and the
   partial SDU is abandoned while the stream resynchronises.
-- Streaming mode is intended to run with a finite Flush Timeout on the
-  transmitter (§8.7). The caller should set `L2capChannelParams::flush_timeout`;
-  the stack advertises it but does not program the Controller's ACL flush
-  timeout.
+- Streaming mode requires a finite Flush Timeout on the transmitter (§8.7).
+  The `L2capChannelParams` and `PsmPolicy` Streaming constructors take the
+  timeout, and channel/policy validation rejects an absent, `0x0000`, or
+  `0xFFFF` value (§5.2). The stack advertises the timeout but does not program
+  the Controller's ACL flush timeout.
 - After a channel reaches `Open`, its MPS and FCS are fixed; Streaming reserves
   the timeout fields that ERTM may still reconfigure (§5.4).
 
@@ -661,6 +674,10 @@ frame format, sequence space, SAR, MPS, and FCS, but is not acknowledged.
   [Non-goals](#non-goals)).
 - **Unacceptable configuration parameters:** a responder that answers
   `Unacceptable Parameters` must keep the channel in the configuration state so
-  the requester can retry; the configuration deadline still bounds it. Removing
-  the channel makes the peer's retry arrive for an unknown CID, which it answers
-  with a Command Reject, and the two hosts ping-pong rejects forever.
+  the requester can retry; the configuration deadline still bounds it. The one
+  exception is a non-negotiable option this stack cannot honour (Extended Flow
+  Specification): it is answered with `Rejected` (no options) and the channel is
+  released, as §7.1.4 rule 4 forbids placing non-negotiable options in a
+  negative response. Removing the channel for a merely negotiable rejection
+  makes the peer's retry arrive for an unknown CID, which it answers with a
+  Command Reject, and the two hosts ping-pong rejects forever.

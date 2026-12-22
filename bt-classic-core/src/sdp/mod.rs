@@ -148,6 +148,7 @@ pub use server::{
     VERSION_NUMBER_LIST,
 };
 pub use service::{Service, ServiceSet};
+pub(crate) use state::PreparedSdpRequest;
 pub use state::SdpConfig;
 
 /// The L2CAP PSM used by OBEX, including BIP and AVRCP cover art.

@@ -595,8 +595,17 @@ impl<
                 self.discovery
                     .on_channel_opened(handle, cid, psm, direction);
             }
-            Some(L2capEvent::Closed { cid, .. }) => {
-                let closed_early = self.discovery.on_channel_closed(cid).is_err();
+            Some(L2capEvent::Closed {
+                handle,
+                cid,
+                psm,
+                direction,
+                ..
+            }) => {
+                let closed_early = self
+                    .discovery
+                    .on_channel_closed(handle, cid, psm, direction)
+                    .is_err();
                 if closed_early {
                     self.discovery.reset();
                     self.error = Some(Error::NotFound);

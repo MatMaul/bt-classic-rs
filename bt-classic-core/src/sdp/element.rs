@@ -713,6 +713,62 @@ fn validate_size(element_type: ElementType, size_index: u8, data_len: usize) -> 
     })
 }
 
+/// Result of parsing an element header that may be truncated by a response
+/// boundary.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ElementHeader {
+    /// A complete, structurally valid header.
+    Complete {
+        element_type: ElementType,
+        header_len: usize,
+        data_len: usize,
+    },
+    /// The bytes end in the middle of a valid element header.
+    Incomplete,
+    /// The bytes do not start with a valid element header.
+    Invalid,
+}
+
+/// Reads an element header, distinguishing truncation from invalidity.
+pub(crate) fn header_state(input: &[u8]) -> ElementHeader {
+    let Some(&descriptor) = input.first() else {
+        return ElementHeader::Incomplete;
+    };
+    let Some(element_type) = ElementType::from_descriptor(descriptor >> 3) else {
+        return ElementHeader::Invalid;
+    };
+    let size_index = descriptor & 0x07;
+    let shape_ok = match element_type {
+        ElementType::Nil | ElementType::Bool => size_index == 0,
+        ElementType::Uint | ElementType::Int => size_index <= 4,
+        ElementType::Uuid => matches!(size_index, 1 | 2 | 4),
+        ElementType::Text | ElementType::Url | ElementType::Sequence | ElementType::Alternative => {
+            size_index >= 5
+        }
+    };
+    if !shape_ok {
+        return ElementHeader::Invalid;
+    }
+    let header_len = match size_index {
+        0..=4 => 1,
+        5 => 2,
+        6 => 3,
+        7 => 5,
+        _ => unreachable!(),
+    };
+    if input.len() < header_len {
+        return ElementHeader::Incomplete;
+    }
+    match header(input) {
+        Some((element_type, header_len, data_len)) => ElementHeader::Complete {
+            element_type,
+            header_len,
+            data_len,
+        },
+        None => ElementHeader::Invalid,
+    }
+}
+
 /// Reads an element header without requiring the payload to be present.
 ///
 /// Returns the element type, the header length, and the declared payload

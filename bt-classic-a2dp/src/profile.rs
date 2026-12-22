@@ -222,11 +222,6 @@ impl SdpDiscovery {
         self.inner.is_active()
     }
 
-    /// Returns the SDP channel, once open.
-    pub(crate) const fn cid(&self) -> Option<ChannelId> {
-        self.inner.cid()
-    }
-
     /// Aborts discovery and queues a channel close.
     pub(crate) fn abort(&mut self, handle: ConnHandle) {
         self.inner.abort(handle);
@@ -258,8 +253,14 @@ impl SdpDiscovery {
                     self.inner.on_channel_opened(handle, cid, psm, direction);
                     Ok(None)
                 }
-                L2capEvent::Closed { cid, .. } => {
-                    self.inner.on_channel_closed(cid)?;
+                L2capEvent::Closed {
+                    handle,
+                    cid,
+                    psm,
+                    direction,
+                    ..
+                } => {
+                    self.inner.on_channel_closed(handle, cid, psm, direction)?;
                     Ok(None)
                 }
                 _ => Ok(None),

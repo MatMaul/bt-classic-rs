@@ -51,8 +51,10 @@ impl<
                 L2capEvent::Closed {
                     handle,
                     cid,
+                    psm,
+                    direction,
                     reason,
-                } => self.on_channel_closed(handle, cid, reason),
+                } => self.on_channel_closed(handle, cid, psm, direction, reason),
                 L2capEvent::TxReady { .. } => Ok(()),
             };
         }

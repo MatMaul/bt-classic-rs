@@ -811,6 +811,8 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
             L2capEvent::ChannelClosed {
                 handle: channel.handle,
                 cid: ChannelId::from_raw(channel.local_cid),
+                psm: channel.psm,
+                direction: channel.direction,
                 reason,
                 owner: channel.owner,
             },

@@ -12,6 +12,7 @@ use super::{
     ChannelDirection, ChannelId, ChannelInfo, ChannelState, ConnectionResult, DEFAULT_MTU,
     ErtmParams, L2capChannelParams, L2capMode, L2capModeMask, MIN_DYNAMIC_CID, MIN_MTU, OwnerId,
     Psm, PsmPolicy, RX_OVERRUN_LIMIT, ReliabilityCounters, SIGNALING_CID, SegmentedParams,
+    is_finite_flush_timeout,
 };
 use super::{
     reliability, reliability::RxResult, reliability::SegmentedChannel, reliability::TimeoutOutcome,
@@ -117,6 +118,8 @@ pub(crate) enum L2capEvent {
     ChannelClosed {
         handle: ConnHandle,
         cid: ChannelId,
+        psm: u16,
+        direction: ChannelDirection,
         reason: Status,
         owner: OwnerId,
     },
@@ -1040,12 +1043,20 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
     /// Clamps the MTU and validates the mode-specific parameters.
     ///
     /// The MPS is bounded by the local MTU so the advertised parameter never
-    /// exceeds the channel buffer capacity.
+    /// exceeds the channel buffer capacity. A Streaming-mode channel must carry
+    /// a finite Flush Timeout (§8.7), and the undefined value `0x0000` is
+    /// rejected for every mode (§5.2).
     fn normalize_params(
         &self,
         mut params: L2capChannelParams,
     ) -> Result<L2capChannelParams, Error> {
         params.mtu = self.clamp_mtu(params.mtu);
+        if params.flush_timeout == Some(0)
+            || (params.mode.is_streaming()
+                && !params.flush_timeout.is_some_and(is_finite_flush_timeout))
+        {
+            return Err(Error::InvalidParameter);
+        }
         if params.mode.is_ertm() && !params.ertm.is_valid() {
             return Err(Error::InvalidParameter);
         }

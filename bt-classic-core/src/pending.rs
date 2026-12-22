@@ -14,11 +14,14 @@
 //! Applications with a custom stack configuration can apply the same retry
 //! policy directly.
 
-use bt_core::collections::Deque;
+use bt_core::collections::{Deque, Vec};
 
 use crate::ops::authorize_l2cap;
-use crate::{ChannelId, HostOps, L2capChannelParams, OwnerId, ScoParams};
-use bt_core::{ConnHandle, Error, HostRejectReason, Instant};
+use crate::{
+    AttributeRange, ChannelId, HostOps, L2capChannelParams, OwnerId, ScoParams,
+    sdp::MAX_SERVICE_UUIDS,
+};
+use bt_core::{ConnHandle, Error, HostRejectReason, Instant, Uuid};
 
 const MAX_PENDING_CONNECTS: usize = 4;
 const MAX_PENDING_DISCONNECTS: usize = 4;
@@ -35,6 +38,8 @@ const MAX_PENDING_SCO_CONTROL: usize = 4;
 const MAX_PENDING_SCO_SENDS: usize = 8;
 const MAX_PENDING_SCO_PACKET: usize = 64;
 const MAX_PENDING_SDP: usize = 8;
+/// Maximum number of attribute ranges retained for a deferred SDP search.
+const MAX_PENDING_SDP_ATTRIBUTES: usize = 64;
 
 /// Moves the operations left in a drained queue back into `queue`.
 ///
@@ -511,15 +516,28 @@ impl PendingSco {
     }
 }
 
-/// Deferred SDP channel connects and disconnects.
+/// A deferred combined service search and attribute request.
+#[derive(Debug)]
+struct PendingSdpSearch {
+    handle: ConnHandle,
+    pattern: Vec<Uuid, MAX_SERVICE_UUIDS>,
+    attributes: Vec<AttributeRange, MAX_PENDING_SDP_ATTRIBUTES>,
+    max_bytes: u16,
+}
+
+/// Deferred SDP channel connects, search/continue requests, and disconnects.
 ///
 /// The core allows one SDP client per link, so an SDP connect that races
 /// another profile is queued here instead of being retried by the application.
-/// Handles are deduplicated.
+/// Search and continuation requests that return `WouldBlock` while the
+/// previous response is still being delivered are queued the same way. Handles
+/// are deduplicated for connects, disconnects, and continuations.
 #[derive(Debug, Default)]
 pub struct PendingSdp {
     connects: Deque<ConnHandle, MAX_PENDING_SDP>,
     disconnects: Deque<ConnHandle, MAX_PENDING_SDP>,
+    searches: Deque<PendingSdpSearch, MAX_PENDING_SDP>,
+    continues: Deque<ConnHandle, MAX_PENDING_SDP>,
 }
 
 impl PendingSdp {
@@ -529,13 +547,18 @@ impl PendingSdp {
         Self {
             connects: Deque::new(),
             disconnects: Deque::new(),
+            searches: Deque::new(),
+            continues: Deque::new(),
         }
     }
 
     /// Returns whether any operation is deferred.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.connects.is_empty() && self.disconnects.is_empty()
+        self.connects.is_empty()
+            && self.disconnects.is_empty()
+            && self.searches.is_empty()
+            && self.continues.is_empty()
     }
 
     /// Opens an SDP channel or queues the request for a later retry.
@@ -579,10 +602,70 @@ impl PendingSdp {
         }
     }
 
+    /// Issues an SDP combined search/attribute request, or queues it for a
+    /// later retry when the client reports `WouldBlock`.
+    pub fn search_attributes(
+        &mut self,
+        stack: &mut impl HostOps,
+        now: Instant,
+        handle: ConnHandle,
+        pattern: &[Uuid],
+        attributes: &[AttributeRange],
+        max_bytes: u16,
+    ) -> Result<(), Error> {
+        let _ = now;
+        match stack.sdp_search_attributes(handle, pattern, attributes, max_bytes) {
+            Ok(()) => Ok(()),
+            Err(Error::WouldBlock) => {
+                let mut pattern_vec = Vec::new();
+                pattern_vec
+                    .extend_from_slice(pattern)
+                    .map_err(|_| Error::NoResources)?;
+                let mut attribute_vec = Vec::new();
+                attribute_vec
+                    .extend_from_slice(attributes)
+                    .map_err(|_| Error::NoResources)?;
+                self.searches
+                    .push_back(PendingSdpSearch {
+                        handle,
+                        pattern: pattern_vec,
+                        attributes: attribute_vec,
+                        max_bytes,
+                    })
+                    .map_err(|_| Error::NoResources)
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Continues an SDP transaction, or queues the continuation for a later
+    /// retry when the client reports `WouldBlock`.
+    pub fn continue_transaction(
+        &mut self,
+        stack: &mut impl HostOps,
+        now: Instant,
+        handle: ConnHandle,
+    ) -> Result<(), Error> {
+        let _ = now;
+        match stack.sdp_continue(handle) {
+            Ok(()) => Ok(()),
+            Err(Error::WouldBlock) => {
+                if !self.continues.iter().any(|queued| *queued == handle) {
+                    self.continues
+                        .push_back(handle)
+                        .map_err(|_| Error::NoResources)?;
+                }
+                Ok(())
+            }
+            Err(error) => Err(error),
+        }
+    }
+
     /// Retries deferred SDP operations.
     ///
     /// Disconnects run first so a channel released by another profile can be
-    /// reused by a queued connect on the same service pass.
+    /// reused by a queued connect on the same service pass. Search and
+    /// continuation requests then run in submission order.
     ///
     /// A non-retryable error is reported for the operation that produced it and
     /// the operations queued behind it stay deferred for the next pass.
@@ -612,6 +695,47 @@ impl PendingSdp {
                     .map_err(|_| Error::NoResources)?,
                 Err(error) => {
                     requeue(&mut self.connects, &mut connects);
+                    return Err(error);
+                }
+            }
+        }
+
+        let mut searches = core::mem::take(&mut self.searches);
+        while let Some(request) = searches.pop_front() {
+            match stack.sdp_search_attributes(
+                request.handle,
+                request.pattern.as_slice(),
+                request.attributes.as_slice(),
+                request.max_bytes,
+            ) {
+                Ok(()) | Err(Error::NotFound) => {}
+                Err(Error::WouldBlock) => {
+                    self.searches
+                        .push_back(request)
+                        .map_err(|_| Error::NoResources)?;
+                    requeue(&mut self.searches, &mut searches);
+                    break;
+                }
+                Err(error) => {
+                    requeue(&mut self.searches, &mut searches);
+                    return Err(error);
+                }
+            }
+        }
+
+        let mut continues = core::mem::take(&mut self.continues);
+        while let Some(handle) = continues.pop_front() {
+            match stack.sdp_continue(handle) {
+                Ok(()) | Err(Error::NotFound) => {}
+                Err(Error::WouldBlock) => {
+                    self.continues
+                        .push_back(handle)
+                        .map_err(|_| Error::NoResources)?;
+                    requeue(&mut self.continues, &mut continues);
+                    break;
+                }
+                Err(error) => {
+                    requeue(&mut self.continues, &mut continues);
                     return Err(error);
                 }
             }
@@ -765,11 +889,11 @@ mod tests {
             _attributes: &[AttributeRange],
             _max_bytes: u16,
         ) -> Result<(), Error> {
-            unreachable!()
+            self.sdp_result("sdp_search_attributes")
         }
 
         fn sdp_continue(&mut self, _handle: ConnHandle) -> Result<(), Error> {
-            unreachable!()
+            self.sdp_result("sdp_continue")
         }
 
         fn l2cap_owner(&self, _cid: ChannelId) -> Option<crate::OwnerId> {
@@ -1082,6 +1206,34 @@ mod tests {
         fake.calls.borrow_mut().clear();
         pending.retry(&mut fake, now).unwrap();
         assert_eq!(&*fake.calls.borrow(), &["sdp_connect", "sdp_connect"]);
+        assert!(pending.is_empty());
+    }
+
+    #[test]
+    fn a_deferred_sdp_search_and_continue_are_retried() {
+        let now = Instant::from_micros(0);
+        let handle = ConnHandle::new(1).unwrap();
+        let pattern = [Uuid::Uuid16(0x1101)];
+        let attributes = [AttributeRange::single(0x0000)];
+        let mut fake = Fake::default();
+        fake.sdp_defer.set(true);
+        let mut pending = PendingSdp::new();
+
+        pending
+            .search_attributes(&mut fake, now, handle, &pattern, &attributes, 672)
+            .unwrap();
+        pending
+            .continue_transaction(&mut fake, now, handle)
+            .unwrap();
+        assert!(!pending.is_empty());
+
+        fake.sdp_defer.set(false);
+        fake.calls.borrow_mut().clear();
+        pending.retry(&mut fake, now).unwrap();
+        assert_eq!(
+            &*fake.calls.borrow(),
+            &["sdp_search_attributes", "sdp_continue"]
+        );
         assert!(pending.is_empty());
     }
 

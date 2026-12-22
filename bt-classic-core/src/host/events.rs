@@ -316,6 +316,8 @@ impl<
                 L2capEvent::ChannelClosed {
                     handle,
                     cid,
+                    psm,
+                    direction,
                     reason,
                     owner,
                 } => {
@@ -324,6 +326,8 @@ impl<
                     let _ = self.push_event(EventMeta::L2capChannelClosed {
                         handle,
                         cid,
+                        psm,
+                        direction,
                         reason,
                         owner,
                     });
@@ -607,6 +611,8 @@ pub(super) enum EventMeta {
     L2capChannelClosed {
         handle: ConnHandle,
         cid: ChannelId,
+        psm: u16,
+        direction: ChannelDirection,
         reason: Status,
         owner: OwnerId,
     },
@@ -903,11 +909,15 @@ impl EventMeta {
             Self::L2capChannelClosed {
                 handle,
                 cid,
+                psm,
+                direction,
                 reason,
                 owner: _,
             } => Some(Event::L2capChannelClosed {
                 handle,
                 cid,
+                psm,
+                direction,
                 reason,
             }),
             Self::L2capTxReady { cid, owner: _ } => Some(Event::L2capTxReady { cid }),
@@ -1105,6 +1115,8 @@ mod tests {
             EventMeta::L2capChannelClosed {
                 handle: handle(),
                 cid: cid(),
+                psm: 0x1001,
+                direction: ChannelDirection::Outbound,
                 reason: Status::SUCCESS,
                 owner,
             },

@@ -38,6 +38,8 @@ pub enum CoreRecord {
     Closed {
         handle: ConnHandle,
         cid: ChannelId,
+        psm: u16,
+        direction: ChannelDirection,
         reason: Status,
     },
     TxReady {
@@ -135,10 +137,14 @@ impl CoreRecord {
             Self::Closed {
                 handle,
                 cid,
+                psm,
+                direction,
                 reason,
             } => CoreEvent::L2capChannelClosed {
                 handle: *handle,
                 cid: *cid,
+                psm: *psm,
+                direction: *direction,
                 reason: *reason,
             },
             Self::TxReady { cid } => CoreEvent::L2capTxReady { cid: *cid },
@@ -243,10 +249,14 @@ impl CoreRecord {
             CoreEvent::L2capChannelClosed {
                 handle,
                 cid,
+                psm,
+                direction,
                 reason,
             } => Self::Closed {
                 handle,
                 cid,
+                psm,
+                direction,
                 reason,
             },
             CoreEvent::L2capTxReady { cid } => Self::TxReady { cid },

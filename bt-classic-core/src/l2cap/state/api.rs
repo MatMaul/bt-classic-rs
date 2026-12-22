@@ -95,6 +95,14 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
 
         let mut segmented = policy.segmented;
         let ertm = policy.ertm;
+        // §5.2/§8.7: 0x0000 is not a defined Flush Timeout value, and a
+        // Streaming-mode channel must be configured with a finite timeout.
+        if policy.flush_timeout == Some(0)
+            || (policy.mode.is_streaming()
+                && !policy.flush_timeout.is_some_and(is_finite_flush_timeout))
+        {
+            return Err(Error::InvalidParameter);
+        }
         let accepts_ertm = policy.mode.is_ertm()
             || policy
                 .accept_modes

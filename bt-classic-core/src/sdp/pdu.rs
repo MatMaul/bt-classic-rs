@@ -239,6 +239,12 @@ impl<'a> AttributeRangeList<'a> {
         self.iter().count()
     }
 
+    /// Returns the raw bytes of the attribute-range sequence payload.
+    #[must_use]
+    pub(crate) const fn as_bytes(&self) -> &'a [u8] {
+        self.data
+    }
+
     /// Returns whether the list is empty.
     #[must_use]
     pub fn is_empty(&self) -> bool {

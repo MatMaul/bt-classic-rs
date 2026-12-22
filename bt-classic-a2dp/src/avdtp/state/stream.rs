@@ -145,7 +145,17 @@ impl Session {
                 self.config.media_ertm,
             ),
             L2capMode::Streaming => {
-                L2capChannelParams::streaming(self.config.media_mtu, self.config.media_segmented)
+                // SessionConfig validation requires a finite flush timeout for
+                // Streaming mode (§8.7); fall back to Basic if a Session were
+                // somehow built without one.
+                let Some(flush_timeout) = self.config.media_flush_timeout else {
+                    return L2capChannelParams::basic(self.config.media_mtu);
+                };
+                L2capChannelParams::streaming(
+                    self.config.media_mtu,
+                    self.config.media_segmented,
+                    flush_timeout,
+                )
             }
         };
         match self.config.media_flush_timeout {
