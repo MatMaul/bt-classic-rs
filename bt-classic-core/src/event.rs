@@ -58,12 +58,18 @@ pub enum Event<'a> {
         /// Completion status.
         status: Status,
     },
-    /// A remote name request completed.
+    /// A remote name request completed (Vol 4 Part E §7.7.7).
     ///
-    /// A failed request has an empty `raw` slice and `name == None`.
+    /// `status` is the controller's completion status, or [`Status::HOST_TIMEOUT`]
+    /// when the host gave up waiting or cancelled the procedure. A successful
+    /// request can still carry an empty name (`name == None` and an empty
+    /// `raw`), so `status` is the only way to distinguish an empty name from a
+    /// failed or timed-out request.
     RemoteName {
         /// Remote address.
         addr: BdAddr,
+        /// Controller completion status, or [`Status::HOST_TIMEOUT`].
+        status: Status,
         /// The name when it is valid UTF-8, truncated at the first NUL.
         name: Option<&'a str>,
         /// The raw name bytes, trimmed at the first NUL.
@@ -83,16 +89,36 @@ pub enum Event<'a> {
         /// Remote address.
         addr: BdAddr,
         /// Local role.
+        ///
+        /// When the setup could have performed a role switch, this is the role
+        /// requested or assumed at setup; the host queries `Role Discovery` and
+        /// reports a different controller-confirmed role with a following
+        /// [`Self::RoleChanged`].
         role: Role,
+        /// Initial link-level encryption state from `Connection Complete`
+        /// (Vol 4 Part E §7.7.3).
+        ///
+        /// `Connection Complete` only reports disabled (`0x00`) or enabled
+        /// (`0x01`); it does not report a cipher mode, so this is
+        /// [`EncryptionEnabled::Off`], [`EncryptionEnabled::On`], or
+        /// [`EncryptionEnabled::Unknown`] for a reserved octet.
+        encryption: EncryptionEnabled,
     },
-    /// The local role of an ACL connection changed (Vol 4 Part E §7.7.18).
+    /// The controller reported the local role of an ACL connection
+    /// (Vol 4 Part E §7.7.18).
     RoleChanged {
         /// Connection handle.
         handle: ConnHandle,
         /// Remote address.
         addr: BdAddr,
-        /// New local role.
+        /// Current local role.
         role: Role,
+        /// Controller status for the role change.
+        ///
+        /// [`Status::SUCCESS`] reports a completed role change (or a completed
+        /// role switch with no change); any other value reports a failed role
+        /// change, with `role` still holding the link's current role.
+        status: Status,
     },
     /// An outbound or accepted connection failed.
     ConnectionFailed {
@@ -512,17 +538,20 @@ pub enum Event<'a> {
     },
     /// A security reply could not be delivered to the controller.
     ///
-    /// The controller rejected the reply command with a `Command Status` error
-    /// (or it timed out), so the pairing prompt is still outstanding
-    /// (Vol 4 Part E §7.7.15/§7.7.22/§7.7.23/§7.7.40-§7.7.44). The pending
-    /// request is kept, and the application may call the corresponding
-    /// `reply_*` / `reject_pairing` method again to retry it.
+    /// The controller rejected the reply command with a `Command Status` error,
+    /// or the reply was dropped or timed out before it reached the controller
+    /// (for example because the link was torn down). When the pairing prompt is
+    /// still outstanding (Vol 4 Part E
+    /// §7.7.15/§7.7.22/§7.7.23/§7.7.40-§7.7.44), it is kept and the
+    /// application may call the corresponding `reply_*` / `reject_pairing`
+    /// method again to retry it.
     SecurityReplyFailed {
         /// Remote address.
         addr: BdAddr,
         /// Kind of controller prompt that could not be answered.
         kind: SecurityRequestKind,
-        /// Failure status reported by the controller (or `HOST_TIMEOUT`).
+        /// Failure status reported by the controller (or a host-synthesized
+        /// status such as `HOST_TIMEOUT`).
         status: Status,
     },
     /// A service record returned by an SDP client transaction.
@@ -1037,6 +1066,7 @@ mod tests {
                 handle: HANDLE,
                 addr: BdAddr::NULL,
                 role: Role::Central,
+                encryption: EncryptionEnabled::Off,
             }
             .link(),
             Some(LinkEvent::Connected { handle, .. }) if handle == HANDLE

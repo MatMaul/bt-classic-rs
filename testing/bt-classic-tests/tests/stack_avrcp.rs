@@ -180,11 +180,13 @@ impl Harness {
             handle,
             addr: PEER_B,
             role: Role::Central,
+            encryption: Default::default(),
         };
         let link_a = Event::Connected {
             handle,
             addr: PEER_A,
             role: Role::Central,
+            encryption: Default::default(),
         };
         controller.handle_core_event(now, &link_b).unwrap();
         target.handle_core_event(now, &link_a).unwrap();

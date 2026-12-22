@@ -38,6 +38,7 @@ impl<
         loop {
             let queued = self.commands.pop_front()?;
             if self.command_is_stale(queued.context) {
+                self.report_abandoned_command(queued.context, Status::HOST_TIMEOUT);
                 continue;
             }
 
@@ -117,9 +118,8 @@ impl<
             | CommandContext::GapDisconnect(handle)
             | CommandContext::GapAuthenticate(handle)
             | CommandContext::GapEncrypt { handle, .. }
-            | CommandContext::GapReadEncryptionKeySize(handle) => {
-                self.gap.connection(handle).is_none()
-            }
+            | CommandContext::GapReadEncryptionKeySize(handle)
+            | CommandContext::GapRoleDiscovery(handle) => self.gap.connection(handle).is_none(),
             CommandContext::GapAccept(addr) => !self
                 .gap
                 .pending_incoming
@@ -204,23 +204,90 @@ impl<
     /// configuration command reports that it was never applied.
     pub(super) fn fail_queued_commands(&mut self) {
         while let Some(queued) = self.commands.pop_front() {
-            match queued.context {
-                CommandContext::GapSecurity(reply) => {
-                    self.fail_security_reply(reply, Status::HOST_TIMEOUT)
+            self.report_abandoned_command(queued.context, Status::HOST_TIMEOUT);
+        }
+    }
+
+    /// Reports the failure of a command that was accepted, sent, or queued but
+    /// will not complete through a controller response.
+    ///
+    /// This is the common failure path for a timed-out command, a command
+    /// discarded by a fault or reset, and a queued command whose target link or
+    /// prompt disappeared before it could be emitted. It reports the outcome
+    /// promised by the public API without starting follow-up protocol
+    /// procedures (those belong to [`Self::expire_command`]).
+    pub(super) fn report_abandoned_command(&mut self, context: CommandContext, status: Status) {
+        match context {
+            CommandContext::HciInit(stage) => self.fail_init(stage, status),
+            CommandContext::GapInquiry | CommandContext::GapInquiryCancel => {
+                if self.gap.inquiry.active {
+                    self.gap.inquiry.active = false;
+                    self.push_event(EventMeta::InquiryComplete { status });
                 }
-                CommandContext::GapConfig(kind) => {
-                    self.push_event(EventMeta::ConfigChanged {
-                        kind,
-                        status: Status::HOST_TIMEOUT,
+            }
+            CommandContext::GapRemoteName(addr) => {
+                self.finish_remote_name(addr, status, false);
+            }
+            CommandContext::GapRemoteNameCancel(_) => {}
+            CommandContext::GapConnect(addr) => {
+                let _ = self.gap.take_pending_connect(addr);
+                self.push_event(EventMeta::ConnectionFailed { addr, status });
+            }
+            CommandContext::GapConnectCancel(_) => {}
+            CommandContext::GapAccept(addr) => {
+                let _ = self.gap.take_pending_incoming(addr);
+                self.push_event(EventMeta::ConnectionFailed { addr, status });
+            }
+            CommandContext::GapReject(_) => {}
+            CommandContext::GapDisconnect(handle) => {
+                if let Some(connection) = self.gap.connection_mut(handle) {
+                    connection.disconnecting = false;
+                    connection.disconnect_deadline = None;
+                }
+            }
+            CommandContext::GapDisconnectRaw(_) => {}
+            CommandContext::GapLinkInfo { .. } => {}
+            CommandContext::GapLinkSupervision(_) => {
+                self.push_event(EventMeta::ConfigChanged {
+                    kind: ConfigKind::LinkSupervisionTimeout,
+                    status,
+                });
+            }
+            CommandContext::GapConfig(kind) => {
+                self.push_event(EventMeta::ConfigChanged { kind, status });
+            }
+            CommandContext::GapAuthenticate(handle) => {
+                self.clear_security_procedure(handle);
+                self.emit_authentication_result(handle, status);
+            }
+            CommandContext::GapEncrypt { handle, .. } => {
+                self.clear_security_procedure(handle);
+                self.emit_encryption_state(handle, status);
+            }
+            CommandContext::GapSecurity(reply) => self.fail_security_reply(reply, status),
+            CommandContext::GapRoleDiscovery(_) => {}
+            CommandContext::GapReadEncryptionKeySize(_) => {}
+            CommandContext::ScoSetup { acl_handle } => {
+                if let Some(index) = self.sco.pending_setup_for_acl(acl_handle) {
+                    let pending = self.sco.pending_setups.swap_remove(index);
+                    self.push_event(EventMeta::ScoConnectionFailed {
+                        addr: pending.addr,
+                        status,
                     });
                 }
-                CommandContext::GapLinkSupervision(_) => {
-                    self.push_event(EventMeta::ConfigChanged {
-                        kind: ConfigKind::LinkSupervisionTimeout,
-                        status: Status::HOST_TIMEOUT,
-                    });
+            }
+            CommandContext::ScoAccept { addr } => {
+                if let Some(index) = self.sco.pending_incoming_for_addr(addr) {
+                    let _ = self.sco.pending_incoming.swap_remove(index);
+                    self.push_event(EventMeta::ScoConnectionFailed { addr, status });
                 }
-                _ => {}
+            }
+            CommandContext::ScoReject { .. } | CommandContext::ScoDisconnectRaw(_) => {}
+            CommandContext::ScoDisconnect { handle } => {
+                if let Some(link) = self.sco.link_mut(handle) {
+                    link.disconnecting = false;
+                    link.disconnect_deadline = None;
+                }
             }
         }
     }
@@ -305,94 +372,16 @@ impl<
 
     pub(super) fn expire_command(&mut self, context: CommandContext) {
         match context {
-            CommandContext::HciInit(stage) => self.fail_init(stage, Status::HOST_TIMEOUT),
-            CommandContext::GapInquiry | CommandContext::GapInquiryCancel => {
-                if self.gap.inquiry.active {
-                    self.gap.inquiry.active = false;
-                    self.push_event(EventMeta::InquiryComplete {
-                        status: Status::HOST_TIMEOUT,
-                    });
-                }
-            }
             CommandContext::GapRemoteName(addr) => {
-                self.finish_remote_name(addr, Status::HOST_TIMEOUT)
+                self.finish_remote_name(addr, Status::HOST_TIMEOUT, true)
             }
-            CommandContext::GapRemoteNameCancel(_) => {}
-            CommandContext::GapConnect(addr) => {
-                let _ = self.gap.take_pending_connect(addr);
-                self.push_event(EventMeta::ConnectionFailed {
-                    addr,
-                    status: Status::HOST_TIMEOUT,
-                });
-            }
-            CommandContext::GapConnectCancel(_) => {}
-            CommandContext::GapAccept(addr) => {
-                let _ = self.gap.take_pending_incoming(addr);
-                self.push_event(EventMeta::ConnectionFailed {
-                    addr,
-                    status: Status::HOST_TIMEOUT,
-                });
-            }
-            CommandContext::GapReject(_) => {}
-            CommandContext::GapDisconnect(handle) => {
-                if let Some(connection) = self.gap.connection_mut(handle) {
-                    connection.disconnecting = false;
-                    connection.disconnect_deadline = None;
-                }
-            }
-            CommandContext::GapDisconnectRaw(_) => {}
             CommandContext::GapLinkInfo { handle, stage } => {
                 self.advance_link_info(handle, stage, false)
             }
-            CommandContext::GapLinkSupervision(_) => {
-                self.push_event(EventMeta::ConfigChanged {
-                    kind: ConfigKind::LinkSupervisionTimeout,
-                    status: Status::HOST_TIMEOUT,
-                });
+            CommandContext::GapRoleDiscovery(handle) => {
+                self.finish_role_discovery(handle, None, Status::HOST_TIMEOUT)
             }
-            CommandContext::GapConfig(kind) => {
-                self.push_event(EventMeta::ConfigChanged {
-                    kind,
-                    status: Status::HOST_TIMEOUT,
-                });
-            }
-            CommandContext::GapAuthenticate(handle) => {
-                self.clear_security_procedure(handle);
-                self.emit_authentication_result(handle, Status::HOST_TIMEOUT);
-            }
-            CommandContext::GapEncrypt { handle, .. } => {
-                self.clear_security_procedure(handle);
-                self.emit_encryption_state(handle, Status::HOST_TIMEOUT);
-            }
-            CommandContext::GapSecurity(reply) => {
-                self.fail_security_reply(reply, Status::HOST_TIMEOUT)
-            }
-            CommandContext::GapReadEncryptionKeySize(_) => {}
-            CommandContext::ScoSetup { acl_handle } => {
-                if let Some(index) = self.sco.pending_setup_for_acl(acl_handle) {
-                    let pending = self.sco.pending_setups.swap_remove(index);
-                    self.push_event(EventMeta::ScoConnectionFailed {
-                        addr: pending.addr,
-                        status: Status::HOST_TIMEOUT,
-                    });
-                }
-            }
-            CommandContext::ScoAccept { addr } => {
-                if let Some(index) = self.sco.pending_incoming_for_addr(addr) {
-                    let _ = self.sco.pending_incoming.swap_remove(index);
-                    self.push_event(EventMeta::ScoConnectionFailed {
-                        addr,
-                        status: Status::HOST_TIMEOUT,
-                    });
-                }
-            }
-            CommandContext::ScoReject { .. } | CommandContext::ScoDisconnectRaw(_) => {}
-            CommandContext::ScoDisconnect { handle } => {
-                if let Some(link) = self.sco.link_mut(handle) {
-                    link.disconnecting = false;
-                    link.disconnect_deadline = None;
-                }
-            }
+            other => self.report_abandoned_command(other, Status::HOST_TIMEOUT),
         }
     }
 
@@ -441,6 +430,12 @@ impl<
                         status,
                     });
                 }
+                CommandContext::GapRoleDiscovery(handle) => {
+                    // A controller that answers the query with `Command Status`
+                    // instead of the specified `Command Complete` still leaves
+                    // the assumed role usable.
+                    self.finish_role_discovery(handle, None, status);
+                }
                 // `Disconnect` carries no return parameters in `Command Status`;
                 // the link is gone only once the separate completion event
                 // arrives. Start its deadline now so a lost completion cannot
@@ -476,7 +471,7 @@ impl<
                     self.push_event(EventMeta::InquiryComplete { status });
                 }
             }
-            CommandContext::GapRemoteName(addr) => self.finish_remote_name(addr, status),
+            CommandContext::GapRemoteName(addr) => self.finish_remote_name(addr, status, false),
             CommandContext::GapRemoteNameCancel(_) => {}
             CommandContext::GapConnect(addr) => {
                 let _ = self.gap.take_pending_connect(addr);
@@ -549,6 +544,9 @@ impl<
                 self.emit_encryption_state(handle, status);
             }
             CommandContext::GapSecurity(reply) => self.fail_security_reply(reply, status),
+            CommandContext::GapRoleDiscovery(handle) => {
+                self.finish_role_discovery(handle, None, status)
+            }
             CommandContext::GapReadEncryptionKeySize(_) => {}
             CommandContext::ScoSetup { acl_handle } => {
                 if let Some(index) = self.sco.pending_setup_for_acl(acl_handle) {
@@ -621,6 +619,9 @@ impl<
             CommandContext::HciInit(stage) => self.complete_init_stage(stage, status, params)?,
             CommandContext::GapReadEncryptionKeySize(expected) => {
                 self.handle_read_encryption_key_size_complete(expected, params)?;
+            }
+            CommandContext::GapRoleDiscovery(expected) => {
+                self.handle_role_discovery_complete(expected, params)?;
             }
             context => self.handle_command_result(context, status, in_flight.pending),
         }
@@ -724,6 +725,7 @@ pub(super) enum CommandContext {
         enable: bool,
     },
     GapSecurity(SecurityReply),
+    GapRoleDiscovery(ConnHandle),
     GapReadEncryptionKeySize(ConnHandle),
     ScoSetup {
         acl_handle: ConnHandle,

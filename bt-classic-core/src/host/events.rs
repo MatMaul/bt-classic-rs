@@ -166,9 +166,14 @@ impl<
             EventMeta::DeviceDiscovered { slot } => {
                 self.gap.device_info(slot).map(Event::DeviceDiscovered)
             }
-            EventMeta::RemoteName { addr } => {
+            EventMeta::RemoteName { addr, status } => {
                 let (name, raw) = self.gap.remote_name_result.view();
-                Some(Event::RemoteName { addr, name, raw })
+                Some(Event::RemoteName {
+                    addr,
+                    status,
+                    name,
+                    raw,
+                })
             }
             EventMeta::L2capData {
                 handle,
@@ -509,6 +514,7 @@ pub(super) enum EventMeta {
     },
     RemoteName {
         addr: BdAddr,
+        status: Status,
     },
     ConnectionRequest {
         addr: BdAddr,
@@ -518,11 +524,13 @@ pub(super) enum EventMeta {
         handle: ConnHandle,
         addr: BdAddr,
         role: Role,
+        encryption: EncryptionEnabled,
     },
     RoleChanged {
         handle: ConnHandle,
         addr: BdAddr,
         role: Role,
+        status: Status,
     },
     ConnectionFailed {
         addr: BdAddr,
@@ -818,10 +826,28 @@ impl EventMeta {
                 addr,
                 cod: class_of_device,
             }),
-            Self::Connected { handle, addr, role } => Some(Event::Connected { handle, addr, role }),
-            Self::RoleChanged { handle, addr, role } => {
-                Some(Event::RoleChanged { handle, addr, role })
-            }
+            Self::Connected {
+                handle,
+                addr,
+                role,
+                encryption,
+            } => Some(Event::Connected {
+                handle,
+                addr,
+                role,
+                encryption,
+            }),
+            Self::RoleChanged {
+                handle,
+                addr,
+                role,
+                status,
+            } => Some(Event::RoleChanged {
+                handle,
+                addr,
+                role,
+                status,
+            }),
             Self::ConnectionFailed { addr, status } => {
                 Some(Event::ConnectionFailed { addr, status })
             }

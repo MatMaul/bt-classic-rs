@@ -2443,6 +2443,7 @@ mod tests {
             handle,
             addr: PEER,
             role: Role::Central,
+            encryption: EncryptionEnabled::Off,
         });
         assert_eq!(security.addr, Some(PEER));
 
@@ -2492,6 +2493,7 @@ mod tests {
             handle,
             addr: PEER,
             role: Role::Central,
+            encryption: EncryptionEnabled::Off,
         });
         security.handle_event(&Event::AuthenticationComplete {
             handle: Some(handle),

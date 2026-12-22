@@ -177,6 +177,11 @@ impl FakeController {
                     params.extend_from_slice(&command.packet[3..5]);
                     params.push(16);
                 }
+                op::ROLE_DISCOVERY => {
+                    // Echo the handle and report the Central role by default.
+                    params.extend_from_slice(&command.packet[3..5]);
+                    params.push(Role::Central.to_hci());
+                }
                 _ => {}
             }
         }
@@ -200,6 +205,21 @@ impl FakeController {
         stack
             .handle_hci_event(now, codes::event_code::COMMAND_COMPLETE, &event)
             .expect("command complete event should parse");
+    }
+
+    /// Answers `Role Discovery` with the given handle and current role.
+    pub fn role_discovery_complete(
+        &self,
+        stack: &mut DefaultHost,
+        now: Instant,
+        handle: ConnHandle,
+        role: Role,
+    ) {
+        let mut params = Vec::with_capacity(4);
+        params.push(Status::SUCCESS.raw());
+        params.extend_from_slice(&handle.raw().to_le_bytes());
+        params.push(role.to_hci());
+        self.command_complete(stack, now, op::ROLE_DISCOVERY, &params);
     }
 
     /// Sends a `Command Status`.

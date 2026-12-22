@@ -100,6 +100,8 @@ pub enum OwnedEvent {
     RemoteName {
         /// Remote address.
         addr: BdAddr,
+        /// Controller completion status, or `HOST_TIMEOUT`.
+        status: Status,
         /// The name when it is valid UTF-8, truncated at the first NUL.
         name: Option<String>,
         /// The raw name bytes, trimmed at the first NUL.
@@ -120,15 +122,19 @@ pub enum OwnedEvent {
         addr: BdAddr,
         /// Local role.
         role: Role,
+        /// Initial link-level encryption state from `Connection Complete`.
+        encryption: EncryptionEnabled,
     },
-    /// The local role of an ACL connection changed (Vol 4 Part E §7.7.18).
+    /// The controller reported the local role of an ACL connection.
     RoleChanged {
         /// Connection handle.
         handle: ConnHandle,
         /// Remote address.
         addr: BdAddr,
-        /// New local role.
+        /// Current local role.
         role: Role,
+        /// Controller status for the role change.
+        status: Status,
     },
     /// An outbound or accepted connection failed.
     ConnectionFailed {
@@ -519,16 +525,40 @@ impl Event<'_> {
                 OwnedEvent::DeviceDiscovered(OwnedDeviceInfo::from(info))
             }
             Self::InquiryComplete { status } => OwnedEvent::InquiryComplete { status },
-            Self::RemoteName { addr, name, raw } => OwnedEvent::RemoteName {
+            Self::RemoteName {
                 addr,
+                status,
+                name,
+                raw,
+            } => OwnedEvent::RemoteName {
+                addr,
+                status,
                 name: name.map(String::from),
                 raw: raw.to_vec(),
             },
             Self::ConnectionRequest { addr, cod } => OwnedEvent::ConnectionRequest { addr, cod },
-            Self::Connected { handle, addr, role } => OwnedEvent::Connected { handle, addr, role },
-            Self::RoleChanged { handle, addr, role } => {
-                OwnedEvent::RoleChanged { handle, addr, role }
-            }
+            Self::Connected {
+                handle,
+                addr,
+                role,
+                encryption,
+            } => OwnedEvent::Connected {
+                handle,
+                addr,
+                role,
+                encryption,
+            },
+            Self::RoleChanged {
+                handle,
+                addr,
+                role,
+                status,
+            } => OwnedEvent::RoleChanged {
+                handle,
+                addr,
+                role,
+                status,
+            },
             Self::ConnectionFailed { addr, status } => {
                 OwnedEvent::ConnectionFailed { addr, status }
             }
@@ -795,6 +825,7 @@ mod tests {
     fn copies_borrowed_payloads() {
         let event = Event::RemoteName {
             addr: BdAddr::NULL,
+            status: Status::SUCCESS,
             name: Some("phone"),
             raw: b"phone",
         };
@@ -802,6 +833,7 @@ mod tests {
             event.into_owned(),
             OwnedEvent::RemoteName {
                 addr: BdAddr::NULL,
+                status: Status::SUCCESS,
                 name: Some(String::from("phone")),
                 raw: b"phone".to_vec(),
             }

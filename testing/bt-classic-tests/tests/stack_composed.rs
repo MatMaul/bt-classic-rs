@@ -328,6 +328,7 @@ fn connected_event() -> bt_classic_core::Event<'static> {
         handle: handle(),
         addr: bt_core::BdAddr::NULL,
         role: Role::Central,
+        encryption: Default::default(),
     }
 }
 

@@ -86,6 +86,7 @@ impl Harness {
                     handle,
                     addr: PEER_A,
                     role: Role::Central,
+                    encryption: Default::default(),
                 },
             )
             .unwrap();
@@ -96,6 +97,7 @@ impl Harness {
                     handle,
                     addr: PEER_B,
                     role: Role::Central,
+                    encryption: Default::default(),
                 },
             )
             .unwrap();
@@ -149,6 +151,7 @@ impl Harness {
                     handle,
                     addr: PEER_A,
                     role: Role::Central,
+                    encryption: Default::default(),
                 },
             )
             .unwrap();
@@ -159,6 +162,7 @@ impl Harness {
                     handle,
                     addr: PEER_B,
                     role: Role::Central,
+                    encryption: Default::default(),
                 },
             )
             .unwrap();
@@ -619,6 +623,7 @@ fn security_is_required_before_discovery() {
                 handle,
                 addr: PEER_B,
                 role: Role::Central,
+                encryption: Default::default(),
             },
         )
         .unwrap();
@@ -728,6 +733,7 @@ fn incoming_sco_request_is_accepted_or_rejected_by_policy() {
                 handle,
                 addr: PEER_B,
                 role: Role::Central,
+                encryption: Default::default(),
             },
         )
         .unwrap();
@@ -756,6 +762,7 @@ fn incoming_sco_request_is_accepted_or_rejected_by_policy() {
                 handle,
                 addr: PEER_B,
                 role: Role::Central,
+                encryption: Default::default(),
             },
         )
         .unwrap();
@@ -788,6 +795,7 @@ fn transmit_underrun_is_reported_once() {
                 handle,
                 addr: PEER_B,
                 role: Role::Central,
+                encryption: Default::default(),
             },
         )
         .unwrap();
@@ -830,6 +838,7 @@ fn pcm_overrun_is_reported() {
                 handle,
                 addr: PEER_B,
                 role: Role::Central,
+                encryption: Default::default(),
             },
         )
         .unwrap();

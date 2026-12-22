@@ -164,6 +164,7 @@ impl Harness {
                     handle,
                     addr: source_addr,
                     role: Role::Central,
+                    encryption: Default::default(),
                 },
             )
             .unwrap();
@@ -173,6 +174,7 @@ impl Harness {
                 handle,
                 addr: sink_addr,
                 role: Role::Peripheral,
+                encryption: Default::default(),
             },
         )
         .unwrap();
@@ -183,6 +185,7 @@ impl Harness {
                     handle,
                     addr: source_addr,
                     role: Role::Central,
+                    encryption: Default::default(),
                 },
             )
             .unwrap();
@@ -193,6 +196,7 @@ impl Harness {
                     handle,
                     addr: sink_addr,
                     role: Role::Peripheral,
+                    encryption: Default::default(),
                 },
             )
             .unwrap();

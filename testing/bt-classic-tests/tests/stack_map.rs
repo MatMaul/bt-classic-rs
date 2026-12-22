@@ -133,6 +133,7 @@ impl Harness {
                     handle: self.pair.handle,
                     addr: PEER_A,
                     role: Role::Central,
+                    encryption: Default::default(),
                 },
             )
             .unwrap();
@@ -143,6 +144,7 @@ impl Harness {
                     handle: self.pair.handle,
                     addr: PEER_B,
                     role: Role::Central,
+                    encryption: Default::default(),
                 },
             )
             .unwrap();

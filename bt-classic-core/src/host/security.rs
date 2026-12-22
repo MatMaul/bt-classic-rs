@@ -1501,28 +1501,19 @@ impl<
         }
     }
 
-    /// Reports a security reply the controller rejected (or that timed out).
+    /// Reports a security reply the controller rejected, or that was dropped
+    /// before it could reach the controller.
     ///
-    /// The pending request is deliberately kept so the application can answer
-    /// the still-outstanding controller prompt again. If a disconnect already
-    /// cleared it, no event is produced for a link that no longer exists.
+    /// The pending request is deliberately kept when it still exists so the
+    /// application can answer the outstanding controller prompt again. The
+    /// event is still emitted when the prompt disappeared (for example because
+    /// the link was torn down): the reply was accepted by the API and queued,
+    /// so the application is owed the failure outcome. Prompt expiry emits the
+    /// same failure itself only when no reply command is outstanding, so the
+    /// outcome is reported exactly once.
     pub(super) fn fail_security_reply(&mut self, reply: SecurityReply, status: Status) {
         let (addr, kind) = match reply {
-            SecurityReply::Request { addr, kind } => {
-                if self.gap.security_request(addr, kind).is_none() {
-                    return;
-                }
-                (addr, kind)
-            }
-            SecurityReply::Pairing { addr, kind } => {
-                if !self
-                    .gap
-                    .pending_pairing
-                    .iter()
-                    .any(|pending| pending.addr == addr)
-                {
-                    return;
-                }
+            SecurityReply::Request { addr, kind } | SecurityReply::Pairing { addr, kind } => {
                 (addr, kind)
             }
             SecurityReply::Untracked => {

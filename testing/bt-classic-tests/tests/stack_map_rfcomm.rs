@@ -126,6 +126,7 @@ impl Harness {
             handle: self.pair.handle,
             addr: PEER_A,
             role: Role::Central,
+            encryption: Default::default(),
         };
         self.client
             .handle_core_event(self.now, &client_event)
@@ -137,6 +138,7 @@ impl Harness {
             handle: self.pair.handle,
             addr: PEER_B,
             role: Role::Central,
+            encryption: Default::default(),
         };
         self.server
             .handle_core_event(self.now, &server_event)

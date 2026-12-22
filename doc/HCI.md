@@ -381,6 +381,11 @@ SCO/eSCO support belongs to the core. Profiles use it as follows:
   bounded. Because the host does not return completions in that mode, the
   advertised packet counts are `0xFFFF` so a finite credit cannot stall inbound
   data; the advertised lengths still bound each packet.
+- **Receive buffer size:** size the transport's receive buffer with
+  `Host::MAX_CONTROLLER_PACKET`. It is the largest of the ACL packet bound
+  (`ACL_MTU + 5`), the mandatory 258-octet HCI Event packet (Vol 4 Part E
+  §5.4.4), and a synchronous packet; a small `ACL_MTU` does not reduce the
+  event buffer below 258 octets.
 - **One SCO per ACL:** the SCO table is sized like the ACL connection table and
   each ACL link owns at most one synchronous link. Opening a second one returns
   `WouldBlock`.

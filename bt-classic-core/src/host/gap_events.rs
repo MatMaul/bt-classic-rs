@@ -159,6 +159,7 @@ impl<
             addr,
             class_of_device,
             role: None,
+            observed_role: None,
             deadline: self
                 .now
                 .wrapping_add(self.timeout_from_slots(self.config.connection_accept_timeout)),
@@ -316,8 +317,29 @@ impl<
 
         // An accepted inbound link uses the role the application requested.
         // Otherwise the matched procedure is outbound, and the paging device is
-        // the Central.
-        let role = accepted_incoming_role.unwrap_or(Role::Central);
+        // the Central. `Accept Connection Request` and `Create Connection`
+        // only request a role, and a setup-time role switch may fail or change
+        // an outbound link, so the controller's `Role Discovery` result is
+        // authoritative when the request allowed a switch (Vol 4 Part E
+        // §7.1.5, §7.1.8, §7.2.7).
+        let (role, role_uncertain) = if let Some(role) = accepted_incoming_role {
+            (role, role == Role::Central)
+        } else if let Some(pending) = pending_connect.as_ref().or(cancelled_connect.as_ref()) {
+            (Role::Central, pending.allow_role_switch)
+        } else {
+            // The earlier guard proved one of the procedures is present.
+            return Ok(());
+        };
+        // A `Role Change` event that raced ahead of `Connection Complete`
+        // already reports the controller's current role.
+        let observed_role = pending_incoming
+            .and_then(|pending| pending.observed_role)
+            .or_else(|| pending_connect.and_then(|pending| pending.observed_role))
+            .or_else(|| cancelled_connect.and_then(|pending| pending.observed_role));
+        let (role, role_uncertain) = match observed_role {
+            Some(role) => (role, false),
+            None => (role, role_uncertain),
+        };
 
         if self.gap.connection_count() >= MAX_CONNECTIONS {
             let _ = self.enqueue_command(
@@ -370,7 +392,7 @@ impl<
             extended_features: [None; MAX_FEATURE_PAGE as usize + 1],
             max_feature_page: 0,
             version: None,
-            link_info: Some(LinkInfoStage::Features),
+            link_info: None,
             disconnecting: false,
             disconnect_deadline: None,
             outstanding_acl: 0,
@@ -418,17 +440,148 @@ impl<
             text("addr"),
             hex(&addr.octets())
         );
-        self.push_event(EventMeta::Connected { handle, addr, role });
+        self.push_event(EventMeta::Connected {
+            handle,
+            addr,
+            role,
+            encryption,
+        });
+        if role_uncertain {
+            if self
+                .enqueue_command(
+                    CommandContext::GapRoleDiscovery(handle),
+                    Command::RoleDiscovery(handle),
+                )
+                .is_err()
+            {
+                // A full queue must not leave the link without its link-info
+                // and security setup; fall back to the requested role.
+                self.finish_connection_setup(handle);
+            }
+        } else {
+            self.finish_connection_setup(handle);
+        }
+        Ok(())
+    }
+
+    /// Queues the role-dependent setup work for a new ACL link.
+    ///
+    /// Called once the role is known (immediately when the setup could not
+    /// switch roles, or after `Role Discovery` resolves the actual role).
+    pub(super) fn finish_connection_setup(&mut self, handle: ConnHandle) {
+        let Some(connection) = self.gap.connection_mut(handle) else {
+            return;
+        };
+        if connection.link_info.is_some() {
+            return;
+        }
+        connection.link_info = Some(LinkInfoStage::Features);
+        let role = connection.role;
+
         // Only the Central may write the link supervision timeout for an ACL
         // link; a Peripheral write is guaranteed `Command Disallowed`
         // (Vol 4 Part E §7.3.42).
         if role == Role::Central
             && let Some(timeout) = self.config.link_supervision_timeout
+            && self.enqueue_link_supervision(handle, timeout).is_err()
         {
-            let _ = self.enqueue_link_supervision(handle, timeout);
+            self.push_event(EventMeta::ConfigChanged {
+                kind: ConfigKind::LinkSupervisionTimeout,
+                status: Status::MEMORY_CAPACITY_EXCEEDED,
+            });
         }
         self.queue_link_info(handle, LinkInfoStage::Features);
         self.start_auto_security(handle);
+    }
+
+    /// Applies the result of the `Role Discovery` query for a new link.
+    ///
+    /// Vol 4 Part E §7.2.7 returns `Current_Role` in the `Command Complete`.
+    /// A role different from the requested/assumed one is reported through
+    /// [`Event::RoleChanged`], which carries the controller's status.
+    pub(super) fn finish_role_discovery(
+        &mut self,
+        handle: ConnHandle,
+        discovered: Option<Role>,
+        status: Status,
+    ) {
+        let Some(connection) = self.gap.connection_mut(handle) else {
+            return;
+        };
+        let addr = connection.addr;
+        if let Some(role) = discovered {
+            if connection.role != role {
+                connection.role = role;
+                connection.link_supervision_timeout = None;
+                self.push_event(EventMeta::RoleChanged {
+                    handle,
+                    addr,
+                    role,
+                    status: Status::SUCCESS,
+                });
+            }
+        } else {
+            warn!(
+                "gap",
+                "role discovery failed",
+                u16("handle", handle.raw()),
+                u8("status", status.raw())
+            );
+        }
+        self.finish_connection_setup(handle);
+    }
+
+    /// Parses the `Role Discovery` `Command Complete` return parameters.
+    ///
+    /// Vol 4 Part E §7.2.7 defines `Status`, `Connection_Handle`, and
+    /// `Current_Role`. A failed completion may carry only the status
+    /// (§4.5.1); the assumed role is kept in that case.
+    pub(super) fn handle_role_discovery_complete(
+        &mut self,
+        expected: ConnHandle,
+        params: &[u8],
+    ) -> Result<(), Error> {
+        let Some(&raw_status) = params.first() else {
+            return Err(Error::Malformed);
+        };
+        let status = Status::new(raw_status);
+        if !status.is_success() {
+            self.finish_role_discovery(expected, None, status);
+            return Ok(());
+        }
+        let Some(handle_bytes) = params.get(1..3) else {
+            return Err(Error::Malformed);
+        };
+        let returned =
+            ConnHandle::from_bits(u16::from_le_bytes([handle_bytes[0], handle_bytes[1]]));
+        let Some(&raw_role) = params.get(3) else {
+            return Err(Error::Malformed);
+        };
+        let role = match raw_role {
+            0x00 => Role::Central,
+            0x01 => Role::Peripheral,
+            other => {
+                warn!(
+                    "gap",
+                    "role discovery returned reserved role",
+                    u16("handle", expected.raw()),
+                    u8("role", other)
+                );
+                self.finish_role_discovery(expected, None, Status::HOST_PROTOCOL_ERROR);
+                return Ok(());
+            }
+        };
+        if returned != expected {
+            warn!(
+                "gap",
+                "role discovery handle mismatch",
+                u16("expected", expected.raw()),
+                u16("returned", returned.raw())
+            );
+            self.finish_role_discovery(expected, None, Status::HOST_PROTOCOL_ERROR);
+            return Ok(());
+        }
+        self.finish_role_discovery(expected, Some(role), status);
         Ok(())
     }
 
@@ -542,10 +695,15 @@ impl<
             self.gap.remote_name_result.clear();
         }
 
-        self.push_event(EventMeta::RemoteName { addr });
+        self.push_event(EventMeta::RemoteName { addr, status });
     }
 
-    pub(super) fn finish_remote_name(&mut self, addr: BdAddr, status: Status) {
+    pub(super) fn finish_remote_name(
+        &mut self,
+        addr: BdAddr,
+        status: Status,
+        cancel_controller: bool,
+    ) {
         let Some(pending) = self.gap.pending_remote_name else {
             return;
         };
@@ -555,10 +713,11 @@ impl<
 
         self.gap.pending_remote_name = None;
         self.gap.remote_name_result.clear();
-        self.push_event(EventMeta::RemoteName { addr });
+        self.push_event(EventMeta::RemoteName { addr, status });
 
-        // Only a host timeout leaves the controller-side procedure running.
-        if status == Status::HOST_TIMEOUT {
+        // Only a host timeout leaves the controller-side procedure running;
+        // an application cancel already sent `Remote Name Request Cancel`.
+        if cancel_controller && status == Status::HOST_TIMEOUT && !pending.cancelled {
             let _ = self.enqueue_command(
                 CommandContext::GapRemoteNameCancel(addr),
                 Command::RemoteNameRequestCancel(addr),
@@ -730,22 +889,77 @@ impl<
     }
 
     pub(super) fn handle_role_change(&mut self, status: Status, addr: BdAddr, new_role: Role) {
-        if !status.is_success() {
-            return;
-        }
         let Some(connection) = self.gap.connection_mut_by_addr(addr) else {
+            // The link is not registered yet. Record a successful setup-time
+            // role change so `Connection Complete` starts from the
+            // controller-reported role; otherwise `Role Discovery` resolves
+            // it after the link is registered.
+            if status.is_success() && matches!(new_role, Role::Central | Role::Peripheral) {
+                if let Some(pending) = self
+                    .gap
+                    .pending_incoming
+                    .iter_mut()
+                    .find(|pending| pending.addr == addr)
+                {
+                    pending.observed_role = Some(new_role);
+                } else if let Some(pending) = self
+                    .gap
+                    .pending_connects
+                    .iter_mut()
+                    .find(|pending| pending.addr == addr)
+                {
+                    pending.observed_role = Some(new_role);
+                } else if let Some(pending) = self
+                    .gap
+                    .cancelled_connects
+                    .iter_mut()
+                    .find(|pending| pending.addr == addr)
+                {
+                    pending.observed_role = Some(new_role);
+                }
+            }
             return;
         };
-        if connection.role == new_role {
-            return;
-        }
-        connection.role = new_role;
         let handle = connection.handle;
+        let mut changed = false;
+        if status.is_success() {
+            if !matches!(new_role, Role::Central | Role::Peripheral) {
+                warn!(
+                    "gap",
+                    "role change with reserved new role",
+                    text("addr"),
+                    hex(&addr.octets()),
+                    u8("role", new_role.to_hci())
+                );
+                return;
+            }
+            if connection.role != new_role {
+                connection.role = new_role;
+                // Vol 2 Part C §4.4.2: after a successful role switch the
+                // link supervision timeout returns to the controller default.
+                connection.link_supervision_timeout = None;
+                changed = true;
+            }
+        }
+        let role = connection.role;
         self.push_event(EventMeta::RoleChanged {
             handle,
             addr,
-            role: new_role,
+            role,
+            status,
         });
+        // Restore the configured per-link policy when the switch made the
+        // local device the Central (Vol 4 Part E §7.3.42).
+        if changed
+            && role == Role::Central
+            && let Some(timeout) = self.config.link_supervision_timeout
+            && self.enqueue_link_supervision(handle, timeout).is_err()
+        {
+            self.push_event(EventMeta::ConfigChanged {
+                kind: ConfigKind::LinkSupervisionTimeout,
+                status: Status::MEMORY_CAPACITY_EXCEEDED,
+            });
+        }
     }
 }
 
@@ -788,6 +1002,25 @@ mod tests {
         params[1] = 1; // Num_HCI_Command_Packets
         params[2..].copy_from_slice(&opcode.to_le_bytes());
         params
+    }
+
+    fn complete_role_discovery(
+        host: &mut TestHost,
+        wanted: ConnHandle,
+        role: Role,
+        status: Status,
+    ) {
+        let command = host.poll_command().expect("queued role-discovery command");
+        assert!(
+            matches!(command, Command::RoleDiscovery(handle) if handle == wanted),
+            "unexpected command: {command:?}"
+        );
+        let mut params = [0u8; 4];
+        params[0] = status.raw();
+        params[1..3].copy_from_slice(&wanted.raw().to_le_bytes());
+        params[3] = role.to_hci();
+        host.handle_command_complete(1, command.opcode(), &params)
+            .unwrap();
     }
 
     /// Asserts the queued command reads the given extended-features page and
@@ -996,6 +1229,7 @@ mod tests {
                 handle,
                 addr: peer(),
                 role: Role::Central,
+                encryption: EncryptionEnabled::Off,
             })
         );
         assert_eq!(host.gap.connection_count(), 1);
@@ -1028,6 +1262,7 @@ mod tests {
                 handle,
                 addr: peer(),
                 role: Role::Peripheral,
+                encryption: EncryptionEnabled::Off,
             })
         );
         assert_eq!(host.gap.connection(handle).unwrap().role, Role::Peripheral);
@@ -1072,6 +1307,7 @@ mod tests {
                 addr: peer(),
                 class_of_device: ClassOfDevice::UNSPECIFIED,
                 role: None,
+                observed_role: None,
                 deadline: Instant::from_micros(0),
             })
             .unwrap();
@@ -1125,9 +1361,11 @@ mod tests {
                 handle,
                 addr: peer(),
                 role: Role::Central,
+                encryption: EncryptionEnabled::Off,
             })
         );
 
+        complete_role_discovery(&mut host, handle, Role::Central, Status::SUCCESS);
         let command = host
             .poll_command()
             .expect("queued supported-features command");
@@ -1308,6 +1546,7 @@ mod tests {
                 handle,
                 addr: peer(),
                 role: Role::Central,
+                encryption: EncryptionEnabled::Off,
             })
         );
         assert_eq!(host.gap.connection_count(), 1);
@@ -1344,16 +1583,26 @@ mod tests {
                 handle,
                 addr: peer(),
                 role: Role::Peripheral,
+                status: Status::SUCCESS,
             })
         );
 
-        // A repeated report of the current role is not a new role change.
+        // A repeated report of the current role still carries the controller's
+        // success status, so the application can observe the no-change result.
         host.handle_role_change(Status::SUCCESS, peer(), Role::Peripheral);
-        assert_eq!(host.poll_event(), None);
+        assert_eq!(
+            host.poll_event(),
+            Some(Event::RoleChanged {
+                handle,
+                addr: peer(),
+                role: Role::Peripheral,
+                status: Status::SUCCESS,
+            })
+        );
     }
 
     #[test]
-    fn failed_role_change_leaves_role_and_emits_no_event() {
+    fn failed_role_change_keeps_role_and_reports_status() {
         let mut host = test_host();
         let handle = handle();
 
@@ -1371,6 +1620,231 @@ mod tests {
         host.handle_role_change(Status::ROLE_SWITCH_FAILED, peer(), Role::Peripheral);
 
         assert_eq!(host.gap.connection(handle).unwrap().role, Role::Central);
-        assert_eq!(host.poll_event(), None);
+        assert_eq!(
+            host.poll_event(),
+            Some(Event::RoleChanged {
+                handle,
+                addr: peer(),
+                role: Role::Central,
+                status: Status::ROLE_SWITCH_FAILED,
+            })
+        );
+    }
+
+    #[test]
+    fn role_discovery_reports_the_controller_role() {
+        let mut host = test_host();
+        let handle = handle();
+
+        host.connect(Instant::ZERO, peer()).unwrap();
+        let create = host.poll_command().expect("create connection");
+        assert_eq!(create.opcode(), bt_core::hci::codes::op::CREATE_CONNECTION);
+        host.handle_command_status(Status::SUCCESS, 1, create.opcode())
+            .unwrap();
+        host.handle_connection_complete(
+            Status::SUCCESS,
+            handle,
+            peer(),
+            ACL_LINK_TYPE,
+            EncryptionEnabled::Off,
+        )
+        .unwrap();
+        assert!(matches!(
+            host.poll_event(),
+            Some(Event::Connected {
+                role: Role::Central,
+                ..
+            })
+        ));
+
+        complete_role_discovery(&mut host, handle, Role::Peripheral, Status::SUCCESS);
+
+        assert_eq!(host.gap.connection(handle).unwrap().role, Role::Peripheral);
+        assert_eq!(
+            host.poll_event(),
+            Some(Event::RoleChanged {
+                handle,
+                addr: peer(),
+                role: Role::Peripheral,
+                status: Status::SUCCESS,
+            })
+        );
+        assert!(matches!(
+            host.poll_command(),
+            Some(Command::ReadRemoteSupportedFeatures(h)) if h == handle
+        ));
+    }
+
+    #[test]
+    fn failed_role_discovery_keeps_assumed_role_and_finishes_setup() {
+        let mut host = test_host();
+        host.config.link_supervision_timeout = Some(0x2000);
+        let handle = handle();
+
+        host.connect(Instant::ZERO, peer()).unwrap();
+        let create = host.poll_command().expect("create connection");
+        host.handle_command_status(Status::SUCCESS, 1, create.opcode())
+            .unwrap();
+        host.handle_connection_complete(
+            Status::SUCCESS,
+            handle,
+            peer(),
+            ACL_LINK_TYPE,
+            EncryptionEnabled::Off,
+        )
+        .unwrap();
+        let _ = host.poll_event();
+
+        let command = host.poll_command().expect("role discovery");
+        assert!(matches!(command, Command::RoleDiscovery(h) if h == handle));
+        host.handle_command_complete(1, command.opcode(), &[Status::COMMAND_DISALLOWED.raw()])
+            .unwrap();
+
+        assert_eq!(host.gap.connection(handle).unwrap().role, Role::Central);
+        assert!(host.poll_event().is_none());
+        assert_eq!(
+            host.poll_command().map(|command| command.opcode()),
+            Some(bt_core::hci::codes::op::WRITE_LINK_SUPERVISION_TIMEOUT)
+        );
+    }
+
+    #[test]
+    fn role_change_before_connection_complete_sets_the_role() {
+        let mut host = test_host();
+        let handle = handle();
+
+        host.connect(Instant::ZERO, peer()).unwrap();
+        let create = host.poll_command().expect("create connection");
+        host.handle_command_status(Status::SUCCESS, 1, create.opcode())
+            .unwrap();
+        host.handle_role_change(Status::SUCCESS, peer(), Role::Peripheral);
+        host.handle_connection_complete(
+            Status::SUCCESS,
+            handle,
+            peer(),
+            ACL_LINK_TYPE,
+            EncryptionEnabled::Off,
+        )
+        .unwrap();
+
+        assert_eq!(
+            host.poll_event(),
+            Some(Event::Connected {
+                handle,
+                addr: peer(),
+                role: Role::Peripheral,
+                encryption: EncryptionEnabled::Off,
+            })
+        );
+        assert_eq!(host.gap.connection(handle).unwrap().role, Role::Peripheral);
+        assert!(matches!(
+            host.poll_command(),
+            Some(Command::ReadRemoteSupportedFeatures(h)) if h == handle
+        ));
+    }
+
+    #[test]
+    fn connection_complete_encryption_is_reported_in_connected() {
+        let mut host = test_host();
+        let handle = handle();
+
+        host.connect(Instant::ZERO, peer()).unwrap();
+        host.handle_connection_complete(
+            Status::SUCCESS,
+            handle,
+            peer(),
+            ACL_LINK_TYPE,
+            EncryptionEnabled::On,
+        )
+        .unwrap();
+
+        assert_eq!(
+            host.poll_event(),
+            Some(Event::Connected {
+                handle,
+                addr: peer(),
+                role: Role::Central,
+                encryption: EncryptionEnabled::On,
+            })
+        );
+        assert_eq!(
+            host.gap.connection(handle).unwrap().security.encryption,
+            EncryptionEnabled::On
+        );
+    }
+
+    #[test]
+    fn cancelled_remote_name_still_reports_completion() {
+        let mut host = test_host();
+
+        host.remote_name(Instant::ZERO, peer()).unwrap();
+        let command = host.poll_command().expect("remote name request");
+        assert_eq!(
+            command.opcode(),
+            bt_core::hci::codes::op::REMOTE_NAME_REQUEST
+        );
+        host.handle_command_status(Status::SUCCESS, 1, command.opcode())
+            .unwrap();
+
+        host.cancel_remote_name(peer()).unwrap();
+        let cancel = host.poll_command().expect("remote name cancel");
+        assert_eq!(
+            cancel.opcode(),
+            bt_core::hci::codes::op::REMOTE_NAME_REQUEST_CANCEL
+        );
+        host.handle_command_complete(1, cancel.opcode(), &[Status::SUCCESS.raw()])
+            .unwrap();
+
+        let mut params = [0u8; 1 + 6 + 248];
+        params[0] = Status::UNKNOWN_CONNECTION_IDENTIFIER.raw();
+        params[1..7].copy_from_slice(&peer().octets());
+        host.handle_hci_event(
+            Instant::ZERO,
+            bt_core::hci::codes::event_code::REMOTE_NAME_REQUEST_COMPLETE,
+            &params,
+        )
+        .unwrap();
+
+        assert_eq!(
+            host.poll_event(),
+            Some(Event::RemoteName {
+                addr: peer(),
+                status: Status::UNKNOWN_CONNECTION_IDENTIFIER,
+                name: None,
+                raw: &[],
+            })
+        );
+    }
+
+    #[test]
+    fn cancelled_remote_name_preserves_a_racing_name() {
+        let mut host = test_host();
+
+        host.remote_name(Instant::ZERO, peer()).unwrap();
+        let command = host.poll_command().expect("remote name request");
+        host.handle_command_status(Status::SUCCESS, 1, command.opcode())
+            .unwrap();
+        host.cancel_remote_name(peer()).unwrap();
+
+        let mut params = [0u8; 1 + 6 + 248];
+        params[0] = Status::SUCCESS.raw();
+        params[1..7].copy_from_slice(&peer().octets());
+        params[7..16].copy_from_slice(b"Peer Name");
+        host.handle_hci_event(
+            Instant::ZERO,
+            bt_core::hci::codes::event_code::REMOTE_NAME_REQUEST_COMPLETE,
+            &params,
+        )
+        .unwrap();
+
+        assert_eq!(
+            host.poll_event(),
+            Some(Event::RemoteName {
+                addr: peer(),
+                status: Status::SUCCESS,
+                name: Some("Peer Name"),
+                raw: b"Peer Name",
+            })
+        );
     }
 }

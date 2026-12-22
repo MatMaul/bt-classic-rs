@@ -77,6 +77,7 @@ pub(super) fn start_source<B: Backend>(
                     handle,
                     addr: PEER_ADDR,
                     role: Role::Central,
+                    encryption: Default::default(),
                 },
             )
             .map_err(|error| format!("deliver connected event: {error:?}"))?,
@@ -195,6 +196,7 @@ pub(super) fn start_sink<B: Backend>(
                     handle: secured,
                     addr: PEER_ADDR,
                     role: Role::Central,
+                    encryption: Default::default(),
                 },
             )
             .map_err(|error| format!("deliver connected event: {error:?}"))?;

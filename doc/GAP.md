@@ -94,7 +94,13 @@ Activity` and `Write Inquiry/Page Scan Type`.
   (bit 15) set in `Remote Name Request` and `Create Connection` (Vol 4 Part E
   §7.1.5, §7.1.19).
 - `Remote Name Request Complete` trims at the first NUL, validates UTF-8, and
-  stores a bounded name.
+  stores a bounded name. `Event::RemoteName` carries the controller's
+  `Status`; an empty name can still be a successful completion.
+- `cancel_remote_name(addr)` sends `Remote Name Request Cancel` but keeps the
+  pending request until the mandatory `Remote Name Request Complete` arrives.
+  The outcome (including a successful name that raced the cancel, or the
+  `Unknown Connection Identifier` cancellation status) is still reported
+  through `Event::RemoteName` (Vol 4 Part E §7.1.20).
 - The cache is keyed by `BdAddr` and stores address, CoD, RSSI, name, last-seen
   time, and EIR.
 - Evict the oldest/least-recently-seen entry unless it is referenced by an
@@ -118,8 +124,8 @@ Outbound:
 
 - `connect(addr)` rejects duplicate pending/connected addresses, sends `Create
   Connection`, and tracks a timeout.
-- On success, allocate a connection, emit `Event::Connected`, and queue
-  link-information discovery.
+- On success, allocate a connection, emit `Event::Connected` with the
+  `Connection Complete` encryption state, and queue link-information discovery.
 - On failure, release pending state and emit `Event::ConnectionFailed`.
 - `cancel_connect` sends `Create Connection Cancel` and tolerates a late
   completion until the original connect deadline.
@@ -143,7 +149,13 @@ Completion:
   event; the host queues a `Disconnect` for the unexpected link. An inbound
   request the application has not accepted counts as unmatched.
 - The role of an accepted inbound link comes from the accept request; the paged
-  device is the `Peripheral` unless a role switch occurred.
+  device is the `Peripheral` unless a role switch occurred. `Accept Connection
+  Request` and `Create Connection` only request a role, so when a setup-time
+  switch is possible the host queries `Role Discovery` before applying
+  role-dependent policy (for example the Central-only supervision timeout) and
+  reports a different controller role through `Event::RoleChanged`.
+- A `Role Change` event that arrives before `Connection Complete` is retained
+  with the pending procedure and applied to the new connection.
 
 Disconnection:
 
@@ -154,11 +166,13 @@ Disconnection:
 
 Roles:
 
-- Track the requested role and update it on `Role Change`.
-- Emit `Event::RoleChanged { handle, addr, role }` when a successful
-  `Role Change` reports a different role for a known link, so applications that
-  act on `Event::Connected` observe later switches.
-- Use `Role Discovery` if needed.
+- Track the requested role and update it on `Role Change`. The host queries
+  `Role Discovery` after a setup that could have performed a role switch.
+- Emit `Event::RoleChanged { handle, addr, role, status }` for every `Role Change`
+  event on a known link. A failed role change keeps the stored role and
+  carries the failure status; a successful change resets the cached supervision
+  timeout (Vol 2 Part C §4.4.2) and re-applies the configured value when the
+  local device becomes Central.
 - Do not drive role-switch policy; `HostConfig::allow_role_switch` only controls
   whether the peer may switch roles during connection setup (Vol 4 Part E
   §7.1.5).

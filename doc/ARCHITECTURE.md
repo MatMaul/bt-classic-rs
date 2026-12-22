@@ -532,9 +532,11 @@ does not poll a second outbound packet until that one is delivered.
   the ACL header and serialize the synchronous header before constructing a
   core `ConnHandle`. `RawCommand`, `RawAcl`, and `RawSync` write packet bodies
   only: H4 transports such as `bt-hci-serial` add the packet indicator.
-- **Adapter buffers:** the receive buffer must hold four ACL header octets plus
-  the controller ACL MTU, and the SCO buffer must hold a complete
-  `max_sco_packet` because synchronous packets are never fragmented.
+- **Adapter buffers:** the receive buffer must be sized for
+  `Host::MAX_CONTROLLER_PACKET`, which covers four ACL header octets plus the
+  controller ACL MTU, the mandatory 258-octet HCI Event packet (Vol 4 Part E
+  §5.4.4), and a complete synchronous packet. The SCO buffer must hold a
+  complete `max_sco_packet` because synchronous packets are never fragmented.
   `poll_acl` and `poll_sco` borrow their buffers until the packet is written.
 
 ## Risks and open decisions

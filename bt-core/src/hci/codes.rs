@@ -496,7 +496,8 @@ wire_statuses! {
 }
 
 impl Status {
-    /// Host-internal: the command did not complete before the timeout.
+    /// Host-internal: the command did not complete before the timeout, or was
+    /// abandoned by the host before reaching the controller.
     ///
     /// This value is synthesized by the host stack and is never sent by a
     /// controller.

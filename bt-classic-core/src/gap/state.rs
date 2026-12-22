@@ -49,6 +49,15 @@ impl InquiryState {
 pub(crate) struct PendingConnect {
     /// Remote address.
     pub addr: BdAddr,
+    /// Whether the `Create Connection` command allowed a setup-time role
+    /// switch (`Allow_Role_Switch`, Vol 4 Part E §7.1.5).
+    ///
+    /// The resulting role is only known after `Role Discovery` when this is
+    /// true; a link created with the flag clear is definitively Central.
+    pub allow_role_switch: bool,
+    /// Current role reported by a `Role Change` event that raced ahead of
+    /// `Connection Complete`.
+    pub observed_role: Option<Role>,
     /// Host-side safety deadline.
     pub deadline: Instant,
 }
@@ -62,6 +71,9 @@ pub(crate) struct PendingIncoming {
     pub class_of_device: ClassOfDevice,
     /// Role requested by `accept_connection`, if accepted.
     pub role: Option<Role>,
+    /// Current role reported by a `Role Change` event that raced ahead of
+    /// `Connection Complete`.
+    pub observed_role: Option<Role>,
     /// Connection accept timeout deadline.
     pub deadline: Instant,
 }
@@ -73,6 +85,12 @@ pub(crate) struct PendingRemoteName {
     pub addr: BdAddr,
     /// Host-side safety deadline.
     pub deadline: Instant,
+    /// Whether the application requested cancellation.
+    ///
+    /// The entry is kept until the controller sends the mandatory
+    /// `Remote Name Request Complete` event, so a completion that races the
+    /// cancel is not lost (Vol 4 Part E §7.1.20).
+    pub cancelled: bool,
 }
 
 /// The most recent remote-name result.

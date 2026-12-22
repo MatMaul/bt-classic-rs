@@ -1675,6 +1675,7 @@ mod tests {
                 handle,
                 addr: BdAddr::NULL,
                 role: Role::Central,
+                encryption: bt_classic_core::EncryptionEnabled::Off,
             },
         )
         .unwrap();

@@ -125,6 +125,8 @@ impl<
         // Capacity was checked above.
         let _ = self.gap.pending_connects.push(PendingConnect {
             addr,
+            allow_role_switch: self.config.allow_role_switch,
+            observed_role: None,
             deadline: now.wrapping_add(self.config.connect_timeout),
         });
         Ok(())
@@ -255,11 +257,20 @@ impl<
         self.gap.pending_remote_name = Some(PendingRemoteName {
             addr,
             deadline: now.wrapping_add(self.timeout_from_slots(self.config.page_timeout)),
+            cancelled: false,
         });
         Ok(())
     }
 
     /// Cancels an outstanding remote name request.
+    ///
+    /// The controller still sends `Remote Name Request Complete` after the
+    /// cancel completes, with `Unknown Connection Identifier` (0x02) when the
+    /// cancellation took effect or the request's own result when it raced the
+    /// cancel (Vol 4 Part E §7.1.20). The pending request is therefore kept
+    /// until that event arrives and the outcome is still reported through
+    /// [`Event::RemoteName`]. Returns [`Error::WouldBlock`] when a cancellation
+    /// is already outstanding.
     pub fn cancel_remote_name(&mut self, addr: BdAddr) -> Result<(), Error> {
         self.require_ready()?;
         let Some(pending) = self.gap.pending_remote_name else {
@@ -268,12 +279,17 @@ impl<
         if pending.addr != addr {
             return Err(Error::NotFound);
         }
+        if pending.cancelled {
+            return Err(Error::WouldBlock);
+        }
 
         self.enqueue_command(
             CommandContext::GapRemoteNameCancel(addr),
             Command::RemoteNameRequestCancel(addr),
         )?;
-        self.gap.pending_remote_name = None;
+        if let Some(pending) = self.gap.pending_remote_name.as_mut() {
+            pending.cancelled = true;
+        }
         Ok(())
     }
 

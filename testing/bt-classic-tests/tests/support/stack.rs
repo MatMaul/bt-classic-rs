@@ -40,6 +40,13 @@ pub fn complete_link_info(
         }
         for command in commands {
             match command.opcode {
+                op::ROLE_DISCOVERY => {
+                    let role = stack
+                        .connection(handle)
+                        .map(|connection| connection.role)
+                        .unwrap_or(Role::Central);
+                    controller.role_discovery_complete(stack, now, handle, role);
+                }
                 op::READ_REMOTE_SUPPORTED_FEATURES => {
                     controller.command_status(stack, now, command.opcode, Status::SUCCESS);
                     // Page 0 with the Extended Features bit (bit 63) set and

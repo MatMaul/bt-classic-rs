@@ -68,7 +68,9 @@ impl<
         // configuration command reports that it was not applied. Security
         // prompts were already invalidated by `forget_controller_state`, so a
         // queued reply no longer has a controller prompt to answer.
-        self.in_flight = None;
+        if let Some(in_flight) = self.in_flight.take() {
+            self.report_abandoned_command(in_flight.context, Status::HOST_TIMEOUT);
+        }
         self.fail_queued_commands();
 
         // `HCI_Reset` returns the controller to its defaults, so the cached
@@ -95,10 +97,28 @@ impl<
     /// teardown effects still fire: L2CAP channels report `ChannelClosed`,
     /// outstanding ACL/SCO credits are refunded, and the application observes
     /// `Disconnected`/`ScoDisconnected`. Connection attempts and security
-    /// prompts from the old controller session are cancelled, and the queued
-    /// events are drained because they may describe links that no longer exist.
+    /// prompts from the old controller session are cancelled, and link-scoped
+    /// queued events are drained because they may describe links that no longer
+    /// exist. Unconsumed command outcome failures are kept so the application
+    /// still observes them after recovery.
     fn forget_controller_state(&mut self, reason: Status) {
-        self.events.clear();
+        // Drop link-scoped events queued for the old controller session, but
+        // preserve command outcome failures the application has not observed
+        // yet (for example a command abandoned by a fault before `retry_init`).
+        let mut kept: Deque<EventMeta, MAX_EVENTS> = Deque::new();
+        while let Some(event) = self.events.pop_front() {
+            let keep = match event {
+                EventMeta::ConfigChanged { status, .. } => !status.is_success(),
+                EventMeta::InitFailed { .. }
+                | EventMeta::SecurityReplyFailed { .. }
+                | EventMeta::HardwareError { .. } => true,
+                _ => false,
+            };
+            if keep {
+                let _ = kept.push_back(event);
+            }
+        }
+        self.events = kept;
         self.pending_payload = None;
         self.sco_delivered = None;
 
@@ -807,6 +827,13 @@ impl<
     pub(super) fn enter_controller_fault(&mut self) {
         match self.init {
             InitState::Complete | InitState::Running(_) => {
+                // The in-flight command will never receive its response. Report
+                // its outcome now so recovery through `retry_init` is
+                // deterministic instead of depending on which deadline expires
+                // first.
+                if let Some(in_flight) = self.in_flight.take() {
+                    self.report_abandoned_command(in_flight.context, Status::HOST_TIMEOUT);
+                }
                 self.init = InitState::Faulted;
                 // Queued commands belong to the old controller session. The
                 // reset path replaces them rather than retrying completions

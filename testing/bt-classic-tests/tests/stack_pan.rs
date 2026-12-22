@@ -153,6 +153,7 @@ impl Harness {
                     handle: self.pair.handle,
                     addr: PEER_A,
                     role: Role::Central,
+                    encryption: Default::default(),
                 },
             )
             .unwrap();
@@ -163,6 +164,7 @@ impl Harness {
                     handle: self.pair.handle,
                     addr: PEER_B,
                     role: Role::Peripheral,
+                    encryption: Default::default(),
                 },
             )
             .unwrap();
@@ -501,6 +503,7 @@ fn an_acceptor_that_is_not_listening_rejects_the_channel() {
                 handle: pair.handle,
                 addr: PEER_A,
                 role: Role::Central,
+                encryption: Default::default(),
             },
         )
         .unwrap();
@@ -511,6 +514,7 @@ fn an_acceptor_that_is_not_listening_rejects_the_channel() {
                 handle: pair.handle,
                 addr: PEER_B,
                 role: Role::Peripheral,
+                encryption: Default::default(),
             },
         )
         .unwrap();

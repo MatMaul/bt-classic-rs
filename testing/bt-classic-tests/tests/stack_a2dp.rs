@@ -81,6 +81,7 @@ impl Harness {
                     handle,
                     addr: addr_b,
                     role: Role::Central,
+                    encryption: Default::default(),
                 },
             )
             .unwrap();
@@ -92,6 +93,7 @@ impl Harness {
                     handle,
                     addr: addr_a,
                     role: Role::Peripheral,
+                    encryption: Default::default(),
                 },
             )
             .unwrap();

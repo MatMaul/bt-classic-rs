@@ -2411,8 +2411,12 @@ fn auto_security_starts_authentication_on_connection_complete() {
 
     controller.connection_complete(&mut stack, now, Status::SUCCESS, handle, PEER, 0x01, false);
 
-    // Link discovery is queued first; once it is acknowledged the security
-    // policy queues authentication without any application call.
+    // Role discovery is queued first because the accepted role requested a
+    // setup-time role switch; once it resolves, link discovery and the
+    // security policy proceed.
+    let command = poll_one(&mut stack);
+    assert_eq!(command.opcode(), op::ROLE_DISCOVERY);
+    controller.role_discovery_complete(&mut stack, now, handle, bt_core::Role::Central);
     let command = poll_one(&mut stack);
     assert_eq!(command.opcode(), op::READ_REMOTE_SUPPORTED_FEATURES);
     controller.command_status(&mut stack, now, command.opcode(), Status::SUCCESS);
@@ -2442,6 +2446,9 @@ fn auto_security_is_opt_in() {
 
     controller.connection_complete(&mut stack, now, Status::SUCCESS, handle, PEER, 0x01, false);
 
+    let command = poll_one(&mut stack);
+    assert_eq!(command.opcode(), op::ROLE_DISCOVERY);
+    controller.role_discovery_complete(&mut stack, now, handle, bt_core::Role::Central);
     let command = poll_one(&mut stack);
     assert_eq!(command.opcode(), op::READ_REMOTE_SUPPORTED_FEATURES);
     controller.command_status(&mut stack, now, command.opcode(), Status::SUCCESS);

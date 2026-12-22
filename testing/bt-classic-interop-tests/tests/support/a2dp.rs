@@ -439,6 +439,7 @@ impl SourceHarness {
                         handle,
                         addr: PEER_ADDR,
                         role: Role::Central,
+                        encryption: Default::default(),
                     },
                 )
                 .map_err(|error| format!("deliver connected event: {error:?}"))?;

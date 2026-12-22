@@ -667,11 +667,16 @@ impl<
         if let Some(pending) = self.gap.pending_remote_name
             && Instant::reached(now, pending.deadline)
         {
-            self.finish_remote_name(pending.addr, Status::HOST_TIMEOUT);
+            self.finish_remote_name(pending.addr, Status::HOST_TIMEOUT, true);
         }
 
         self.expire_security_procedures(now);
         for request in self.gap.expire_security_requests(now) {
+            // An outstanding reply command reports its own failure when it is
+            // dropped or times out; emitting here too would duplicate it.
+            if self.security_reply_pending(request.addr, Some(request.kind)) {
+                continue;
+            }
             warn!(
                 "security",
                 "security prompt expired",

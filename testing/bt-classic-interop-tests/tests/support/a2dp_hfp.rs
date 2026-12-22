@@ -379,6 +379,7 @@ impl A2dpHfpHarness {
                     handle,
                     addr: PEER_ADDR,
                     role: bt_core::Role::Central,
+                    encryption: Default::default(),
                 },
             )
             .map_err(|error| format!("deliver connected event to the source: {error:?}"))?;
@@ -391,6 +392,7 @@ impl A2dpHfpHarness {
                 handle,
                 addr: PEER_ADDR,
                 role: bt_core::Role::Central,
+                encryption: Default::default(),
             },
         )
         .map_err(|error| format!("deliver connected event to the HFP endpoint: {error:?}"))?;

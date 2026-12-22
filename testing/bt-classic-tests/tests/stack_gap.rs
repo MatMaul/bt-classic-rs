@@ -271,8 +271,14 @@ fn remote_name_updates_the_device_cache() {
 
     controller.remote_name_request_complete(&mut stack, now, Status::SUCCESS, PEER, b"Peer Device");
     match stack.poll_event().unwrap() {
-        Event::RemoteName { addr, name, raw } => {
+        Event::RemoteName {
+            addr,
+            status,
+            name,
+            raw,
+        } => {
             assert_eq!(addr, PEER);
+            assert_eq!(status, Status::SUCCESS);
             assert_eq!(name, Some("Peer Device"));
             assert_eq!(raw, b"Peer Device");
         }
@@ -389,6 +395,7 @@ fn outbound_connection_discovers_link_information_and_disconnects() {
             handle,
             addr: PEER,
             role: Role::Central,
+            encryption: Default::default(),
         })
     );
 
@@ -419,6 +426,7 @@ fn outbound_connection_discovers_link_information_and_disconnects() {
             handle,
             addr: PEER,
             role: Role::Peripheral,
+            status: Status::SUCCESS,
         })
     );
     assert_eq!(stack.connection(handle).unwrap().role, Role::Peripheral);
@@ -714,6 +722,7 @@ fn cancel_connect_tolerates_a_late_completion() {
             handle,
             addr: PEER,
             role: Role::Central,
+            encryption: Default::default(),
         })
     );
 
@@ -771,6 +780,7 @@ fn inbound_connection_can_be_accepted() {
             handle,
             addr: PEER,
             role: Role::Peripheral,
+            encryption: Default::default(),
         })
     );
 
@@ -940,6 +950,13 @@ fn link_supervision_timeout_is_applied_to_new_links() {
         stack.poll_event(),
         Some(Event::Connected { handle: h, .. }) if h == handle
     ));
+
+    // The setup-time role switch may change the role, so the host queries the
+    // controller before writing the Central-only supervision timeout.
+    let commands = controller.poll_commands(&mut stack);
+    assert_eq!(commands.len(), 1);
+    assert_eq!(commands[0].opcode, op::ROLE_DISCOVERY);
+    controller.role_discovery_complete(&mut stack, now, handle, Role::Central);
 
     let commands = controller.poll_commands(&mut stack);
     assert_eq!(commands.len(), 1);
@@ -1118,6 +1135,7 @@ fn auto_accept_connects_without_an_application_request() {
             handle,
             addr: PEER,
             role: Role::Peripheral,
+            encryption: Default::default(),
         })
     );
 
@@ -1161,6 +1179,7 @@ fn auto_accept_uses_the_configured_role() {
             handle,
             addr: PEER,
             role: Role::Central,
+            encryption: Default::default(),
         })
     );
 

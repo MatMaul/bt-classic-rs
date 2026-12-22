@@ -110,6 +110,7 @@ impl CoreRecord {
                 handle: *handle,
                 addr: *addr,
                 role: Role::Central,
+                encryption: bt_classic_core::EncryptionEnabled::Off,
             },
             Self::Request { handle, cid, psm } => CoreEvent::L2capChannelRequest {
                 handle: *handle,

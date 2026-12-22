@@ -295,7 +295,6 @@ fn is_async_command(opcode: u16) -> bool {
             | op::READ_REMOTE_EXTENDED_FEATURES
             | op::READ_REMOTE_VERSION_INFORMATION
             | op::READ_CLOCK_OFFSET
-            | op::ROLE_DISCOVERY
             | op::SETUP_SYNCHRONOUS_CONNECTION
             | op::ACCEPT_SYNCHRONOUS_CONNECTION_REQUEST
             | op::REJECT_SYNCHRONOUS_CONNECTION_REQUEST
@@ -333,6 +332,11 @@ fn responses_for_command(command: &[u8]) -> Vec<Vec<u8>> {
             params.extend_from_slice(&[0xff; 8]);
         }
         op::READ_VOICE_SETTING => params.extend_from_slice(&0x0060u16.to_le_bytes()),
+        op::ROLE_DISCOVERY => {
+            // Echo the handle and report the Central role.
+            params.extend_from_slice(&command[3..5]);
+            params.push(0x00);
+        }
         _ => {}
     }
 
@@ -673,6 +677,10 @@ struct PairingApp {
     injected: bool,
     /// Queued for the runner to apply after `service`.
     action: Option<HostAction>,
+    /// A host action was returned to the runner.
+    action_returned: bool,
+    /// Service passes run after the action was applied.
+    settled_passes: u8,
     /// The accepted prompt reached the application.
     io_requested: bool,
     replied: bool,
@@ -689,6 +697,8 @@ impl PairingApp {
             connected: false,
             injected: false,
             action: None,
+            action_returned: false,
+            settled_passes: 0,
             io_requested: false,
             replied: false,
             rejected: false,
@@ -743,18 +753,24 @@ impl Application for PairingApp {
             host.reply_io_capability(self.target, IoCapabilities::NoInputNoOutput)?;
             self.replied = true;
         }
+        if self.action_returned {
+            // Wait for the command-status round trip before finishing so the
+            // reply queued by the action can be written.
+            self.settled_passes = self.settled_passes.saturating_add(1);
+        }
         Ok(())
     }
 
     fn poll_host_action(&mut self) -> Option<HostAction> {
-        self.action.take()
+        let action = self.action.take();
+        if action.is_some() {
+            self.action_returned = true;
+        }
+        action
     }
 
     fn finished(&self) -> bool {
-        match self.decision {
-            PairingDecision::Accept => self.replied,
-            PairingDecision::Reject => self.rejected,
-        }
+        self.settled_passes >= 2
     }
 }
 

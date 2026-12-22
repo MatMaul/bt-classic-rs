@@ -75,7 +75,7 @@ use events::EventMeta;
 use init::InitState;
 
 /// The maximum number of queued HCI commands.
-const MAX_PENDING_COMMANDS: usize = 4;
+const MAX_PENDING_COMMANDS: usize = 8;
 
 /// Maximum number of unknown handles whose inbound ACL buffers are awaiting a
 /// `Host Number Of Completed Packets` command.
@@ -842,10 +842,27 @@ impl<
 
     /// Maximum inbound controller packet, in octets, including the type octet.
     ///
-    /// This is the receive buffer a transport needs for one complete ACL
-    /// packet: one type octet, four ACL header octets, and `ACL_MTU` payload.
-    /// Events and synchronous packets are smaller.
-    pub const MAX_CONTROLLER_PACKET: usize = ACL_MTU + 5;
+    /// This is the receive buffer a transport needs for one complete packet
+    /// from the controller. It is the largest of:
+    ///
+    /// - one HCI ACL Data packet: one type octet, four header octets, and
+    ///   `ACL_MTU` payload (Vol 4 Part E §5.4.2);
+    /// - one HCI Event packet: one type octet, two header octets, and the 255
+    ///   parameter octets the Host must be able to accept (Vol 4 Part E
+    ///   §5.4.4);
+    /// - one HCI Synchronous Data packet: one type octet, three header octets,
+    ///   and at most `min(SCO_MTU, 255)` payload (Vol 4 Part E §5.4.3).
+    ///
+    /// A small `ACL_MTU` therefore does not shrink the buffer below the
+    /// mandatory 258-octet event packet or the synchronous packet bound.
+    pub const MAX_CONTROLLER_PACKET: usize = {
+        let acl = ACL_MTU + 5;
+        let event = 258;
+        let sync_payload = if SCO_MTU > 255 { 255 } else { SCO_MTU };
+        let sync = 4 + sync_payload;
+        let largest = if acl > event { acl } else { event };
+        if largest > sync { largest } else { sync }
+    };
 
     /// Creates a stack in the uninitialized state.
     #[must_use]
@@ -1764,6 +1781,146 @@ mod tests {
             ..HostConfig::default()
         });
         assert_eq!(stack.config.link_supervision_timeout, Some(0));
+    }
+
+    #[test]
+    fn max_controller_packet_covers_event_and_synchronous_bounds() {
+        assert_eq!(Host::<4, 8, 16, 672, 16>::MAX_CONTROLLER_PACKET, 258);
+        assert_eq!(Host::<4, 8, 1024, 672, 16, 64>::MAX_CONTROLLER_PACKET, 1029);
+        assert_eq!(Host::<4, 8, 16, 672, 16, 300>::MAX_CONTROLLER_PACKET, 259);
+    }
+
+    #[test]
+    fn fault_reports_an_in_flight_command_failure() {
+        let now = Instant::from_micros(0);
+        let mut stack = test_stack();
+        stack.init = InitState::Complete;
+        stack.hci.command_credits = 1;
+
+        stack.set_page_timeout(0x1234).unwrap();
+        let _ = stack.poll_command().expect("page timeout command");
+        stack
+            .handle_hci_event(
+                now,
+                bt_core::hci::codes::event_code::HARDWARE_ERROR,
+                &[0x42],
+            )
+            .unwrap();
+
+        assert_eq!(
+            stack.poll_event(),
+            Some(Event::HardwareError { code: 0x42 })
+        );
+        assert_eq!(
+            stack.poll_event(),
+            Some(Event::ConfigChanged {
+                kind: ConfigKind::PageTimeout,
+                status: Status::HOST_TIMEOUT,
+            })
+        );
+        assert!(stack.poll_event().is_none());
+    }
+
+    #[test]
+    fn retry_init_keeps_pending_command_failure_event() {
+        let now = Instant::from_micros(0);
+        let mut stack = test_stack();
+        stack.init = InitState::Complete;
+        stack.hci.command_credits = 1;
+
+        stack.set_page_timeout(0x1234).unwrap();
+        let _ = stack.poll_command().expect("page timeout command");
+        stack
+            .handle_hci_event(
+                now,
+                bt_core::hci::codes::event_code::HARDWARE_ERROR,
+                &[0x42],
+            )
+            .unwrap();
+        assert_eq!(
+            stack.poll_event(),
+            Some(Event::HardwareError { code: 0x42 })
+        );
+
+        assert!(stack.retry_init(now));
+        assert_eq!(
+            stack.poll_event(),
+            Some(Event::ConfigChanged {
+                kind: ConfigKind::PageTimeout,
+                status: Status::HOST_TIMEOUT,
+            })
+        );
+    }
+
+    #[test]
+    fn stale_queued_link_supervision_reports_failure() {
+        let now = Instant::from_micros(0);
+        let mut stack = test_stack();
+        stack.init = InitState::Complete;
+        stack.hci.command_credits = 1;
+        stack.config.allow_role_switch = false;
+        let handle = ConnHandle::new(3).unwrap();
+        let addr = BdAddr::new([6, 5, 4, 3, 2, 1]);
+
+        stack.connect(now, addr).unwrap();
+        stack
+            .handle_connection_complete(
+                Status::SUCCESS,
+                handle,
+                addr,
+                ACL_LINK_TYPE,
+                EncryptionEnabled::Off,
+            )
+            .unwrap();
+        let _ = stack.poll_event();
+        stack.commands.clear();
+
+        stack.set_link_supervision_timeout(handle, 0x2000).unwrap();
+        stack.drop_lost_link(handle, Status::REMOTE_USER_TERMINATED_CONNECTION);
+
+        assert!(stack.poll_command().is_none());
+        assert_eq!(
+            stack.poll_event(),
+            Some(Event::Disconnected {
+                handle,
+                addr,
+                reason: Status::REMOTE_USER_TERMINATED_CONNECTION,
+            })
+        );
+        assert_eq!(
+            stack.poll_event(),
+            Some(Event::ConfigChanged {
+                kind: ConfigKind::LinkSupervisionTimeout,
+                status: Status::HOST_TIMEOUT,
+            })
+        );
+    }
+
+    #[test]
+    fn stale_queued_security_reply_reports_failure() {
+        let mut stack = test_stack();
+        stack.init = InitState::Complete;
+        stack.hci.command_credits = 1;
+        let addr = BdAddr::new([6, 5, 4, 3, 2, 1]);
+
+        stack.handle_link_key_request(addr);
+        let _ = stack.poll_event();
+        stack
+            .reply_link_key(addr, &LinkKey::new([0x5a; 16]), None)
+            .unwrap();
+        // The prompt disappears (for example when the link is torn down)
+        // before the queued reply reaches the controller.
+        stack.gap.remove_security_requests(addr);
+
+        assert!(stack.poll_command().is_none());
+        assert_eq!(
+            stack.poll_event(),
+            Some(Event::SecurityReplyFailed {
+                addr,
+                kind: crate::gap::SecurityRequestKind::LinkKey,
+                status: Status::HOST_TIMEOUT,
+            })
+        );
     }
 
     #[test]
