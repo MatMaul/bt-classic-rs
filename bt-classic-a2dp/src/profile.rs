@@ -10,7 +10,8 @@ use bt_classic_core::{
 };
 use bt_core::{ConnHandle, Status, well_known};
 
-use crate::avdtp::signal::category;
+use crate::avdtp::signal::{self, category};
+use crate::avdtp::{CapabilityRejection, ProtocolError};
 use crate::error::Error;
 use crate::sdp::{self, RecordInfo};
 
@@ -321,6 +322,179 @@ impl SdpDiscovery {
     }
 }
 
+/// A2DP codec-specific error codes from GAVDP/A2DP Table 5.5.
+mod error_code {
+    pub const INVALID_CODEC_TYPE: u8 = 0xC1;
+    pub const NOT_SUPPORTED_CODEC_TYPE: u8 = 0xC2;
+    pub const INVALID_SAMPLING_FREQUENCY: u8 = 0xC3;
+    pub const NOT_SUPPORTED_SAMPLING_FREQUENCY: u8 = 0xC4;
+    pub const INVALID_CHANNEL_MODE: u8 = 0xC5;
+    pub const NOT_SUPPORTED_CHANNEL_MODE: u8 = 0xC6;
+    pub const INVALID_SUBBANDS: u8 = 0xC7;
+    pub const NOT_SUPPORTED_SUBBANDS: u8 = 0xC8;
+    pub const INVALID_ALLOCATION_METHOD: u8 = 0xC9;
+    pub const NOT_SUPPORTED_ALLOCATION_METHOD: u8 = 0xCA;
+    pub const INVALID_MINIMUM_BITPOOL: u8 = 0xCB;
+    pub const NOT_SUPPORTED_MINIMUM_BITPOOL: u8 = 0xCC;
+    pub const INVALID_MAXIMUM_BITPOOL: u8 = 0xCD;
+    pub const NOT_SUPPORTED_MAXIMUM_BITPOOL: u8 = 0xCE;
+    pub const INVALID_BLOCK_LENGTH: u8 = 0xDD;
+    pub const INVALID_CP_TYPE: u8 = 0xE0;
+    pub const INVALID_CP_FORMAT: u8 = 0xE1;
+    pub const NOT_SUPPORTED_CODEC_PARAMETER: u8 = 0xE3;
+}
+
+fn configuration_error(error: bt_classic_sbc::ConfigurationError) -> ProtocolError {
+    use bt_classic_sbc::ConfigurationError as E;
+    let code = match error {
+        E::InvalidLength => return ProtocolError::BadPayloadFormat,
+        E::InvalidSamplingFrequency => error_code::INVALID_SAMPLING_FREQUENCY,
+        E::UnsupportedSamplingFrequency => error_code::NOT_SUPPORTED_SAMPLING_FREQUENCY,
+        E::InvalidChannelMode => error_code::INVALID_CHANNEL_MODE,
+        E::UnsupportedChannelMode => error_code::NOT_SUPPORTED_CHANNEL_MODE,
+        E::InvalidBlockLength => error_code::INVALID_BLOCK_LENGTH,
+        E::UnsupportedBlockLength => error_code::NOT_SUPPORTED_CODEC_PARAMETER,
+        E::InvalidSubbands => error_code::INVALID_SUBBANDS,
+        E::UnsupportedSubbands => error_code::NOT_SUPPORTED_SUBBANDS,
+        E::InvalidAllocationMethod => error_code::INVALID_ALLOCATION_METHOD,
+        E::UnsupportedAllocationMethod => error_code::NOT_SUPPORTED_ALLOCATION_METHOD,
+        E::InvalidMinimumBitpool => error_code::INVALID_MINIMUM_BITPOOL,
+        E::UnsupportedMinimumBitpool => error_code::NOT_SUPPORTED_MINIMUM_BITPOOL,
+        E::InvalidMaximumBitpool => error_code::INVALID_MAXIMUM_BITPOOL,
+        E::UnsupportedMaximumBitpool => error_code::NOT_SUPPORTED_MAXIMUM_BITPOOL,
+    };
+    ProtocolError::CodecSpecific(code)
+}
+
+fn validate_sbc_media_codec(
+    local: &bt_classic_sbc::Capabilities,
+    data: &[u8],
+) -> Result<(), CapabilityRejection> {
+    let reject = |error| CapabilityRejection::new(category::MEDIA_CODEC, error);
+    if data.len() < 2 || data[0] != bt_classic_sbc::capabilities::MEDIA_TYPE_AUDIO {
+        return Err(reject(ProtocolError::BadPayloadFormat));
+    }
+    let codec_type = data[1];
+    if codec_type != bt_classic_sbc::capabilities::CODEC_TYPE_SBC {
+        let code = if (0x05..0xFF).contains(&codec_type) {
+            error_code::INVALID_CODEC_TYPE
+        } else {
+            error_code::NOT_SUPPORTED_CODEC_TYPE
+        };
+        return Err(reject(ProtocolError::CodecSpecific(code)));
+    }
+    if data.len() != bt_classic_sbc::CAPABILITY_LEN {
+        return Err(reject(ProtocolError::BadPayloadFormat));
+    }
+    bt_classic_sbc::Configuration::decode_against(&data[2..], local)
+        .map_err(|error| reject(configuration_error(error)))?;
+    Ok(())
+}
+
+/// A2DP capability validator registered with the AVDTP session.
+///
+/// It validates SBC codec parameters, content protection (unsupported), and
+/// the capability categories that the A2DP profile implements before the ACP
+/// accepts a Set Configuration or Reconfigure request.
+pub(crate) fn validate_a2dp_capabilities(
+    local_capabilities: &[u8],
+    requested: &[u8],
+    reconfigure: bool,
+) -> Result<(), CapabilityRejection> {
+    let local_codec = signal::find_capability(local_capabilities, category::MEDIA_CODEC).ok_or(
+        CapabilityRejection::new(
+            category::MEDIA_CODEC,
+            ProtocolError::UnsupportedConfiguration,
+        ),
+    )?;
+    let local_sbc = bt_classic_sbc::Capabilities::decode(local_codec).map_err(|_| {
+        CapabilityRejection::new(
+            category::MEDIA_CODEC,
+            ProtocolError::UnsupportedConfiguration,
+        )
+    })?;
+    let mut has_codec = false;
+    for capability in signal::capabilities(requested) {
+        let capability = capability.map_err(|error| CapabilityRejection::new(0, error))?;
+        let reject = |error| CapabilityRejection::new(capability.category, error);
+        if reconfigure
+            && !matches!(
+                capability.category,
+                category::MEDIA_CODEC | category::CONTENT_PROTECTION
+            )
+        {
+            return Err(reject(ProtocolError::InvalidCapabilities));
+        }
+        match capability.category {
+            category::MEDIA_CODEC => {
+                has_codec = true;
+                validate_sbc_media_codec(&local_sbc, capability.data)?;
+            }
+            category::CONTENT_PROTECTION => {
+                if capability.data.len() < 2 {
+                    return Err(reject(ProtocolError::CodecSpecific(
+                        error_code::INVALID_CP_FORMAT,
+                    )));
+                }
+                return Err(reject(ProtocolError::CodecSpecific(
+                    error_code::INVALID_CP_TYPE,
+                )));
+            }
+            category::MEDIA_TRANSPORT => {
+                if !capability.data.is_empty() {
+                    return Err(reject(ProtocolError::BadMediaTransportFormat));
+                }
+            }
+            category::DELAY_REPORTING => {
+                if !capability.data.is_empty() {
+                    return Err(reject(ProtocolError::BadLength));
+                }
+                if signal::find_capability(local_capabilities, category::DELAY_REPORTING).is_none()
+                {
+                    return Err(reject(ProtocolError::UnsupportedConfiguration));
+                }
+            }
+            category::REPORTING
+            | category::RECOVERY
+            | category::HEADER_COMPRESSION
+            | category::MULTIPLEXING => {
+                return Err(reject(ProtocolError::UnsupportedConfiguration));
+            }
+            _ => return Err(reject(ProtocolError::BadServiceCategory)),
+        }
+    }
+    if !has_codec {
+        return Err(CapabilityRejection::new(
+            0,
+            ProtocolError::UnsupportedConfiguration,
+        ));
+    }
+    Ok(())
+}
+
+/// Resolves the accepted stream configuration into an exact SBC codec
+/// configuration.
+///
+/// The accepted capability list must already have passed
+/// [`validate_a2dp_capabilities`]. The bitpool is selected from the negotiated
+/// range with `policy`, falling back to the minimum when the policy cannot
+/// apply.
+pub(crate) fn resolve_sbc_configuration(
+    local_capabilities: &bt_classic_sbc::Capabilities,
+    capabilities: &[u8],
+    policy: bt_classic_sbc::BitpoolPolicy,
+) -> Result<bt_classic_sbc::Config, Error> {
+    let data = crate::sdp::sbc_capability(capabilities)?;
+    let configuration =
+        bt_classic_sbc::Configuration::decode_against(&data[2..], local_capabilities)?;
+    match configuration.resolve(policy) {
+        Ok(config) => Ok(config),
+        Err(_) => configuration
+            .to_config(configuration.min_bitpool)
+            .map_err(Error::from),
+    }
+}
+
 /// Maximum encoded length of an SBC capability list, including Delay Reporting.
 pub const MAX_SBC_CAPABILITIES_LEN: usize = 12;
 
@@ -459,5 +633,465 @@ mod tests {
         assert_eq!(&bytes[..2], &[category::MEDIA_TRANSPORT, 0]);
         assert_eq!(&bytes[2..4], &[category::MEDIA_CODEC, 6]);
         assert_eq!(&bytes[4..10], &[0x00, 0x00, 0x3f, 0xff, 0x02, 0x35]);
+    }
+
+    fn encoded_capabilities(
+        capabilities: &bt_classic_sbc::Capabilities,
+    ) -> ([u8; MAX_SBC_CAPABILITIES_LEN], usize) {
+        let mut buffer = [0u8; MAX_SBC_CAPABILITIES_LEN];
+        let len = encode_sbc_capabilities(capabilities, true, &mut buffer).unwrap();
+        (buffer, len)
+    }
+
+    fn sbc_params(
+        frequency: bt_classic_sbc::SamplingFrequency,
+        channel_mode: bt_classic_sbc::ChannelMode,
+        blocks: bt_classic_sbc::Blocks,
+        subbands: bt_classic_sbc::Subbands,
+        allocation: bt_classic_sbc::AllocationMethod,
+        min_bitpool: u8,
+        max_bitpool: u8,
+    ) -> [u8; 4] {
+        [
+            frequency.mask() | channel_mode.mask(),
+            blocks.mask() | subbands.mask() | allocation.mask(),
+            min_bitpool,
+            max_bitpool,
+        ]
+    }
+
+    fn request_with_codec(codec: &[u8], delay_reporting: bool) -> ([u8; 32], usize) {
+        let mut buffer = [0u8; 32];
+        buffer[0] = category::MEDIA_TRANSPORT;
+        let mut pos = 2usize;
+        if delay_reporting {
+            buffer[pos] = category::DELAY_REPORTING;
+            pos += 2;
+        }
+        buffer[pos] = category::MEDIA_CODEC;
+        buffer[pos + 1] = codec.len() as u8;
+        buffer[pos + 2..pos + 2 + codec.len()].copy_from_slice(codec);
+        pos += 2 + codec.len();
+        (buffer, pos)
+    }
+
+    fn sbc_codec(codec_type: u8, params: [u8; 4]) -> [u8; 6] {
+        [0x00, codec_type, params[0], params[1], params[2], params[3]]
+    }
+
+    fn default_sbc_params() -> [u8; 4] {
+        sbc_params(
+            bt_classic_sbc::SamplingFrequency::Hz44100,
+            bt_classic_sbc::ChannelMode::JointStereo,
+            bt_classic_sbc::Blocks::Sixteen,
+            bt_classic_sbc::Subbands::Eight,
+            bt_classic_sbc::AllocationMethod::Loudness,
+            2,
+            53,
+        )
+    }
+
+    fn rejection(local: &[u8], requested: &[u8], reconfigure: bool) -> CapabilityRejection {
+        validate_a2dp_capabilities(local, requested, reconfigure).unwrap_err()
+    }
+
+    #[test]
+    fn accepts_valid_a2dp_configurations() {
+        let (local, local_len) =
+            encoded_capabilities(&bt_classic_sbc::Capabilities::a2dp_mandatory());
+        let local = &local[..local_len];
+        let codec = sbc_codec(0, default_sbc_params());
+        let (requested, requested_len) = request_with_codec(&codec, true);
+        assert_eq!(
+            validate_a2dp_capabilities(local, &requested[..requested_len], false),
+            Ok(())
+        );
+        // Reconfigure carries only application capabilities.
+        let (reconfigure, reconfigure_len) = {
+            let mut buffer = [0u8; 16];
+            buffer[0] = category::MEDIA_CODEC;
+            buffer[1] = codec.len() as u8;
+            buffer[2..2 + codec.len()].copy_from_slice(&codec);
+            (buffer, 2 + codec.len())
+        };
+        assert_eq!(
+            validate_a2dp_capabilities(local, &reconfigure[..reconfigure_len], true),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn rejects_codec_type_and_content_protection_errors() {
+        let (local, local_len) =
+            encoded_capabilities(&bt_classic_sbc::Capabilities::a2dp_mandatory());
+        let local = &local[..local_len];
+
+        let not_supported = sbc_codec(0x01, default_sbc_params());
+        let (requested, len) = request_with_codec(&not_supported, true);
+        assert_eq!(
+            rejection(local, &requested[..len], false),
+            CapabilityRejection::new(
+                category::MEDIA_CODEC,
+                ProtocolError::CodecSpecific(error_code::NOT_SUPPORTED_CODEC_TYPE)
+            )
+        );
+
+        let invalid = sbc_codec(0x05, default_sbc_params());
+        let (requested, len) = request_with_codec(&invalid, true);
+        assert_eq!(
+            rejection(local, &requested[..len], false),
+            CapabilityRejection::new(
+                category::MEDIA_CODEC,
+                ProtocolError::CodecSpecific(error_code::INVALID_CODEC_TYPE)
+            )
+        );
+
+        // Content Protection is not implemented.
+        let codec = sbc_codec(0, default_sbc_params());
+        let mut requested = [0u8; 32];
+        requested[0] = category::MEDIA_TRANSPORT;
+        requested[2] = category::CONTENT_PROTECTION;
+        requested[3] = 2;
+        requested[4] = 0x00;
+        requested[5] = 0x01;
+        requested[6] = category::MEDIA_CODEC;
+        requested[7] = codec.len() as u8;
+        requested[8..8 + codec.len()].copy_from_slice(&codec);
+        assert_eq!(
+            rejection(local, &requested[..8 + codec.len()], false),
+            CapabilityRejection::new(
+                category::CONTENT_PROTECTION,
+                ProtocolError::CodecSpecific(error_code::INVALID_CP_TYPE)
+            )
+        );
+        // A Content Protection payload shorter than its two-octet CP_TYPE.
+        requested[3] = 1;
+        requested[4] = 0x00;
+        requested[5] = category::MEDIA_CODEC;
+        requested[6] = codec.len() as u8;
+        requested[7..7 + codec.len()].copy_from_slice(&codec);
+        assert_eq!(
+            rejection(local, &requested[..7 + codec.len()], false),
+            CapabilityRejection::new(
+                category::CONTENT_PROTECTION,
+                ProtocolError::CodecSpecific(error_code::INVALID_CP_FORMAT)
+            )
+        );
+    }
+
+    #[test]
+    fn maps_sbc_parameter_errors_to_table_5_5_codes() {
+        use bt_classic_sbc::{
+            AllocationMethod, Blocks, Capabilities, ChannelMode, SamplingFrequency, Subbands,
+        };
+        let (local, local_len) = encoded_capabilities(&Capabilities::a2dp_mandatory());
+        let local = &local[..local_len];
+
+        let cases: [([u8; 4], u8); 8] = [
+            (
+                [
+                    SamplingFrequency::Hz44100.mask()
+                        | SamplingFrequency::Hz48000.mask()
+                        | ChannelMode::Mono.mask(),
+                    0x10 | Subbands::Eight.mask() | AllocationMethod::Loudness.mask(),
+                    2,
+                    53,
+                ],
+                error_code::INVALID_SAMPLING_FREQUENCY,
+            ),
+            (
+                [
+                    SamplingFrequency::Hz44100.mask()
+                        | ChannelMode::Mono.mask()
+                        | ChannelMode::JointStereo.mask(),
+                    0x10 | Subbands::Eight.mask() | AllocationMethod::Loudness.mask(),
+                    2,
+                    53,
+                ],
+                error_code::INVALID_CHANNEL_MODE,
+            ),
+            (
+                [
+                    SamplingFrequency::Hz44100.mask() | ChannelMode::JointStereo.mask(),
+                    Blocks::Sixteen.mask()
+                        | Blocks::Eight.mask()
+                        | Subbands::Eight.mask()
+                        | AllocationMethod::Loudness.mask(),
+                    2,
+                    53,
+                ],
+                error_code::INVALID_BLOCK_LENGTH,
+            ),
+            (
+                [
+                    SamplingFrequency::Hz44100.mask() | ChannelMode::JointStereo.mask(),
+                    0x10 | Subbands::Eight.mask()
+                        | Subbands::Four.mask()
+                        | AllocationMethod::Loudness.mask(),
+                    2,
+                    53,
+                ],
+                error_code::INVALID_SUBBANDS,
+            ),
+            (
+                [
+                    SamplingFrequency::Hz44100.mask() | ChannelMode::JointStereo.mask(),
+                    0x10 | Subbands::Eight.mask()
+                        | AllocationMethod::Loudness.mask()
+                        | AllocationMethod::Snr.mask(),
+                    2,
+                    53,
+                ],
+                error_code::INVALID_ALLOCATION_METHOD,
+            ),
+            (
+                sbc_params(
+                    SamplingFrequency::Hz44100,
+                    ChannelMode::JointStereo,
+                    Blocks::Sixteen,
+                    Subbands::Eight,
+                    AllocationMethod::Loudness,
+                    1,
+                    53,
+                ),
+                error_code::INVALID_MINIMUM_BITPOOL,
+            ),
+            (
+                sbc_params(
+                    SamplingFrequency::Hz44100,
+                    ChannelMode::JointStereo,
+                    Blocks::Sixteen,
+                    Subbands::Eight,
+                    AllocationMethod::Loudness,
+                    2,
+                    251,
+                ),
+                error_code::INVALID_MAXIMUM_BITPOOL,
+            ),
+            (
+                sbc_params(
+                    SamplingFrequency::Hz44100,
+                    ChannelMode::Mono,
+                    Blocks::Sixteen,
+                    Subbands::Four,
+                    AllocationMethod::Loudness,
+                    2,
+                    65,
+                ),
+                error_code::INVALID_MAXIMUM_BITPOOL,
+            ),
+        ];
+        for (params, code) in cases {
+            let codec = sbc_codec(0, params);
+            let (requested, len) = request_with_codec(&codec, true);
+            assert_eq!(
+                rejection(local, &requested[..len], false),
+                CapabilityRejection::new(category::MEDIA_CODEC, ProtocolError::CodecSpecific(code)),
+                "params {params:?}"
+            );
+        }
+
+        let narrow_local = Capabilities {
+            sampling_frequencies: SamplingFrequency::Hz44100.mask(),
+            channel_modes: ChannelMode::Mono.mask(),
+            blocks: Blocks::Sixteen.mask(),
+            subbands: Subbands::Eight.mask(),
+            allocation_methods: AllocationMethod::Loudness.mask(),
+            min_bitpool: 10,
+            max_bitpool: 30,
+        };
+        let (narrow, narrow_len) = encoded_capabilities(&narrow_local);
+        let narrow = &narrow[..narrow_len];
+        let unsupported: [([u8; 4], u8); 7] = [
+            (
+                sbc_params(
+                    SamplingFrequency::Hz48000,
+                    ChannelMode::Mono,
+                    Blocks::Sixteen,
+                    Subbands::Eight,
+                    AllocationMethod::Loudness,
+                    10,
+                    30,
+                ),
+                error_code::NOT_SUPPORTED_SAMPLING_FREQUENCY,
+            ),
+            (
+                sbc_params(
+                    SamplingFrequency::Hz44100,
+                    ChannelMode::JointStereo,
+                    Blocks::Sixteen,
+                    Subbands::Eight,
+                    AllocationMethod::Loudness,
+                    10,
+                    30,
+                ),
+                error_code::NOT_SUPPORTED_CHANNEL_MODE,
+            ),
+            (
+                sbc_params(
+                    SamplingFrequency::Hz44100,
+                    ChannelMode::Mono,
+                    Blocks::Eight,
+                    Subbands::Eight,
+                    AllocationMethod::Loudness,
+                    10,
+                    30,
+                ),
+                error_code::NOT_SUPPORTED_CODEC_PARAMETER,
+            ),
+            (
+                sbc_params(
+                    SamplingFrequency::Hz44100,
+                    ChannelMode::Mono,
+                    Blocks::Sixteen,
+                    Subbands::Four,
+                    AllocationMethod::Loudness,
+                    10,
+                    30,
+                ),
+                error_code::NOT_SUPPORTED_SUBBANDS,
+            ),
+            (
+                sbc_params(
+                    SamplingFrequency::Hz44100,
+                    ChannelMode::Mono,
+                    Blocks::Sixteen,
+                    Subbands::Eight,
+                    AllocationMethod::Snr,
+                    10,
+                    30,
+                ),
+                error_code::NOT_SUPPORTED_ALLOCATION_METHOD,
+            ),
+            (
+                sbc_params(
+                    SamplingFrequency::Hz44100,
+                    ChannelMode::Mono,
+                    Blocks::Sixteen,
+                    Subbands::Eight,
+                    AllocationMethod::Loudness,
+                    5,
+                    30,
+                ),
+                error_code::NOT_SUPPORTED_MINIMUM_BITPOOL,
+            ),
+            (
+                sbc_params(
+                    SamplingFrequency::Hz44100,
+                    ChannelMode::Mono,
+                    Blocks::Sixteen,
+                    Subbands::Eight,
+                    AllocationMethod::Loudness,
+                    10,
+                    40,
+                ),
+                error_code::NOT_SUPPORTED_MAXIMUM_BITPOOL,
+            ),
+        ];
+        for (params, code) in unsupported {
+            let codec = sbc_codec(0, params);
+            let (requested, len) = request_with_codec(&codec, true);
+            assert_eq!(
+                rejection(narrow, &requested[..len], false),
+                CapabilityRejection::new(category::MEDIA_CODEC, ProtocolError::CodecSpecific(code)),
+                "params {params:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn rejects_unsupported_categories_and_missing_codec() {
+        let (local, local_len) =
+            encoded_capabilities(&bt_classic_sbc::Capabilities::a2dp_mandatory());
+        let local = &local[..local_len];
+        let codec = sbc_codec(0, default_sbc_params());
+
+        // Reporting is an optional transport service the stack does not run.
+        let mut requested = [0u8; 32];
+        requested[0] = category::MEDIA_TRANSPORT;
+        requested[2] = category::REPORTING;
+        requested[4] = category::MEDIA_CODEC;
+        requested[5] = codec.len() as u8;
+        requested[6..6 + codec.len()].copy_from_slice(&codec);
+        assert_eq!(
+            rejection(local, &requested[..6 + codec.len()], false),
+            CapabilityRejection::new(category::REPORTING, ProtocolError::UnsupportedConfiguration)
+        );
+
+        // A Set Configuration without Media Codec cannot configure A2DP.
+        let requested = [category::MEDIA_TRANSPORT, 0];
+        assert_eq!(
+            rejection(local, &requested, false),
+            CapabilityRejection::new(0, ProtocolError::UnsupportedConfiguration)
+        );
+
+        // Reconfigure may only carry application capabilities.
+        let requested = [category::MEDIA_TRANSPORT, 0];
+        assert_eq!(
+            rejection(local, &requested, true),
+            CapabilityRejection::new(
+                category::MEDIA_TRANSPORT,
+                ProtocolError::InvalidCapabilities
+            )
+        );
+    }
+
+    #[test]
+    fn resolves_the_exact_requested_configuration() {
+        let expected = bt_classic_sbc::Config {
+            frequency: bt_classic_sbc::SamplingFrequency::Hz48000,
+            channel_mode: bt_classic_sbc::ChannelMode::Mono,
+            blocks: bt_classic_sbc::Blocks::Eight,
+            subbands: bt_classic_sbc::Subbands::Four,
+            allocation: bt_classic_sbc::AllocationMethod::Snr,
+            bitpool: 17,
+        };
+        let mut encoded = [0u8; MAX_SBC_CAPABILITIES_LEN];
+        let len = encode_sbc_capabilities(
+            &bt_classic_sbc::Capabilities::from_config(expected),
+            false,
+            &mut encoded,
+        )
+        .unwrap();
+        let resolved = resolve_sbc_configuration(
+            &bt_classic_sbc::Capabilities::a2dp_mandatory(),
+            &encoded[..len],
+            bt_classic_sbc::Preferences::default().bitpool,
+        )
+        .unwrap();
+        assert_eq!(resolved, expected);
+
+        // A peer-proposed bitpool range is resolved exactly in every other
+        // field, and a policy outside the range falls back to the minimum.
+        let params = sbc_params(
+            bt_classic_sbc::SamplingFrequency::Hz48000,
+            bt_classic_sbc::ChannelMode::Mono,
+            bt_classic_sbc::Blocks::Eight,
+            bt_classic_sbc::Subbands::Four,
+            bt_classic_sbc::AllocationMethod::Snr,
+            10,
+            40,
+        );
+        let codec = sbc_codec(0, params);
+        let (requested, len) = request_with_codec(&codec, false);
+        let allowed = resolve_sbc_configuration(
+            &bt_classic_sbc::Capabilities::a2dp_mandatory(),
+            &requested[..len],
+            bt_classic_sbc::BitpoolPolicy::Fixed(20),
+        )
+        .unwrap();
+        assert_eq!(allowed.bitpool, 20);
+        assert_eq!(allowed.frequency, expected.frequency);
+        assert_eq!(allowed.channel_mode, expected.channel_mode);
+        assert_eq!(allowed.blocks, expected.blocks);
+        assert_eq!(allowed.subbands, expected.subbands);
+        assert_eq!(allowed.allocation, expected.allocation);
+        let fallback = resolve_sbc_configuration(
+            &bt_classic_sbc::Capabilities::a2dp_mandatory(),
+            &requested[..len],
+            bt_classic_sbc::BitpoolPolicy::Fixed(50),
+        )
+        .unwrap();
+        assert_eq!(fallback.bitpool, 10);
     }
 }

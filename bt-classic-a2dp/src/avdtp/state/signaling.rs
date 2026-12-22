@@ -2,6 +2,31 @@
 
 use super::*;
 
+/// Replaces the application service capabilities in `previous` with `update`.
+///
+/// Reconfigure only carries Media Codec or Content Protection capabilities;
+/// transport capabilities such as Media Transport and Delay Reporting remain
+/// configured as they were.
+fn merge_reconfigured_capabilities(
+    previous: &Capabilities,
+    update: &Capabilities,
+) -> Result<Capabilities, ProtocolError> {
+    let mut buffer = [0u8; MAX_CAPABILITY_LEN];
+    let mut len = 0usize;
+    for capability in signal::capabilities(previous.as_slice()) {
+        let capability = capability?;
+        if update.contains_category(capability.category) {
+            continue;
+        }
+        len += signal::encode_capability(&mut buffer[len..], capability.category, capability.data)?;
+    }
+    for capability in signal::capabilities(update.as_slice()) {
+        let capability = capability?;
+        len += signal::encode_capability(&mut buffer[len..], capability.category, capability.data)?;
+    }
+    Capabilities::new(&buffer[..len])
+}
+
 impl Session {
     pub(super) fn handle_command(
         &mut self,
@@ -145,7 +170,12 @@ impl Session {
         int_seid: u8,
         capabilities: &[u8],
     ) -> Result<(), Error> {
-        let Some(local) = self.local_seps.iter().find(|sep| sep.seid == acp_seid) else {
+        let Some(local) = self
+            .local_seps
+            .iter()
+            .copied()
+            .find(|sep| sep.seid == acp_seid)
+        else {
             return self.send_reject(
                 transaction,
                 SignalId::SetConfiguration,
@@ -179,12 +209,8 @@ impl Session {
                 return self.send_reject(transaction, SignalId::SetConfiguration, error);
             }
         };
-        if !capabilities.contains_category(category::MEDIA_TRANSPORT) {
-            return self.send_reject(
-                transaction,
-                SignalId::SetConfiguration,
-                ProtocolError::BadPayloadFormat,
-            );
+        if let Err(rejection) = self.validate_configuration(&local, &capabilities, false) {
+            return self.send_reject_category(transaction, SignalId::SetConfiguration, rejection);
         }
         let tsep = local.tsep;
         let media_type = local.media_type;
@@ -225,6 +251,111 @@ impl Session {
             local_seid: acp_seid,
             remote_seid: int_seid,
         });
+        Ok(())
+    }
+
+    /// Validates a requested capability list against a local endpoint.
+    pub(super) fn validate_configuration(
+        &self,
+        local: &LocalSep,
+        capabilities: &Capabilities,
+        reconfigure: bool,
+    ) -> Result<(), CapabilityRejection> {
+        let mut seen = 0u16;
+        let mut has_transport = false;
+        for capability in signal::capabilities(capabilities.as_slice()) {
+            let capability = capability.map_err(|error| CapabilityRejection::new(0, error))?;
+            let category = capability.category;
+            if category > category::DELAY_REPORTING {
+                return Err(CapabilityRejection::new(
+                    category,
+                    ProtocolError::BadServiceCategory,
+                ));
+            }
+            let bit = 1u16 << category;
+            if seen & bit != 0 {
+                return Err(CapabilityRejection::new(
+                    category,
+                    ProtocolError::BadPayloadFormat,
+                ));
+            }
+            seen |= bit;
+            if reconfigure
+                && !matches!(
+                    category,
+                    category::MEDIA_CODEC | category::CONTENT_PROTECTION
+                )
+            {
+                return Err(CapabilityRejection::new(
+                    category,
+                    ProtocolError::InvalidCapabilities,
+                ));
+            }
+            let format_error = match category {
+                category::MEDIA_TRANSPORT => {
+                    has_transport = true;
+                    (!capability.data.is_empty()).then_some(ProtocolError::BadMediaTransportFormat)
+                }
+                category::REPORTING | category::DELAY_REPORTING => {
+                    (!capability.data.is_empty()).then_some(ProtocolError::BadLength)
+                }
+                category::RECOVERY => {
+                    (capability.data.len() != 3).then_some(ProtocolError::BadRecoveryFormat)
+                }
+                category::HEADER_COMPRESSION => {
+                    (capability.data.len() != 1).then_some(ProtocolError::BadRohcFormat)
+                }
+                category::MULTIPLEXING => None,
+                category::CONTENT_PROTECTION => {
+                    (capability.data.len() < 2).then_some(ProtocolError::BadContentProtectionFormat)
+                }
+                category::MEDIA_CODEC => {
+                    (capability.data.len() < 2).then_some(ProtocolError::BadPayloadFormat)
+                }
+                _ => None,
+            };
+            if let Some(error) = format_error {
+                return Err(CapabilityRejection::new(category, error));
+            }
+            if !reconfigure
+                && matches!(
+                    category,
+                    category::REPORTING
+                        | category::RECOVERY
+                        | category::HEADER_COMPRESSION
+                        | category::MULTIPLEXING
+                )
+            {
+                return Err(CapabilityRejection::new(
+                    category,
+                    ProtocolError::UnsupportedConfiguration,
+                ));
+            }
+        }
+        if reconfigure {
+            if seen & ((1u16 << category::MEDIA_CODEC) | (1u16 << category::CONTENT_PROTECTION))
+                == 0
+            {
+                return Err(CapabilityRejection::new(0, ProtocolError::BadPayloadFormat));
+            }
+        } else if !has_transport {
+            return Err(CapabilityRejection::new(0, ProtocolError::BadPayloadFormat));
+        }
+        if let Some(validator) = self.capability_validator {
+            validator(local.capabilities(), capabilities.as_slice(), reconfigure)?;
+        }
+        for capability in signal::capabilities(capabilities.as_slice()) {
+            let capability = capability.map_err(|error| CapabilityRejection::new(0, error))?;
+            if !signal::capabilities(local.capabilities())
+                .flatten()
+                .any(|local_capability| local_capability.category == capability.category)
+            {
+                return Err(CapabilityRejection::new(
+                    capability.category,
+                    ProtocolError::UnsupportedConfiguration,
+                ));
+            }
+        }
         Ok(())
     }
 
@@ -279,18 +410,19 @@ impl Session {
                 return self.send_reject(transaction, SignalId::Reconfigure, error);
             }
         };
-        if !capabilities.contains_category(category::MEDIA_CODEC)
-            && !capabilities.contains_category(category::CONTENT_PROTECTION)
-        {
-            return self.send_reject(
-                transaction,
-                SignalId::Reconfigure,
-                ProtocolError::BadPayloadFormat,
-            );
+        let Some(local) = self.local_seps.iter().copied().find(|sep| sep.seid == seid) else {
+            return self.send_reject(transaction, SignalId::Reconfigure, ProtocolError::BadState);
+        };
+        if let Err(rejection) = self.validate_configuration(&local, &capabilities, true) {
+            return self.send_reject_category(transaction, SignalId::Reconfigure, rejection);
         }
+        let merged = match merge_reconfigured_capabilities(&stream.capabilities, &capabilities) {
+            Ok(merged) => merged,
+            Err(error) => return self.send_reject(transaction, SignalId::Reconfigure, error),
+        };
         let (local_seid, remote_seid) = (stream.local_seid, stream.remote_seid);
         if let Some(stream) = self.stream.as_mut() {
-            stream.capabilities = capabilities;
+            stream.capabilities = merged;
         }
         self.send_accept(transaction, SignalId::Reconfigure, Body::Empty)?;
         debug!(
@@ -706,8 +838,13 @@ impl Session {
                 if stream.remote_seid != seid {
                     return self.protocol_failure(ProtocolError::BadAcpSeid);
                 }
+                let merged =
+                    match merge_reconfigured_capabilities(&stream.capabilities, &capabilities) {
+                        Ok(merged) => merged,
+                        Err(error) => return self.protocol_failure(error),
+                    };
                 if let Some(stream) = self.stream.as_mut() {
-                    stream.capabilities = capabilities;
+                    stream.capabilities = merged;
                 }
                 self.emit(Event::Configured {
                     local_seid: stream.local_seid,

@@ -276,6 +276,37 @@ pub enum Event {
     },
 }
 
+/// A service-category-specific rejection returned by a capability validator.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub struct CapabilityRejection {
+    /// First failing service category, or `0` when none applies.
+    pub category: u8,
+    /// Error code returned to the initiator.
+    pub error: ProtocolError,
+}
+
+impl CapabilityRejection {
+    /// Creates a rejection for `category` with `error`.
+    #[must_use]
+    pub const fn new(category: u8, error: ProtocolError) -> Self {
+        Self { category, error }
+    }
+}
+
+/// Validates a requested configuration against a local endpoint.
+///
+/// The session calls this for inbound Set Configuration and Reconfigure
+/// before it responds, and for outbound Reconfigure before it is sent. The
+/// validator receives the local SEP's advertised capability bytes, the
+/// requested capability list, and whether the request is a Reconfigure. It
+/// returns a [`CapabilityRejection`] to send the matching Reject response.
+pub type CapabilityValidator = fn(
+    local_capabilities: &[u8],
+    requested: &[u8],
+    reconfigure: bool,
+) -> Result<(), CapabilityRejection>;
+
 /// A snapshot of the active stream.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct StreamInfo<'a> {
@@ -505,6 +536,7 @@ pub struct Session {
     next_label: u8,
     last_delay: u16,
     media_validated: bool,
+    capability_validator: Option<CapabilityValidator>,
 }
 
 mod actions;

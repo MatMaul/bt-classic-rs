@@ -4,8 +4,8 @@ mod support;
 
 use bt_classic_a2dp::Error;
 use bt_classic_a2dp::avdtp::{
-    Event, MediaType, ProtocolError, RejectDetail, SepType, Session, SessionConfig, SignalId,
-    StreamState,
+    CapabilityRejection, Event, MediaType, ProtocolError, RejectDetail, SepType, Session,
+    SessionConfig, SignalId, StreamState,
 };
 use bt_classic_core::{
     ChannelId, ConnectionResult, EncryptionEnabled, Event as CoreEvent, L2capAction,
@@ -32,6 +32,11 @@ const CAPS: &[u8] = &[
 /// The same capabilities without Delay Reporting.
 const CAPS_NO_DELAY: &[u8] = &[
     0x01, 0x00, // Media Transport
+    0x07, 0x06, 0x00, 0x00, 0x33, 0x27, 0x02, 0x35, // SBC
+];
+
+/// Media Codec only, as carried by Reconfigure.
+const CODEC_CAPS: &[u8] = &[
     0x07, 0x06, 0x00, 0x00, 0x33, 0x27, 0x02, 0x35, // SBC
 ];
 
@@ -1058,7 +1063,7 @@ fn get_configuration_and_reconfigure() {
     );
     assert_eq!(a.stream().unwrap().capabilities, CAPS);
 
-    a.reconfigure(pair.now, 1, CAPS).unwrap();
+    a.reconfigure(pair.now, 1, CODEC_CAPS).unwrap();
     drive(&mut pair, &mut a, &mut b);
     assert_eq!(a.stream().unwrap().state, StreamState::Open);
     assert!(
@@ -1071,7 +1076,11 @@ fn get_configuration_and_reconfigure() {
             .iter()
             .any(|event| matches!(event, Event::Configured { .. }))
     );
-    assert_eq!(b.stream().unwrap().capabilities, CAPS);
+    // Reconfigure replaces only the application capabilities; Media Transport
+    // and Delay Reporting from the original configuration remain.
+    let mut expected = Vec::from(&[0x01, 0x00, 0x08, 0x00][..]);
+    expected.extend_from_slice(CODEC_CAPS);
+    assert_eq!(b.stream().unwrap().capabilities, expected.as_slice());
 }
 
 #[test]
@@ -1497,4 +1506,139 @@ fn audio_seids_are_allocated_lowest_first() {
     assert_eq!(session.allocate_seid(), Some(3));
     assert_eq!(session.add_audio_sep(SepType::Source, CAPS).unwrap(), 3);
     assert_eq!(session.allocate_seid(), Some(5));
+}
+
+fn send_inbound_command(
+    session: &mut Session,
+    pair: &Pair,
+    transaction: u8,
+    signal: SignalId,
+    body: &[u8],
+) {
+    let signaling = session.signaling_cid().unwrap();
+    let mut packet = Vec::with_capacity(2 + body.len());
+    packet.push(transaction << 4);
+    packet.push(signal.as_raw());
+    packet.extend_from_slice(body);
+    session
+        .handle_core_event(
+            pair.now,
+            &CoreEvent::L2capData {
+                handle: pair.handle,
+                cid: signaling,
+                data: &packet,
+            },
+        )
+        .unwrap();
+}
+
+fn expect_reject(session: &mut Session, expected: &[u8]) {
+    match session.poll_action().expect("reject response") {
+        L2capAction::Send { data, .. } => assert_eq!(data, expected),
+        other => panic!("unexpected action {other:?}"),
+    }
+}
+
+#[test]
+fn inbound_reconfigure_rejects_transport_service_categories() {
+    let (mut pair, mut a, mut b) = setup();
+    open_stream(&mut pair, &mut a, &mut b);
+    // Media Transport is not an application capability.
+    send_inbound_command(&mut b, &pair, 7, SignalId::Reconfigure, &[0x04, 0x01, 0x00]);
+    expect_reject(&mut b, &[0x73, SignalId::Reconfigure.as_raw(), 0x01, 0x1A]);
+    assert_eq!(b.stream().unwrap().state, StreamState::Open);
+    assert_eq!(b.stream().unwrap().capabilities, CAPS);
+    let _ = &mut a;
+}
+
+#[test]
+fn inbound_set_configuration_rejects_unsupported_capability_categories() {
+    let (mut pair, mut a, mut b) = setup();
+    connect(&mut pair, &mut a, &mut b);
+    // Media Transport with a non-zero payload.
+    send_inbound_command(
+        &mut b,
+        &pair,
+        6,
+        SignalId::SetConfiguration,
+        &[0x04, 0x08, 0x01, 0x01, 0xaa],
+    );
+    expect_reject(
+        &mut b,
+        &[0x63, SignalId::SetConfiguration.as_raw(), 0x01, 0x23],
+    );
+    assert!(b.stream().is_none());
+    assert_eq!(b.local_seps()[0].state, StreamState::Idle);
+    let signaling = b.signaling_cid().unwrap();
+    b.handle_core_event(pair.now, &CoreEvent::L2capTxReady { cid: signaling })
+        .unwrap();
+
+    // An undefined service category.
+    send_inbound_command(
+        &mut b,
+        &pair,
+        7,
+        SignalId::SetConfiguration,
+        &[0x04, 0x08, 0x09, 0x00],
+    );
+    expect_reject(
+        &mut b,
+        &[0x73, SignalId::SetConfiguration.as_raw(), 0x09, 0x17],
+    );
+    b.handle_core_event(pair.now, &CoreEvent::L2capTxReady { cid: signaling })
+        .unwrap();
+
+    // Reporting is an optional transport service this stack does not run.
+    send_inbound_command(
+        &mut b,
+        &pair,
+        8,
+        SignalId::SetConfiguration,
+        &[0x04, 0x08, 0x01, 0x00, 0x02, 0x00],
+    );
+    expect_reject(
+        &mut b,
+        &[0x83, SignalId::SetConfiguration.as_raw(), 0x02, 0x29],
+    );
+    let _ = &mut a;
+}
+
+fn reject_with_codec_error(
+    _local: &[u8],
+    _requested: &[u8],
+    _reconfigure: bool,
+) -> Result<(), CapabilityRejection> {
+    Err(CapabilityRejection::new(
+        0x07,
+        ProtocolError::CodecSpecific(0xC2),
+    ))
+}
+
+#[test]
+fn capability_validator_rejection_is_sent_before_state_changes() {
+    let (mut pair, mut a, mut b) = setup();
+    connect(&mut pair, &mut a, &mut b);
+    b.set_capability_validator(reject_with_codec_error);
+    let mut body = Vec::from(&[0x04, 0x08][..]);
+    body.extend_from_slice(CAPS);
+    send_inbound_command(&mut b, &pair, 9, SignalId::SetConfiguration, &body);
+    expect_reject(
+        &mut b,
+        &[0x93, SignalId::SetConfiguration.as_raw(), 0x07, 0xC2],
+    );
+    assert!(b.stream().is_none());
+    assert_eq!(b.local_seps()[0].state, StreamState::Idle);
+    let _ = &mut a;
+}
+
+#[test]
+fn outbound_reconfigure_rejects_transport_capabilities() {
+    let (mut pair, mut a, mut b) = setup();
+    open_stream(&mut pair, &mut a, &mut b);
+    assert_eq!(
+        a.reconfigure(pair.now, 1, &[0x01, 0x00]),
+        Err(Error::InvalidParameter)
+    );
+    assert!(a.poll_action().is_none());
+    let _ = &mut b;
 }

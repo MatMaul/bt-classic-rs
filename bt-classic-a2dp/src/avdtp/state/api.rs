@@ -43,6 +43,7 @@ impl Session {
             next_label: 0,
             last_delay: 0,
             media_validated: false,
+            capability_validator: None,
         })
     }
 
@@ -50,6 +51,15 @@ impl Session {
     #[must_use]
     pub const fn config(&self) -> SessionConfig {
         self.config
+    }
+
+    /// Registers a codec-specific capability validator.
+    ///
+    /// The session invokes `validator` before accepting an inbound Set
+    /// Configuration or Reconfigure request, and before sending an outbound
+    /// Reconfigure. A rejection is answered with the matching error code.
+    pub fn set_capability_validator(&mut self, validator: CapabilityValidator) {
+        self.capability_validator = Some(validator);
     }
 
     /// Adds a local stream endpoint.
@@ -378,6 +388,20 @@ impl Session {
         };
         if stream.remote_seid != seid || stream.state != StreamState::Open {
             return Err(Error::UnexpectedState);
+        }
+        let Some(local) = self
+            .local_seps
+            .iter()
+            .copied()
+            .find(|sep| sep.seid == stream.local_seid)
+        else {
+            return Err(Error::UnexpectedState);
+        };
+        if self
+            .validate_configuration(&local, &capabilities, true)
+            .is_err()
+        {
+            return Err(Error::InvalidParameter);
         }
         self.send_command(
             now,

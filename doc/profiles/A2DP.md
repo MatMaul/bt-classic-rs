@@ -46,6 +46,19 @@ Representative types are in the
 - The signaling channel supports one outstanding transaction per direction and
   paces the stream lifecycle: discover, get capabilities, set configuration,
   open, start, suspend, close, reconfigure, abort.
+- Inbound `SetConfiguration` and `Reconfigure` are validated against the local
+  SEP before the ACP accepts them. `Reconfigure` allows only Media Codec and
+  Content Protection categories and rejects transport capabilities with
+  `INVALID_CAPABILITIES`. Unimplemented transport services, content protection
+  (unsupported), and categories the local SEP does not advertise are rejected,
+  and no stream state or `Configured` event is produced on rejection.
+- `Session::set_capability_validator` lets a profile validate codec parameters
+  before the ACP responds. The A2DP facades install an SBC validator that
+  requires exactly one value per field and returns the GAVDP/A2DP Table 5.5
+  codec-specific error codes (`0xC1`–`0xCE`, `0xDD`, `0xE0`–`0xE3`).
+- Accepted peer configurations are parsed exactly (`bt_classic_sbc::Configuration`)
+  instead of being re-selected with local preferences; preferences are used
+  only when the local device is the INT choosing a configuration to propose.
 - RTP framing carries the SBC payload; the sink validates sequence numbers and
   reports loss/reorder.
 - A2DP SBC requires the RTP marker bit to be zero in every media packet. The

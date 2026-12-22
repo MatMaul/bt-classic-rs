@@ -216,12 +216,26 @@ pub enum ProtocolError {
     SepNotInUse,
     /// A service category is unknown.
     BadServiceCategory,
+    /// The requested recovery type is not defined.
+    BadRecoveryType,
+    /// The Media Transport capability payload has the wrong length.
+    BadMediaTransportFormat,
     /// A capability payload is malformed.
     BadPayloadFormat,
     /// The signal identifier is not supported.
     NotSupportedCommand,
     /// A capability is not valid in this context.
     InvalidCapabilities,
+    /// The format of the Recovery capability is not correct.
+    BadRecoveryFormat,
+    /// The format of the Header Compression capability is not correct.
+    BadRohcFormat,
+    /// The format of the Content Protection capability is not correct.
+    BadContentProtectionFormat,
+    /// The format of the Multiplexing capability is not correct.
+    BadMultiplexingFormat,
+    /// The requested configuration is not supported.
+    UnsupportedConfiguration,
     /// The signal is not valid for the current stream state.
     BadState,
     /// A codec-specific error code from a media-codec reject.
@@ -240,9 +254,16 @@ impl ProtocolError {
             Self::SepInUse => 0x13,
             Self::SepNotInUse => 0x14,
             Self::BadServiceCategory => 0x17,
+            Self::BadRecoveryType => 0x22,
+            Self::BadMediaTransportFormat => 0x23,
             Self::BadPayloadFormat => 0x18,
             Self::NotSupportedCommand => 0x19,
             Self::InvalidCapabilities => 0x1A,
+            Self::BadRecoveryFormat => 0x25,
+            Self::BadRohcFormat => 0x26,
+            Self::BadContentProtectionFormat => 0x27,
+            Self::BadMultiplexingFormat => 0x28,
+            Self::UnsupportedConfiguration => 0x29,
             Self::BadState => 0x31,
             Self::CodecSpecific(raw) => raw,
         }
@@ -260,6 +281,13 @@ impl ProtocolError {
             0x18 => Self::BadPayloadFormat,
             0x19 => Self::NotSupportedCommand,
             0x1A => Self::InvalidCapabilities,
+            0x22 => Self::BadRecoveryType,
+            0x23 => Self::BadMediaTransportFormat,
+            0x25 => Self::BadRecoveryFormat,
+            0x26 => Self::BadRohcFormat,
+            0x27 => Self::BadContentProtectionFormat,
+            0x28 => Self::BadMultiplexingFormat,
+            0x29 => Self::UnsupportedConfiguration,
             0x31 => Self::BadState,
             0xC0..=0xE5 => Self::CodecSpecific(raw),
             _ => Self::BadHeaderFormat,

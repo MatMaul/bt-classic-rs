@@ -346,31 +346,10 @@ pub fn session_observes_reconfigure_rejection<B: Backend>() {
 
     let configuration = configure_and_open(&mut interop, &mut session, local_seid, seid);
 
-    // Reconfigure may only carry Media Codec or Content Protection.
-    session
-        .reconfigure(interop.clock.now(), seid, &[0x01, 0x00])
-        .expect("send an invalid reconfigure");
-    let rejected = wait_avdtp_event(
-        &mut interop.link,
-        &mut session,
-        &interop.clock,
-        CONNECT_TIMEOUT,
-        |event| matches!(event, avdtp::Event::Rejected { .. }),
-    )
-    .expect("the peer should reject a Reconfigure with Media Transport");
-    let expected = B::reconfigure_rejection()
-        .expect("this backend must validate capability categories to run this test");
-    match rejected {
-        avdtp::Event::Rejected {
-            signal,
-            error,
-            detail: _,
-        } => {
-            assert_eq!(signal, avdtp::SignalId::Reconfigure);
-            assert_eq!(error, expected);
-        }
-        other => panic!("unexpected event {other:?}"),
-    }
+    // Reconfigure may only carry Media Codec or Content Protection. The local
+    // session rejects transport capabilities before sending them.
+    let rejection = session.reconfigure(interop.clock.now(), seid, &[0x01, 0x00]);
+    assert_eq!(rejection, Err(bt_classic_a2dp::Error::InvalidParameter));
     assert_eq!(
         session.stream().expect("active stream").state,
         StreamState::Open,

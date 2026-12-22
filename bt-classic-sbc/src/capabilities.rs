@@ -9,6 +9,9 @@ use crate::error::Error;
 /// The length of an SBC Media Codec capability element, in octets.
 pub const CAPABILITY_LEN: usize = 6;
 
+/// The maximum bitpool value defined by A2DP.
+pub const MAX_BITPOOL_VALUE: u8 = 250;
+
 /// Media type Audio in the first capability octet.
 pub const MEDIA_TYPE_AUDIO: u8 = 0x00;
 
@@ -33,6 +36,221 @@ pub struct Capabilities {
     pub min_bitpool: u8,
     /// Maximum bitpool.
     pub max_bitpool: u8,
+}
+
+/// A single-value SBC configuration request from Set Configuration or
+/// Reconfigure.
+///
+/// The bitpool is a range because A2DP carries minimum and maximum bitpool
+/// values in these procedures; the other fields each select exactly one value.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub struct Configuration {
+    /// Selected sampling frequency.
+    pub frequency: SamplingFrequency,
+    /// Selected channel mode.
+    pub channel_mode: ChannelMode,
+    /// Selected block length.
+    pub blocks: Blocks,
+    /// Selected number of subbands.
+    pub subbands: Subbands,
+    /// Selected allocation method.
+    pub allocation: AllocationMethod,
+    /// Minimum bitpool value.
+    pub min_bitpool: u8,
+    /// Maximum bitpool value.
+    pub max_bitpool: u8,
+}
+
+/// Why a single-value SBC configuration was rejected.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, derive_more::Display, derive_more::Error)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub enum ConfigurationError {
+    /// The SBC codec-specific information elements are not four octets long.
+    #[display("invalid SBC configuration length")]
+    InvalidLength,
+    /// No sampling frequency or more than one was selected.
+    #[display("invalid SBC sampling frequency")]
+    InvalidSamplingFrequency,
+    /// The selected sampling frequency is not supported locally.
+    #[display("unsupported SBC sampling frequency")]
+    UnsupportedSamplingFrequency,
+    /// No channel mode or more than one was selected.
+    #[display("invalid SBC channel mode")]
+    InvalidChannelMode,
+    /// The selected channel mode is not supported locally.
+    #[display("unsupported SBC channel mode")]
+    UnsupportedChannelMode,
+    /// No block length or more than one was selected.
+    #[display("invalid SBC block length")]
+    InvalidBlockLength,
+    /// The selected block length is not supported locally.
+    #[display("unsupported SBC block length")]
+    UnsupportedBlockLength,
+    /// No subband count or more than one was selected.
+    #[display("invalid SBC subband count")]
+    InvalidSubbands,
+    /// The selected subband count is not supported locally.
+    #[display("unsupported SBC subband count")]
+    UnsupportedSubbands,
+    /// No allocation method or more than one was selected.
+    #[display("invalid SBC allocation method")]
+    InvalidAllocationMethod,
+    /// The selected allocation method is not supported locally.
+    #[display("unsupported SBC allocation method")]
+    UnsupportedAllocationMethod,
+    /// The minimum bitpool value is outside its protocol-defined range or
+    /// exceeds the maximum.
+    #[display("invalid SBC minimum bitpool")]
+    InvalidMinimumBitpool,
+    /// The minimum bitpool value is not supported locally.
+    #[display("unsupported SBC minimum bitpool")]
+    UnsupportedMinimumBitpool,
+    /// The maximum bitpool value is outside its protocol-defined range or
+    /// exceeds the B.5.1 bound for the selected channel mode and subbands.
+    #[display("invalid SBC maximum bitpool")]
+    InvalidMaximumBitpool,
+    /// The maximum bitpool value is not supported locally.
+    #[display("unsupported SBC maximum bitpool")]
+    UnsupportedMaximumBitpool,
+}
+
+impl Configuration {
+    /// Decodes the four SBC codec-specific information elements from a Set
+    /// Configuration or Reconfigure request.
+    ///
+    /// Each bitfield must select exactly one value, and the bitpool range must
+    /// be valid for the selected channel mode and subbands (§B.5.1).
+    pub fn decode(parameters: &[u8]) -> Result<Self, ConfigurationError> {
+        if parameters.len() != 4 {
+            return Err(ConfigurationError::InvalidLength);
+        }
+        let sampling = parameters[0] & 0xF0;
+        let frequency = match sampling {
+            0x80 => SamplingFrequency::Hz16000,
+            0x40 => SamplingFrequency::Hz32000,
+            0x20 => SamplingFrequency::Hz44100,
+            0x10 => SamplingFrequency::Hz48000,
+            _ => return Err(ConfigurationError::InvalidSamplingFrequency),
+        };
+        let mode = parameters[0] & 0x0F;
+        let channel_mode = match mode {
+            0x08 => ChannelMode::Mono,
+            0x04 => ChannelMode::DualChannel,
+            0x02 => ChannelMode::Stereo,
+            0x01 => ChannelMode::JointStereo,
+            _ => return Err(ConfigurationError::InvalidChannelMode),
+        };
+        let block = parameters[1] & 0xF0;
+        let blocks = match block {
+            0x80 => Blocks::Four,
+            0x40 => Blocks::Eight,
+            0x20 => Blocks::Twelve,
+            0x10 => Blocks::Sixteen,
+            _ => return Err(ConfigurationError::InvalidBlockLength),
+        };
+        let subband = parameters[1] & 0x0C;
+        let subbands = match subband {
+            0x08 => Subbands::Four,
+            0x04 => Subbands::Eight,
+            _ => return Err(ConfigurationError::InvalidSubbands),
+        };
+        let allocation = match parameters[1] & 0x03 {
+            0x02 => AllocationMethod::Snr,
+            0x01 => AllocationMethod::Loudness,
+            _ => return Err(ConfigurationError::InvalidAllocationMethod),
+        };
+        let min_bitpool = parameters[2];
+        let max_bitpool = parameters[3];
+        if !(MIN_BITPOOL..=MAX_BITPOOL_VALUE).contains(&max_bitpool) {
+            return Err(ConfigurationError::InvalidMaximumBitpool);
+        }
+        if min_bitpool < MIN_BITPOOL || min_bitpool > max_bitpool {
+            return Err(ConfigurationError::InvalidMinimumBitpool);
+        }
+        let max_allowed = max_bitpool_for(channel_mode, subbands);
+        if u16::from(max_bitpool) > max_allowed {
+            return Err(ConfigurationError::InvalidMaximumBitpool);
+        }
+        Ok(Self {
+            frequency,
+            channel_mode,
+            blocks,
+            subbands,
+            allocation,
+            min_bitpool,
+            max_bitpool,
+        })
+    }
+
+    /// Decodes a configuration request and validates it against local
+    /// capabilities.
+    pub fn decode_against(
+        parameters: &[u8],
+        local: &Capabilities,
+    ) -> Result<Self, ConfigurationError> {
+        let configuration = Self::decode(parameters)?;
+        configuration.validate_against(local)?;
+        Ok(configuration)
+    }
+
+    /// Validates this configuration against local capabilities.
+    pub fn validate_against(&self, local: &Capabilities) -> Result<(), ConfigurationError> {
+        if local.sampling_frequencies & self.frequency.mask() == 0 {
+            return Err(ConfigurationError::UnsupportedSamplingFrequency);
+        }
+        if local.channel_modes & self.channel_mode.mask() == 0 {
+            return Err(ConfigurationError::UnsupportedChannelMode);
+        }
+        if local.blocks & self.blocks.mask() == 0 {
+            return Err(ConfigurationError::UnsupportedBlockLength);
+        }
+        if local.subbands & self.subbands.mask() == 0 {
+            return Err(ConfigurationError::UnsupportedSubbands);
+        }
+        if local.allocation_methods & self.allocation.mask() == 0 {
+            return Err(ConfigurationError::UnsupportedAllocationMethod);
+        }
+        if self.min_bitpool < local.min_bitpool {
+            return Err(ConfigurationError::UnsupportedMinimumBitpool);
+        }
+        if self.max_bitpool > local.max_bitpool {
+            return Err(ConfigurationError::UnsupportedMaximumBitpool);
+        }
+        Ok(())
+    }
+
+    /// Builds a codec [`Config`] with an explicit `bitpool` in this range.
+    pub fn to_config(&self, bitpool: u8) -> Result<Config, Error> {
+        if bitpool < self.min_bitpool || bitpool > self.max_bitpool {
+            return Err(Error::InvalidParameter);
+        }
+        let config = Config {
+            frequency: self.frequency,
+            channel_mode: self.channel_mode,
+            blocks: self.blocks,
+            subbands: self.subbands,
+            allocation: self.allocation,
+            bitpool,
+        };
+        config.validate()?;
+        Ok(config)
+    }
+
+    /// Chooses a bitpool with `policy` and builds a codec [`Config`].
+    pub fn resolve(&self, policy: BitpoolPolicy) -> Result<Config, Error> {
+        let base = self.to_config(self.min_bitpool)?;
+        let bitpool = policy.choose(base, self.min_bitpool, self.max_bitpool)?;
+        self.to_config(bitpool)
+    }
+}
+
+const fn max_bitpool_for(channel_mode: ChannelMode, subbands: Subbands) -> u16 {
+    let multiplier: u16 = match channel_mode {
+        ChannelMode::Mono | ChannelMode::DualChannel => 16,
+        ChannelMode::Stereo | ChannelMode::JointStereo => 32,
+    };
+    multiplier * subbands.count() as u16
 }
 
 impl Capabilities {
@@ -363,5 +581,234 @@ mod tests {
         };
         let capabilities = Capabilities::from_config(config);
         assert_eq!(capabilities.select(&Preferences::default()), Ok(config));
+    }
+
+    fn parameters(
+        frequency: SamplingFrequency,
+        channel_mode: ChannelMode,
+        blocks: Blocks,
+        subbands: Subbands,
+        allocation: AllocationMethod,
+        min_bitpool: u8,
+        max_bitpool: u8,
+    ) -> [u8; 4] {
+        [
+            frequency.mask() | channel_mode.mask(),
+            blocks.mask() | subbands.mask() | allocation.mask(),
+            min_bitpool,
+            max_bitpool,
+        ]
+    }
+
+    #[test]
+    fn decodes_and_validates_single_value_configurations() {
+        let params = parameters(
+            SamplingFrequency::Hz48000,
+            ChannelMode::Mono,
+            Blocks::Sixteen,
+            Subbands::Eight,
+            AllocationMethod::Loudness,
+            10,
+            30,
+        );
+        let configuration =
+            Configuration::decode_against(&params, &Capabilities::a2dp_mandatory()).unwrap();
+        assert_eq!(configuration.frequency, SamplingFrequency::Hz48000);
+        assert_eq!(configuration.channel_mode, ChannelMode::Mono);
+        assert_eq!(configuration.blocks, Blocks::Sixteen);
+        assert_eq!(configuration.subbands, Subbands::Eight);
+        assert_eq!(configuration.allocation, AllocationMethod::Loudness);
+        assert_eq!(configuration.min_bitpool, 10);
+        assert_eq!(configuration.max_bitpool, 30);
+        let config = configuration.resolve(BitpoolPolicy::Fixed(20)).unwrap();
+        assert_eq!(config.bitpool, 20);
+        assert_eq!(config.frequency, SamplingFrequency::Hz48000);
+    }
+
+    #[test]
+    fn rejects_invalid_single_values() {
+        let valid = parameters(
+            SamplingFrequency::Hz44100,
+            ChannelMode::JointStereo,
+            Blocks::Sixteen,
+            Subbands::Eight,
+            AllocationMethod::Loudness,
+            2,
+            53,
+        );
+        assert_eq!(
+            Configuration::decode(&valid[..3]),
+            Err(ConfigurationError::InvalidLength)
+        );
+
+        let mut params = valid;
+        params[0] = 0x30 | ChannelMode::Mono.mask();
+        assert_eq!(
+            Configuration::decode(&params),
+            Err(ConfigurationError::InvalidSamplingFrequency)
+        );
+        params[0] = SamplingFrequency::Hz44100.mask();
+        assert_eq!(
+            Configuration::decode(&params),
+            Err(ConfigurationError::InvalidChannelMode)
+        );
+        params = valid;
+        params[1] = 0x30 | Subbands::Eight.mask() | AllocationMethod::Loudness.mask();
+        assert_eq!(
+            Configuration::decode(&params),
+            Err(ConfigurationError::InvalidBlockLength)
+        );
+        params[1] = Blocks::Sixteen.mask() | 0x0C | AllocationMethod::Loudness.mask();
+        assert_eq!(
+            Configuration::decode(&params),
+            Err(ConfigurationError::InvalidSubbands)
+        );
+        params[1] = Blocks::Sixteen.mask() | Subbands::Eight.mask() | 0x03;
+        assert_eq!(
+            Configuration::decode(&params),
+            Err(ConfigurationError::InvalidAllocationMethod)
+        );
+
+        let mut params = valid;
+        params[2] = 0;
+        assert_eq!(
+            Configuration::decode(&params),
+            Err(ConfigurationError::InvalidMinimumBitpool)
+        );
+        params = valid;
+        params[3] = 251;
+        assert_eq!(
+            Configuration::decode(&params),
+            Err(ConfigurationError::InvalidMaximumBitpool)
+        );
+        // B.5.1: mono allows at most 16 * subbands = 64.
+        params = parameters(
+            SamplingFrequency::Hz44100,
+            ChannelMode::Mono,
+            Blocks::Sixteen,
+            Subbands::Four,
+            AllocationMethod::Loudness,
+            2,
+            65,
+        );
+        assert_eq!(
+            Configuration::decode(&params),
+            Err(ConfigurationError::InvalidMaximumBitpool)
+        );
+    }
+
+    #[test]
+    fn rejects_single_values_outside_local_capabilities() {
+        let local = Capabilities {
+            sampling_frequencies: SamplingFrequency::Hz44100.mask(),
+            channel_modes: ChannelMode::Mono.mask(),
+            blocks: Blocks::Sixteen.mask(),
+            subbands: Subbands::Eight.mask(),
+            allocation_methods: AllocationMethod::Loudness.mask(),
+            min_bitpool: 10,
+            max_bitpool: 30,
+        };
+        let base = parameters(
+            SamplingFrequency::Hz44100,
+            ChannelMode::Mono,
+            Blocks::Sixteen,
+            Subbands::Eight,
+            AllocationMethod::Loudness,
+            10,
+            30,
+        );
+        assert!(Configuration::decode_against(&base, &local).is_ok());
+
+        let mut params = parameters(
+            SamplingFrequency::Hz48000,
+            ChannelMode::Mono,
+            Blocks::Sixteen,
+            Subbands::Eight,
+            AllocationMethod::Loudness,
+            10,
+            30,
+        );
+        assert_eq!(
+            Configuration::decode_against(&params, &local),
+            Err(ConfigurationError::UnsupportedSamplingFrequency)
+        );
+        params = parameters(
+            SamplingFrequency::Hz44100,
+            ChannelMode::JointStereo,
+            Blocks::Sixteen,
+            Subbands::Eight,
+            AllocationMethod::Loudness,
+            10,
+            30,
+        );
+        assert_eq!(
+            Configuration::decode_against(&params, &local),
+            Err(ConfigurationError::UnsupportedChannelMode)
+        );
+        params = parameters(
+            SamplingFrequency::Hz44100,
+            ChannelMode::Mono,
+            Blocks::Eight,
+            Subbands::Eight,
+            AllocationMethod::Loudness,
+            10,
+            30,
+        );
+        assert_eq!(
+            Configuration::decode_against(&params, &local),
+            Err(ConfigurationError::UnsupportedBlockLength)
+        );
+        params = parameters(
+            SamplingFrequency::Hz44100,
+            ChannelMode::Mono,
+            Blocks::Sixteen,
+            Subbands::Four,
+            AllocationMethod::Loudness,
+            10,
+            30,
+        );
+        assert_eq!(
+            Configuration::decode_against(&params, &local),
+            Err(ConfigurationError::UnsupportedSubbands)
+        );
+        params = parameters(
+            SamplingFrequency::Hz44100,
+            ChannelMode::Mono,
+            Blocks::Sixteen,
+            Subbands::Eight,
+            AllocationMethod::Snr,
+            10,
+            30,
+        );
+        assert_eq!(
+            Configuration::decode_against(&params, &local),
+            Err(ConfigurationError::UnsupportedAllocationMethod)
+        );
+        params = parameters(
+            SamplingFrequency::Hz44100,
+            ChannelMode::Mono,
+            Blocks::Sixteen,
+            Subbands::Eight,
+            AllocationMethod::Loudness,
+            5,
+            30,
+        );
+        assert_eq!(
+            Configuration::decode_against(&params, &local),
+            Err(ConfigurationError::UnsupportedMinimumBitpool)
+        );
+        params = parameters(
+            SamplingFrequency::Hz44100,
+            ChannelMode::Mono,
+            Blocks::Sixteen,
+            Subbands::Eight,
+            AllocationMethod::Loudness,
+            10,
+            40,
+        );
+        assert_eq!(
+            Configuration::decode_against(&params, &local),
+            Err(ConfigurationError::UnsupportedMaximumBitpool)
+        );
     }
 }

@@ -21,6 +21,9 @@ pub enum Error {
     /// The SBC codec rejected the data or configuration.
     #[display("sbc error: {_0}")]
     Sbc(bt_classic_sbc::Error),
+    /// The SBC capability configuration was invalid or unsupported.
+    #[display("sbc configuration error: {_0}")]
+    SbcConfiguration(bt_classic_sbc::ConfigurationError),
     /// An SDP transaction failed.
     #[display("sdp error: {_0}")]
     Sdp(bt_classic_core::SdpError),

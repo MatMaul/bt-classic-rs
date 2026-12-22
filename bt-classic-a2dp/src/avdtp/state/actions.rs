@@ -31,6 +31,19 @@ impl Session {
         self.send_reject_body(transaction, signal, body)
     }
 
+    pub(super) fn send_reject_category(
+        &mut self,
+        transaction: u8,
+        signal: SignalId,
+        rejection: CapabilityRejection,
+    ) -> Result<(), Error> {
+        let body = Body::Reject(RejectBody::Category {
+            category: rejection.category,
+            error: rejection.error.as_raw(),
+        });
+        self.send_reject_body(transaction, signal, body)
+    }
+
     pub(super) fn send_reject_with_seid(
         &mut self,
         transaction: u8,

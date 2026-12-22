@@ -80,7 +80,9 @@ pub mod msbc;
 mod crc;
 mod tables;
 
-pub use capabilities::{CAPABILITY_LEN, Capabilities, choose_bitpool};
+pub use capabilities::{
+    CAPABILITY_LEN, Capabilities, Configuration, ConfigurationError, choose_bitpool,
+};
 pub use config::{
     AllocationMethod, BitpoolPolicy, Blocks, ChannelMode, Config, MAX_BITPOOL, MAX_FRAME_LEN,
     MAX_PCM_SAMPLES, MIN_BITPOOL, MSBC_BITPOOL, MSBC_SYNC_WORD, Preferences, SBC_SYNC_WORD,

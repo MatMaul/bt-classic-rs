@@ -224,6 +224,8 @@ impl<'a> A2dpSink<'a> {
         let mut capabilities = [0u8; MAX_SBC_CAPABILITIES_LEN];
         let len =
             encode_sbc_capabilities(&sink.config.local_capabilities, true, &mut capabilities)?;
+        sink.avdtp
+            .set_capability_validator(crate::profile::validate_a2dp_capabilities);
         sink.local_seid = sink
             .avdtp
             .add_audio_sep(SepType::Sink, &capabilities[..len])?;
@@ -867,13 +869,11 @@ impl<'a> A2dpSink<'a> {
 
     fn adopt_configuration(&mut self) -> Result<(), Error> {
         let stream = self.avdtp.stream().ok_or(Error::UnexpectedState)?;
-        let capability = crate::sdp::sbc_capability(stream.capabilities)?;
-        let remote_capabilities = bt_classic_sbc::Capabilities::decode(capability)?;
-        let common = self
-            .config
-            .local_capabilities
-            .intersect(&remote_capabilities)?;
-        let config = common.select(&self.config.preferences)?;
+        let config = crate::profile::resolve_sbc_configuration(
+            &self.config.local_capabilities,
+            stream.capabilities,
+            self.config.preferences.bitpool,
+        )?;
         self.codec = Some(CodecConfig::sbc(config));
         self.decoder = Some(Decoder::new());
         // A new configuration may or may not negotiate Delay Reporting.
@@ -1642,5 +1642,129 @@ mod tests {
         assert!(sink.is_listening());
         // No ACL link, so the sink is waiting for the next one.
         assert_eq!(sink.state(), SinkState::WaitingForLink);
+    }
+
+    fn inbound_signaling(sink: &mut A2dpSink<'static>) -> (ConnHandle, ChannelId) {
+        let handle = ConnHandle::new(1).unwrap();
+        let signaling = ChannelId::new(0x40).unwrap();
+        sink.listen(Instant::ZERO).unwrap();
+        sink.handle_core_event(
+            Instant::ZERO,
+            &Event::L2capChannelRequest {
+                handle,
+                cid: signaling,
+                psm: AVDTP_PSM,
+            },
+        )
+        .unwrap();
+        sink.handle_core_event(
+            Instant::ZERO,
+            &Event::L2capChannelOpened {
+                handle,
+                cid: signaling,
+                psm: AVDTP_PSM,
+                mtu: 672,
+                direction: bt_classic_core::ChannelDirection::Inbound,
+            },
+        )
+        .unwrap();
+        while sink.poll_action().is_some() {}
+        while sink.poll_event().is_some() {}
+        sink.handle = Some(handle);
+        (handle, signaling)
+    }
+
+    #[test]
+    fn inbound_set_configuration_is_validated_before_accepting() {
+        let mut sink = sink_with::<64>(SinkConfig::default());
+        let (handle, signaling) = inbound_signaling(&mut sink);
+        // Media Transport + SBC Media Codec requesting MPEG audio (codec 0x01).
+        let rejected = [
+            0x60,
+            avdtp::SignalId::SetConfiguration.as_raw(),
+            0x04,
+            0x08,
+            0x01,
+            0x00,
+            0x07,
+            0x06,
+            0x00,
+            0x01,
+            0x18,
+            0x4a,
+            0x11,
+            0x11,
+        ];
+        sink.handle_core_event(
+            Instant::ZERO,
+            &Event::L2capData {
+                handle,
+                cid: signaling,
+                data: &rejected,
+            },
+        )
+        .unwrap();
+        match sink.poll_action().expect("set configuration reject") {
+            L2capAction::Send { data, .. } => {
+                assert_eq!(data, &[0x63, 0x03, 0x07, 0xC2]);
+            }
+            other => panic!("unexpected action {other:?}"),
+        }
+        assert!(sink.codec().is_none());
+        assert!(sink.avdtp.stream().is_none());
+        assert_eq!(sink.avdtp.local_seps()[0].state, avdtp::StreamState::Idle);
+        while let Some(event) = sink.poll_event() {
+            assert!(!matches!(event, A2dpEvent::Configured { .. }));
+        }
+    }
+
+    #[test]
+    fn inbound_set_configuration_adopts_the_exact_requested_configuration() {
+        let mut sink = sink_with::<64>(SinkConfig::default());
+        let (handle, signaling) = inbound_signaling(&mut sink);
+        // 48 kHz mono, 8 blocks, 4 subbands, SNR, bitpool 17: deliberately
+        // different from the sink's default preferences.
+        let accepted = [
+            0x60,
+            avdtp::SignalId::SetConfiguration.as_raw(),
+            0x04,
+            0x08,
+            0x01,
+            0x00,
+            0x07,
+            0x06,
+            0x00,
+            0x00,
+            0x18,
+            0x4a,
+            0x11,
+            0x11,
+        ];
+        sink.handle_core_event(
+            Instant::ZERO,
+            &Event::L2capData {
+                handle,
+                cid: signaling,
+                data: &accepted,
+            },
+        )
+        .unwrap();
+        match sink.poll_action().expect("set configuration accept") {
+            L2capAction::Send { data, .. } => assert_eq!(data, &[0x62, 0x03]),
+            other => panic!("unexpected action {other:?}"),
+        }
+        let expected = bt_classic_sbc::Config {
+            frequency: bt_classic_sbc::SamplingFrequency::Hz48000,
+            channel_mode: bt_classic_sbc::ChannelMode::Mono,
+            blocks: bt_classic_sbc::Blocks::Eight,
+            subbands: bt_classic_sbc::Subbands::Four,
+            allocation: bt_classic_sbc::AllocationMethod::Snr,
+            bitpool: 17,
+        };
+        assert_eq!(sink.codec().map(|codec| codec.sbc), Some(expected));
+        assert!(matches!(
+            sink.poll_event(),
+            Some(A2dpEvent::Configured { codec, .. }) if codec.sbc == expected
+        ));
     }
 }
