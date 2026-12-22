@@ -78,6 +78,12 @@ pub struct SourceConfig {
     /// MTU.
     pub frames_per_packet: u8,
     /// Maximum size of one RTP packet, including the header.
+    ///
+    /// This is an upper bound, not the advertised channel MTU. Packet sizing
+    /// uses the smallest of this value, [`SessionConfig::media_mtu`], the peer
+    /// receive MTU negotiated when the media channel opens, and the
+    /// `MEDIA_LEN` buffer capacity. It must be at least 64 bytes and fit the
+    /// negotiated SBC frame.
     pub max_media_packet: u16,
 }
 
@@ -100,6 +106,7 @@ impl Default for SourceConfig {
 impl SourceConfig {
     /// Validates the configuration.
     pub fn validate(&self) -> Result<(), Error> {
+        self.avdtp.validate()?;
         if self.payload_type > 0x7f
             || self.max_media_packet as usize <= rtp::HEADER_LEN
             || self.max_media_packet < 64
@@ -117,7 +124,8 @@ impl SourceConfig {
 /// The interleaved PCM ring borrows caller-provided storage through
 /// [`PcmRing`], so the application can place it in a `static`, a `StaticCell`,
 /// or DMA-capable memory. `MEDIA_LEN` is the size of the packet buffer returned
-/// by [`poll_media`](Self::poll_media).
+/// by [`poll_media`](Self::poll_media); it must be at least
+/// [`SourceConfig::max_media_packet`].
 pub struct A2dpSource<'a, const MEDIA_LEN: usize = DEFAULT_MEDIA_LEN> {
     config: SourceConfig,
     avdtp: Session,
@@ -150,8 +158,14 @@ pub struct A2dpSource<'a, const MEDIA_LEN: usize = DEFAULT_MEDIA_LEN> {
 
 impl<'a, const MEDIA_LEN: usize> A2dpSource<'a, MEDIA_LEN> {
     /// Creates a source that reads PCM from `pcm`.
+    ///
+    /// Returns [`Error::InvalidParameter`] when the configuration is invalid or
+    /// when `MEDIA_LEN` cannot hold [`SourceConfig::max_media_packet`] bytes.
     pub fn new(config: SourceConfig, pcm: PcmRing<'a, i16>) -> Result<Self, Error> {
         config.validate()?;
+        if MEDIA_LEN < usize::from(config.max_media_packet) {
+            return Err(Error::InvalidParameter);
+        }
         let avdtp = Session::new(config.avdtp)?;
         let mut source = Self {
             config,
@@ -383,7 +397,7 @@ impl<'a, const MEDIA_LEN: usize> A2dpSource<'a, MEDIA_LEN> {
         let frame_len = codec.sbc.frame_len();
         let sample_rate = codec.sample_rate();
         let available = self.pcm.len() / frame_samples;
-        let max_packet = (self.config.max_media_packet as usize).min(MEDIA_LEN);
+        let max_packet = self.media_packet_budget(self.avdtp.media_peer_mtu());
         let payload = max_packet.saturating_sub(rtp::HEADER_LEN + 1);
         let max_frames = payload / frame_len;
         if max_frames == 0 {
@@ -837,6 +851,7 @@ impl<'a, const MEDIA_LEN: usize> A2dpSource<'a, MEDIA_LEN> {
                 delay_reporting,
                 &mut capabilities,
             )?;
+            self.check_frame_budget(config.frame_len(), None)?;
             self.avdtp
                 .set_configuration(self.now, seid, self.local_seid, &capabilities[..len])?;
             self.encoder = Some(encoder);
@@ -856,8 +871,38 @@ impl<'a, const MEDIA_LEN: usize> A2dpSource<'a, MEDIA_LEN> {
             stream.capabilities,
             self.config.preferences.bitpool,
         )?;
+        self.check_frame_budget(config.frame_len(), self.avdtp.media_peer_mtu())?;
         self.encoder = Some(Encoder::new(config)?);
         self.codec = Some(CodecConfig::sbc(config));
+        Ok(())
+    }
+
+    /// Returns the largest RTP packet this source may emit.
+    ///
+    /// The size is bounded by the configured packet limit, the local media
+    /// receive MTU, the peer receive MTU negotiated for the media channel (or
+    /// the local media MTU before it opens), and the `MEDIA_LEN` buffer.
+    fn media_packet_budget(&self, peer_mtu: Option<u16>) -> usize {
+        let peer_mtu = peer_mtu.map_or(usize::from(self.config.avdtp.media_mtu), usize::from);
+        (self.config.max_media_packet as usize)
+            .min(usize::from(self.config.avdtp.media_mtu))
+            .min(peer_mtu)
+            .min(MEDIA_LEN)
+    }
+
+    /// Checks that one complete SBC frame fits the media packet budget.
+    ///
+    /// This source does not fragment SBC frames, so a frame must fit both the
+    /// local budget and the A2DP minimum L2CAP MTU that a conformant peer may
+    /// negotiate.
+    fn check_frame_budget(&self, frame_len: usize, peer_mtu: Option<u16>) -> Result<(), Error> {
+        let required = rtp::HEADER_LEN + 1 + frame_len;
+        let budget = self
+            .media_packet_budget(peer_mtu)
+            .min(usize::from(avdtp::MIN_L2CAP_MTU));
+        if required > budget {
+            return Err(Error::NoResources);
+        }
         Ok(())
     }
 
@@ -1027,11 +1072,45 @@ mod tests {
             .validate()
             .is_err()
         );
+        for avdtp in [
+            SessionConfig {
+                signaling_mtu: avdtp::MIN_L2CAP_MTU - 1,
+                ..SessionConfig::default()
+            },
+            SessionConfig {
+                media_mtu: avdtp::MIN_L2CAP_MTU - 1,
+                ..SessionConfig::default()
+            },
+        ] {
+            assert!(
+                SourceConfig {
+                    avdtp,
+                    ..SourceConfig::default()
+                }
+                .validate()
+                .is_err(),
+                "A2DP MTUs below 335 bytes must be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn media_buffer_must_hold_the_configured_packet() {
+        let storage = std::boxed::Box::leak(std::boxed::Box::new([0i16; 8]));
+        let result = A2dpSource::<128>::new(SourceConfig::default(), PcmRing::new(storage));
+        assert!(matches!(result, Err(Error::InvalidParameter)));
+
+        let storage = std::boxed::Box::leak(std::boxed::Box::new([0i16; 8]));
+        let config = SourceConfig {
+            max_media_packet: 128,
+            ..SourceConfig::default()
+        };
+        assert!(A2dpSource::<128>::new(config, PcmRing::new(storage)).is_ok());
     }
 
     #[test]
     fn a_pending_start_retries_on_a_bounded_deadline() {
-        let mut source = source_with::<8, 128>(SourceConfig::default());
+        let mut source = source_with::<8, 672>(SourceConfig::default());
         source.now = Instant::from_micros(1_000);
         source.pending_start = true;
         assert_eq!(
@@ -1042,14 +1121,14 @@ mod tests {
 
     #[test]
     fn write_pcm_is_bounded() {
-        let mut source = source_with::<8, 128>(SourceConfig::default());
+        let mut source = source_with::<8, 672>(SourceConfig::default());
         assert_eq!(source.write_pcm(&[1, 2, 3, 4]).unwrap(), 4);
         assert_eq!(source.write_pcm(&[5, 6, 7, 8, 9, 10]).unwrap(), 4);
     }
 
     #[test]
     fn write_pcm_reports_overrun() {
-        let mut source = source_with::<8, 128>(SourceConfig::default());
+        let mut source = source_with::<8, 672>(SourceConfig::default());
         source.handle = Some(ConnHandle::new(1).unwrap());
 
         assert_eq!(source.write_pcm(&[0i16; 20]).unwrap(), 8);
@@ -1061,7 +1140,7 @@ mod tests {
 
     #[test]
     fn pacing_keeps_cadence_but_resynchronizes_when_far_behind() {
-        let mut source = source_with::<8, 128>(SourceConfig::default());
+        let mut source = source_with::<8, 672>(SourceConfig::default());
         source.next_packet = Some(Instant::from_micros(10_000));
         source.now = Instant::from_micros(5_000);
         assert_eq!(
@@ -1079,7 +1158,7 @@ mod tests {
 
     #[test]
     fn pacing_uses_the_negotiated_samples_per_frame() {
-        let mut source = source_with::<8, 128>(SourceConfig::default());
+        let mut source = source_with::<8, 672>(SourceConfig::default());
         source.next_packet = Some(Instant::ZERO);
         // 16 blocks × 4 subbands = 64 samples per frame at 44.1 kHz.
         assert_eq!(
@@ -1090,7 +1169,7 @@ mod tests {
 
     #[test]
     fn sdp_inputs_are_not_forwarded_to_avdtp() {
-        let mut source = source_with::<8, 128>(SourceConfig::default());
+        let mut source = source_with::<8, 672>(SourceConfig::default());
         let handle = ConnHandle::new(1).unwrap();
         source
             .handle_core_event(
@@ -1108,7 +1187,7 @@ mod tests {
 
     #[test]
     fn an_inbound_signaling_channel_is_left_to_the_peer() {
-        let mut source = source_with::<8, 128>(SourceConfig::default());
+        let mut source = source_with::<8, 672>(SourceConfig::default());
         let handle = ConnHandle::new(1).unwrap();
         let cid = bt_classic_core::ChannelId::new(0x40).unwrap();
 
@@ -1161,7 +1240,7 @@ mod tests {
             },
             ..SourceConfig::default()
         };
-        let mut source = source_with::<8, 128>(config);
+        let mut source = source_with::<8, 672>(config);
         let handle = ConnHandle::new(1).unwrap();
         source
             .connect_direct(Instant::ZERO, handle, BdAddr::NULL)
@@ -1194,7 +1273,7 @@ mod tests {
     }
 
     fn inbound_signaling(
-        source: &mut A2dpSource<'static, 128>,
+        source: &mut A2dpSource<'static, 672>,
     ) -> (ConnHandle, bt_classic_core::ChannelId) {
         let handle = ConnHandle::new(1).unwrap();
         let signaling = bt_classic_core::ChannelId::new(0x40).unwrap();
@@ -1228,7 +1307,7 @@ mod tests {
 
     #[test]
     fn inbound_set_configuration_is_validated_before_accepting() {
-        let mut source = source_with::<64, 128>(SourceConfig::default());
+        let mut source = source_with::<64, 672>(SourceConfig::default());
         let (handle, signaling) = inbound_signaling(&mut source);
         // Media Transport + SBC Media Codec requesting MPEG audio (codec 0x01).
         let rejected = [
@@ -1273,7 +1352,7 @@ mod tests {
 
     #[test]
     fn inbound_set_configuration_adopts_the_exact_requested_configuration() {
-        let mut source = source_with::<64, 128>(SourceConfig::default());
+        let mut source = source_with::<64, 672>(SourceConfig::default());
         let (handle, signaling) = inbound_signaling(&mut source);
         let accepted = [
             0x60,

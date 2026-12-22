@@ -17,6 +17,6 @@ pub use signal::{
     SepInfo, SignalId, SignalPacket,
 };
 pub use state::{
-    CapabilityRejection, CapabilityValidator, Counters, Event, MAX_ACTIONS, MAX_EVENTS, Session,
-    SessionConfig, StreamInfo,
+    CapabilityRejection, CapabilityValidator, Counters, Event, MAX_ACTIONS, MAX_EVENTS,
+    MIN_L2CAP_MTU, Session, SessionConfig, StreamInfo,
 };

@@ -296,11 +296,11 @@ fn our_source_streams_narrowband_to_a_sink() {
 #[test]
 #[ignore = "requires Python and a pinned Bumble install; see testing/bt-classic-interop-tests/scripts/install-interop-bumble.sh"]
 fn our_source_fragments_and_reassembles_avdtp_signaling() {
-    // The 48-byte MTU is the smallest AVDTP accepts. With a tiny
+    // The 335-byte MTU is the A2DP profile minimum (A2DP §5.2.1). With a tiny
     // max_signal_packet our SetConfiguration is split into Start/Continue/End,
     // and the peer's oversized capability list makes its responses fragment.
     let mut config = SourceConfig::default();
-    config.avdtp.signaling_mtu = 48;
+    config.avdtp.signaling_mtu = bt_classic_a2dp::MIN_L2CAP_MTU;
     config.avdtp.max_signal_packet = 8;
 
     let (outcome, produced) = stream_our_source(PeerScenario::Fragmented, config);

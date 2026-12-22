@@ -82,6 +82,12 @@ pub use source::{A2dpSource, DEFAULT_MEDIA_LEN, DefaultSource, SourceConfig, Sou
 /// The L2CAP PSM used by AVDTP signaling and media transport.
 pub const AVDTP_PSM: u16 = avdtp::signal::AVDTP_PSM;
 
+/// The minimum L2CAP MTU an A2DP implementation shall support.
+///
+/// A2DP §5.2.1 requires the signaling and media transport channels to
+/// support at least 335 bytes.
+pub const MIN_L2CAP_MTU: u16 = avdtp::MIN_L2CAP_MTU;
+
 /// How long to wait before retrying a start the L2CAP channel could not take.
 ///
 /// The media channel is opened by the stack, so a start attempted before it is up

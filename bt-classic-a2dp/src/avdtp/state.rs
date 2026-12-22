@@ -41,6 +41,13 @@ const MAX_PENDING_CHANNELS: usize = 4;
 /// Scratch capacity for queued action payloads.
 const ACTION_DATA_LEN: usize = MAX_SIGNAL_PACKET;
 
+/// The minimum L2CAP MTU an A2DP implementation shall support.
+///
+/// A2DP §5.2.1 requires both the signaling and media transport channels to
+/// support at least 335 bytes. Sessions configured below this bound are
+/// rejected by [`SessionConfig::validate`].
+pub const MIN_L2CAP_MTU: u16 = 335;
+
 /// Session timing and stream configuration.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
@@ -49,9 +56,11 @@ pub struct SessionConfig {
     pub security: SecurityRequirements,
     /// Local receive MTU advertised for the signaling channel.
     ///
-    /// Must not exceed [`MAX_SIGNAL_MESSAGE`].
+    /// Must be between [`MIN_L2CAP_MTU`] and [`MAX_SIGNAL_MESSAGE`].
     pub signaling_mtu: u16,
     /// Local receive MTU advertised for the media transport channel.
+    ///
+    /// Must be at least [`MIN_L2CAP_MTU`].
     pub media_mtu: u16,
     /// Optional flush timeout for the media transport channel.
     ///
@@ -96,6 +105,24 @@ impl Default for SessionConfig {
 }
 
 impl SessionConfig {
+    /// Validates the configuration against the A2DP L2CAP MTU requirements.
+    pub fn validate(&self) -> Result<(), Error> {
+        if self.max_signal_packet < 4
+            || usize::from(self.max_signal_packet) > MAX_SIGNAL_PACKET
+            || usize::from(self.signaling_mtu) > MAX_SIGNAL_MESSAGE
+            || self.signaling_mtu < MIN_L2CAP_MTU
+            || self.media_mtu < MIN_L2CAP_MTU
+            || self.response_timeout == Duration::ZERO
+            || (self.media_mode.is_streaming()
+                && !self
+                    .media_flush_timeout
+                    .is_some_and(|timeout| timeout != 0 && timeout != u16::MAX))
+        {
+            return Err(Error::InvalidParameter);
+        }
+        Ok(())
+    }
+
     /// Returns the PSM policy for inbound AVDTP channels.
     ///
     /// The policy follows the session's security requirements, receive MTU,
@@ -221,6 +248,8 @@ pub enum Event {
     MediaConnected {
         /// Local channel identifier.
         cid: ChannelId,
+        /// Peer receive MTU negotiated for the media transport channel.
+        mtu: u16,
     },
     /// The media transport channel closed.
     MediaClosed {
@@ -528,6 +557,7 @@ pub struct Session {
     signaling: Option<ChannelId>,
     signaling_connecting: bool,
     media: Option<ChannelId>,
+    media_peer_mtu: Option<u16>,
     stream: Option<ActiveStream>,
     pending_outbound: Deque<PendingChannel, MAX_PENDING_CHANNELS>,
     pending_inbound: Vec<PendingInbound, MAX_PENDING_CHANNELS>,
@@ -607,6 +637,22 @@ mod tests {
             ..SessionConfig::default()
         };
         assert!(matches!(Session::new(config), Err(Error::InvalidParameter)));
+        let config = SessionConfig {
+            signaling_mtu: MIN_L2CAP_MTU - 1,
+            ..SessionConfig::default()
+        };
+        assert!(matches!(Session::new(config), Err(Error::InvalidParameter)));
+        let config = SessionConfig {
+            media_mtu: MIN_L2CAP_MTU - 1,
+            ..SessionConfig::default()
+        };
+        assert!(matches!(Session::new(config), Err(Error::InvalidParameter)));
+        let config = SessionConfig {
+            signaling_mtu: MIN_L2CAP_MTU,
+            media_mtu: MIN_L2CAP_MTU,
+            ..SessionConfig::default()
+        };
+        assert!(Session::new(config).is_ok());
     }
 
     #[test]

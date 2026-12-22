@@ -148,7 +148,7 @@ pub fn session_exercises_get_configuration_reconfigure_and_abort<B: Backend>() {
     )
     .expect("the media channel should connect")
     {
-        avdtp::Event::MediaConnected { cid } => cid,
+        avdtp::Event::MediaConnected { cid, .. } => cid,
         other => panic!("unexpected AVDTP event: {other:?}"),
     };
 

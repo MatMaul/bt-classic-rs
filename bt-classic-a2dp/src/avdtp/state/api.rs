@@ -5,19 +5,7 @@ use super::*;
 impl Session {
     /// Creates a session.
     pub fn new(config: SessionConfig) -> Result<Self, Error> {
-        if config.max_signal_packet < 4
-            || usize::from(config.max_signal_packet) > MAX_SIGNAL_PACKET
-            || usize::from(config.signaling_mtu) > MAX_SIGNAL_MESSAGE
-            || config.signaling_mtu < 48
-            || config.media_mtu < 48
-            || config.response_timeout == Duration::ZERO
-            || (config.media_mode.is_streaming()
-                && !config
-                    .media_flush_timeout
-                    .is_some_and(|timeout| timeout != 0 && timeout != u16::MAX))
-        {
-            return Err(Error::InvalidParameter);
-        }
+        config.validate()?;
         Ok(Self {
             config,
             now: Instant::ZERO,
@@ -27,6 +15,7 @@ impl Session {
             signaling: None,
             signaling_connecting: false,
             media: None,
+            media_peer_mtu: None,
             stream: None,
             pending_outbound: Deque::new(),
             pending_inbound: Vec::new(),
@@ -115,6 +104,12 @@ impl Session {
     /// Returns the media transport channel, once configured.
     pub const fn media_cid(&self) -> Option<ChannelId> {
         self.media
+    }
+
+    /// Returns the peer receive MTU negotiated for the media transport
+    /// channel, once it is open.
+    pub const fn media_peer_mtu(&self) -> Option<u16> {
+        self.media_peer_mtu
     }
 
     /// Returns a snapshot of the active stream.

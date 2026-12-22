@@ -85,7 +85,7 @@ impl Session {
         handle: ConnHandle,
         cid: ChannelId,
         psm: u16,
-        _mtu: u16,
+        mtu: u16,
     ) -> Result<(), Error> {
         if psm != AVDTP_PSM {
             // Another profile owns this PSM; do not tear it down.
@@ -134,12 +134,13 @@ impl Session {
                     return self.queue_disconnect(cid);
                 }
                 self.media = Some(cid);
+                self.media_peer_mtu = Some(mtu);
                 self.media_validated = false;
                 if let Some(stream) = self.stream.as_mut() {
                     stream.media = MediaState::Open;
                     stream.media_cid = Some(cid);
                 }
-                self.emit(Event::MediaConnected { cid });
+                self.emit(Event::MediaConnected { cid, mtu });
                 Ok(())
             }
             None => self.queue_disconnect(cid),

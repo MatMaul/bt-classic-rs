@@ -947,6 +947,42 @@ fn source_packet_limit_caps_frames_per_packet() {
 }
 
 #[test]
+fn source_packet_sizing_respects_the_peer_media_mtu() {
+    let sink_config = SinkConfig {
+        avdtp: bt_classic_a2dp::avdtp::SessionConfig {
+            media_mtu: bt_classic_a2dp::MIN_L2CAP_MTU,
+            ..bt_classic_a2dp::avdtp::SessionConfig::default()
+        },
+        ..SinkConfig::default()
+    };
+    let mut harness = Harness::with_configs(SourceConfig::default(), sink_config);
+    harness.setup();
+
+    let codec = harness.source.codec().unwrap().sbc;
+    let expected_frames = ((usize::from(bt_classic_a2dp::MIN_L2CAP_MTU) - rtp::HEADER_LEN - 1)
+        / codec.frame_len())
+    .clamp(1, rtp::MAX_FRAMES);
+    assert!(
+        expected_frames < 8,
+        "the peer MTU must bind before the default frame cap"
+    );
+
+    harness.pair.now = harness.pair.now.wrapping_add(Duration::from_millis(10));
+    harness.source.handle_timeout(harness.pair.now);
+    let input = stereo_sine(codec.pcm_samples() * 8);
+    harness.source.write_pcm(&input).unwrap();
+
+    let media = harness.source.poll_media().expect("first RTP packet");
+    assert!(
+        media.data.len() <= usize::from(bt_classic_a2dp::MIN_L2CAP_MTU),
+        "packet exceeds the peer media MTU"
+    );
+    let packet = rtp::Packet::parse(media.data).expect("RTP packet parses");
+    let payload = rtp::MediaPayload::parse(packet.payload).expect("media payload parses");
+    assert_eq!(payload.frame_count as usize, expected_frames);
+}
+
+#[test]
 fn source_reports_pcm_overrun() {
     let mut harness = Harness::new();
     harness.setup();

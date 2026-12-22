@@ -99,6 +99,7 @@ impl Default for SinkConfig {
 impl SinkConfig {
     /// Validates the configuration.
     pub fn validate(&self) -> Result<(), Error> {
+        self.avdtp.validate()?;
         if self.payload_type > 0x7f || self.local_capabilities.validate().is_err() {
             return Err(Error::InvalidParameter);
         }
@@ -1338,6 +1339,26 @@ mod tests {
     #[test]
     fn configuration_validation() {
         assert!(SinkConfig::default().validate().is_ok());
+        for avdtp in [
+            SessionConfig {
+                signaling_mtu: avdtp::MIN_L2CAP_MTU - 1,
+                ..SessionConfig::default()
+            },
+            SessionConfig {
+                media_mtu: avdtp::MIN_L2CAP_MTU - 1,
+                ..SessionConfig::default()
+            },
+        ] {
+            assert!(
+                SinkConfig {
+                    avdtp,
+                    ..SinkConfig::default()
+                }
+                .validate()
+                .is_err(),
+                "A2DP MTUs below 335 bytes must be rejected"
+            );
+        }
         assert!(
             SinkConfig {
                 payload_type: 0x80,

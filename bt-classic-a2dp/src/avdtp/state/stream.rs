@@ -68,6 +68,7 @@ impl Session {
             }
         }
         self.media = None;
+        self.media_peer_mtu = None;
         self.media_validated = false;
         Ok(())
     }
@@ -93,6 +94,7 @@ impl Session {
             self.tx_queue.clear();
             self.tx_in_flight = false;
             self.stream = None;
+            self.media_peer_mtu = None;
             self.media_validated = false;
             for sep in &mut self.local_seps {
                 sep.state = StreamState::Idle;
@@ -110,6 +112,7 @@ impl Session {
                 u8("reason", reason.raw())
             );
             self.media = None;
+            self.media_peer_mtu = None;
             self.media_validated = false;
             let releasing = self.stream.is_some_and(|stream| {
                 matches!(stream.state, StreamState::Closing | StreamState::Aborting)
@@ -146,6 +149,7 @@ impl Session {
         self.signaling = None;
         self.signaling_connecting = false;
         self.media = None;
+        self.media_peer_mtu = None;
         self.stream = None;
         self.remote_seps.clear();
         self.pending_transaction = None;
