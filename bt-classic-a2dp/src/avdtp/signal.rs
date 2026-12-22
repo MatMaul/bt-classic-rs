@@ -723,6 +723,147 @@ pub fn encode_capability(
     Ok(writer.written())
 }
 
+/// Maximum number of ACP SEIDs carried by one Start or Suspend command.
+pub const MAX_SEIDS: usize = 62;
+
+/// A bounded list of ACP SEIDs carried by a Start or Suspend command.
+#[derive(Clone, Copy, PartialEq, Eq, derive_more::Debug)]
+pub struct SeidList {
+    len: u8,
+    #[debug("{:?}", self.as_slice())]
+    seids: [u8; MAX_SEIDS],
+}
+
+impl SeidList {
+    /// An empty SEID list.
+    pub const EMPTY: Self = Self {
+        len: 0,
+        seids: [0; MAX_SEIDS],
+    };
+
+    /// Validates and copies a non-empty list of SEIDs.
+    pub fn new(seids: &[u8]) -> Result<Self, ProtocolError> {
+        if seids.is_empty() || seids.len() > MAX_SEIDS {
+            return Err(ProtocolError::BadLength);
+        }
+        let mut list = Self::EMPTY;
+        for &seid in seids {
+            list.push(seid)?;
+        }
+        Ok(list)
+    }
+
+    fn push(&mut self, seid: u8) -> Result<(), ProtocolError> {
+        if seid == 0 || seid > 62 {
+            return Err(ProtocolError::BadAcpSeid);
+        }
+        if usize::from(self.len) >= MAX_SEIDS {
+            return Err(ProtocolError::BadLength);
+        }
+        self.seids[usize::from(self.len)] = seid;
+        self.len += 1;
+        Ok(())
+    }
+
+    /// Returns the SEIDs in command order.
+    #[must_use]
+    pub fn as_slice(&self) -> &[u8] {
+        &self.seids[..usize::from(self.len)]
+    }
+
+    /// Returns the number of SEIDs.
+    #[must_use]
+    pub const fn len(&self) -> usize {
+        self.len as usize
+    }
+
+    /// Returns whether the list is empty.
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    /// Returns the first SEID, if any.
+    #[must_use]
+    pub fn first(&self) -> Option<u8> {
+        self.as_slice().first().copied()
+    }
+
+    /// Iterates over the SEIDs in command order.
+    pub fn iter(&self) -> impl Iterator<Item = u8> + '_ {
+        self.as_slice().iter().copied()
+    }
+}
+
+/// The leading identifier of a signal-specific Reject body.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub enum RejectDetail {
+    /// Service Category from a Set Configuration or Reconfigure Reject.
+    ServiceCategory(u8),
+    /// ACP SEID from a Start or Suspend Reject.
+    AcpSeid(u8),
+}
+
+/// A Reject response body.
+///
+/// Set Configuration and Reconfigure Rejects carry the first failing Service
+/// Category before the error code; Start and Suspend Rejects carry the first
+/// failing ACP SEID. All other Rejects carry only the error code.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub enum RejectBody {
+    /// ERROR_CODE only.
+    Error(u8),
+    /// Service Category followed by ERROR_CODE.
+    Category {
+        /// First Service Category that failed, or 0 when none applies.
+        category: u8,
+        /// ERROR_CODE.
+        error: u8,
+    },
+    /// ACP SEID followed by ERROR_CODE.
+    Seid {
+        /// First ACP SEID that failed, or 0 when none applies.
+        seid: u8,
+        /// ERROR_CODE.
+        error: u8,
+    },
+}
+
+impl RejectBody {
+    /// Returns the ERROR_CODE.
+    #[must_use]
+    pub const fn error(self) -> u8 {
+        match self {
+            Self::Error(error) | Self::Category { error, .. } | Self::Seid { error, .. } => error,
+        }
+    }
+
+    /// Returns the leading Service Category or ACP SEID, when present.
+    #[must_use]
+    pub const fn detail(self) -> Option<RejectDetail> {
+        match self {
+            Self::Error(_) => None,
+            Self::Category { category, .. } => Some(RejectDetail::ServiceCategory(category)),
+            Self::Seid { seid, .. } if seid != 0 => Some(RejectDetail::AcpSeid(seid)),
+            Self::Seid { .. } => None,
+        }
+    }
+
+    /// Returns the Reject body form required for `signal`.
+    #[must_use]
+    pub const fn for_signal(signal: SignalId, error: u8) -> Self {
+        match signal {
+            SignalId::SetConfiguration | SignalId::Reconfigure => {
+                Self::Category { category: 0, error }
+            }
+            SignalId::Start | SignalId::Suspend => Self::Seid { seid: 0, error },
+            _ => Self::Error(error),
+        }
+    }
+}
+
 /// A decoded signal-specific body.
 ///
 /// `Discover`, `Capabilities`, and `Configuration` carry raw bytes or
@@ -734,6 +875,8 @@ pub enum Body<'a> {
     Empty,
     /// A single SEP identifier.
     Seid(u8),
+    /// One or more ACP SEIDs in a Start or Suspend command.
+    Seids(SeidList),
     /// Configuration data. `int_seid` is absent for Reconfigure.
     Configuration {
         /// The acceptor SEP identifier.
@@ -747,13 +890,15 @@ pub enum Body<'a> {
     Capabilities(&'a [u8]),
     /// A raw SEP-information list in a Discover response.
     Discover(&'a [u8]),
-    /// Security Control data.
+    /// Security Control command data.
     Security {
         /// The acceptor SEP identifier.
         acp_seid: u8,
         /// Security-specific data.
         data: &'a [u8],
     },
+    /// Security Control Accept response data.
+    SecurityResponse(&'a [u8]),
     /// Delay Reporting data.
     Delay {
         /// The acceptor SEP identifier.
@@ -763,22 +908,28 @@ pub enum Body<'a> {
     },
     /// The invalid Signal Identifier echoed by a General Reject response.
     InvalidSignal(SignalId),
-    /// An AVDTP error code in a Reject response.
-    Error(u8),
+    /// A signal-specific Reject response body.
+    Reject(RejectBody),
 }
 
 impl Body<'_> {
     /// Returns the stream endpoint identifier addressed by this body, when it
     /// carries one.
     #[must_use]
-    pub const fn seid(self) -> Option<u8> {
+    pub fn seid(self) -> Option<u8> {
         match self {
             Self::Seid(seid) => Some(seid),
+            Self::Seids(seids) => seids.first(),
             Self::Configuration { acp_seid, .. } => Some(acp_seid),
             Self::Security { acp_seid, .. } => Some(acp_seid),
             Self::Delay { acp_seid, .. } => Some(acp_seid),
-            Self::Empty | Self::Capabilities(_) | Self::Discover(_) => None,
-            Self::InvalidSignal(_) | Self::Error(_) => None,
+            Self::Reject(RejectBody::Seid { seid, .. }) if seid != 0 => Some(seid),
+            Self::Empty
+            | Self::Capabilities(_)
+            | Self::Discover(_)
+            | Self::SecurityResponse(_)
+            | Self::InvalidSignal(_)
+            | Self::Reject(_) => None,
         }
     }
 
@@ -788,6 +939,7 @@ impl Body<'_> {
         match self {
             Self::Empty => 0,
             Self::Seid(_) => 1,
+            Self::Seids(seids) => seids.len(),
             Self::Configuration {
                 int_seid,
                 capabilities,
@@ -799,11 +951,14 @@ impl Body<'_> {
                     1 + capabilities.len()
                 }
             }
-            Self::Capabilities(data) | Self::Discover(data) => data.len(),
+            Self::Capabilities(data) | Self::Discover(data) | Self::SecurityResponse(data) => {
+                data.len()
+            }
             Self::Security { data, .. } => 1 + data.len(),
             Self::Delay { .. } => 3,
             Self::InvalidSignal(_) => 1,
-            Self::Error(_) => 1,
+            Self::Reject(RejectBody::Error(_)) => 1,
+            Self::Reject(RejectBody::Category { .. } | RejectBody::Seid { .. }) => 2,
         }
     }
 }
@@ -822,6 +977,16 @@ pub fn encode_body(out: &mut [u8], body: Body<'_>) -> Result<usize, ProtocolErro
         Body::Seid(seid) => writer
             .u8(encode_seid(seid)?)
             .map_err(|_| ProtocolError::BadLength)?,
+        Body::Seids(seids) => {
+            if seids.is_empty() {
+                return Err(ProtocolError::BadLength);
+            }
+            for seid in seids.iter() {
+                writer
+                    .u8(encode_seid(seid)?)
+                    .map_err(|_| ProtocolError::BadLength)?;
+            }
+        }
         Body::Configuration {
             acp_seid,
             int_seid,
@@ -839,7 +1004,7 @@ pub fn encode_body(out: &mut [u8], body: Body<'_>) -> Result<usize, ProtocolErro
                 .bytes(capabilities)
                 .map_err(|_| ProtocolError::BadLength)?;
         }
-        Body::Capabilities(data) | Body::Discover(data) => {
+        Body::Capabilities(data) | Body::Discover(data) | Body::SecurityResponse(data) => {
             writer.bytes(data).map_err(|_| ProtocolError::BadLength)?
         }
         Body::Security { acp_seid, data } => {
@@ -857,9 +1022,39 @@ pub fn encode_body(out: &mut [u8], body: Body<'_>) -> Result<usize, ProtocolErro
         Body::InvalidSignal(signal) => writer
             .u8(signal.as_raw())
             .map_err(|_| ProtocolError::BadLength)?,
-        Body::Error(error) => writer.u8(error).map_err(|_| ProtocolError::BadLength)?,
+        Body::Reject(reject) => match reject {
+            RejectBody::Error(error) => {
+                writer.u8(error).map_err(|_| ProtocolError::BadLength)?;
+            }
+            RejectBody::Category { category, error } => {
+                writer.u8(category).map_err(|_| ProtocolError::BadLength)?;
+                writer.u8(error).map_err(|_| ProtocolError::BadLength)?;
+            }
+            RejectBody::Seid { seid, error } => {
+                writer
+                    .u8(encode_reject_seid(seid)?)
+                    .map_err(|_| ProtocolError::BadLength)?;
+                writer.u8(error).map_err(|_| ProtocolError::BadLength)?;
+            }
+        },
     }
     Ok(writer.written())
+}
+
+fn encode_reject_seid(seid: u8) -> Result<u8, ProtocolError> {
+    if seid > 62 {
+        return Err(ProtocolError::BadAcpSeid);
+    }
+    Ok(seid << 2)
+}
+
+fn decode_reject_seid(octet: u8) -> Result<u8, ProtocolError> {
+    // Bits 1..0 are RFA and ignored on receive (§4.16).
+    let seid = octet >> 2;
+    if seid > 62 {
+        return Err(ProtocolError::BadAcpSeid);
+    }
+    Ok(seid)
 }
 
 fn encode_seid(seid: u8) -> Result<u8, ProtocolError> {
@@ -901,14 +1096,22 @@ pub fn decode_body(
                 // Service Category (1) + Error Code (1). Some peers omit the
                 // leading service category and send the error code alone.
                 match data {
-                    [error] | [_, error] => Ok(Body::Error(*error)),
+                    [category, error] => Ok(Body::Reject(RejectBody::Category {
+                        category: *category,
+                        error: *error,
+                    })),
+                    [error] => Ok(Body::Reject(RejectBody::Error(*error))),
                     _ => Err(ProtocolError::BadLength),
                 }
             }
             SignalId::Start | SignalId::Suspend => {
                 // ACP SEID (1) + Error Code (1). Some peers omit the ACP SEID.
                 match data {
-                    [error] | [_, error] => Ok(Body::Error(*error)),
+                    [seid, error] => Ok(Body::Reject(RejectBody::Seid {
+                        seid: decode_reject_seid(*seid)?,
+                        error: *error,
+                    })),
+                    [error] => Ok(Body::Reject(RejectBody::Error(*error))),
                     _ => Err(ProtocolError::BadLength),
                 }
             }
@@ -918,7 +1121,7 @@ pub fn decode_body(
                 if !reader.is_empty() {
                     return Err(ProtocolError::BadLength);
                 }
-                Ok(Body::Error(error))
+                Ok(Body::Reject(RejectBody::Error(error)))
             }
         },
         MessageType::Command => match signal {
@@ -928,13 +1131,23 @@ pub fn decode_body(
                 }
                 Ok(Body::Empty)
             }
+            SignalId::Start | SignalId::Suspend => {
+                if data.is_empty() {
+                    return Err(ProtocolError::BadLength);
+                }
+                let mut list = SeidList::EMPTY;
+                let mut reader = Reader::new(data);
+                while !reader.is_empty() {
+                    let seid = reader.u8().map_err(|_| ProtocolError::BadLength)?;
+                    list.push(decode_seid(seid)?)?;
+                }
+                Ok(Body::Seids(list))
+            }
             SignalId::GetCapabilities
             | SignalId::GetAllCapabilities
             | SignalId::GetConfiguration
             | SignalId::Open
-            | SignalId::Start
             | SignalId::Close
-            | SignalId::Suspend
             | SignalId::Abort => {
                 let mut reader = Reader::new(data);
                 let seid = reader.u8().map_err(|_| ProtocolError::BadLength)?;
@@ -995,6 +1208,7 @@ pub fn decode_body(
                 }
                 Ok(Body::Capabilities(data))
             }
+            SignalId::SecurityControl => Ok(Body::SecurityResponse(data)),
             SignalId::SetConfiguration
             | SignalId::Reconfigure
             | SignalId::Open
@@ -1002,12 +1216,12 @@ pub fn decode_body(
             | SignalId::Close
             | SignalId::Suspend
             | SignalId::Abort
-            | SignalId::SecurityControl
             | SignalId::DelayReporting => {
                 // AVDTP defines an empty Accept body for these signals, but
                 // some peers echo the ACP SEID. The response itself already
                 // identifies the outcome, so ignore any trailing bytes instead
-                // of failing the transaction.
+                // of failing the transaction. The session counts tolerated
+                // trailing bytes as malformed.
                 Ok(Body::Empty)
             }
             SignalId::Unknown(_) => Err(ProtocolError::NotSupportedCommand),
@@ -1173,6 +1387,7 @@ mod tests {
         let lengths = [
             Body::Empty,
             Body::Seid(4),
+            Body::Seids(SeidList::new(&[1, 2, 3]).unwrap()),
             Body::Configuration {
                 acp_seid: 1,
                 int_seid: Some(2),
@@ -1184,12 +1399,25 @@ mod tests {
                 acp_seid: 3,
                 data: &[9],
             },
+            Body::SecurityResponse(&[9, 8]),
             Body::Delay {
                 acp_seid: 5,
                 delay: 200,
             },
             Body::InvalidSignal(SignalId::Unknown(0x19)),
-            Body::Error(0x19),
+            Body::Reject(RejectBody::Error(0x19)),
+            Body::Reject(RejectBody::Category {
+                category: category::MEDIA_CODEC,
+                error: 0xC3,
+            }),
+            Body::Reject(RejectBody::Seid {
+                seid: 1,
+                error: 0x31,
+            }),
+            Body::Reject(RejectBody::Seid {
+                seid: 0,
+                error: 0x31,
+            }),
         ];
         for body in lengths {
             let len = encode_body(&mut buffer, body).unwrap();
@@ -1201,15 +1429,21 @@ mod tests {
     fn reject_bodies_are_signal_specific() {
         assert_eq!(
             decode_body(SignalId::GetCapabilities, MessageType::Reject, &[0x12]),
-            Ok(Body::Error(0x12))
+            Ok(Body::Reject(RejectBody::Error(0x12)))
         );
         assert_eq!(
             decode_body(SignalId::Start, MessageType::Reject, &[0x04, 0x32]),
-            Ok(Body::Error(0x32))
+            Ok(Body::Reject(RejectBody::Seid {
+                seid: 1,
+                error: 0x32,
+            }))
         );
         assert_eq!(
             decode_body(SignalId::Suspend, MessageType::Reject, &[0x04, 0x13]),
-            Ok(Body::Error(0x13))
+            Ok(Body::Reject(RejectBody::Seid {
+                seid: 1,
+                error: 0x13,
+            }))
         );
         assert_eq!(
             decode_body(
@@ -1217,26 +1451,171 @@ mod tests {
                 MessageType::Reject,
                 &[category::MEDIA_CODEC, 0xC3]
             ),
-            Ok(Body::Error(0xC3))
+            Ok(Body::Reject(RejectBody::Category {
+                category: category::MEDIA_CODEC,
+                error: 0xC3,
+            }))
         );
         assert_eq!(
             decode_body(SignalId::Reconfigure, MessageType::Reject, &[0, 0x32]),
-            Ok(Body::Error(0x32))
+            Ok(Body::Reject(RejectBody::Category {
+                category: 0,
+                error: 0x32,
+            }))
+        );
+        // RFA bits in the ACP SEID octet are ignored, and 0 marks an absent
+        // SEID.
+        assert_eq!(
+            decode_body(SignalId::Start, MessageType::Reject, &[0x07, 0x32]),
+            Ok(Body::Reject(RejectBody::Seid {
+                seid: 1,
+                error: 0x32,
+            }))
+        );
+        assert_eq!(
+            decode_body(SignalId::Start, MessageType::Reject, &[0x00, 0x32]),
+            Ok(Body::Reject(RejectBody::Seid {
+                seid: 0,
+                error: 0x32,
+            }))
         );
         // A peer may omit the ACP SEID or service category and send only the
         // error code.
         assert_eq!(
             decode_body(SignalId::Start, MessageType::Reject, &[0x32]),
-            Ok(Body::Error(0x32))
+            Ok(Body::Reject(RejectBody::Error(0x32)))
         );
         assert_eq!(
             decode_body(SignalId::SetConfiguration, MessageType::Reject, &[0x18]),
-            Ok(Body::Error(0x18))
+            Ok(Body::Reject(RejectBody::Error(0x18)))
         );
         assert_eq!(
             decode_body(SignalId::Start, MessageType::Reject, &[]),
             Err(ProtocolError::BadLength)
         );
+        assert_eq!(
+            decode_body(SignalId::Start, MessageType::Reject, &[0xfc, 0x32]),
+            Err(ProtocolError::BadAcpSeid)
+        );
+    }
+
+    #[test]
+    fn reject_bodies_encode_the_mandatory_prefix() {
+        let mut buffer = [0u8; 8];
+        let body = Body::Reject(RejectBody::Category {
+            category: category::MEDIA_CODEC,
+            error: 0xC3,
+        });
+        let len = encode_body(&mut buffer, body).unwrap();
+        assert_eq!(&buffer[..len], &[category::MEDIA_CODEC, 0xC3]);
+
+        let body = Body::Reject(RejectBody::Seid {
+            seid: 1,
+            error: 0x31,
+        });
+        let len = encode_body(&mut buffer, body).unwrap();
+        assert_eq!(&buffer[..len], &[0x04, 0x31]);
+
+        let body = Body::Reject(RejectBody::Seid {
+            seid: 0,
+            error: 0x31,
+        });
+        let len = encode_body(&mut buffer, body).unwrap();
+        assert_eq!(&buffer[..len], &[0x00, 0x31]);
+
+        let body = Body::Reject(RejectBody::Seid {
+            seid: 63,
+            error: 0x31,
+        });
+        assert_eq!(
+            encode_body(&mut buffer, body),
+            Err(ProtocolError::BadAcpSeid)
+        );
+
+        let body = Body::Reject(RejectBody::for_signal(
+            SignalId::Start,
+            ProtocolError::BadState.as_raw(),
+        ));
+        assert_eq!(
+            body,
+            Body::Reject(RejectBody::Seid {
+                seid: 0,
+                error: 0x31,
+            })
+        );
+        let body = Body::Reject(RejectBody::for_signal(
+            SignalId::SetConfiguration,
+            ProtocolError::BadPayloadFormat.as_raw(),
+        ));
+        assert_eq!(
+            body,
+            Body::Reject(RejectBody::Category {
+                category: 0,
+                error: 0x18,
+            })
+        );
+        let body = Body::Reject(RejectBody::for_signal(
+            SignalId::Open,
+            ProtocolError::BadState.as_raw(),
+        ));
+        assert_eq!(body, Body::Reject(RejectBody::Error(0x31)));
+    }
+
+    #[test]
+    fn start_and_suspend_commands_carry_seid_lists() {
+        let list = SeidList::new(&[1, 2, 3]).unwrap();
+        assert_eq!(list.as_slice(), &[1, 2, 3]);
+        assert_eq!(list.first(), Some(1));
+        let collected: bt_core::collections::Vec<_, 4> = list.iter().collect();
+        assert_eq!(collected.as_slice(), &[1, 2, 3]);
+
+        for signal in [SignalId::Start, SignalId::Suspend] {
+            let body = Body::Seids(list);
+            let mut buffer = [0u8; 8];
+            let len = encode_body(&mut buffer, body).unwrap();
+            assert_eq!(&buffer[..len], &[0x04, 0x08, 0x0c]);
+            assert_eq!(
+                decode_body(signal, MessageType::Command, &buffer[..len]),
+                Ok(body)
+            );
+            assert_eq!(
+                decode_body(signal, MessageType::Command, &[]),
+                Err(ProtocolError::BadLength)
+            );
+            assert_eq!(
+                decode_body(signal, MessageType::Command, &[0x00]),
+                Err(ProtocolError::BadAcpSeid)
+            );
+            assert_eq!(
+                decode_body(signal, MessageType::Command, &[0xfc]),
+                Err(ProtocolError::BadAcpSeid)
+            );
+            assert_eq!(
+                decode_body(signal, MessageType::Command, &[0x01]),
+                Err(ProtocolError::BadHeaderFormat)
+            );
+        }
+
+        assert_eq!(SeidList::new(&[]), Err(ProtocolError::BadLength));
+        assert_eq!(SeidList::new(&[0]), Err(ProtocolError::BadAcpSeid));
+        assert_eq!(SeidList::new(&[63]), Err(ProtocolError::BadAcpSeid));
+        let mut buffer = [0u8; 8];
+        assert_eq!(
+            encode_body(&mut buffer, Body::Seids(SeidList::EMPTY)),
+            Err(ProtocolError::BadLength)
+        );
+    }
+
+    #[test]
+    fn security_control_accept_carries_method_data() {
+        let data = [0xaa, 0xbb];
+        assert_eq!(
+            decode_body(SignalId::SecurityControl, MessageType::Accept, &data),
+            Ok(Body::SecurityResponse(&data))
+        );
+        let mut buffer = [0u8; 4];
+        let len = encode_body(&mut buffer, Body::SecurityResponse(&data)).unwrap();
+        assert_eq!(&buffer[..len], &data);
     }
 
     #[test]

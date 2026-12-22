@@ -98,12 +98,24 @@ attribute IDs are re-exported from `bt_classic_core::sdp`.
 ## Known pitfalls
 
 - **AVDTP Accept and Reject bodies:** `SetConfiguration`, `Reconfigure`, `Open`,
-  `Start`, `Close`, and `Suspend` Accepts carry no body in AVDTP, but some sinks
-  echo the ACP SEID anyway; `decode_body` ignores trailing Accept bytes. Some
-  peers also omit the leading ACP SEID or service category from a Reject and
-  send only the error code, so both one- and two-octet Reject bodies are read as
-  the error. Do not make either form a fatal `BadLength`; failing the Accept
-  leaves the profile's transaction open and a Start never completes.
+  `Start`, `Close`, `Suspend`, `Abort`, and `DelayReporting` Accepts carry no
+  body in AVDTP, but some sinks echo the ACP SEID anyway; `decode_body` ignores
+  trailing Accept bytes and the session counts them as malformed. The
+  `SecurityControl` Accept carries Content Protection Method Dependent Data and
+  is decoded as `Body::SecurityResponse`. `SetConfiguration` and `Reconfigure`
+  Rejects carry a Service Category then an error code; `Start` and `Suspend`
+  Rejects carry an ACP SEID then an error code. The session always emits those
+  mandatory two-octet forms (`RejectBody::Category`/`RejectBody::Seid`). Some
+  peers omit the leading Service Category or ACP SEID and send only the error
+  code; `decode_body` still accepts that short form as `RejectBody::Error` and
+  the session counts it as malformed. Do not make either form a fatal
+  `BadLength`; failing the Accept leaves the profile's transaction open and a
+  Start never completes.
+- **AVDTP Start/Suspend SEID lists:** A `Start` or `Suspend` command carries one
+  or more ACP SEIDs (`Body::Seids`). The session processes them in order and
+  stops at the first failure, replying with a two-octet Reject carrying that
+  SEID; it models only one active stream, so a list with more than one distinct
+  SEID is rejected on the first unsupported entry rather than as `BAD_LENGTH`.
 - **mSBC:** it uses 15 blocks, 8 subbands, bitpool 26, 16 kHz mono, plus H2
   framing, CRC, and packet-loss concealment. `Blocks::Fifteen` is mSBC-only and
   stays out of `Blocks::ALL`; the codec is reachable through `Config::msbc()`

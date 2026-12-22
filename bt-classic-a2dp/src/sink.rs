@@ -774,6 +774,7 @@ impl<'a> A2dpSink<'a> {
             avdtp::Event::Rejected {
                 signal: avdtp::SignalId::GetAllCapabilities,
                 error: _,
+                detail: _,
             } => {
                 let Some(seid) = self.remote_seid else {
                     self.fail(Error::UnexpectedState);
@@ -783,7 +784,11 @@ impl<'a> A2dpSink<'a> {
                     self.fail(error);
                 }
             }
-            avdtp::Event::Rejected { signal: _, error } => {
+            avdtp::Event::Rejected {
+                signal: _,
+                error,
+                detail: _,
+            } => {
                 self.fail(Error::Rejected(error));
             }
             avdtp::Event::Timeout { .. } => self.fail(Error::Timeout),

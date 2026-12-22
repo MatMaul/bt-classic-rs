@@ -4,7 +4,9 @@
 //! `bt-classic-test-vectors`, and the assertions below drive the public
 //! `bt-classic-a2dp::avdtp` codecs.
 
-use bt_classic_a2dp::avdtp::signal::{self, Body, Header, MessageType, PacketType, SignalId};
+use bt_classic_a2dp::avdtp::signal::{
+    self, Body, Header, MessageType, PacketType, RejectBody, SeidList, SignalId,
+};
 use bt_classic_a2dp::avdtp::{MediaType, SepInfo, SepType};
 use bt_classic_test_vectors::{
     AvdtpBodyExpect, AvdtpDecodeOutcome, AvdtpMessageType, AvdtpPacketType, AvdtpSignal,
@@ -38,7 +40,10 @@ fn expected_body(
     parameters: &AvdtpBodyExpect,
 ) -> Body<'_> {
     if message_type == MessageType::Reject {
-        return Body::Error(parameters.error.unwrap_or_default());
+        return Body::Reject(RejectBody::for_signal(
+            signal_id,
+            parameters.error.unwrap_or_default(),
+        ));
     }
     if message_type == MessageType::GeneralReject {
         return Body::InvalidSignal(SignalId::from_raw(
@@ -48,13 +53,15 @@ fn expected_body(
     match message_type {
         MessageType::Command => match signal_id {
             SignalId::Discover => Body::Empty,
+            SignalId::Start | SignalId::Suspend => Body::Seids(
+                SeidList::new(&[parameters.acp_seid.unwrap_or_default()])
+                    .expect("valid SEID in vector"),
+            ),
             SignalId::GetCapabilities
             | SignalId::GetAllCapabilities
             | SignalId::GetConfiguration
             | SignalId::Open
-            | SignalId::Start
             | SignalId::Close
-            | SignalId::Suspend
             | SignalId::Abort => Body::Seid(parameters.acp_seid.unwrap_or_default()),
             SignalId::SetConfiguration => Body::Configuration {
                 acp_seid: parameters.acp_seid.unwrap_or_default(),

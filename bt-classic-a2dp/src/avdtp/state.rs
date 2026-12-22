@@ -22,7 +22,7 @@ use crate::avdtp::sep::{
 };
 use crate::avdtp::signal::{
     self, AVDTP_PSM, Body, Header, MAX_SIGNAL_MESSAGE, MAX_SIGNAL_PACKET, MediaType, MessageType,
-    PacketType, ProtocolError, SepInfo, SepType, SignalId, category,
+    PacketType, ProtocolError, RejectBody, RejectDetail, SepInfo, SepType, SignalId, category,
 };
 use crate::error::Error;
 
@@ -253,6 +253,9 @@ pub enum Event {
         signal: SignalId,
         /// AVDTP error code.
         error: ProtocolError,
+        /// First failing Service Category or ACP SEID reported by the peer,
+        /// when the signal's Reject body carries one.
+        detail: Option<RejectDetail>,
     },
     /// A signaling transaction timed out.
     Timeout {

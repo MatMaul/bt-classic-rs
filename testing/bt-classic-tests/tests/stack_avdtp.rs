@@ -4,7 +4,8 @@ mod support;
 
 use bt_classic_a2dp::Error;
 use bt_classic_a2dp::avdtp::{
-    Event, MediaType, ProtocolError, SepType, Session, SessionConfig, SignalId, StreamState,
+    Event, MediaType, ProtocolError, RejectDetail, SepType, Session, SessionConfig, SignalId,
+    StreamState,
 };
 use bt_classic_core::{
     ChannelId, ConnectionResult, EncryptionEnabled, Event as CoreEvent, L2capAction,
@@ -255,6 +256,7 @@ fn accept_with_an_echoed_seid_is_tolerated() {
     let signaling = a.signaling_cid().unwrap();
     let transaction = start_command(&mut pair, &mut a);
     let packet = [(transaction << 4) | 0x02, SignalId::Start.as_raw(), 0x04];
+    let malformed = a.counters().malformed_packets;
     a.handle_core_event(
         pair.now,
         &CoreEvent::L2capData {
@@ -271,6 +273,7 @@ fn accept_with_an_echoed_seid_is_tolerated() {
             .any(|event| matches!(event, Event::Started { .. }))
     );
     assert_eq!(a.stream().unwrap().state, StreamState::Streaming);
+    assert_eq!(a.counters().malformed_packets, malformed + 1);
     let _ = b;
 }
 
@@ -288,6 +291,7 @@ fn reject_without_the_acp_seid_is_reported() {
         SignalId::Start.as_raw(),
         ProtocolError::BadState.as_raw(),
     ];
+    let malformed = a.counters().malformed_packets;
     a.handle_core_event(
         pair.now,
         &CoreEvent::L2capData {
@@ -303,11 +307,220 @@ fn reject_without_the_acp_seid_is_reported() {
         Event::Rejected {
             signal: SignalId::Start,
             error: ProtocolError::BadState,
+            detail: None,
         }
     )));
+    assert_eq!(a.counters().malformed_packets, malformed + 1);
     // The server side keeps its stream open when the command is rejected.
     assert_eq!(a.stream().unwrap().state, StreamState::Open);
     let _ = b;
+}
+
+#[test]
+fn start_reject_reports_the_failing_acp_seid() {
+    let (mut pair, mut a, mut b) = setup();
+    open_stream(&mut pair, &mut a, &mut b);
+    let signaling = a.signaling_cid().unwrap();
+    let transaction = start_command(&mut pair, &mut a);
+    let packet = [
+        (transaction << 4) | 0x03,
+        SignalId::Start.as_raw(),
+        0x04,
+        ProtocolError::BadState.as_raw(),
+    ];
+    a.handle_core_event(
+        pair.now,
+        &CoreEvent::L2capData {
+            handle: pair.handle,
+            cid: signaling,
+            data: &packet,
+        },
+    )
+    .unwrap();
+
+    assert!(drain_events(&mut a).iter().any(|event| matches!(
+        event,
+        Event::Rejected {
+            signal: SignalId::Start,
+            error: ProtocolError::BadState,
+            detail: Some(RejectDetail::AcpSeid(1)),
+        }
+    )));
+    assert_eq!(a.stream().unwrap().state, StreamState::Open);
+    let _ = b;
+}
+
+#[test]
+fn inbound_set_configuration_and_reconfigure_rejects_carry_a_service_category() {
+    let (mut pair, mut a, mut b) = setup();
+    connect(&mut pair, &mut a, &mut b);
+    let signaling = b.signaling_cid().unwrap();
+
+    // Unknown ACP SEID 2 in Set Configuration.
+    let set_configuration = [
+        0x60,
+        SignalId::SetConfiguration.as_raw(),
+        0x08,
+        0x04,
+        0x01,
+        0x00,
+    ];
+    b.handle_core_event(
+        pair.now,
+        &CoreEvent::L2capData {
+            handle: pair.handle,
+            cid: signaling,
+            data: &set_configuration,
+        },
+    )
+    .unwrap();
+    match b.poll_action().expect("set configuration reject") {
+        L2capAction::Send { data, .. } => {
+            assert_eq!(
+                data,
+                &[
+                    0x63,
+                    SignalId::SetConfiguration.as_raw(),
+                    0x00,
+                    ProtocolError::BadAcpSeid.as_raw()
+                ]
+            );
+        }
+        other => panic!("unexpected action {other:?}"),
+    }
+    b.handle_core_event(pair.now, &CoreEvent::L2capTxReady { cid: signaling })
+        .unwrap();
+
+    // No stream is open, so Reconfigure rejects with BAD_STATE.
+    let reconfigure = [0x70, SignalId::Reconfigure.as_raw(), 0x04, 0x07, 0x00];
+    b.handle_core_event(
+        pair.now,
+        &CoreEvent::L2capData {
+            handle: pair.handle,
+            cid: signaling,
+            data: &reconfigure,
+        },
+    )
+    .unwrap();
+    match b.poll_action().expect("reconfigure reject") {
+        L2capAction::Send { data, .. } => {
+            assert_eq!(
+                data,
+                &[
+                    0x73,
+                    SignalId::Reconfigure.as_raw(),
+                    0x00,
+                    ProtocolError::BadState.as_raw()
+                ]
+            );
+        }
+        other => panic!("unexpected action {other:?}"),
+    }
+    let _ = &mut a;
+}
+
+#[test]
+fn multi_seid_start_and_suspend_report_the_first_failing_seid() {
+    let (mut pair, mut a, mut b) = setup();
+    open_stream(&mut pair, &mut a, &mut b);
+    let signaling = b.signaling_cid().unwrap();
+
+    // Start SEID 1 (open) and unknown SEID 2 in one command. SEID 1 starts,
+    // then SEID 2 fails with BAD_ACP_SEID instead of BAD_LENGTH.
+    let start = [0x60, SignalId::Start.as_raw(), 0x04, 0x08];
+    b.handle_core_event(
+        pair.now,
+        &CoreEvent::L2capData {
+            handle: pair.handle,
+            cid: signaling,
+            data: &start,
+        },
+    )
+    .unwrap();
+    match b.poll_action().expect("start reject") {
+        L2capAction::Send { data, .. } => {
+            assert_eq!(
+                data,
+                &[
+                    0x63,
+                    SignalId::Start.as_raw(),
+                    0x08,
+                    ProtocolError::BadAcpSeid.as_raw()
+                ]
+            );
+        }
+        other => panic!("unexpected action {other:?}"),
+    }
+    assert_eq!(b.stream().unwrap().state, StreamState::Streaming);
+    assert!(
+        drain_events(&mut b)
+            .iter()
+            .any(|event| matches!(event, Event::Started { .. }))
+    );
+    b.handle_core_event(pair.now, &CoreEvent::L2capTxReady { cid: signaling })
+        .unwrap();
+
+    // Suspend SEID 1 (streaming) and SEID 2 in one command.
+    let suspend = [0x70, SignalId::Suspend.as_raw(), 0x04, 0x08];
+    b.handle_core_event(
+        pair.now,
+        &CoreEvent::L2capData {
+            handle: pair.handle,
+            cid: signaling,
+            data: &suspend,
+        },
+    )
+    .unwrap();
+    match b.poll_action().expect("suspend reject") {
+        L2capAction::Send { data, .. } => {
+            assert_eq!(
+                data,
+                &[
+                    0x73,
+                    SignalId::Suspend.as_raw(),
+                    0x08,
+                    ProtocolError::BadAcpSeid.as_raw()
+                ]
+            );
+        }
+        other => panic!("unexpected action {other:?}"),
+    }
+    assert_eq!(b.stream().unwrap().state, StreamState::Open);
+    let _ = &mut a;
+}
+
+#[test]
+fn malformed_start_command_reject_still_carries_the_seid_field() {
+    let (mut pair, mut a, mut b) = setup();
+    connect(&mut pair, &mut a, &mut b);
+    let signaling = b.signaling_cid().unwrap();
+
+    // Start with no ACP SEID: BAD_LENGTH with the mandatory two-octet body.
+    let start = [0x60, SignalId::Start.as_raw()];
+    b.handle_core_event(
+        pair.now,
+        &CoreEvent::L2capData {
+            handle: pair.handle,
+            cid: signaling,
+            data: &start,
+        },
+    )
+    .unwrap();
+    match b.poll_action().expect("start reject") {
+        L2capAction::Send { data, .. } => {
+            assert_eq!(
+                data,
+                &[
+                    0x63,
+                    SignalId::Start.as_raw(),
+                    0x00,
+                    ProtocolError::BadLength.as_raw()
+                ]
+            );
+        }
+        other => panic!("unexpected action {other:?}"),
+    }
+    let _ = &mut a;
 }
 
 #[test]
@@ -1146,6 +1359,7 @@ fn close_enters_closing_and_rejects_start() {
                 &[
                     0x43,
                     SignalId::Start.as_raw(),
+                    0x04,
                     ProtocolError::BadState.as_raw()
                 ]
             );
@@ -1182,6 +1396,7 @@ fn general_reject_is_reported_as_a_rejection() {
         Event::Rejected {
             signal: SignalId::Start,
             error: ProtocolError::NotSupportedCommand,
+            detail: None,
         }
     )));
     assert_eq!(a.stream().unwrap().state, StreamState::Open);

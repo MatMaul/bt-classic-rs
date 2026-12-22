@@ -305,13 +305,17 @@ pub fn session_observes_set_configuration_rejection<B: Backend>() {
     .expect("the peer should reject the invalid SBC configuration");
     let expected = B::set_configuration_rejection()
         .expect("this backend must validate codec parameters to run this test");
-    assert_eq!(
-        rejected,
+    match rejected {
         avdtp::Event::Rejected {
-            signal: avdtp::SignalId::SetConfiguration,
-            error: expected,
+            signal,
+            error,
+            detail: _,
+        } => {
+            assert_eq!(signal, avdtp::SignalId::SetConfiguration);
+            assert_eq!(error, expected);
         }
-    );
+        other => panic!("unexpected event {other:?}"),
+    }
     assert!(
         session.stream().is_none(),
         "a rejected configuration kept a stream"
@@ -356,13 +360,17 @@ pub fn session_observes_reconfigure_rejection<B: Backend>() {
     .expect("the peer should reject a Reconfigure with Media Transport");
     let expected = B::reconfigure_rejection()
         .expect("this backend must validate capability categories to run this test");
-    assert_eq!(
-        rejected,
+    match rejected {
         avdtp::Event::Rejected {
-            signal: avdtp::SignalId::Reconfigure,
-            error: expected,
+            signal,
+            error,
+            detail: _,
+        } => {
+            assert_eq!(signal, avdtp::SignalId::Reconfigure);
+            assert_eq!(error, expected);
         }
-    );
+        other => panic!("unexpected event {other:?}"),
+    }
     assert_eq!(
         session.stream().expect("active stream").state,
         StreamState::Open,

@@ -27,20 +27,49 @@ impl Session {
         signal: SignalId,
         error: ProtocolError,
     ) -> Result<(), Error> {
+        let body = Body::Reject(RejectBody::for_signal(signal, error.as_raw()));
+        self.send_reject_body(transaction, signal, body)
+    }
+
+    pub(super) fn send_reject_with_seid(
+        &mut self,
+        transaction: u8,
+        signal: SignalId,
+        seid: u8,
+        error: ProtocolError,
+    ) -> Result<(), Error> {
+        let body = Body::Reject(RejectBody::Seid {
+            seid,
+            error: error.as_raw(),
+        });
+        self.send_reject_body(transaction, signal, body)
+    }
+
+    fn send_reject_body(
+        &mut self,
+        transaction: u8,
+        signal: SignalId,
+        body: Body<'_>,
+    ) -> Result<(), Error> {
         self.counters.rejected_commands = self.counters.rejected_commands.saturating_add(1);
+        let error = match body {
+            Body::Reject(reject) => reject.error(),
+            _ => 0,
+        };
         warn!(
             "avdtp",
             "command rejected",
             u8("signal", signal.as_raw()),
-            u8("error", error.as_raw())
+            u8("error", error)
         );
-        let buffer = [error.as_raw()];
+        let mut buffer = [0u8; 2];
+        let len = signal::encode_body(&mut buffer, body)?;
         self.enqueue_message(
             transaction,
             MessageType::Reject,
             Some(signal),
-            None,
-            &buffer,
+            body.seid(),
+            &buffer[..len],
         )?;
         self.schedule_tx()
     }

@@ -755,6 +755,7 @@ impl<'a, const MEDIA_LEN: usize> A2dpSource<'a, MEDIA_LEN> {
             avdtp::Event::Rejected {
                 signal: avdtp::SignalId::GetAllCapabilities,
                 error: _,
+                detail: _,
             } => {
                 let Some(seid) = self.remote_seid else {
                     self.fail(Error::UnexpectedState);
@@ -764,7 +765,11 @@ impl<'a, const MEDIA_LEN: usize> A2dpSource<'a, MEDIA_LEN> {
                     self.fail(error);
                 }
             }
-            avdtp::Event::Rejected { signal: _, error } => {
+            avdtp::Event::Rejected {
+                signal: _,
+                error,
+                detail: _,
+            } => {
                 self.fail(Error::Rejected(error));
             }
             avdtp::Event::Timeout { .. } => self.fail(Error::Timeout),
