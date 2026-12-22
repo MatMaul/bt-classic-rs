@@ -13,6 +13,20 @@ use bt_core::hci::codes::{
 };
 use bt_core::wire::Writer;
 
+/// Smallest assigned `LAP` accepted by `Inquiry` (Vol 4 Part E §7.1.1).
+const INQUIRY_LAP_MIN: u32 = 0x009e_8b00;
+/// Largest assigned `LAP` accepted by `Inquiry` (Vol 4 Part E §7.1.1).
+const INQUIRY_LAP_MAX: u32 = 0x009e_8b3f;
+/// Smallest `Inquiry_Length` in 1.28 s units (Vol 4 Part E §7.1.1).
+const INQUIRY_LENGTH_MIN: u8 = 0x01;
+/// Largest `Inquiry_Length` in 1.28 s units (Vol 4 Part E §7.1.1).
+const INQUIRY_LENGTH_MAX: u8 = 0x30;
+/// Smallest `Connection_Accept_Timeout` in baseband slots (Vol 4 Part E
+/// §7.3.14).
+const CONNECTION_ACCEPT_TIMEOUT_MIN: u16 = 0x0001;
+/// Largest `Connection_Accept_Timeout` in baseband slots (Vol 4 Part E §7.3.14).
+const CONNECTION_ACCEPT_TIMEOUT_MAX: u16 = 0xb540;
+
 /// Scan enable modes for the `Write Scan Enable` command.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
@@ -294,8 +308,14 @@ pub enum Command {
     /// Set the page scan type.
     WritePageScanType(ScanType),
     /// Set the page timeout, in baseband slots.
+    ///
+    /// Encoding fails with [`Error::InvalidParameter`] for zero, which is
+    /// outside the `0x0001..=0xFFFF` range (Vol 4 Part E §7.3.16).
     WritePageTimeout(u16),
     /// Set the connection accept timeout, in baseband slots.
+    ///
+    /// Encoding fails with [`Error::InvalidParameter`] outside
+    /// `0x0001..=0xB540` (Vol 4 Part E §7.3.14).
     WriteConnectionAcceptTimeout(u16),
     /// Set the link supervision timeout for an ACL link, in 0.625 ms units.
     WriteLinkSupervisionTimeout {
@@ -313,14 +333,19 @@ pub enum Command {
     /// Configure controller-to-host flow control.
     SetControllerToHostFlowControl(FlowControlEnable),
     /// Configure the host's ACL/SCO buffer sizes.
+    ///
+    /// Encoding fails with [`Error::InvalidParameter`] unless `acl_mtu`,
+    /// `sco_mtu`, and `acl_packets` are non-zero (Vol 4 Part E §7.3.39).
+    /// `sco_packets == 0` is valid and advertises that SCO/eSCO over HCI is
+    /// not supported.
     HostBufferSize {
-        /// Host ACL data packet length.
+        /// Host ACL data packet length (`0x0001..=0xFFFF`).
         acl_mtu: u16,
-        /// Host synchronous data packet length.
+        /// Host synchronous data packet length (`0x01..=0xFF`).
         sco_mtu: u8,
-        /// Total host ACL data packets.
+        /// Total host ACL data packets (`0x0001..=0xFFFF`).
         acl_packets: u16,
-        /// Total host synchronous data packets.
+        /// Total host synchronous data packets (`0` means unsupported).
         sco_packets: u16,
     },
     /// Return controller-to-host buffers to the controller.
@@ -340,10 +365,14 @@ pub enum Command {
     /// Set the Broadcom/Cypress/Infineon synchronous audio route.
     WriteScoPcmIntParam(ScoPcmIntParams),
     /// Start an inquiry.
+    ///
+    /// Encoding fails with [`Error::InvalidParameter`] unless `lap` is in
+    /// `0x9E8B00..=0x9E8B3F` and `duration` is in `0x01..=0x30` (Vol 4 Part E
+    /// §7.1.1).
     Inquiry {
-        /// Inquiry Access Code LAP.
+        /// Inquiry Access Code LAP (`0x9E8B00..=0x9E8B3F`).
         lap: u32,
-        /// Inquiry duration in units of 1.28 seconds.
+        /// Inquiry duration in units of 1.28 seconds (`0x01..=0x30`).
         duration: u8,
         /// Maximum number of responses, or zero for unlimited.
         max_responses: u8,
@@ -799,7 +828,18 @@ impl Command {
                 out.le_u16(activity.interval())?;
                 out.le_u16(activity.window())?;
             }
-            Self::WritePageTimeout(timeout) | Self::WriteConnectionAcceptTimeout(timeout) => {
+            Self::WritePageTimeout(timeout) => {
+                if *timeout == 0 {
+                    return Err(Error::InvalidParameter);
+                }
+                out.le_u16(*timeout)?;
+            }
+            Self::WriteConnectionAcceptTimeout(timeout) => {
+                if !(CONNECTION_ACCEPT_TIMEOUT_MIN..=CONNECTION_ACCEPT_TIMEOUT_MAX)
+                    .contains(timeout)
+                {
+                    return Err(Error::InvalidParameter);
+                }
                 out.le_u16(*timeout)?;
             }
             Self::WriteLinkSupervisionTimeout { handle, timeout } => {
@@ -828,6 +868,9 @@ impl Command {
                 acl_packets,
                 sco_packets,
             } => {
+                if *acl_mtu == 0 || *sco_mtu == 0 || *acl_packets == 0 {
+                    return Err(Error::InvalidParameter);
+                }
                 out.le_u16(*acl_mtu)?;
                 out.u8(*sco_mtu)?;
                 out.le_u16(*acl_packets)?;
@@ -843,6 +886,11 @@ impl Command {
                 duration,
                 max_responses,
             } => {
+                if !(INQUIRY_LAP_MIN..=INQUIRY_LAP_MAX).contains(lap)
+                    || !(INQUIRY_LENGTH_MIN..=INQUIRY_LENGTH_MAX).contains(duration)
+                {
+                    return Err(Error::InvalidParameter);
+                }
                 let lap = lap.to_le_bytes();
                 out.bytes(&lap[..3])?;
                 out.u8(*duration)?;
@@ -1189,6 +1237,86 @@ mod tests {
             encoded(&command, &mut buffer),
             &[0x01, 0x04, 0x05, 0x33, 0x8b, 0x9e, 0x08, 0x00]
         );
+    }
+
+    #[test]
+    fn inquiry_rejects_out_of_range_lap_and_duration() {
+        let mut buffer = [0u8; 16];
+        for (lap, duration) in [
+            (0x009e_8aff, 0x08),
+            (0x009e_8b40, 0x08),
+            (0x019e_8b33, 0x08),
+            (0x0000_0000, 0x08),
+            (0x009e_8b33, 0x00),
+            (0x009e_8b33, 0x31),
+            (0x009e_8b33, 0xff),
+        ] {
+            let command = Command::Inquiry {
+                lap,
+                duration,
+                max_responses: 0,
+            };
+            assert_eq!(
+                command.encode(&mut buffer),
+                Err(Error::InvalidParameter),
+                "lap=0x{lap:06x} duration=0x{duration:02x}"
+            );
+        }
+
+        for (lap, duration) in [(0x009e_8b00, 0x01), (0x009e_8b3f, 0x30)] {
+            let command = Command::Inquiry {
+                lap,
+                duration,
+                max_responses: 0xff,
+            };
+            assert!(command.encode(&mut buffer).is_ok());
+        }
+    }
+
+    #[test]
+    fn timeout_and_host_buffer_size_commands_validate_ranges() {
+        let mut buffer = [0u8; 16];
+        assert_eq!(
+            Command::WritePageTimeout(0).encode(&mut buffer),
+            Err(Error::InvalidParameter)
+        );
+        for timeout in [1, u16::MAX] {
+            assert!(
+                Command::WritePageTimeout(timeout)
+                    .encode(&mut buffer)
+                    .is_ok()
+            );
+        }
+        for timeout in [0, 0xb541, u16::MAX] {
+            assert_eq!(
+                Command::WriteConnectionAcceptTimeout(timeout).encode(&mut buffer),
+                Err(Error::InvalidParameter)
+            );
+        }
+        for timeout in [1, 0xb540] {
+            assert!(
+                Command::WriteConnectionAcceptTimeout(timeout)
+                    .encode(&mut buffer)
+                    .is_ok()
+            );
+        }
+
+        for (acl_mtu, sco_mtu, acl_packets) in [(0, 1, 1), (1, 0, 1), (1, 1, 0)] {
+            let command = Command::HostBufferSize {
+                acl_mtu,
+                sco_mtu,
+                acl_packets,
+                sco_packets: 0,
+            };
+            assert_eq!(command.encode(&mut buffer), Err(Error::InvalidParameter));
+        }
+        let valid = Command::HostBufferSize {
+            acl_mtu: 1,
+            sco_mtu: 1,
+            acl_packets: 1,
+            sco_packets: 0,
+        };
+        assert!(valid.encode(&mut buffer).is_ok());
     }
 
     #[test]
@@ -1674,8 +1802,8 @@ mod tests {
             Command::WriteInquiryScanType(ScanType::Interlaced),
             Command::WritePageScanType(ScanType::Standard),
             Command::WriteInquiryMode(InquiryMode::RssiAndExtended),
-            Command::WritePageTimeout(0),
-            Command::WriteConnectionAcceptTimeout(0),
+            Command::WritePageTimeout(0x2000),
+            Command::WriteConnectionAcceptTimeout(0x1fa0),
             Command::WriteLinkSupervisionTimeout {
                 handle: ConnHandle::new(1).unwrap(),
                 timeout: 0x2000,
@@ -1685,9 +1813,9 @@ mod tests {
             Command::WriteAuthenticationEnable(false),
             Command::SetControllerToHostFlowControl(FlowControlEnable::Off),
             Command::HostBufferSize {
-                acl_mtu: 0,
-                sco_mtu: 0,
-                acl_packets: 0,
+                acl_mtu: 1021,
+                sco_mtu: 64,
+                acl_packets: 8,
                 sco_packets: 0,
             },
             Command::HostNumberOfCompletedPackets {

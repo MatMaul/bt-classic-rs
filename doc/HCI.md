@@ -247,8 +247,9 @@ SCO/eSCO support belongs to the core. Profiles use it as follows:
   setup command has no explicit link-type field; an eSCO bit in the mask keeps
   the request valid, and `ScoParams::transparent_basic` reports
   `ScoLinkType::Esco` while selecting the basic command through `esco == None`.
-  A reserved `Encryption_Enabled` value is treated as AES-CCM (fail closed)
-  because the Host cannot prove the link is safe for SCO. If `accept_sco` still
+  A reserved `Encryption_Enabled` value, or encryption enabled without a
+  reported cipher from `Connection Complete`, is treated as AES-CCM (fail
+  closed) because the Host cannot prove the link is safe for SCO. If `accept_sco` still
   encounters a manually queued doomed request, the pending request stays
   available for `reject_sco(.., Status::REJECTED_DUE_TO_SECURITY_REASONS)`.
 - The controller performs CVSD encoding/decoding for CVSD links; the

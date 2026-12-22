@@ -248,6 +248,10 @@ pub struct SecurityState {
     /// The link has been authenticated.
     pub authenticated: bool,
     /// The reported encryption mode, including reserved values.
+    ///
+    /// `Connection Complete` reports only enabled/disabled, which decodes to
+    /// [`EncryptionEnabled::On`]; `Encryption Change` reports the specific
+    /// cipher when known.
     pub encryption: EncryptionEnabled,
     /// Authentication was protected against a man-in-the-middle.
     pub mitm_protected: bool,
@@ -292,7 +296,8 @@ impl SecurityState {
 
     /// Returns whether link encryption is enabled.
     ///
-    /// This is true for both the legacy E0 cipher and AES-CCM. Level 4
+    /// This is true for the legacy E0 cipher, AES-CCM, and the
+    /// cipher-unspecified enabled value from `Connection Complete`. Level 4
     /// requires AES-CCM specifically; see [`Self::encrypted_with_aes_ccm`].
     #[must_use]
     pub const fn encrypted(self) -> bool {

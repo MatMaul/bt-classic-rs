@@ -182,7 +182,8 @@ The stack implements the host side of the HCI security flow; cryptographic
 operations remain in the controller.
 
 Per-connection `SecurityState`: `authenticated`, `encryption`
-(`EncryptionEnabled`: off, E0, AES-CCM, or a preserved reserved value),
+(`EncryptionEnabled`: off, enabled with an unspecified cipher from
+`Connection Complete`, E0, AES-CCM, or a preserved reserved value),
 `mitm_protected`, `key_size`, `bonded`, `key_type`, `remote_supports_ssp`, and
 the derived `level()` and `encrypted()`. The v1 `Encryption Change` event
 carries no key size, so `key_size` stays zero (unknown) rather than assuming 16

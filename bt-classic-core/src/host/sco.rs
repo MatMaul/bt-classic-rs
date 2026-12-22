@@ -285,8 +285,9 @@ impl<
     /// Returns whether the ACL link's encryption mode forbids SCO.
     ///
     /// Vol 4 Part E §7.1.26/§7.1.27, Vol 2 Part C §4.6.1, and Vol 2 Part B
-    /// §6.5.2 forbid SCO while AES-CCM is in use. A reserved
-    /// `Encryption_Enabled` value blocks SCO as well: the Host cannot prove the
+    /// §6.5.2 forbid SCO while AES-CCM is in use. Encryption enabled without a
+    /// reported cipher (the `Connection Complete` `0x01` encoding) and reserved
+    /// `Encryption_Enabled` values block SCO as well: the Host cannot prove the
     /// link is not using AES-CCM, so it fails closed rather than risk sending
     /// SCO packets on an AES-CCM link.
     fn acl_blocks_sco(&self, acl_handle: ConnHandle) -> bool {
@@ -294,7 +295,9 @@ impl<
             self.gap
                 .connection(acl_handle)
                 .map(|connection| connection.security.encryption),
-            Some(EncryptionEnabled::OnAesCcm | EncryptionEnabled::Unknown(_))
+            Some(
+                EncryptionEnabled::On | EncryptionEnabled::OnAesCcm | EncryptionEnabled::Unknown(_)
+            )
         )
     }
 

@@ -37,15 +37,27 @@ use bt_core::wire::Reader;
 
 /// The `Encryption_Enabled` value reported by the controller.
 ///
-/// The parameter is a one-octet value with three defined encodings. Reserved
-/// values are preserved in [`Self::Unknown`] so an otherwise well-formed event
-/// is not rejected and the application still sees the raw octet.
+/// The parameter is a one-octet value whose table depends on the event that
+/// reports it:
+///
+/// - `Connection Complete` (Vol 4 Part E §7.7.3) defines only `0x00` (disabled)
+///   and `0x01` (enabled); use [`Self::from_connection_complete`].
+/// - `Encryption Change` (Vol 4 Part E §7.7.8) defines `0x00` (off), `0x01`
+///   (on with E0 for BR/EDR, or AES-CCM for LE), and `0x02` (on with AES-CCM
+///   for BR/EDR); use [`Self::from_encryption_change`].
+///
+/// Reserved values are preserved in [`Self::Unknown`] so an otherwise
+/// well-formed event is not rejected and the application still sees the raw
+/// octet. They never report as enabled.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub enum EncryptionEnabled {
     /// Link-level encryption is off.
     #[default]
     Off,
+    /// Link-level encryption is on; the event did not specify the cipher
+    /// (`Connection Complete` `0x01`).
+    On,
     /// Link-level encryption is on with the legacy E0 cipher for BR/EDR.
     OnE0,
     /// Link-level encryption is on with AES-CCM for BR/EDR.
@@ -55,9 +67,30 @@ pub enum EncryptionEnabled {
 }
 
 impl EncryptionEnabled {
-    /// Decodes a raw `Encryption_Enabled` octet.
+    /// Decodes an `Encryption_Enabled` octet from a `Connection Complete` event
+    /// (Vol 4 Part E §7.7.3).
+    ///
+    /// That event defines only `0x00` (disabled) and `0x01` (enabled), without
+    /// naming a cipher. `0x02` and every other value are reserved and decode to
+    /// [`Self::Unknown`], so they are not treated as enabled.
     #[must_use]
-    pub const fn from_hci(raw: u8) -> Self {
+    pub const fn from_connection_complete(raw: u8) -> Self {
+        match raw {
+            0x00 => Self::Off,
+            0x01 => Self::On,
+            other => Self::Unknown(other),
+        }
+    }
+
+    /// Decodes an `Encryption_Enabled` octet from an `Encryption Change` event
+    /// (Vol 4 Part E §7.7.8).
+    ///
+    /// `0x01` is E0 for BR/EDR and AES-CCM for LE; `0x02` is AES-CCM for
+    /// BR/EDR. The event carries no transport indicator, so `0x01` is reported
+    /// as [`Self::OnE0`] (the BR/EDR meaning) while still counting as enabled.
+    /// Every other value is reserved and decodes to [`Self::Unknown`].
+    #[must_use]
+    pub const fn from_encryption_change(raw: u8) -> Self {
         match raw {
             0x00 => Self::Off,
             0x01 => Self::OnE0,
@@ -71,7 +104,7 @@ impl EncryptionEnabled {
     pub const fn raw(self) -> u8 {
         match self {
             Self::Off => 0x00,
-            Self::OnE0 => 0x01,
+            Self::On | Self::OnE0 => 0x01,
             Self::OnAesCcm => 0x02,
             Self::Unknown(raw) => raw,
         }
@@ -83,8 +116,14 @@ impl EncryptionEnabled {
     /// keep security decisions conservative.
     #[must_use]
     pub const fn is_enabled(self) -> bool {
-        matches!(self, Self::OnE0 | Self::OnAesCcm)
+        matches!(self, Self::On | Self::OnE0 | Self::OnAesCcm)
     }
+}
+
+/// Returns an encryption key size only when it is in the mandated octet range
+/// `0x07..=0x10` (Vol 4 Part E §7.5.7, §7.7.8).
+fn valid_encryption_key_size(raw: u8) -> Option<u8> {
+    (0x07..=0x10).contains(&raw).then_some(raw)
 }
 
 /// The `Read Encryption Key Size` command complete return parameters.
@@ -127,7 +166,7 @@ impl ReadEncryptionKeySizeComplete {
         Ok(Self {
             status,
             handle,
-            key_size: (0x07..=0x10).contains(&key_size).then_some(key_size),
+            key_size: valid_encryption_key_size(key_size),
         })
     }
 }
@@ -241,7 +280,8 @@ pub enum HciEvent<'a> {
         addr: BdAddr,
         /// Link type value.
         link_type: u8,
-        /// Reported `Encryption_Enabled` value.
+        /// Reported `Encryption_Enabled` value, decoded with the two-value
+        /// table of Vol 4 Part E §7.7.3.
         encryption: EncryptionEnabled,
     },
     /// Synchronous connection completed (successfully or not).
@@ -321,9 +361,13 @@ pub enum HciEvent<'a> {
         status: Status,
         /// Connection handle.
         handle: ConnHandle,
-        /// Reported `Encryption_Enabled` value.
+        /// Reported `Encryption_Enabled` value, decoded with the table of
+        /// Vol 4 Part E §7.7.8.
         encryption: EncryptionEnabled,
         /// Encryption key size for the v2 event, otherwise `None`.
+        ///
+        /// Only reported when the event succeeded and encryption is not off;
+        /// values outside `0x07..=0x10` are reported as `None`.
         key_size: Option<u8>,
     },
     /// Remote supported features were read.
@@ -747,7 +791,7 @@ pub fn parse(code: u8, params: &[u8]) -> Result<Option<HciEvent<'_>>, Error> {
                     handle: reader.handle()?,
                     addr: reader.addr()?,
                     link_type: reader.u8()?,
-                    encryption: EncryptionEnabled::from_hci(reader.u8()?),
+                    encryption: EncryptionEnabled::from_connection_complete(reader.u8()?),
                 }
             } else {
                 let (handle, addr) = short_connection_params(&mut reader)?;
@@ -759,9 +803,10 @@ pub fn parse(code: u8, params: &[u8]) -> Result<Option<HciEvent<'_>>, Error> {
                     handle,
                     addr,
                     link_type: reader.u8().unwrap_or(0),
-                    encryption: reader
-                        .u8()
-                        .map_or(EncryptionEnabled::Off, EncryptionEnabled::from_hci),
+                    encryption: reader.u8().map_or(
+                        EncryptionEnabled::Off,
+                        EncryptionEnabled::from_connection_complete,
+                    ),
                 }
             }
         }
@@ -799,14 +844,37 @@ pub fn parse(code: u8, params: &[u8]) -> Result<Option<HciEvent<'_>>, Error> {
                 }
             }
         }
-        ev::SYNCHRONOUS_CONNECTION_CHANGED => HciEvent::SynchronousConnectionChanged {
-            status: reader.status()?,
-            handle: reader.handle()?,
-            transmission_interval: reader.u8()?,
-            retransmission_window: reader.u8()?,
-            rx_packet_length: reader.le_u16()?,
-            tx_packet_length: reader.le_u16()?,
-        },
+        ev::SYNCHRONOUS_CONNECTION_CHANGED => {
+            let status = reader.status()?;
+            let handle = reader.handle()?;
+            // Vol 4 Part E §4.5.1: a failed event may carry only Status and the
+            // Connection_Handle; the eSCO parameters are implementation
+            // specific. The full parameter set is still required on success.
+            let (transmission_interval, retransmission_window, rx_packet_length, tx_packet_length) =
+                if status.is_success() {
+                    (
+                        reader.u8()?,
+                        reader.u8()?,
+                        reader.le_u16()?,
+                        reader.le_u16()?,
+                    )
+                } else {
+                    (
+                        reader.u8().unwrap_or(0),
+                        reader.u8().unwrap_or(0),
+                        reader.le_u16().unwrap_or(0),
+                        reader.le_u16().unwrap_or(0),
+                    )
+                };
+            HciEvent::SynchronousConnectionChanged {
+                status,
+                handle,
+                transmission_interval,
+                retransmission_window,
+                rx_packet_length,
+                tx_packet_length,
+            }
+        }
         ev::DISCONNECTION_COMPLETE => {
             let status = reader.status()?;
             // The handle is valid even on failure so the host can identify the
@@ -850,11 +918,12 @@ pub fn parse(code: u8, params: &[u8]) -> Result<Option<HciEvent<'_>>, Error> {
             let handle = reader.handle()?;
             // `Encryption_Enabled` is not valid on a failed event.
             let encryption = if status.is_success() {
-                EncryptionEnabled::from_hci(reader.u8()?)
+                EncryptionEnabled::from_encryption_change(reader.u8()?)
             } else {
-                reader
-                    .u8()
-                    .map_or(EncryptionEnabled::Off, EncryptionEnabled::from_hci)
+                reader.u8().map_or(
+                    EncryptionEnabled::Off,
+                    EncryptionEnabled::from_encryption_change,
+                )
             };
             HciEvent::EncryptionChange {
                 status,
@@ -867,18 +936,25 @@ pub fn parse(code: u8, params: &[u8]) -> Result<Option<HciEvent<'_>>, Error> {
             let status = reader.status()?;
             let handle = reader.handle()?;
             let encryption = if status.is_success() {
-                EncryptionEnabled::from_hci(reader.u8()?)
+                EncryptionEnabled::from_encryption_change(reader.u8()?)
             } else {
-                reader
-                    .u8()
-                    .map_or(EncryptionEnabled::Off, EncryptionEnabled::from_hci)
+                reader.u8().map_or(
+                    EncryptionEnabled::Off,
+                    EncryptionEnabled::from_encryption_change,
+                )
             };
-            // Only the v2 event carries a key size, and it too is optional on
-            // failure.
+            // Only the v2 event carries a key size. §7.7.8 says it shall be
+            // ignored when encryption is off, and it is not valid on failure;
+            // out-of-range values are reported as unknown just like
+            // `Read Encryption Key Size` (§7.5.7).
             let key_size = if status.is_success() {
-                Some(reader.u8()?)
+                let raw = reader.u8()?;
+                match encryption {
+                    EncryptionEnabled::Off => None,
+                    _ => valid_encryption_key_size(raw),
+                }
             } else {
-                reader.u8().ok()
+                None
             };
             HciEvent::EncryptionChange {
                 status,
@@ -1488,6 +1564,57 @@ mod tests {
     }
 
     #[test]
+    fn encryption_change_v2_filters_key_size() {
+        // §7.7.8: the key size is ignored when encryption is off and lies in
+        // the mandated 0x07..=0x10 range when reported on an encrypted link.
+        for raw in [0x00, 0x06, 0x07, 0x10, 0x11, 0xff] {
+            let params = [0x00, 0x23, 0x01, 0x02, raw];
+            let event = parse(codes::event_code::ENCRYPTION_CHANGE_V2, &params)
+                .unwrap()
+                .unwrap();
+            let expected = (0x07..=0x10).contains(&raw).then_some(raw);
+            assert_eq!(
+                event,
+                HciEvent::EncryptionChange {
+                    status: Status::SUCCESS,
+                    handle: ConnHandle::new(0x0123).unwrap(),
+                    encryption: EncryptionEnabled::OnAesCcm,
+                    key_size: expected,
+                },
+                "raw=0x{raw:02x}"
+            );
+        }
+
+        let params = [0x00, 0x23, 0x01, 0x00, 0x10];
+        let event = parse(codes::event_code::ENCRYPTION_CHANGE_V2, &params)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            event,
+            HciEvent::EncryptionChange {
+                status: Status::SUCCESS,
+                handle: ConnHandle::new(0x0123).unwrap(),
+                encryption: EncryptionEnabled::Off,
+                key_size: None,
+            }
+        );
+
+        let params = [0x04, 0x23, 0x01, 0x02, 0x10];
+        let event = parse(codes::event_code::ENCRYPTION_CHANGE_V2, &params)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            event,
+            HciEvent::EncryptionChange {
+                status: Status::PAGE_TIMEOUT,
+                handle: ConnHandle::new(0x0123).unwrap(),
+                encryption: EncryptionEnabled::OnAesCcm,
+                key_size: None,
+            }
+        );
+    }
+
+    #[test]
     fn encryption_change_preserves_reserved_values() {
         let params = [0x00, 0x23, 0x01, 0x7f];
         let event = parse(codes::event_code::ENCRYPTION_CHANGE, &params)
@@ -1507,12 +1634,59 @@ mod tests {
     #[test]
     fn encryption_enabled_round_trips_and_reserved_is_not_enabled() {
         for raw in [0x00, 0x01, 0x02, 0x03, 0x7f, 0xff] {
-            assert_eq!(EncryptionEnabled::from_hci(raw).raw(), raw);
+            assert_eq!(EncryptionEnabled::from_encryption_change(raw).raw(), raw);
+            assert_eq!(EncryptionEnabled::from_connection_complete(raw).raw(), raw);
         }
+        assert_eq!(
+            EncryptionEnabled::from_connection_complete(0x01),
+            EncryptionEnabled::On
+        );
+        assert_eq!(
+            EncryptionEnabled::from_connection_complete(0x02),
+            EncryptionEnabled::Unknown(0x02)
+        );
+        assert_eq!(
+            EncryptionEnabled::from_encryption_change(0x01),
+            EncryptionEnabled::OnE0
+        );
+        assert_eq!(
+            EncryptionEnabled::from_encryption_change(0x02),
+            EncryptionEnabled::OnAesCcm
+        );
         assert!(!EncryptionEnabled::Off.is_enabled());
+        assert!(EncryptionEnabled::On.is_enabled());
         assert!(EncryptionEnabled::OnE0.is_enabled());
         assert!(EncryptionEnabled::OnAesCcm.is_enabled());
+        assert!(!EncryptionEnabled::Unknown(0x02).is_enabled());
         assert!(!EncryptionEnabled::Unknown(0x03).is_enabled());
+    }
+
+    #[test]
+    fn connection_complete_uses_the_two_value_encryption_table() {
+        for (raw, expected) in [
+            (0x00, EncryptionEnabled::Off),
+            (0x01, EncryptionEnabled::On),
+            (0x02, EncryptionEnabled::Unknown(0x02)),
+            (0x7f, EncryptionEnabled::Unknown(0x7f)),
+        ] {
+            let params = [
+                0x00, 0x23, 0x01, 0xf6, 0xe5, 0xd4, 0xc3, 0xb2, 0xa1, 0x01, raw,
+            ];
+            let event = parse(codes::event_code::CONNECTION_COMPLETE, &params)
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                event,
+                HciEvent::ConnectionComplete {
+                    status: Status::SUCCESS,
+                    handle: ConnHandle::new(0x0123).unwrap(),
+                    addr: BdAddr::new([0xf6, 0xe5, 0xd4, 0xc3, 0xb2, 0xa1]),
+                    link_type: 0x01,
+                    encryption: expected,
+                },
+                "raw=0x{raw:02x}"
+            );
+        }
     }
 
     #[test]
@@ -1531,6 +1705,50 @@ mod tests {
                 rx_packet_length: 60,
                 tx_packet_length: 60,
             }
+        );
+    }
+
+    #[test]
+    fn synchronous_connection_changed_short_error_form() {
+        // §4.5.1: a failed completion may carry only Status and the handle.
+        let params = [0x04, 0x23, 0x01];
+        let event = parse(codes::event_code::SYNCHRONOUS_CONNECTION_CHANGED, &params)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            event,
+            HciEvent::SynchronousConnectionChanged {
+                status: Status::PAGE_TIMEOUT,
+                handle: ConnHandle::new(0x0123).unwrap(),
+                transmission_interval: 0,
+                retransmission_window: 0,
+                rx_packet_length: 0,
+                tx_packet_length: 0,
+            }
+        );
+
+        // Implementation-specific trailing fields are kept when present.
+        let params = [0x04, 0x23, 0x01, 0x0c, 0x04, 0x3c, 0x00, 0x3c, 0x00];
+        let event = parse(codes::event_code::SYNCHRONOUS_CONNECTION_CHANGED, &params)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            event,
+            HciEvent::SynchronousConnectionChanged {
+                status: Status::PAGE_TIMEOUT,
+                handle: ConnHandle::new(0x0123).unwrap(),
+                transmission_interval: 0x0c,
+                retransmission_window: 0x04,
+                rx_packet_length: 60,
+                tx_packet_length: 60,
+            }
+        );
+
+        // Success still requires every parameter.
+        let params = [0x00, 0x23, 0x01, 0x0c, 0x04];
+        assert_eq!(
+            parse(codes::event_code::SYNCHRONOUS_CONNECTION_CHANGED, &params),
+            Err(Error::Malformed)
         );
     }
 
