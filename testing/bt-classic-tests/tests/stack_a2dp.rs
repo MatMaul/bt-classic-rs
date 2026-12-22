@@ -563,7 +563,10 @@ fn stream_pcm_and_validate(harness: &mut Harness) {
         if let Some((cid, data)) = packet {
             if packets == 0 {
                 let parsed = rtp::Packet::parse(&data).expect("first media packet parses");
-                assert!(parsed.header.marker, "first packet sets the marker bit");
+                assert!(
+                    !parsed.header.marker,
+                    "A2DP SBC requires the marker bit to be zero"
+                );
                 assert_eq!(parsed.header.payload_type, rtp::DEFAULT_PAYLOAD_TYPE);
                 assert_eq!(parsed.header.timestamp, 0);
                 assert_eq!(parsed.header.sequence, 0);
@@ -902,6 +905,10 @@ fn source_stamps_configured_rtp_identifiers() {
     assert_eq!(header.ssrc, 0x0bad_1234);
     assert_eq!(header.sequence, 0x1234);
     assert_eq!(header.timestamp, 0x0100_0000);
+    assert!(
+        !header.marker,
+        "A2DP SBC requires the marker bit to be zero"
+    );
     assert_eq!(frame_count, 3);
     assert_eq!(harness.source.sequence(), 0x1235);
     assert_eq!(

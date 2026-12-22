@@ -38,9 +38,6 @@ const MAX_PENDING_SIGNALS: usize = 2;
 /// Maximum number of pending outbound channel associations.
 const MAX_PENDING_CHANNELS: usize = 4;
 
-/// Maximum number of bytes buffered for media payload inspection.
-const MAX_MEDIA_RX: usize = 128;
-
 /// Scratch capacity for queued action payloads.
 const ACTION_DATA_LEN: usize = MAX_SIGNAL_PACKET;
 
@@ -228,6 +225,10 @@ pub enum Event {
         reason: Status,
     },
     /// A complete media SDU was received.
+    ///
+    /// The session does not retain the payload; the application consumes it
+    /// from the borrowed core L2CAP event (as `A2dpSink` does). `len` is the
+    /// full SDU length.
     MediaData {
         /// Local channel identifier.
         cid: ChannelId,
@@ -493,8 +494,6 @@ pub struct Session {
     counters: Counters,
     next_label: u8,
     last_delay: u16,
-    media_rx: [u8; MAX_MEDIA_RX],
-    media_rx_len: usize,
     media_validated: bool,
 }
 

@@ -129,7 +129,6 @@ impl Session {
         self.actions.clear();
         self.action_data_len = 0;
         self.pending_sends = 0;
-        self.media_rx_len = 0;
         self.media_validated = false;
         for sep in &mut self.local_seps {
             sep.state = StreamState::Idle;

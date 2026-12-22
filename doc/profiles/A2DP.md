@@ -48,6 +48,12 @@ Representative types are in the
   open, start, suspend, close, reconfigure, abort.
 - RTP framing carries the SBC payload; the sink validates sequence numbers and
   reports loss/reorder.
+- A2DP SBC requires the RTP marker bit to be zero in every media packet. The
+  media payload header carries `F`/`S`/`L` flags and a 4-bit frame count
+  (`1..=15`); `SourceConfig::frames_per_packet` rejects values above 15 and the
+  source never encodes a larger count.
+- The AVDTP `Session` never retains media payloads: `Event::MediaData` reports
+  the full SDU length, and facades decode the borrowed core L2CAP event directly.
 - Delay Reporting is negotiated as an AVDTP service category.
 
 ## SBC and mSBC

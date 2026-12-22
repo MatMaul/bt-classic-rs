@@ -135,7 +135,6 @@ impl Session {
                 }
                 self.media = Some(cid);
                 self.media_validated = false;
-                self.media_rx_len = 0;
                 if let Some(stream) = self.stream.as_mut() {
                     stream.media = MediaState::Open;
                     stream.media_cid = Some(cid);
@@ -159,13 +158,8 @@ impl Session {
             if !self.validate_media(data)? {
                 return Ok(());
             }
-            let len = data.len().min(MAX_MEDIA_RX);
-            self.media_rx[..len].copy_from_slice(&data[..len]);
-            self.media_rx_len = len;
-            self.emit(Event::MediaData {
-                cid,
-                len: len as u16,
-            });
+            let len = u16::try_from(data.len()).map_err(|_| Error::InvalidParameter)?;
+            self.emit(Event::MediaData { cid, len });
             Ok(())
         } else {
             // Data for a channel this profile does not own.
@@ -175,10 +169,9 @@ impl Session {
 
     /// Validates a media PDU for a facade that consumes the payload itself.
     ///
-    /// The `A2dpSink` facade decodes the borrowed input directly, so it does not
-    /// need [`Self::media_rx`] to retain a copy. This performs the same
-    /// first-packet RTP check and teardown as [`Self::handle_data`] without
-    /// buffering.
+    /// The `A2dpSink` facade decodes the borrowed input directly; the session
+    /// never retains media payloads. This performs the same first-packet RTP
+    /// check and teardown as [`Self::handle_data`].
     pub(crate) fn validate_media_data(
         &mut self,
         now: Instant,

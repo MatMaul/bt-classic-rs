@@ -2,13 +2,15 @@
 //!
 //! A2DP carries SBC frames in the payload of an RTP packet whose payload type
 //! is negotiated out of band (96 by default). Every packet starts with one
-//! octet holding the number of SBC frames that follow. The timestamp advances
-//! by the number of PCM samples in one SBC frame, which is
-//! `blocks × subbands` (128 only for the common 16-block/8-subband config).
+//! octet holding the `F`/`S`/`L` flags and a 4-bit count of the SBC frames that
+//! follow. The timestamp advances by the number of PCM samples in one SBC
+//! frame, which is `blocks × subbands` (128 only for the common
+//! 16-block/8-subband config).
 //!
 //! This module implements the fixed 12-octet RTP header and the A2DP media
 //! payload header. It never allocates and rejects padding, header extensions,
-//! CSRC lists, and version mismatches.
+//! CSRC lists, and version mismatches. A2DP requires the RTP marker bit to be
+//! zero, so media senders must clear [`Header::marker`].
 
 use bt_core::wire::{Reader, Writer};
 
@@ -21,8 +23,9 @@ pub const HEADER_LEN: usize = 12;
 /// The default A2DP SBC payload type.
 pub const DEFAULT_PAYLOAD_TYPE: u8 = 96;
 
-/// The maximum number of SBC frames addressable by the A2DP frame-count octet.
-pub const MAX_FRAMES: usize = u8::MAX as usize;
+/// The maximum number of SBC frames addressable by the 4-bit A2DP frame-count
+/// field.
+pub const MAX_FRAMES: usize = 15;
 
 /// An error produced while parsing or encoding RTP data.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, derive_more::Display, derive_more::Error)]
@@ -50,6 +53,8 @@ pub enum RtpError {
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct Header {
     /// Whether this packet starts a talkspurt.
+    ///
+    /// A2DP SBC requires the marker bit to be zero in every media packet.
     pub marker: bool,
     /// The 7-bit payload type.
     pub payload_type: u8,
@@ -159,10 +164,13 @@ impl<'a> Packet<'a> {
     }
 }
 
-/// The A2DP media payload header: one octet carrying the SBC frame count.
+/// The A2DP media payload header and data.
+///
+/// The header is one octet: bit 7 is `F` (fragmented), bit 6 is `S` (start),
+/// bit 5 is `L` (last), bit 4 is reserved, and bits 3..0 hold the frame count.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MediaPayload<'a> {
-    /// The number of SBC frames that follow.
+    /// The number of SBC frames or remaining fragments that follow.
     pub frame_count: u8,
     /// The concatenated SBC frames.
     pub data: &'a [u8],
@@ -173,9 +181,10 @@ impl<'a> MediaPayload<'a> {
     pub fn parse(payload: &'a [u8]) -> Result<Self, RtpError> {
         let mut reader = Reader::new(payload);
         let header = reader.u8().map_err(|_| RtpError::Truncated)?;
-        // Bit 7 is the fragmentation flag and bits 6..4 are reserved. This
-        // implementation does not reassemble fragmented SBC frames, so reject
-        // both before they can affect RTP ordering state.
+        // Bit 7 is F (fragmented), bit 6 is S (start), bit 5 is L (last), and
+        // bit 4 is reserved. This implementation does not reassemble
+        // fragmented SBC frames, so reject any of those bits before they can
+        // affect RTP ordering state.
         if header & 0xF0 != 0 {
             return Err(RtpError::BadPayload);
         }
@@ -209,9 +218,12 @@ pub fn media_payload_len(frame_count: usize, frames_len: usize) -> Option<usize>
     Some(1 + frames_len)
 }
 
-/// Writes the A2DP media payload header into `out` and returns its length.
+/// Writes a non-fragmented A2DP media payload header into `out` and returns its
+/// length.
+///
+/// `frame_count` must fit the 4-bit frame-count field (`1..=15`).
 pub fn write_media_header(out: &mut [u8], frame_count: u8) -> Result<usize, RtpError> {
-    if frame_count == 0 {
+    if frame_count == 0 || usize::from(frame_count) > MAX_FRAMES {
         return Err(RtpError::BadPayload);
     }
     let mut writer = Writer::new(out);
@@ -267,6 +279,24 @@ mod tests {
         assert_eq!(Header::decode(&version), Err(RtpError::BadVersion));
 
         assert_eq!(Header::decode(&bytes[..11]), Err(RtpError::Truncated));
+    }
+
+    #[test]
+    fn media_payload_header_enforces_the_four_bit_frame_count() {
+        let mut header = [0u8; 1];
+        assert_eq!(
+            write_media_header(&mut header, 0),
+            Err(RtpError::BadPayload)
+        );
+        assert_eq!(write_media_header(&mut header, MAX_FRAMES as u8), Ok(1));
+        assert_eq!(header, [MAX_FRAMES as u8]);
+        assert_eq!(
+            write_media_header(&mut header, (MAX_FRAMES + 1) as u8),
+            Err(RtpError::BadPayload)
+        );
+        assert_eq!(media_payload_len(0, 10), None);
+        assert_eq!(media_payload_len(MAX_FRAMES, 10), Some(11));
+        assert_eq!(media_payload_len(MAX_FRAMES + 1, 10), None);
     }
 
     #[test]

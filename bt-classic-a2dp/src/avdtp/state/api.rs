@@ -42,8 +42,6 @@ impl Session {
             counters: Counters::default(),
             next_label: 0,
             last_delay: 0,
-            media_rx: [0; MAX_MEDIA_RX],
-            media_rx_len: 0,
             media_validated: false,
         })
     }
@@ -130,12 +128,6 @@ impl Session {
     #[must_use]
     pub const fn counters(&self) -> Counters {
         self.counters
-    }
-
-    /// Returns the payload of the most recent media SDU.
-    #[must_use]
-    pub fn media_rx(&self) -> &[u8] {
-        &self.media_rx[..self.media_rx_len]
     }
 
     /// Returns the next timer deadline.
@@ -293,7 +285,6 @@ impl Session {
         self.rx_fragment.reset();
         self.tx_queue.clear();
         self.tx_in_flight = false;
-        self.media_rx_len = 0;
         self.media_validated = false;
         for sep in &mut self.local_seps {
             sep.state = StreamState::Idle;

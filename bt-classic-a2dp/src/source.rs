@@ -74,7 +74,8 @@ pub struct SourceConfig {
     pub initial_sequence: u16,
     /// Initial RTP timestamp.
     pub initial_timestamp: u32,
-    /// SBC frames per RTP packet. Zero selects a packet size from the MTU.
+    /// SBC frames per RTP packet, `1..=15`. Zero selects a packet size from the
+    /// MTU.
     pub frames_per_packet: u8,
     /// Maximum size of one RTP packet, including the header.
     pub max_media_packet: u16,
@@ -102,6 +103,7 @@ impl SourceConfig {
         if self.payload_type > 0x7f
             || self.max_media_packet as usize <= rtp::HEADER_LEN
             || self.max_media_packet < 64
+            || usize::from(self.frames_per_packet) > rtp::MAX_FRAMES
             || self.local_capabilities.validate().is_err()
         {
             return Err(Error::InvalidParameter);
@@ -141,7 +143,6 @@ pub struct A2dpSource<'a, const MEDIA_LEN: usize = DEFAULT_MEDIA_LEN> {
     sequence: u16,
     timestamp: u32,
     next_packet: Option<Instant>,
-    marker: bool,
     underrun_reported: bool,
     events: Deque<A2dpEvent, MAX_EVENTS>,
     events_dropped: u32,
@@ -175,7 +176,6 @@ impl<'a, const MEDIA_LEN: usize> A2dpSource<'a, MEDIA_LEN> {
             sequence: config.initial_sequence,
             timestamp: config.initial_timestamp,
             next_packet: None,
-            marker: true,
             underrun_reported: false,
             events: Deque::new(),
             events_dropped: 0,
@@ -390,10 +390,9 @@ impl<'a, const MEDIA_LEN: usize> A2dpSource<'a, MEDIA_LEN> {
         let configured = if self.config.frames_per_packet == 0 {
             max_frames.min(8)
         } else {
-            usize::from(self.config.frames_per_packet)
-                .min(max_frames)
-                .max(1)
-        };
+            usize::from(self.config.frames_per_packet).min(max_frames)
+        }
+        .clamp(1, rtp::MAX_FRAMES);
         let frames = available.min(configured);
 
         if frames == 0 {
@@ -412,15 +411,20 @@ impl<'a, const MEDIA_LEN: usize> A2dpSource<'a, MEDIA_LEN> {
 
         self.underrun_reported = false;
         let header = rtp::Header {
-            marker: self.marker,
+            marker: false,
             payload_type: self.config.payload_type,
             sequence: self.sequence,
             timestamp: self.timestamp,
             ssrc: self.config.ssrc,
         };
         let mut offset = header.encode(&mut self.media[..]).ok()?;
-        self.media[offset] = frames as u8;
-        offset += 1;
+        match rtp::write_media_header(&mut self.media[offset..], frames as u8) {
+            Ok(len) => offset += len,
+            Err(error) => {
+                self.fail(Error::Rtp(error));
+                return None;
+            }
+        }
 
         let mut encode_error = None;
         {
@@ -450,7 +454,6 @@ impl<'a, const MEDIA_LEN: usize> A2dpSource<'a, MEDIA_LEN> {
         self.timestamp = self
             .timestamp
             .wrapping_add(samples_per_frame * frames as u32);
-        self.marker = false;
         self.next_packet = Some(self.advance_deadline(frames, samples_per_frame, sample_rate));
 
         Some(MediaTx {
@@ -707,7 +710,6 @@ impl<'a, const MEDIA_LEN: usize> A2dpSource<'a, MEDIA_LEN> {
             avdtp::Event::Started { .. } => {
                 self.state = SourceState::Streaming;
                 self.next_packet = Some(self.now);
-                self.marker = true;
                 self.underrun_reported = false;
                 info!("a2dp", "source streaming", |line| {
                     if let Some(handle) = self.handle {
@@ -882,7 +884,6 @@ impl<'a, const MEDIA_LEN: usize> A2dpSource<'a, MEDIA_LEN> {
         self.tried_seps = 0;
         self.pending_start = false;
         self.next_packet = None;
-        self.marker = true;
         self.pcm.clear();
         self.underrun_reported = false;
     }
@@ -999,6 +1000,22 @@ mod tests {
         assert!(
             SourceConfig {
                 payload_type: 0x80,
+                ..SourceConfig::default()
+            }
+            .validate()
+            .is_err()
+        );
+        assert!(
+            SourceConfig {
+                frames_per_packet: 15,
+                ..SourceConfig::default()
+            }
+            .validate()
+            .is_ok()
+        );
+        assert!(
+            SourceConfig {
+                frames_per_packet: 16,
                 ..SourceConfig::default()
             }
             .validate()

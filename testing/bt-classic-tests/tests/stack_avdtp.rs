@@ -705,20 +705,22 @@ fn media_payload_is_surfaced() {
     a.open(pair.now, 1).unwrap();
     drive(&mut pair, &mut a, &mut b);
     let media_a = a.media_cid().unwrap();
+    let media_b = b.media_cid().unwrap();
 
-    pair.a
-        .l2cap_send(media_a, &[0x80, 0x60, 0x00, 0x01])
-        .unwrap();
+    // More than the old 128-byte inspection cap: the event must report the full
+    // SDU length and never present a truncated packet.
+    let mut payload = [0u8; 200];
+    payload[0] = 0x80;
+    payload[1] = 0x60;
+    pair.a.l2cap_send(media_a, &payload).unwrap();
     pair.pump();
     drive(&mut pair, &mut a, &mut b);
 
     let events = drain_events(&mut b);
-    assert!(
-        events
-            .iter()
-            .any(|event| matches!(event, Event::MediaData { .. }))
-    );
-    assert_eq!(b.media_rx(), &[0x80, 0x60, 0x00, 0x01]);
+    assert!(events.iter().any(|event| matches!(
+        event,
+        Event::MediaData { cid, len } if *cid == media_b && usize::from(*len) == payload.len()
+    )));
 }
 
 #[test]
