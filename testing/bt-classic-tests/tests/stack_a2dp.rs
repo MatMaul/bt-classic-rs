@@ -1205,7 +1205,7 @@ fn sink_reports_rtp_loss_and_reordering() {
         &frame,
         1,
     ));
-    // A forward jump of two sequences skips one frame.
+    // Sequence 12 arrives first and is held in the reorder buffer.
     harness.send_media(&media_packet(
         12,
         256,
@@ -1214,21 +1214,51 @@ fn sink_reports_rtp_loss_and_reordering() {
         &frame,
         1,
     ));
-    // The skipped packet then arrives within the jitter window.
+    assert_eq!(harness.sink.stats().received, 1);
+    assert_eq!(harness.sink.stats().reordered, 1);
+    assert_eq!(harness.sink.stats().lost, 0, "loss waits for the window");
+
+    // The skipped packet arrives inside the jitter window, filling the gap.
     harness.send_media(&media_packet(
         11,
-        256,
+        128,
         0x1234_5678,
         rtp::DEFAULT_PAYLOAD_TYPE,
         &frame,
         1,
     ));
-
     let stats = harness.sink.stats();
     assert_eq!(stats.received, 3);
-    assert_eq!(stats.lost, 1);
     assert_eq!(stats.reordered, 1);
+    assert_eq!(stats.lost, 0, "reordering must not report loss");
     assert_eq!(stats.late, 0);
+    assert!(
+        !harness
+            .sink_events
+            .iter()
+            .any(|event| matches!(event, A2dpEvent::RtpLoss { .. })),
+        "reordered packets must not emit RtpLoss: {:?}",
+        harness.sink_events
+    );
+
+    // A real gap is reported only after the jitter deadline expires.
+    harness.send_media(&media_packet(
+        14,
+        512,
+        0x1234_5678,
+        rtp::DEFAULT_PAYLOAD_TYPE,
+        &frame,
+        1,
+    ));
+    assert_eq!(harness.sink.stats().received, 3);
+    assert_eq!(harness.sink.stats().lost, 0);
+    harness.pair.now = harness.pair.now.wrapping_add(Duration::from_millis(50));
+    let now = harness.pair.now;
+    harness.sink.handle_timeout(now);
+    harness.collect_events();
+    let stats = harness.sink.stats();
+    assert_eq!(stats.received, 4);
+    assert_eq!(stats.lost, 1);
     assert!(
         harness
             .sink_events
@@ -1374,6 +1404,11 @@ fn sink_rejects_a_first_media_packet_that_is_not_rtp() {
         harness.sink_events
     );
     assert_eq!(harness.sink.stats().received, 0);
+    assert_eq!(
+        harness.sink.stats().malformed,
+        1,
+        "the rejected first media packet is counted as malformed"
+    );
 }
 
 #[test]

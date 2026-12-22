@@ -211,6 +211,23 @@ impl<'a, T: Copy> PcmRing<'a, T> {
             self.head = 0;
         }
     }
+
+    /// Truncates the ring to at most `len` samples, dropping samples from the
+    /// back.
+    ///
+    /// This is the rollback counterpart to [`Self::push_back`] and
+    /// [`Self::push_slice`]: if a multi-step producer records the length before
+    /// writing, it can undo a partial write without disturbing the samples it
+    /// did not append.
+    pub fn truncate(&mut self, len: usize) {
+        if len >= self.len {
+            return;
+        }
+        self.len = len;
+        if self.len == 0 {
+            self.head = 0;
+        }
+    }
 }
 
 #[cfg(feature = "alloc")]
@@ -322,6 +339,27 @@ mod tests {
         let mut copied = [0i16; 8];
         queue.copy_prefix(&mut copied);
         assert_eq!(copied, [5, 6, 7, 8, 9, 10, 11, 12]);
+    }
+
+    #[test]
+    fn truncate_drops_only_the_tail() {
+        let mut storage = [0i16; 8];
+        let mut queue = PcmRing::new(&mut storage);
+        assert_eq!(queue.push_slice(&[1, 2, 3, 4, 5]), 5);
+        queue.remove_prefix(2);
+        assert_eq!(queue.push_slice(&[6, 7]), 2);
+        assert_eq!(queue.len(), 5);
+        queue.truncate(3);
+        assert_eq!(queue.len(), 3);
+        let mut out = [0i16; 3];
+        queue.copy_prefix(&mut out);
+        assert_eq!(out, [3, 4, 5]);
+        queue.truncate(10);
+        assert_eq!(queue.len(), 3, "truncate past the end is a no-op");
+        queue.truncate(0);
+        assert!(queue.is_empty());
+        assert_eq!(queue.push_slice(&[8, 9]), 2);
+        assert_eq!(queue.pop_front(), Some(8));
     }
 
     #[test]

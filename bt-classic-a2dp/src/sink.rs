@@ -34,8 +34,40 @@ pub const DEFAULT_PCM_SAMPLES: usize = 8192;
 ///
 /// This is eight 16-block/8-subband frames, or about 23 ms at 44.1 kHz. It is
 /// a configuration default, not a derived codec property; callers can scale it
-/// for other SBC configurations.
+/// for other SBC configurations. A packet that arrives behind the expected
+/// timestamp by more than this window is dropped as late, and an out-of-order
+/// packet is held for at most this long before the missing frames are declared
+/// lost.
 pub const DEFAULT_JITTER_TARGET: u32 = 128 * 8;
+
+/// Maximum number of out-of-order media packets the sink holds while waiting
+/// for missing sequence numbers or the jitter deadline.
+///
+/// The reorder buffer is bounded, so a longer burst of reordering is resolved
+/// by declaring the oldest gap lost and releasing the held packets in sequence
+/// order. Each slot holds one media payload up to [`MAX_REORDER_PAYLOAD`]
+/// bytes; packets with more than one frame are bounded by the negotiated
+/// media MTU.
+pub const MAX_REORDER_PACKETS: usize = 8;
+
+/// Maximum SBC payload bytes copied into one reorder slot.
+const MAX_REORDER_PAYLOAD: usize = 672;
+
+/// Maximum SBC frames accepted in one forward gap or timestamp jump.
+///
+/// A larger jump is treated as an implausible RTP timestamp and rejected as
+/// malformed instead of moving the receive timeline far into the future.
+const MAX_GAP_FRAMES: u32 = 4096;
+
+/// One out-of-order packet held until its sequence turn or the jitter deadline.
+struct ReorderSlot {
+    sequence: u16,
+    timestamp: u32,
+    frame_count: u8,
+    arrived: Instant,
+    len: usize,
+    data: [u8; MAX_REORDER_PAYLOAD],
+}
 
 /// How soon to retry a delay report that hit a busy signaling channel.
 const DELAY_RETRY_INTERVAL: Duration = Duration::from_millis(20);
@@ -80,6 +112,11 @@ pub struct SinkConfig {
     /// Expected RTP payload type.
     pub payload_type: u8,
     /// Reordering window in RTP timestamp units.
+    ///
+    /// Packets with a timestamp behind the expected one by more than this
+    /// value are dropped as late, and an out-of-order packet waits at most this
+    /// long (converted to time at the negotiated sample rate) for a missing
+    /// sequence number before the gap is declared lost.
     pub jitter_target: u32,
 }
 
@@ -110,15 +147,21 @@ impl SinkConfig {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct SinkStats {
-    /// RTP packets accepted and decoded.
+    /// RTP packets accepted, decoded, and appended to the PCM ring.
     pub received: u32,
-    /// SBC frames reported lost by sequence or timestamp gaps.
+    /// SBC frames lost, confirmed after the reorder window or from a timestamp
+    /// gap.
     pub lost: u32,
-    /// Packets dropped because they arrived after the jitter window.
+    /// Packets dropped because they arrived after the reorder window, outside
+    /// the replay history, or with a timestamp behind the jitter window.
     pub late: u32,
-    /// Packets accepted out of sequence order.
+    /// Packets dropped because their sequence number was already delivered or
+    /// is still held in the reorder buffer.
+    pub duplicate: u32,
+    /// Packets accepted out of sequence order and held for reordering.
     pub reordered: u32,
-    /// Packets that failed RTP or SBC validation.
+    /// Packets that failed RTP, AVDTP, or SBC validation, including the first
+    /// non-RTP media packet that tears down the stream.
     pub malformed: u32,
     /// PCM frames dropped because the output ring was full.
     pub overruns: u32,
@@ -129,6 +172,14 @@ pub struct SinkStats {
 /// The decoded PCM ring borrows caller-provided storage through [`PcmRing`], so
 /// the application can place it in a `static`, a `StaticCell`, or DMA-capable
 /// memory. The ring capacity is the slice length.
+///
+/// Incoming media is validated and decoded transactionally. Out-of-order
+/// packets are held in a small bounded reorder buffer and released in sequence
+/// order once the gap is filled or the jitter deadline expires; loss is only
+/// committed after that deadline. The facade performs no playback pacing,
+/// automatic clock-drift compensation, or render-delay accounting: the caller
+/// drives `read_pcm`, can discard PCM for drift control, and can use
+/// [`A2dpSink::buffered_delay`] as an input to [`A2dpSink::queue_delay_report`].
 pub struct A2dpSink<'a> {
     config: SinkConfig,
     avdtp: Session,
@@ -150,11 +201,20 @@ pub struct A2dpSink<'a> {
     state: SinkState,
     pcm: PcmRing<'a, i16>,
     scratch: [i16; bt_classic_sbc::MAX_PCM_SAMPLES],
-    last_sequence: u16,
+    /// Next sequence number to deliver.
+    next_sequence: u16,
+    /// Expected RTP timestamp of the next packet to deliver.
+    next_timestamp: u32,
+    /// Highest sequence number delivered, anchoring the duplicate bitmap.
+    highest_sequence: u16,
+    /// Bit `n` records that `highest_sequence - n` was delivered.
     seen: u32,
-    highest_timestamp: u32,
+    /// Whether the first media packet established the receive timeline.
     have_sequence: bool,
-    have_timestamp: bool,
+    /// Bounded out-of-order hold buffer.
+    reorder: [Option<ReorderSlot>; MAX_REORDER_PACKETS],
+    /// When the oldest held gap must be declared lost and released.
+    jitter_deadline: Option<Instant>,
     ssrc: Option<u32>,
     stats: SinkStats,
     /// The most recent delay requested by the application, in tenths of a
@@ -236,11 +296,13 @@ impl<'a> A2dpSink<'a> {
             state: SinkState::Idle,
             pcm,
             scratch: [0; bt_classic_sbc::MAX_PCM_SAMPLES],
-            last_sequence: 0,
+            next_sequence: 0,
+            next_timestamp: 0,
+            highest_sequence: 0,
             seen: 0,
-            highest_timestamp: 0,
             have_sequence: false,
-            have_timestamp: false,
+            reorder: core::array::from_fn(|_| None),
+            jitter_deadline: None,
             ssrc: None,
             stats: SinkStats::default(),
             delay: None,
@@ -316,6 +378,21 @@ impl<'a> A2dpSink<'a> {
     pub fn buffered_frames(&self) -> usize {
         let channels = self.codec.map_or(2, |codec| codec.channels()).max(1);
         self.pcm.len() / channels
+    }
+
+    /// Returns the delay represented by buffered PCM, in tenths of a
+    /// millisecond.
+    ///
+    /// This is the duration of the decoded samples currently waiting in the
+    /// PCM ring at the negotiated sample rate. It excludes any audio still in
+    /// the reorder hold buffer, output-device latency, and render delay. A
+    /// caller can use it to build an accurate Delay Report value for
+    /// [`Self::queue_delay_report`].
+    #[must_use]
+    pub fn buffered_delay(&self) -> u16 {
+        let rate = u64::from(self.codec.map_or(44100, |codec| codec.sample_rate())).max(1);
+        let frames = self.buffered_frames() as u64;
+        (frames.saturating_mul(10_000) / rate).min(u64::from(u16::MAX)) as u16
     }
 
     /// Returns the AVDTP session for advanced use.
@@ -535,7 +612,7 @@ impl<'a> A2dpSink<'a> {
             // pass while the stream cannot start yet, spinning the runner.
             deadline = bt_core::earliest([deadline, Some(self.now.wrapping_add(START_RETRY))]);
         }
-        bt_core::earliest([deadline, self.delay_due])
+        bt_core::earliest([deadline, self.delay_due, self.jitter_deadline])
     }
 
     /// Expires timers and retries deferred operations.
@@ -545,6 +622,7 @@ impl<'a> A2dpSink<'a> {
             self.try_start();
         }
         self.service_delay();
+        self.service_jitter(now);
         self.avdtp.handle_timeout(now);
         self.drain_avdtp();
     }
@@ -711,17 +789,30 @@ impl<'a> A2dpSink<'a> {
 
         // Media payloads are decoded directly from the borrowed event, so only
         // validate them here instead of letting AVDTP retain a copy.
+        let mut accepted_media = false;
         let result = match event.l2cap() {
             Some(L2capEvent::Data { cid, data, .. }) if media => {
-                self.avdtp.validate_media_data(now, cid, data)
+                match self.avdtp.validate_media_data(now, cid, data) {
+                    Ok(accepted) => {
+                        accepted_media = accepted;
+                        Ok(())
+                    }
+                    Err(error) => Err(error),
+                }
             }
             _ => self.avdtp.handle_core_event(now, event),
         };
         self.drain_avdtp();
         result?;
+        if media && !accepted_media {
+            // The AVDTP session tore the stream down for a non-RTP first
+            // packet; keep the facade's malformed counter consistent with it.
+            self.stats.malformed = self.stats.malformed.saturating_add(1);
+        }
 
         if let Some(L2capEvent::Data { data, .. }) = event.l2cap()
             && media
+            && accepted_media
             && self.state == SinkState::Streaming
         {
             self.receive_media(data);
@@ -1123,7 +1214,12 @@ impl<'a> A2dpSink<'a> {
         }
     }
 
+    /// Decodes one media packet, validating and buffering it transactionally.
     fn receive_media(&mut self, data: &[u8]) {
+        // Expire any hold-buffer gap whose deadline has already passed before
+        // classifying the new packet.
+        self.service_jitter(self.now);
+
         let packet = match rtp::Packet::parse(data) {
             Ok(packet) => packet,
             Err(_) => {
@@ -1158,42 +1254,253 @@ impl<'a> A2dpSink<'a> {
         let Some(codec) = self.codec else {
             return;
         };
-        let (accepted, lost, reordered) = self.classify(
+        let samples_per_frame = (codec.sbc.pcm_frames() as u32).max(1);
+        self.accept_packet(
             &packet.header,
             payload.frame_count,
-            codec.sbc.pcm_frames() as u32,
+            payload.data,
+            samples_per_frame,
         );
-        if !accepted {
-            self.stats.late = self.stats.late.saturating_add(1);
+    }
+
+    /// Returns whether `data` is exactly `frame_count` structurally valid SBC
+    /// frames matching the negotiated stream configuration.
+    fn validate_payload(&self, frame_count: u8, data: &[u8]) -> bool {
+        let Some(codec) = self.codec else {
+            return false;
+        };
+        let mut remaining = data;
+        for _ in 0..frame_count {
+            let Ok(config) = Decoder::parse_config(remaining) else {
+                return false;
+            };
+            let len = config.frame_len();
+            if len > remaining.len() || !same_stream_config(config, codec.sbc) {
+                return false;
+            }
+            remaining = &remaining[len..];
+        }
+        remaining.is_empty()
+    }
+
+    /// Classifies an accepted RTP packet and either delivers it or places it in
+    /// the bounded reorder buffer.
+    fn accept_packet(
+        &mut self,
+        header: &rtp::Header,
+        frame_count: u8,
+        data: &[u8],
+        samples_per_frame: u32,
+    ) {
+        loop {
+            if self.is_duplicate(header.sequence) {
+                self.stats.duplicate = self.stats.duplicate.saturating_add(1);
+                return;
+            }
+
+            if !self.have_sequence {
+                if !self.validate_payload(frame_count, data) {
+                    self.stats.malformed = self.stats.malformed.saturating_add(1);
+                    return;
+                }
+                self.deliver_packet(
+                    header.sequence,
+                    header.timestamp,
+                    frame_count,
+                    data,
+                    samples_per_frame,
+                    true,
+                );
+                return;
+            }
+
+            let diff = header.sequence.wrapping_sub(self.next_sequence);
+            if diff >= 0x8000 {
+                // Behind the next sequence number and not a known duplicate:
+                // it arrived after its reorder slot had already been skipped.
+                self.stats.late = self.stats.late.saturating_add(1);
+                return;
+            }
+
+            let delta = header.timestamp.wrapping_sub(self.next_timestamp) as i32;
+            if diff == 0 {
+                if delta < 0 && delta.unsigned_abs() > self.config.jitter_target {
+                    self.stats.late = self.stats.late.saturating_add(1);
+                    return;
+                }
+                if delta > 0 {
+                    let frames = (delta as u32) / samples_per_frame;
+                    if frames > u32::from(rtp::MAX_FRAMES as u8) {
+                        self.stats.malformed = self.stats.malformed.saturating_add(1);
+                        return;
+                    }
+                }
+                if !self.validate_payload(frame_count, data) {
+                    self.stats.malformed = self.stats.malformed.saturating_add(1);
+                    return;
+                }
+                self.deliver_packet(
+                    header.sequence,
+                    header.timestamp,
+                    frame_count,
+                    data,
+                    samples_per_frame,
+                    false,
+                );
+                self.drain_ready();
+                return;
+            }
+
+            // Future packet: it belongs to the reorder buffer. Its timestamp
+            // must reflect between one and MAX_FRAMES frames per missing
+            // packet, which bounds both forward timestamp jumps and sequence
+            // jumps that the timestamp does not support.
+            if delta < 0 {
+                self.stats.late = self.stats.late.saturating_add(1);
+                return;
+            }
+            let missing_packets = u32::from(diff);
+            let delta_frames = (delta as u32) / samples_per_frame;
+            let max_frames = missing_packets.saturating_mul(rtp::MAX_FRAMES as u32);
+            if delta_frames < missing_packets
+                || delta_frames > max_frames
+                || delta_frames > MAX_GAP_FRAMES
+            {
+                self.stats.malformed = self.stats.malformed.saturating_add(1);
+                return;
+            }
+            if data.len() > MAX_REORDER_PAYLOAD {
+                self.stats.malformed = self.stats.malformed.saturating_add(1);
+                return;
+            }
+            // Validate the SBC frames before holding the packet so a malformed
+            // future packet does not occupy a reorder slot.
+            if !self.validate_payload(frame_count, data) {
+                self.stats.malformed = self.stats.malformed.saturating_add(1);
+                return;
+            }
+
+            let Some(slot_index) = self.reorder.iter().position(Option::is_none) else {
+                if self.flush_oldest_gap() {
+                    continue;
+                }
+                self.stats.late = self.stats.late.saturating_add(1);
+                return;
+            };
+            let mut slot = ReorderSlot {
+                sequence: header.sequence,
+                timestamp: header.timestamp,
+                frame_count,
+                arrived: self.now,
+                len: data.len(),
+                data: [0; MAX_REORDER_PAYLOAD],
+            };
+            slot.data[..data.len()].copy_from_slice(data);
+            self.reorder[slot_index] = Some(slot);
+            self.stats.reordered = self.stats.reordered.saturating_add(1);
+            self.schedule_jitter();
             return;
         }
-        if reordered {
-            self.stats.reordered = self.stats.reordered.saturating_add(1);
-        }
+    }
 
-        let Some(decoder) = self.decoder.as_mut() else {
+    /// Decodes and commits the packet that is next in sequence order.
+    ///
+    /// The PCM append is rolled back on any SBC failure, and a malformed
+    /// packet does not advance the ordering state.
+    fn deliver_packet(
+        &mut self,
+        sequence: u16,
+        timestamp: u32,
+        frame_count: u8,
+        data: &[u8],
+        samples_per_frame: u32,
+        first: bool,
+    ) {
+        let Some(dropped) = self.try_decode(frame_count, data) else {
+            self.stats.malformed = self.stats.malformed.saturating_add(1);
             return;
         };
 
-        let mut remaining = payload.data;
+        let span = u32::from(frame_count).saturating_mul(samples_per_frame);
+        let lost_frames = if first {
+            0
+        } else {
+            let gap = timestamp.wrapping_sub(self.next_timestamp) as i32;
+            if gap > 0 {
+                (gap as u32) / samples_per_frame
+            } else {
+                0
+            }
+        };
+
+        self.stats.received = self.stats.received.saturating_add(1);
+        self.stats.lost = self.stats.lost.saturating_add(lost_frames);
+        let dropped_u32 = u32::try_from(dropped).unwrap_or(u32::MAX);
+        if dropped > 0 {
+            self.stats.overruns = self.stats.overruns.saturating_add(dropped_u32);
+        }
+
+        if first {
+            self.have_sequence = true;
+            self.highest_sequence = sequence;
+            self.seen = 1;
+            self.next_sequence = sequence.wrapping_add(1);
+            self.next_timestamp = timestamp.wrapping_add(span);
+        } else {
+            self.mark_delivered(sequence);
+            self.next_sequence = sequence.wrapping_add(1);
+            let end = timestamp.wrapping_add(span);
+            if end.wrapping_sub(self.next_timestamp) as i32 > 0 {
+                self.next_timestamp = end;
+            }
+        }
+
+        let lost = lost_frames.min(u32::from(u16::MAX)) as u16;
+        if lost > 0
+            && let Some(handle) = self.handle
+        {
+            self.emit(A2dpEvent::RtpLoss { handle, lost });
+        }
+        if dropped > 0
+            && let Some(handle) = self.handle
+        {
+            self.emit(A2dpEvent::PcmOverrun {
+                handle,
+                frames: dropped,
+            });
+        }
+    }
+
+    /// Decodes every frame of a packet into the PCM ring transactionally.
+    ///
+    /// Returns the number of overrun frames, or `None` when any frame is
+    /// malformed. On failure the PCM ring, overrun count, and decoder state are
+    /// restored before returning.
+    fn try_decode(&mut self, frame_count: u8, data: &[u8]) -> Option<usize> {
+        let codec = self.codec?;
+        let mut decoder = self.decoder.take()?;
+        let rollback = if frame_count > 1 {
+            Some(decoder.clone())
+        } else {
+            None
+        };
+        let mark = self.pcm.len();
         let mut dropped = 0usize;
-        for _ in 0..payload.frame_count {
+        let mut remaining = data;
+        let mut ok = true;
+        for _ in 0..frame_count {
             let frame_len = match Decoder::frame_len(remaining) {
                 Ok(len) if len <= remaining.len() => len,
                 _ => {
-                    self.stats.malformed = self.stats.malformed.saturating_add(1);
-                    return;
+                    ok = false;
+                    break;
                 }
             };
             match decoder.decode(&remaining[..frame_len], &mut self.scratch) {
                 Ok(info) if same_stream_config(info.config, codec.sbc) => {}
-                Ok(_) => {
-                    self.stats.malformed = self.stats.malformed.saturating_add(1);
-                    return;
-                }
-                Err(_) => {
-                    self.stats.malformed = self.stats.malformed.saturating_add(1);
-                    return;
+                _ => {
+                    ok = false;
+                    break;
                 }
             }
             let samples = codec.pcm_samples();
@@ -1204,111 +1511,169 @@ impl<'a> A2dpSink<'a> {
             }
             remaining = &remaining[frame_len..];
         }
-
-        if !remaining.is_empty() {
-            self.stats.malformed = self.stats.malformed.saturating_add(1);
-            return;
+        if ok && !remaining.is_empty() {
+            ok = false;
         }
-
-        self.stats.received = self.stats.received.saturating_add(1);
-        self.stats.lost = self.stats.lost.saturating_add(u32::from(lost));
-        if lost > 0
-            && let Some(handle) = self.handle
-        {
-            self.emit(A2dpEvent::RtpLoss { handle, lost });
-        }
-        if dropped > 0 {
-            self.stats.overruns = self.stats.overruns.saturating_add(dropped as u32);
-            if let Some(handle) = self.handle {
-                self.emit(A2dpEvent::PcmOverrun {
-                    handle,
-                    frames: dropped,
-                });
+        if ok {
+            self.decoder = Some(decoder);
+            Some(dropped)
+        } else {
+            self.pcm.truncate(mark);
+            match rollback {
+                Some(snapshot) => self.decoder = Some(snapshot),
+                None => self.decoder = Some(decoder),
             }
+            None
         }
     }
 
-    /// Validates sequence and timestamp ordering.
-    ///
-    /// Returns `(accepted, lost_frames, reordered)`.
-    fn classify(
-        &mut self,
-        header: &rtp::Header,
-        frame_count: u8,
-        samples_per_frame: u32,
-    ) -> (bool, u16, bool) {
-        let samples_per_frame = samples_per_frame.max(1);
-        let span = u32::from(frame_count) * samples_per_frame;
+    /// Releases held packets whose sequence number is now next, in order.
+    fn drain_ready(&mut self) {
+        while let Some(index) = self.reorder.iter().position(|slot| {
+            slot.as_ref()
+                .is_some_and(|packet| packet.sequence == self.next_sequence)
+        }) {
+            let Some(packet) = self.reorder[index].take() else {
+                break;
+            };
+            let samples_per_frame = self.samples_per_frame();
+            self.deliver_packet(
+                packet.sequence,
+                packet.timestamp,
+                packet.frame_count,
+                &packet.data[..packet.len],
+                samples_per_frame,
+                false,
+            );
+        }
+        self.schedule_jitter();
+    }
 
+    /// Declares the gap before the earliest held packet lost and releases it.
+    fn flush_oldest_gap(&mut self) -> bool {
+        let Some((_, sequence)) = self.earliest_buffered() else {
+            return false;
+        };
+        self.next_sequence = sequence;
+        self.drain_ready();
+        true
+    }
+
+    /// Expires gaps whose jitter deadline has elapsed.
+    fn service_jitter(&mut self, now: Instant) {
+        loop {
+            let Some((index, _)) = self.earliest_buffered() else {
+                self.jitter_deadline = None;
+                return;
+            };
+            let Some(arrived) = self.reorder[index].as_ref().map(|packet| packet.arrived) else {
+                self.jitter_deadline = None;
+                return;
+            };
+            let deadline = arrived.wrapping_add(self.jitter_window());
+            if !Instant::reached(now, deadline) {
+                self.jitter_deadline = Some(deadline);
+                return;
+            }
+            let Some(sequence) = self.reorder[index].as_ref().map(|packet| packet.sequence) else {
+                continue;
+            };
+            if sequence != self.next_sequence {
+                // Skip the missing sequences; releasing the held packet reports
+                // the lost frames from its timestamp gap.
+                self.next_sequence = sequence;
+            }
+            self.drain_ready();
+        }
+    }
+
+    /// Returns the earliest held packet and its distance from `next_sequence`.
+    fn earliest_buffered(&self) -> Option<(usize, u16)> {
+        self.reorder
+            .iter()
+            .enumerate()
+            .filter_map(|(index, slot)| {
+                let slot = slot.as_ref()?;
+                let distance = slot.sequence.wrapping_sub(self.next_sequence);
+                (distance < 0x8000).then_some((index, distance))
+            })
+            .min_by_key(|(_, distance)| *distance)
+            .map(|(index, distance)| (index, self.next_sequence.wrapping_add(distance)))
+    }
+
+    /// Schedules the earliest gap deadline from the oldest held packet.
+    fn schedule_jitter(&mut self) {
+        self.jitter_deadline = self.earliest_buffered().and_then(|(index, _)| {
+            self.reorder[index]
+                .as_ref()
+                .map(|packet| packet.arrived.wrapping_add(self.jitter_window()))
+        });
+    }
+
+    /// Converts the configured timestamp window to elapsed time.
+    fn jitter_window(&self) -> Duration {
+        let rate = u64::from(self.codec.map_or(44100, |codec| codec.sample_rate())).max(1);
+        let units = u64::from(self.config.jitter_target);
+        Duration::from_micros(units.saturating_mul(1_000_000) / rate)
+    }
+
+    fn samples_per_frame(&self) -> u32 {
+        self.codec
+            .map_or(128, |codec| codec.sbc.pcm_frames() as u32)
+            .max(1)
+    }
+
+    /// Returns whether `sequence` has already been delivered or is buffered.
+    fn is_duplicate(&self, sequence: u16) -> bool {
+        if self.reorder.iter().any(|slot| {
+            slot.as_ref()
+                .is_some_and(|packet| packet.sequence == sequence)
+        }) {
+            return true;
+        }
+        if !self.have_sequence {
+            return false;
+        }
+        let back = self.highest_sequence.wrapping_sub(sequence);
+        back < 32 && (self.seen >> back) & 1 != 0
+    }
+
+    /// Records a successfully delivered packet in the duplicate history.
+    fn mark_delivered(&mut self, sequence: u16) {
         if !self.have_sequence {
             self.have_sequence = true;
-            self.last_sequence = header.sequence;
+            self.highest_sequence = sequence;
             self.seen = 1;
-            self.have_timestamp = true;
-            self.highest_timestamp = header.timestamp.wrapping_add(span);
-            return (true, 0, false);
+            return;
         }
-
-        let ahead = header.sequence.wrapping_sub(self.last_sequence);
-        let (accepted, mut lost, reordered) = if ahead == 0 {
-            (false, 0, false) // duplicate of the newest packet
-        } else if ahead < 0x8000 {
-            // A forward jump. Missing sequence numbers are lost frames.
-            let lost = ahead.saturating_sub(1);
-            (true, lost, false)
-        } else {
-            let back = self.last_sequence.wrapping_sub(header.sequence);
-            if back < 32 && (self.seen >> back) & 1 != 0 {
-                (false, 0, false) // duplicate
-            } else if back < 0x8000 {
-                (true, 0, true) // reordered
-            } else {
-                (false, 0, false)
-            }
-        };
-
-        if !accepted {
-            return (false, 0, false);
-        }
-
-        let delta = header.timestamp.wrapping_sub(self.highest_timestamp) as i32;
-        if delta < 0 && delta.unsigned_abs() > self.config.jitter_target {
-            return (false, 0, false);
-        }
-        if !reordered && delta > 0 {
-            let timestamp_lost = (delta as u32 / samples_per_frame)
-                .saturating_sub(1)
-                .min(u32::from(u16::MAX)) as u16;
-            lost = lost.max(timestamp_lost);
-        }
-
-        let back = self.last_sequence.wrapping_sub(header.sequence);
-        if reordered {
-            if back >= 32 {
-                return (false, 0, false);
-            }
-            self.seen |= 1 << back;
-        } else {
+        let ahead = sequence.wrapping_sub(self.highest_sequence);
+        if ahead > 0 && ahead < 0x8000 {
             self.seen = if ahead >= 32 {
                 1
             } else {
                 (self.seen << ahead) | 1
             };
-            self.last_sequence = header.sequence;
-            if delta >= 0 {
-                self.highest_timestamp = header.timestamp.wrapping_add(span);
+            self.highest_sequence = sequence;
+        } else if ahead == 0 {
+            self.seen |= 1;
+        } else {
+            let back = self.highest_sequence.wrapping_sub(sequence);
+            if back < 32 {
+                self.seen |= 1 << back;
             }
         }
-
-        (true, lost, reordered)
     }
 
     fn reset_reception(&mut self) {
-        self.last_sequence = 0;
+        self.next_sequence = 0;
+        self.next_timestamp = 0;
+        self.highest_sequence = 0;
         self.seen = 0;
-        self.highest_timestamp = 0;
         self.have_sequence = false;
-        self.have_timestamp = false;
+        self.jitter_deadline = None;
+        for slot in &mut self.reorder {
+            *slot = None;
+        }
         self.ssrc = None;
         self.pcm.clear();
     }
@@ -1458,13 +1823,19 @@ mod tests {
         frame[..len].to_vec()
     }
 
-    fn packet(sequence: u16, timestamp: u32, frame: &[u8]) -> Vec<u8> {
+    fn packet_with_frames(sequence: u16, timestamp: u32, frames: &[&[u8]]) -> Vec<u8> {
         let header = rtp::Header::new(sequence, timestamp, 0x1234_5678);
         let mut packet = vec![0u8; rtp::HEADER_LEN];
         header.encode(&mut packet).unwrap();
-        packet.push(1);
-        packet.extend_from_slice(frame);
+        packet.push(frames.len() as u8);
+        for frame in frames {
+            packet.extend_from_slice(frame);
+        }
         packet
+    }
+
+    fn packet(sequence: u16, timestamp: u32, frame: &[u8]) -> Vec<u8> {
+        packet_with_frames(sequence, timestamp, &[frame])
     }
 
     fn sink_with<const N: usize>(config: SinkConfig) -> A2dpSink<'static> {
@@ -1482,8 +1853,9 @@ mod tests {
         sink
     }
 
-    fn header(sequence: u16, timestamp: u32) -> rtp::Header {
-        rtp::Header::new(sequence, timestamp, 0x1234_5678)
+    fn advance(sink: &mut A2dpSink<'static>) {
+        let now = sink.now.wrapping_add(Duration::from_secs(1));
+        sink.handle_timeout(now);
     }
 
     fn narrow_config() -> bt_classic_sbc::Config {
@@ -1596,68 +1968,218 @@ mod tests {
     }
 
     #[test]
-    fn sequence_window_detects_duplicates_and_reordering() {
-        let mut sink = sink_with::<16>(SinkConfig::default());
-        assert_eq!(sink.classify(&header(10, 0), 1, 128), (true, 0, false));
-        assert_eq!(sink.classify(&header(11, 128), 1, 128), (true, 0, false));
-        assert_eq!(sink.classify(&header(11, 128), 1, 128), (false, 0, false));
-        assert_eq!(sink.classify(&header(10, 0), 1, 128), (false, 0, false));
-        assert_eq!(sink.classify(&header(9, 0), 1, 128), (true, 0, true));
-        assert_eq!(sink.classify(&header(13, 384), 1, 128), (true, 1, false));
+    fn sequence_window_detects_duplicates_and_late_packets() {
+        let frame = frame();
+        let mut sink = ready_sink::<8192>();
+
+        sink.receive_media(&packet(10, 0, &frame));
+        sink.receive_media(&packet(11, 128, &frame));
+        assert_eq!(sink.stats().received, 2);
+
+        sink.receive_media(&packet(11, 128, &frame));
+        sink.receive_media(&packet(10, 0, &frame));
+        assert_eq!(sink.stats().received, 2);
+        assert_eq!(sink.stats().duplicate, 2);
+        assert_eq!(sink.stats().late, 0);
+
+        // Never-received packets behind the expected sequence are late, not
+        // duplicates.
+        sink.receive_media(&packet(9, 0, &frame));
+        assert_eq!(sink.stats().late, 1);
+        assert_eq!(sink.stats().duplicate, 2);
     }
 
     #[test]
     fn late_packets_outside_the_jitter_window_are_dropped() {
-        let mut sink = sink_with::<16>(SinkConfig::default());
-        assert_eq!(sink.classify(&header(100, 0), 1, 128), (true, 0, false));
-        assert_eq!(
-            sink.classify(
-                &header(99, 0u32.wrapping_sub(DEFAULT_JITTER_TARGET + 128)),
-                1,
-                128
-            ),
-            (false, 0, false),
-            "a timestamp far behind the window is dropped"
-        );
-        assert_eq!(sink.classify(&header(101, 128), 1, 128), (true, 0, false));
+        let frame = frame();
+        let mut sink = ready_sink::<8192>();
+        sink.receive_media(&packet(100, 0, &frame));
+        let behind = 0u32.wrapping_sub(DEFAULT_JITTER_TARGET + 128);
+        sink.receive_media(&packet(101, behind, &frame));
+        assert_eq!(sink.stats().late, 1);
+        assert_eq!(sink.stats().received, 1);
+
+        sink.receive_media(&packet(101, 128, &frame));
+        assert_eq!(sink.stats().received, 2);
     }
 
     #[test]
     fn sequence_and_timestamp_wrap_are_accepted() {
-        let mut sink = sink_with::<16>(SinkConfig::default());
-        assert_eq!(
-            sink.classify(&header(65534, u32::MAX - 128), 1, 128),
-            (true, 0, false)
-        );
-        assert_eq!(
-            sink.classify(&header(65535, u32::MAX), 1, 128),
-            (true, 0, false)
-        );
-        assert_eq!(sink.classify(&header(0, 0), 1, 128), (true, 0, false));
-        assert_eq!(sink.classify(&header(1, 128), 1, 128), (true, 0, false));
+        let frame = frame();
+        let mut sink = ready_sink::<8192>();
+        sink.receive_media(&packet(65534, u32::MAX - 128, &frame));
+        sink.receive_media(&packet(65535, u32::MAX, &frame));
+        sink.receive_media(&packet(0, 127, &frame));
+        sink.receive_media(&packet(1, 255, &frame));
+        assert_eq!(sink.stats().received, 4);
+        assert_eq!(sink.stats().lost, 0);
+        assert_eq!(sink.stats().malformed, 0);
     }
 
     #[test]
-    fn forward_gap_reports_loss() {
-        let mut sink = sink_with::<16>(SinkConfig::default());
-        assert_eq!(sink.classify(&header(1, 0), 1, 128), (true, 0, false));
-        assert_eq!(sink.classify(&header(5, 512), 1, 128), (true, 3, false));
+    fn forward_gap_reports_loss_after_the_jitter_window() {
+        let frame = frame();
+        let mut sink = ready_sink::<8192>();
+        sink.receive_media(&packet(1, 0, &frame));
+        sink.receive_media(&packet(5, 512, &frame));
+        assert_eq!(sink.stats().received, 1, "the gap is still pending");
+        assert_eq!(sink.stats().lost, 0);
+
+        advance(&mut sink);
+        assert_eq!(sink.stats().received, 2);
+        assert_eq!(sink.stats().lost, 3);
+        let mut events = Vec::new();
+        while let Some(event) = sink.poll_event() {
+            events.push(event);
+        }
+        assert!(
+            events
+                .iter()
+                .any(|event| matches!(event, A2dpEvent::RtpLoss { lost: 3, .. }))
+        );
     }
 
     #[test]
     fn reordered_packets_inside_the_window_are_accepted_once() {
-        let mut sink = sink_with::<16>(SinkConfig::default());
-        assert_eq!(sink.classify(&header(10, 0), 1, 128), (true, 0, false));
-        assert_eq!(sink.classify(&header(12, 256), 1, 128), (true, 1, false));
-        // Sequence 11 was skipped by the forward jump, so it is not marked as
-        // seen and may still arrive as a reordered packet.
-        assert_eq!(sink.classify(&header(11, 128), 1, 128), (true, 0, true));
-        assert_eq!(sink.classify(&header(11, 128), 1, 128), (false, 0, false));
+        let frame = frame();
+        let mut sink = ready_sink::<8192>();
+        sink.receive_media(&packet(10, 0, &frame));
+        sink.receive_media(&packet(12, 256, &frame));
+        assert_eq!(sink.stats().received, 1);
+        assert_eq!(sink.stats().reordered, 1);
 
-        let mut narrow = sink_with::<16>(SinkConfig::default());
-        assert_eq!(narrow.classify(&header(1, 0), 1, 64), (true, 0, false));
-        assert_eq!(narrow.classify(&header(2, 64), 1, 64), (true, 0, false));
-        assert_eq!(narrow.classify(&header(4, 192), 1, 64), (true, 1, false));
+        // Sequence 11 fills the gap before the jitter deadline; the held packet
+        // 12 is then released in order and no loss is reported.
+        sink.receive_media(&packet(11, 128, &frame));
+        assert_eq!(sink.stats().received, 3);
+        assert_eq!(sink.stats().reordered, 1);
+        assert_eq!(sink.stats().lost, 0);
+        assert_eq!(sink.stats().late, 0);
+
+        sink.receive_media(&packet(11, 128, &frame));
+        assert_eq!(sink.stats().duplicate, 1);
+        assert_eq!(sink.stats().received, 3);
+    }
+
+    #[test]
+    fn reordered_packets_are_delivered_in_sequence_order() {
+        let config = sbc_config();
+        let mut encoder = bt_classic_sbc::Encoder::new(config).unwrap();
+        let mut frames = Vec::new();
+        for seed in [1000i16, -2000, 3000] {
+            let mut pcm = [0i16; 256];
+            for (index, sample) in pcm.iter_mut().enumerate() {
+                *sample = seed.wrapping_add(index as i16 * 3);
+            }
+            let mut bytes = [0u8; bt_classic_sbc::MAX_FRAME_LEN];
+            let len = encoder.encode(&pcm, &mut bytes).unwrap();
+            frames.push(bytes[..len].to_vec());
+        }
+
+        let mut reference = [0i16; 768];
+        let mut decoder = Decoder::new();
+        let mut scratch = [0i16; 256];
+        for (index, frame) in frames.iter().enumerate() {
+            decoder.decode(frame, &mut scratch).unwrap();
+            reference[index * 256..(index + 1) * 256].copy_from_slice(&scratch);
+        }
+
+        let mut sink = ready_sink::<8192>();
+        sink.receive_media(&packet(10, 0, &frames[0]));
+        sink.receive_media(&packet(12, 256, &frames[2]));
+        sink.receive_media(&packet(11, 128, &frames[1]));
+        assert_eq!(sink.stats().received, 3);
+        assert_eq!(sink.stats().reordered, 1);
+        assert_eq!(sink.stats().lost, 0);
+
+        let mut out = [0i16; 768];
+        assert_eq!(sink.read_pcm(&mut out), 768);
+        assert_eq!(out, reference);
+    }
+
+    #[test]
+    fn multi_frame_loss_counts_every_lost_frame() {
+        let frame = frame();
+        let mut sink = ready_sink::<8192>();
+        let four = [&frame[..], &frame[..], &frame[..], &frame[..]];
+
+        sink.receive_media(&packet_with_frames(1, 0, &four));
+        assert_eq!(sink.stats().received, 1);
+        // Sequence 2 (also four frames) is missing; sequence 3 starts at
+        // 8 * 128 = 1024.
+        sink.receive_media(&packet_with_frames(3, 1024, &four));
+        assert_eq!(sink.stats().received, 1);
+
+        advance(&mut sink);
+        assert_eq!(sink.stats().received, 2);
+        assert_eq!(sink.stats().lost, 4, "all four missing frames are counted");
+        let mut events = Vec::new();
+        while let Some(event) = sink.poll_event() {
+            events.push(event);
+        }
+        assert!(
+            events
+                .iter()
+                .any(|event| matches!(event, A2dpEvent::RtpLoss { lost: 4, .. }))
+        );
+    }
+
+    #[test]
+    fn malformed_multi_frame_packet_is_transactional() {
+        let frame = frame();
+        let mut bad_frame = frame.clone();
+        bad_frame[3] ^= 0xff; // corrupt the SBC CRC, keeping the header valid
+
+        let mut sink = ready_sink::<8192>();
+        sink.receive_media(&packet(1, 0, &frame));
+        assert_eq!(sink.stats().received, 1);
+        assert_eq!(sink.buffered_samples(), 256);
+
+        sink.receive_media(&packet_with_frames(2, 128, &[&frame, &bad_frame]));
+        assert_eq!(sink.stats().malformed, 1);
+        assert_eq!(sink.stats().received, 1);
+        assert_eq!(sink.stats().lost, 0);
+        assert_eq!(
+            sink.buffered_samples(),
+            256,
+            "the valid first frame of the malformed packet must be rolled back"
+        );
+
+        // The malformed packet did not advance the ordering state, so a valid
+        // retransmission at the same sequence is still accepted.
+        sink.receive_media(&packet(2, 128, &frame));
+        assert_eq!(sink.stats().malformed, 1);
+        assert_eq!(sink.stats().received, 2);
+        assert_eq!(sink.buffered_samples(), 512);
+    }
+
+    #[test]
+    fn far_ahead_timestamp_is_rejected_without_poisoning() {
+        let frame = frame();
+        let mut sink = ready_sink::<8192>();
+        sink.receive_media(&packet(1, 0, &frame));
+        assert_eq!(sink.stats().received, 1);
+
+        // A contiguous sequence number cannot justify a timestamp jump of
+        // thousands of SBC frames.
+        sink.receive_media(&packet(2, 1_000_000, &frame));
+        assert_eq!(sink.stats().malformed, 1);
+        assert_eq!(sink.stats().received, 1);
+        assert_eq!(sink.stats().lost, 0);
+
+        sink.receive_media(&packet(2, 128, &frame));
+        assert_eq!(sink.stats().received, 2);
+        assert_eq!(sink.stats().lost, 0);
+    }
+
+    #[test]
+    fn buffered_delay_tracks_ring_fill() {
+        let frame = frame();
+        let mut sink = ready_sink::<8192>();
+        sink.receive_media(&packet(1, 0, &frame));
+        // 128 frames at 44.1 kHz is about 29 tenths of a millisecond.
+        assert!(sink.buffered_delay() >= 28);
+        assert!(sink.buffered_delay() <= 30);
     }
 
     #[test]
@@ -1709,6 +2231,10 @@ mod tests {
         assert_eq!(sink.buffered_samples(), 256);
 
         sink.receive_media(&packet(3, 256, &frame));
+        assert_eq!(sink.stats().received, 1, "the gap is still pending");
+        assert_eq!(sink.stats().lost, 0);
+
+        advance(&mut sink);
         assert_eq!(sink.stats().received, 2);
         assert_eq!(sink.stats().lost, 1);
         let mut events = Vec::new();
@@ -1722,7 +2248,8 @@ mod tests {
         );
 
         sink.receive_media(&packet(3, 256, &frame));
-        assert_eq!(sink.stats().late, 1);
+        assert_eq!(sink.stats().duplicate, 1);
+        assert_eq!(sink.stats().late, 0);
         assert_eq!(sink.stats().received, 2);
 
         sink.receive_media(&[]);

@@ -172,19 +172,20 @@ impl Session {
     ///
     /// The `A2dpSink` facade decodes the borrowed input directly; the session
     /// never retains media payloads. This performs the same first-packet RTP
-    /// check and teardown as [`Self::handle_data`].
+    /// check and teardown as [`Self::handle_data`]. Returns `false` when the
+    /// first media packet was rejected and the stream was torn down; the
+    /// facade uses that result to keep its own malformed counter consistent.
     pub(crate) fn validate_media_data(
         &mut self,
         now: Instant,
         cid: ChannelId,
         data: &[u8],
-    ) -> Result<(), Error> {
+    ) -> Result<bool, Error> {
         self.now = now;
         if Some(cid) != self.media {
-            return Ok(());
+            return Ok(true);
         }
-        self.validate_media(data)?;
-        Ok(())
+        self.validate_media(data)
     }
 
     /// Checks that the first media PDU is RTP.

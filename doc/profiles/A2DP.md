@@ -23,7 +23,18 @@ depends on the profile crate.
   encoding is paced by supplied time and the negotiated sample rate.
   `poll_media` returns one RTP packet at a time.
 - `A2dpSink` decodes RTP/SBC into a caller-provided `PcmRing` and reports loss,
-  reorder, underrun, and overrun.
+  reorder, duplicate, malformed, underrun, and overrun through `SinkStats` and
+  `A2dpEvent`. A bounded reorder hold buffer (`MAX_REORDER_PACKETS`) keeps
+  out-of-order packets in sequence order until the gap is filled or the
+  `SinkConfig::jitter_target` deadline expires; loss and `RtpLoss` are reported
+  only after that deadline, and each packet is decoded transactionally so a
+  malformed packet never leaves partial PCM or advances the receive timeline.
+- The sink is a decoder into a caller ring, not a playback clock: the
+  application paces `read_pcm`, compensates clock drift with `discard_pcm` or
+  `discard_frames`, and reports delay (for example from `buffered_delay` plus
+  its own render delay) through `queue_delay_report`. The sink does not
+  automatically adjust its playback rate to the source clock (AVDTP §8.19.1
+  clock-drift compensation remains an application responsibility).
 - Security is checked before stream setup; the profile emits
   `SecurityRequired` and never pairs by itself.
 - Delay Reporting is negotiated as an AVDTP service category. The SNK is always
