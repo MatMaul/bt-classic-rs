@@ -3,8 +3,22 @@
 use super::*;
 
 impl Session {
+    /// Returns whether `handle`'s link security satisfies the session policy.
+    ///
+    /// Security state is per ACL link; state reported for another link never
+    /// satisfies this session's requirements.
+    pub(super) fn security_ok_for(&self, handle: ConnHandle) -> bool {
+        let state = if self.security_handle == Some(handle) {
+            self.security
+        } else {
+            SecurityState::NONE
+        };
+        self.config.security.is_satisfied_by(state)
+    }
+
     pub(super) fn security_ok(&self) -> bool {
-        self.config.security.is_satisfied_by(self.security)
+        self.handle
+            .is_some_and(|handle| self.security_ok_for(handle))
     }
 
     pub(super) fn require_stream(&self, seid: u8, state: StreamState) -> Result<(), Error> {

@@ -91,10 +91,7 @@ impl Session {
             // Another profile owns this PSM; do not tear it down.
             return Ok(());
         }
-        if self.handle.is_none() {
-            self.handle = Some(handle);
-        }
-        if self.handle != Some(handle) {
+        if self.handle.is_some_and(|current| current != handle) {
             return self.queue_disconnect(cid);
         }
 
@@ -119,8 +116,16 @@ impl Session {
             None
         };
 
+        let Some(role) = role else {
+            // An unsolicited or stale channel must not bind the ACL link.
+            return self.queue_disconnect(cid);
+        };
+        if self.handle.is_none() {
+            self.handle = Some(handle);
+        }
+
         match role {
-            Some(ChannelRole::Signaling) => {
+            ChannelRole::Signaling => {
                 if self.signaling.is_some() {
                     return self.queue_disconnect(cid);
                 }
@@ -129,7 +134,7 @@ impl Session {
                 self.emit(Event::SignalingConnected { handle });
                 Ok(())
             }
-            Some(ChannelRole::Media) => {
+            ChannelRole::Media => {
                 if self.stream.is_none() || self.media.is_some() {
                     return self.queue_disconnect(cid);
                 }
@@ -143,19 +148,26 @@ impl Session {
                 self.emit(Event::MediaConnected { cid, mtu });
                 Ok(())
             }
-            None => self.queue_disconnect(cid),
         }
     }
 
     pub(super) fn handle_data(
         &mut self,
-        _handle: ConnHandle,
+        handle: ConnHandle,
         cid: ChannelId,
         data: &[u8],
     ) -> Result<(), Error> {
+        if self.handle != Some(handle) {
+            return Ok(());
+        }
         if Some(cid) == self.signaling {
             self.handle_signaling_data(data)
         } else if Some(cid) == self.media {
+            if self.stream.is_some_and(|stream| {
+                matches!(stream.state, StreamState::Closing | StreamState::Aborting)
+            }) {
+                return Ok(());
+            }
             if !self.validate_media(data)? {
                 return Ok(());
             }
@@ -209,6 +221,19 @@ impl Session {
                 error: ProtocolError::BadHeaderFormat,
             });
             self.media_validated = false;
+            if let Some(stream) = self.stream
+                && !matches!(stream.state, StreamState::Closing | StreamState::Aborting)
+                && self
+                    .send_abort_command(self.now, stream.remote_seid, None)
+                    .is_ok()
+            {
+                // Resynchronize with the peer instead of leaving it in
+                // OPEN/STREAMING while the local stream is already gone.
+                // Ignore any further media while ABORTING.
+                self.media_validated = true;
+                self.set_stream_state(StreamState::Aborting);
+                return Ok(false);
+            }
             self.teardown_stream(true)?;
             return Ok(false);
         }

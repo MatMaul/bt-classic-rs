@@ -502,19 +502,32 @@ impl<'a> A2dpSink<'a> {
     }
 
     /// Connects to a peer that provides an Audio Source service.
+    ///
+    /// SDP discovery starts when the ACL connection handle for `addr` is known
+    /// (through [`bt_classic_core::Event::Connected`]). A tracked ACL handle
+    /// for a different peer is never used for this request.
     pub fn connect(&mut self, now: Instant, addr: BdAddr) -> Result<(), Error> {
         if !matches!(self.state, SinkState::Idle) {
             return Err(Error::UnexpectedState);
         }
         self.now = now;
-        self.addr = Some(addr);
-        self.connect_requested = true;
         match self.handle {
-            Some(handle) => {
+            Some(handle) if self.addr == Some(addr) => {
+                self.addr = Some(addr);
                 self.connect_requested = false;
                 self.begin_discovery(handle)
             }
+            Some(_) => {
+                let _ = self.avdtp.disconnect();
+                self.handle = None;
+                self.addr = Some(addr);
+                self.connect_requested = true;
+                self.state = SinkState::WaitingForLink;
+                Ok(())
+            }
             None => {
+                self.addr = Some(addr);
+                self.connect_requested = true;
                 self.state = SinkState::WaitingForLink;
                 Ok(())
             }
@@ -531,6 +544,11 @@ impl<'a> A2dpSink<'a> {
         if !matches!(self.state, SinkState::Idle) {
             return Err(Error::UnexpectedState);
         }
+        if let Some(current) = self.handle
+            && (current != handle || self.addr.is_some_and(|current| current != addr))
+        {
+            return Err(Error::InvalidParameter);
+        }
         self.now = now;
         self.handle = Some(handle);
         self.addr = Some(addr);
@@ -544,12 +562,10 @@ impl<'a> A2dpSink<'a> {
         if let Some(handle) = self.handle {
             self.discovery.abort(handle);
         }
-        self.avdtp.disconnect()?;
-        self.stop_stream();
+        let result = self.avdtp.disconnect();
         self.listening = false;
-        self.awaiting_security = false;
-        self.state = SinkState::Idle;
-        Ok(())
+        self.clear_connection_state();
+        result
     }
 
     /// Reads interleaved `i16` samples from the PCM ring.
@@ -731,6 +747,11 @@ impl<'a> A2dpSink<'a> {
                     {
                         return Ok(());
                     }
+                    if self.connect_requested && self.addr != Some(addr) {
+                        // A different peer connected while a connect(addr) is
+                        // pending; do not start setup against it.
+                        return Ok(());
+                    }
                     self.handle = Some(handle);
                     self.addr = Some(addr);
                     self.emit(A2dpEvent::Connected { handle, addr });
@@ -751,7 +772,10 @@ impl<'a> A2dpSink<'a> {
                     }
                     return Ok(());
                 }
-                LinkEvent::SecurityState { state, .. } => {
+                LinkEvent::SecurityState { handle, state } => {
+                    if self.handle != Some(handle) {
+                        return Ok(());
+                    }
                     let _ = self.avdtp.handle_core_event(now, event);
                     self.drain_avdtp();
                     if self.awaiting_security && self.config.avdtp.security.is_satisfied_by(state) {
@@ -762,7 +786,36 @@ impl<'a> A2dpSink<'a> {
                     }
                     return Ok(());
                 }
-                LinkEvent::SecurityRequired { .. } => {}
+                LinkEvent::SecurityRequired {
+                    handle,
+                    requirements,
+                } => {
+                    if self.handle.is_none() || self.handle == Some(handle) {
+                        self.emit(A2dpEvent::SecurityRequired {
+                            handle,
+                            requirements,
+                        });
+                    }
+                    return Ok(());
+                }
+            }
+        }
+
+        if let Some(l2cap) = event.l2cap() {
+            let adopted = match l2cap {
+                L2capEvent::Request { handle, psm, .. }
+                | L2capEvent::Opened { handle, psm, .. }
+                    if psm == avdtp::AVDTP_PSM =>
+                {
+                    Some(handle)
+                }
+                _ => None,
+            };
+            if let Some(handle) = adopted
+                && self.handle.is_none()
+                && !self.connect_requested
+            {
+                self.handle = Some(handle);
             }
         }
 
@@ -784,7 +837,8 @@ impl<'a> A2dpSink<'a> {
 
         let media = matches!(
             event.l2cap(),
-            Some(L2capEvent::Data { cid, .. }) if Some(cid) == self.avdtp.media_cid()
+            Some(L2capEvent::Data { handle, cid, .. })
+                if Some(cid) == self.avdtp.media_cid() && self.handle == Some(handle)
         );
 
         // Media payloads are decoded directly from the borrowed event, so only
@@ -991,6 +1045,11 @@ impl<'a> A2dpSink<'a> {
                 self.stop_stream();
                 self.state = self.resting_state();
             }
+            avdtp::Event::MediaClosed { .. } => {
+                info!("a2dp", "sink media closed");
+                self.stop_stream();
+                self.state = self.resting_state();
+            }
             avdtp::Event::SignalingClosed { .. } => {
                 info!("a2dp", "signaling closed");
                 self.stop_stream();
@@ -1053,9 +1112,10 @@ impl<'a> A2dpSink<'a> {
             }
             avdtp::Event::Timeout { .. } => self.fail(Error::Timeout),
             avdtp::Event::ProtocolError { error } => self.fail(Error::Malformed(error)),
-            avdtp::Event::Disconnected { handle, reason } => {
+            avdtp::Event::Disconnected { .. } => {
+                // The facade emits `Disconnected` once from the ACL link event;
+                // the session has already reset its own state.
                 self.reset_link();
-                self.emit(A2dpEvent::Disconnected { handle, reason });
             }
             _ => {}
         }
@@ -1683,6 +1743,9 @@ impl<'a> A2dpSink<'a> {
         self.decoder = None;
         self.remote_seid = None;
         self.tried_seps = 0;
+        self.connect_requested = false;
+        self.awaiting_security = false;
+        self.initiated = false;
         self.pending_start = false;
         self.reset_reception();
         self.delay = None;
@@ -1695,15 +1758,18 @@ impl<'a> A2dpSink<'a> {
         self.attempted_delay_reporting = false;
     }
 
-    fn reset_link(&mut self) {
+    /// Clears connection-scoped state while leaving a queued SDP disconnect
+    /// action intact for the caller to poll.
+    fn clear_connection_state(&mut self) {
         self.stop_stream();
-        self.discovery.reset();
         self.handle = None;
         self.addr = None;
-        self.connect_requested = false;
-        self.initiated = false;
-        self.awaiting_security = false;
         self.state = self.resting_state();
+    }
+
+    fn reset_link(&mut self) {
+        self.discovery.reset();
+        self.clear_connection_state();
     }
 
     /// Returns the state the sink rests in when no stream is active.
@@ -2780,6 +2846,162 @@ mod tests {
         assert!(matches!(
             sink.poll_event(),
             Some(A2dpEvent::Configured { codec, .. }) if codec.sbc == expected
+        ));
+    }
+
+    #[test]
+    fn security_state_from_another_handle_is_ignored() {
+        let config = SinkConfig {
+            avdtp: SessionConfig {
+                security: SecurityRequirements::authenticated(),
+                ..SessionConfig::default()
+            },
+            ..SinkConfig::default()
+        };
+        let mut sink = sink_with::<16>(config);
+        let handle = ConnHandle::new(1).unwrap();
+        let other = ConnHandle::new(2).unwrap();
+        sink.connect_direct(Instant::ZERO, handle, BdAddr::NULL)
+            .unwrap();
+        while sink.poll_event().is_some() {}
+        assert_eq!(sink.state(), SinkState::WaitingForSecurity);
+
+        sink.handle_core_event(
+            Instant::ZERO,
+            &Event::AuthenticationComplete {
+                handle: Some(other),
+                addr: BdAddr::NULL,
+                status: bt_core::Status::SUCCESS,
+                security: SecurityState {
+                    authenticated: true,
+                    ..SecurityState::NONE
+                },
+            },
+        )
+        .unwrap();
+        assert_eq!(sink.state(), SinkState::WaitingForSecurity);
+        assert!(sink.poll_action().is_none());
+
+        sink.handle_core_event(
+            Instant::ZERO,
+            &Event::AuthenticationComplete {
+                handle: Some(handle),
+                addr: BdAddr::NULL,
+                status: bt_core::Status::SUCCESS,
+                security: SecurityState {
+                    authenticated: true,
+                    ..SecurityState::NONE
+                },
+            },
+        )
+        .unwrap();
+        assert!(matches!(
+            sink.poll_action(),
+            Some(L2capAction::Connect { psm: AVDTP_PSM, .. })
+        ));
+    }
+
+    #[test]
+    fn disconnect_then_listen_does_not_resume_the_old_initiator_role() {
+        let mut sink = sink_with::<16>(SinkConfig::default());
+        let handle = ConnHandle::new(1).unwrap();
+        let signaling = bt_classic_core::ChannelId::new(0x40).unwrap();
+        sink.connect_direct(Instant::ZERO, handle, BdAddr::NULL)
+            .unwrap();
+        while sink.poll_action().is_some() {}
+        sink.disconnect(Instant::ZERO).unwrap();
+        while sink.poll_action().is_some() {}
+        sink.listen(Instant::ZERO).unwrap();
+        assert_eq!(sink.state(), SinkState::WaitingForLink);
+
+        sink.handle_core_event(
+            Instant::ZERO,
+            &Event::L2capChannelRequest {
+                handle,
+                cid: signaling,
+                psm: AVDTP_PSM,
+            },
+        )
+        .unwrap();
+        sink.handle_core_event(
+            Instant::ZERO,
+            &Event::L2capChannelOpened {
+                handle,
+                cid: signaling,
+                psm: AVDTP_PSM,
+                mtu: 672,
+                direction: bt_classic_core::ChannelDirection::Inbound,
+            },
+        )
+        .unwrap();
+        assert_eq!(sink.state(), SinkState::Listening);
+        while let Some(action) = sink.poll_action() {
+            assert!(
+                !matches!(
+                    action,
+                    L2capAction::Send { .. } | L2capAction::SdpConnect { .. }
+                ),
+                "a listening sink must not initiate discovery: {action:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn acl_disconnect_emits_one_disconnected_event() {
+        let mut sink = sink_with::<16>(SinkConfig::default());
+        let handle = ConnHandle::new(1).unwrap();
+        sink.handle = Some(handle);
+        sink.handle_core_event(
+            Instant::ZERO,
+            &Event::Disconnected {
+                handle,
+                addr: BdAddr::NULL,
+                reason: bt_core::Status::SUCCESS,
+            },
+        )
+        .unwrap();
+        let mut disconnected = 0;
+        while let Some(event) = sink.poll_event() {
+            if matches!(event, A2dpEvent::Disconnected { .. }) {
+                disconnected += 1;
+            }
+        }
+        assert_eq!(disconnected, 1);
+    }
+
+    #[test]
+    fn media_channel_loss_stops_streaming() {
+        let mut sink = sink_with::<16>(SinkConfig::default());
+        sink.handle = Some(ConnHandle::new(1).unwrap());
+        sink.state = SinkState::Streaming;
+        sink.codec = Some(CodecConfig::sbc(sbc_config()));
+        sink.jitter_deadline = Some(Instant::ZERO);
+        sink.handle_avdtp_event(avdtp::Event::MediaClosed {
+            cid: bt_classic_core::ChannelId::new(0x40).unwrap(),
+            reason: bt_core::Status::SUCCESS,
+        });
+        assert_eq!(sink.state(), SinkState::Idle);
+        assert!(sink.codec().is_none());
+        assert!(sink.jitter_deadline.is_none());
+    }
+
+    #[test]
+    fn core_security_required_is_reported_for_the_tracked_link() {
+        let mut sink = sink_with::<16>(SinkConfig::default());
+        let handle = ConnHandle::new(1).unwrap();
+        sink.handle = Some(handle);
+        sink.handle_core_event(
+            Instant::ZERO,
+            &Event::SecurityRequired {
+                handle,
+                psm: AVDTP_PSM,
+                requirements: SecurityRequirements::authenticated(),
+            },
+        )
+        .unwrap();
+        assert!(matches!(
+            sink.poll_event(),
+            Some(A2dpEvent::SecurityRequired { handle: reported, .. }) if reported == handle
         ));
     }
 }

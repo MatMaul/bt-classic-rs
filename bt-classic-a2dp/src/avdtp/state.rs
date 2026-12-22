@@ -578,6 +578,9 @@ pub struct Session {
     pending_sends: usize,
     events: Deque<Event, MAX_EVENTS>,
     security: SecurityState,
+    /// The ACL link `security` belongs to. It is kept separately from `handle`
+    /// because the security state can arrive before the session binds a channel.
+    security_handle: Option<ConnHandle>,
     counters: Counters,
     next_label: u8,
     last_delay: u16,
@@ -734,5 +737,122 @@ mod tests {
         // claim the initiator role or queue a second channel.
         assert_eq!(session.connect_signaling(Instant::ZERO, handle), Ok(false));
         assert!(session.poll_action().is_none());
+    }
+
+    #[test]
+    fn security_state_is_filtered_by_handle_and_reset() {
+        use bt_classic_core::EncryptionEnabled;
+
+        let config = SessionConfig {
+            security: SecurityRequirements::encrypted(),
+            ..SessionConfig::default()
+        };
+        let mut session = Session::new(config).unwrap();
+        let handle = ConnHandle::new(1).unwrap();
+        let other = ConnHandle::new(2).unwrap();
+        let encrypted = SecurityState {
+            authenticated: true,
+            encryption: EncryptionEnabled::OnAesCcm,
+            key_size: 16,
+            ..SecurityState::NONE
+        };
+
+        session
+            .handle_core_event(
+                Instant::ZERO,
+                &CoreEvent::EncryptionChanged {
+                    handle: other,
+                    status: Status::SUCCESS,
+                    encryption: EncryptionEnabled::OnAesCcm,
+                    key_size: Some(16),
+                    security: encrypted,
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            session.connect_signaling(Instant::ZERO, handle),
+            Err(Error::InsufficientSecurity)
+        );
+
+        session
+            .handle_core_event(
+                Instant::ZERO,
+                &CoreEvent::EncryptionChanged {
+                    handle,
+                    status: Status::SUCCESS,
+                    encryption: EncryptionEnabled::OnAesCcm,
+                    key_size: Some(16),
+                    security: encrypted,
+                },
+            )
+            .unwrap();
+        assert_eq!(session.connect_signaling(Instant::ZERO, handle), Ok(true));
+
+        session.disconnect().unwrap();
+        while session.poll_action().is_some() {}
+        assert_eq!(
+            session.connect_signaling(Instant::ZERO, handle),
+            Err(Error::InsufficientSecurity)
+        );
+    }
+
+    #[test]
+    fn signaling_close_clears_pending_channels_and_detaches_the_link() {
+        let mut session = Session::new(SessionConfig::default()).unwrap();
+        let handle = ConnHandle::new(1).unwrap();
+        let cid = ChannelId::new(0x40).unwrap();
+        session
+            .handle_core_event(
+                Instant::ZERO,
+                &CoreEvent::L2capChannelRequest {
+                    handle,
+                    cid,
+                    psm: AVDTP_PSM,
+                },
+            )
+            .unwrap();
+        session
+            .handle_core_event(
+                Instant::ZERO,
+                &CoreEvent::L2capChannelOpened {
+                    handle,
+                    cid,
+                    psm: AVDTP_PSM,
+                    mtu: 672,
+                    direction: bt_classic_core::ChannelDirection::Inbound,
+                },
+            )
+            .unwrap();
+        while session.poll_action().is_some() {}
+        while session.poll_event().is_some() {}
+        let _ = session.pending_outbound.push_back(PendingChannel {
+            handle,
+            role: ChannelRole::Media,
+        });
+        let _ = session.pending_inbound.push(PendingInbound {
+            cid: ChannelId::new(0x41).unwrap(),
+            role: ChannelRole::Media,
+        });
+
+        session
+            .handle_core_event(
+                Instant::ZERO,
+                &CoreEvent::L2capChannelClosed {
+                    handle,
+                    cid,
+                    psm: AVDTP_PSM,
+                    direction: bt_classic_core::ChannelDirection::Inbound,
+                    reason: Status::SUCCESS,
+                },
+            )
+            .unwrap();
+        assert!(session.signaling_cid().is_none());
+        assert!(session.pending_outbound.is_empty());
+        assert!(session.pending_inbound.is_empty());
+        assert!(session.handle.is_none());
+        assert!(matches!(
+            session.poll_event(),
+            Some(Event::SignalingClosed { handle: closed }) if closed == handle
+        ));
     }
 }

@@ -1412,6 +1412,28 @@ fn sink_rejects_a_first_media_packet_that_is_not_rtp() {
 }
 
 #[test]
+fn media_channel_loss_stops_both_sides() {
+    let mut harness = Harness::new();
+    harness.setup();
+
+    let media = harness.source.media_cid().unwrap();
+    harness.pair.a.l2cap_disconnect(media).unwrap();
+    harness.pair.pump();
+    harness.drive();
+
+    assert_eq!(harness.source.state(), bt_classic_a2dp::SourceState::Idle);
+    assert_eq!(
+        harness.sink.state(),
+        bt_classic_a2dp::SinkState::Listening,
+        "a listening sink must return to Listening after the stream is lost"
+    );
+    assert!(harness.source.session().stream().is_none());
+    assert!(harness.sink.session().stream().is_none());
+    assert!(harness.source.media_cid().is_none());
+    assert!(harness.sink.media_cid().is_none());
+}
+
+#[test]
 fn source_connect_direct_skips_sdp_discovery() {
     let mut harness = Harness::new();
     let handle = harness.pair.handle;

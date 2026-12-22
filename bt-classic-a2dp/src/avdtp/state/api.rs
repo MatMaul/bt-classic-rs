@@ -29,6 +29,7 @@ impl Session {
             pending_sends: 0,
             events: Deque::new(),
             security: SecurityState::NONE,
+            security_handle: None,
             counters: Counters::default(),
             next_label: 0,
             last_delay: 0,
@@ -252,6 +253,18 @@ impl Session {
             }
             return Err(Error::UnexpectedState);
         }
+        if self.handle.is_none() {
+            // Bind the ACL link before checking security so state reported for
+            // a different link cannot satisfy this session's requirements.
+            self.handle = Some(handle);
+            if self
+                .security_handle
+                .is_some_and(|current| current != handle)
+            {
+                self.security = SecurityState::NONE;
+                self.security_handle = None;
+            }
+        }
         if !self.security_ok() {
             warn!(
                 "avdtp",
@@ -264,7 +277,6 @@ impl Session {
             });
             return Err(Error::InsufficientSecurity);
         }
-        self.handle = Some(handle);
         self.signaling_connecting = true;
         self.pending_outbound
             .push_back(PendingChannel {
@@ -278,14 +290,24 @@ impl Session {
 
     /// Closes the signaling and media channels, if any.
     pub fn disconnect(&mut self) -> Result<(), Error> {
-        if let Some(cid) = self.media.take() {
+        let media = self.media.take();
+        let signaling = self.signaling.take();
+        // Drop queued protocol output before queueing the channel disconnects so
+        // stale commands or responses from the previous session cannot leak
+        // onto the wire after an explicit disconnect.
+        self.actions.clear();
+        self.action_data_len = 0;
+        self.pending_sends = 0;
+        if let Some(cid) = media {
             self.queue_disconnect(cid)?;
         }
-        if let Some(cid) = self.signaling.take() {
+        if let Some(cid) = signaling {
             self.queue_disconnect(cid)?;
         }
         self.signaling_connecting = false;
+        self.media_peer_mtu = None;
         self.stream = None;
+        self.remote_seps.clear();
         self.pending_transaction = None;
         self.pending_outbound.clear();
         self.pending_inbound.clear();
@@ -294,6 +316,9 @@ impl Session {
         self.tx_in_flight = false;
         self.media_validated = false;
         self.last_delay = 0;
+        self.handle = None;
+        self.security = SecurityState::NONE;
+        self.security_handle = None;
         for sep in &mut self.local_seps {
             sep.state = StreamState::Idle;
         }
@@ -540,8 +565,12 @@ impl Session {
         if let Some(link) = event.link() {
             return match link {
                 LinkEvent::SecurityState { handle, state } => {
-                    if self.handle.is_none() {
-                        self.handle = Some(handle);
+                    if self.handle.is_some_and(|current| current != handle) {
+                        return Ok(());
+                    }
+                    if self.security_handle != Some(handle) {
+                        self.security = SecurityState::NONE;
+                        self.security_handle = Some(handle);
                     }
                     self.security = state;
                     Ok(())
@@ -550,16 +579,17 @@ impl Session {
                     handle,
                     requirements,
                 } => {
-                    self.emit(Event::SecurityRequired {
-                        handle,
-                        requirements,
-                    });
+                    if self.handle.is_none() || self.handle == Some(handle) {
+                        self.emit(Event::SecurityRequired {
+                            handle,
+                            requirements,
+                        });
+                    }
                     Ok(())
                 }
                 LinkEvent::Disconnected { handle, reason } => {
                     if self.handle == Some(handle) || self.handle.is_none() {
                         self.reset_link();
-                        self.handle = None;
                         self.emit(Event::Disconnected { handle, reason });
                     }
                     Ok(())

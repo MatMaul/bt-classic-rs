@@ -36,7 +36,16 @@ depends on the profile crate.
   automatically adjust its playback rate to the source clock (AVDTP §8.19.1
   clock-drift compensation remains an application responsibility).
 - Security is checked before stream setup; the profile emits
-  `SecurityRequired` and never pairs by itself.
+  `SecurityRequired` and never pairs by itself. Link security state is tracked
+  per ACL handle and filtered by handle; it is reset on ACL disconnect and on
+  an explicit `disconnect()`, so a new link must satisfy the policy again.
+- Each facade tracks one ACL link at a time. `connect(addr)` only reuses a
+  tracked ACL handle when the peer address matches; a different peer's
+  `Connected` event is ignored while a `connect(addr)` is pending, and
+  `connect_direct` rejects a handle/address that contradicts the tracked link.
+  `disconnect()` cancels pending setup flags and clears the tracked handle and
+  address. Media or signaling channel loss clears the stream state and returns
+  the facade to its resting state; an ACL disconnect emits `Disconnected` once.
 - Delay Reporting is negotiated as an AVDTP service category. The SNK is always
   the INT and the SRC is always the ACP for Delay Reporting (A2DP §5.1.1.2); a
   source can stop offering it with `SourceConfig::delay_reporting`.

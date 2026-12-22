@@ -80,6 +80,9 @@ impl Session {
         cid: ChannelId,
         reason: Status,
     ) -> Result<(), Error> {
+        if self.handle != Some(handle) {
+            return Ok(());
+        }
         if Some(cid) == self.signaling {
             let media_cid = self.media.take();
             info!(
@@ -91,13 +94,20 @@ impl Session {
             self.signaling = None;
             self.signaling_connecting = false;
             self.pending_transaction = None;
+            self.pending_outbound.clear();
+            self.pending_inbound.clear();
             self.rx_fragment.reset();
             self.tx_queue.clear();
             self.tx_in_flight = false;
+            self.discard_pending_signaling_sends();
             self.stream = None;
             self.media_peer_mtu = None;
             self.media_validated = false;
             self.last_delay = 0;
+            // Detach the ACL link so a new signaling channel (on this or a
+            // different handle) can attach cleanly. Security state stays keyed
+            // by the ACL handle and is discarded when a different link binds.
+            self.handle = None;
             for sep in &mut self.local_seps {
                 sep.state = StreamState::Idle;
             }
@@ -116,30 +126,34 @@ impl Session {
             self.media = None;
             self.media_peer_mtu = None;
             self.media_validated = false;
-            let releasing = self.stream.is_some_and(|stream| {
-                matches!(stream.state, StreamState::Closing | StreamState::Aborting)
-            });
+            let Some(stream) = self.stream else {
+                self.last_delay = 0;
+                self.emit(Event::MediaClosed { cid, reason });
+                return Ok(());
+            };
+            let (remote_seid, state) = (stream.remote_seid, stream.state);
             if let Some(stream) = self.stream.as_mut() {
                 stream.media = MediaState::None;
                 stream.media_cid = None;
-                if releasing {
-                    // Transport-channel release is part of the Close/Abort
-                    // procedure (§6.13, §6.17); keep the CLOSING/ABORTING
-                    // state until the signaling transaction completes.
-                    self.emit(Event::MediaClosed { cid, reason });
-                    return Ok(());
-                }
-                stream.state = StreamState::Idle;
             }
-            if let Some(stream) = self.stream.take()
-                && let Some(local) = self
-                    .local_seps
-                    .iter_mut()
-                    .find(|sep| sep.seid == stream.local_seid)
-            {
-                local.state = StreamState::Idle;
+            if matches!(state, StreamState::Closing | StreamState::Aborting) {
+                // Transport-channel release is part of the Close/Abort
+                // procedure (§6.13, §6.17); keep the CLOSING/ABORTING state
+                // until the signaling transaction completes.
+                self.emit(Event::MediaClosed { cid, reason });
+                return Ok(());
             }
-            self.last_delay = 0;
+            // Unexpected transport-channel loss: resynchronize both SEPs with
+            // an Abort (§9.11, §6.17) instead of silently leaving the peer in
+            // OPEN/STREAMING. Keep the stream in ABORTING until the response.
+            if self.send_abort_command(self.now, remote_seid, None).is_ok() {
+                self.set_stream_state(StreamState::Aborting);
+                self.emit(Event::MediaClosed { cid, reason });
+                return Ok(());
+            }
+            // Without a usable signaling channel, reset the local stream so no
+            // stale configured/open state remains.
+            let _ = self.teardown_stream(false);
             self.emit(Event::MediaClosed { cid, reason });
             Ok(())
         } else {
@@ -166,6 +180,9 @@ impl Session {
         self.pending_sends = 0;
         self.media_validated = false;
         self.last_delay = 0;
+        self.handle = None;
+        self.security = SecurityState::NONE;
+        self.security_handle = None;
         for sep in &mut self.local_seps {
             sep.state = StreamState::Idle;
         }

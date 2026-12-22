@@ -1154,15 +1154,19 @@ impl Session {
                     self.set_stream_state(previous);
                 }
             }
-            TxContext::Abort {
-                seid,
-                previous: Some(previous),
-            } => {
+            TxContext::Abort { seid, previous } => {
                 if let Some(stream) = self.stream
                     && stream.remote_seid == seid
                     && stream.state == StreamState::Aborting
                 {
-                    self.set_stream_state(previous);
+                    match previous {
+                        Some(previous) => self.set_stream_state(previous),
+                        // An abort started after an unexpected media-channel
+                        // loss has no valid state to restore: reset locally.
+                        None => {
+                            let _ = self.teardown_stream(false);
+                        }
+                    }
                 }
             }
             _ => {}
