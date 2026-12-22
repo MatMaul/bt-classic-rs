@@ -1,8 +1,8 @@
 //! AVDTP SBC codec capabilities and deterministic negotiation.
 
 use crate::config::{
-    AllocationMethod, BitpoolPolicy, Blocks, ChannelMode, Config, MAX_BITPOOL, MIN_BITPOOL,
-    Preferences, SamplingFrequency, Subbands,
+    A2DP_MANDATORY_MAX_BITPOOL, AllocationMethod, BitpoolPolicy, Blocks, ChannelMode, Config,
+    MAX_BITPOOL, MIN_BITPOOL, Preferences, SamplingFrequency, Subbands, max_bitpool_for,
 };
 use crate::error::Error;
 
@@ -10,7 +10,7 @@ use crate::error::Error;
 pub const CAPABILITY_LEN: usize = 6;
 
 /// The maximum bitpool value defined by A2DP.
-pub const MAX_BITPOOL_VALUE: u8 = 250;
+pub const MAX_BITPOOL_VALUE: u8 = MAX_BITPOOL;
 
 /// Media type Audio in the first capability octet.
 pub const MEDIA_TYPE_AUDIO: u8 = 0x00;
@@ -168,8 +168,7 @@ impl Configuration {
         if min_bitpool < MIN_BITPOOL || min_bitpool > max_bitpool {
             return Err(ConfigurationError::InvalidMinimumBitpool);
         }
-        let max_allowed = max_bitpool_for(channel_mode, subbands);
-        if u16::from(max_bitpool) > max_allowed {
+        if max_bitpool > max_bitpool_for(channel_mode, subbands) {
             return Err(ConfigurationError::InvalidMaximumBitpool);
         }
         Ok(Self {
@@ -245,17 +244,10 @@ impl Configuration {
     }
 }
 
-const fn max_bitpool_for(channel_mode: ChannelMode, subbands: Subbands) -> u16 {
-    let multiplier: u16 = match channel_mode {
-        ChannelMode::Mono | ChannelMode::DualChannel => 16,
-        ChannelMode::Stereo | ChannelMode::JointStereo => 32,
-    };
-    multiplier * subbands.count() as u16
-}
-
 impl Capabilities {
     /// The mandatory A2DP SBC capability set: 44.1/48 kHz, every channel mode,
-    /// 4/8/12/16 blocks, 4/8 subbands, SNR and loudness allocation, bitpool 2-53.
+    /// 4/8/12/16 blocks, 4/8 subbands, SNR and loudness allocation, bitpool
+    /// 2-53 (the required High Quality minimum, §4.3.2.6).
     #[must_use]
     pub const fn a2dp_mandatory() -> Self {
         Self {
@@ -272,7 +264,7 @@ impl Capabilities {
             subbands: Subbands::Four.mask() | Subbands::Eight.mask(),
             allocation_methods: AllocationMethod::Loudness.mask() | AllocationMethod::Snr.mask(),
             min_bitpool: MIN_BITPOOL,
-            max_bitpool: MAX_BITPOOL,
+            max_bitpool: A2DP_MANDATORY_MAX_BITPOOL,
         }
     }
 
@@ -403,9 +395,15 @@ impl Capabilities {
             allocation,
             bitpool: self.min_bitpool,
         };
+        let max_bitpool = self
+            .max_bitpool
+            .min(max_bitpool_for(channel_mode, subbands));
+        if self.min_bitpool > max_bitpool {
+            return Err(Error::NoCommonConfiguration);
+        }
         config.bitpool = preferences
             .bitpool
-            .choose(config, self.min_bitpool, self.max_bitpool)?;
+            .choose(config, self.min_bitpool, max_bitpool)?;
         config.validate()?;
         Ok(config)
     }
@@ -535,6 +533,31 @@ mod tests {
         let mut bad = A2DP_VECTOR;
         bad[5] = 1;
         assert_eq!(Capabilities::decode(&bad), Err(Error::InvalidParameter));
+    }
+
+    #[test]
+    fn accepts_peer_bitpool_ranges_up_to_the_protocol_maximum() {
+        // The mandatory local range stops at 53, but the protocol allows
+        // 2..250 and a peer advertising a wider range must decode.
+        let mut wider = A2DP_VECTOR;
+        wider[5] = 64;
+        let capabilities = Capabilities::decode(&wider).unwrap();
+        assert_eq!(capabilities.max_bitpool, 64);
+
+        let mut widest = A2DP_VECTOR;
+        widest[2] = SamplingFrequency::Hz44100.mask() | ChannelMode::JointStereo.mask();
+        widest[3] =
+            Blocks::Sixteen.mask() | Subbands::Eight.mask() | AllocationMethod::Loudness.mask();
+        widest[5] = 250;
+        let capabilities = Capabilities::decode(&widest).unwrap();
+        assert_eq!(capabilities.max_bitpool, 250);
+
+        let mut too_high = A2DP_VECTOR;
+        too_high[5] = 251;
+        assert_eq!(
+            Capabilities::decode(&too_high),
+            Err(Error::InvalidParameter)
+        );
     }
 
     #[test]

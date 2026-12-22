@@ -14,7 +14,10 @@ pub const MAX_LOCAL_SEPS: usize = 4;
 pub const MAX_REMOTE_SEPS: usize = 8;
 
 /// Maximum size of a service capability list.
-pub const MAX_CAPABILITY_LEN: usize = 64;
+///
+/// Derived from [`MAX_SIGNAL_MESSAGE`] minus the two-octet ACP/INT SEID
+/// prefix of a Set Configuration command.
+pub const MAX_CAPABILITY_LEN: usize = MAX_SIGNAL_MESSAGE - 2;
 
 /// Local per-endpoint stream state.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -50,12 +53,26 @@ impl Capabilities {
         data: [0; MAX_CAPABILITY_LEN],
     };
 
-    /// Copies and validates a capability list.
+    /// Copies and validates an advertised capability list.
     pub fn new(data: &[u8]) -> Result<Self, ProtocolError> {
-        if data.len() > MAX_CAPABILITY_LEN || data.len() > MAX_SIGNAL_MESSAGE {
+        let capabilities = Self::copy(data)?;
+        signal::validate_service_capabilities(data, signal::CapabilityContext::Advertised)
+            .map_err(|error| error.error)?;
+        Ok(capabilities)
+    }
+
+    /// Copies and validates a Set Configuration or Reconfigure capability list.
+    pub fn new_configuration(data: &[u8]) -> Result<Self, signal::CapabilityListError> {
+        let capabilities =
+            Self::copy(data).map_err(|error| signal::CapabilityListError::new(0, error))?;
+        signal::validate_service_capabilities(data, signal::CapabilityContext::Configuration)?;
+        Ok(capabilities)
+    }
+
+    fn copy(data: &[u8]) -> Result<Self, ProtocolError> {
+        if data.len() > MAX_CAPABILITY_LEN {
             return Err(ProtocolError::BadLength);
         }
-        signal::validate_capabilities(data)?;
         let mut capabilities = Self::EMPTY;
         capabilities.data[..data.len()].copy_from_slice(data);
         capabilities.len = data.len() as u8;

@@ -237,8 +237,40 @@ fn bitpool_extremes_are_supported() {
 }
 
 #[test]
+fn high_bitpool_configurations_round_trip() {
+    for (mode, blocks, subbands, bitpool) in [
+        (ChannelMode::Mono, Blocks::Four, Subbands::Four, 64),
+        (
+            ChannelMode::JointStereo,
+            Blocks::Sixteen,
+            Subbands::Eight,
+            250,
+        ),
+        (
+            ChannelMode::DualChannel,
+            Blocks::Sixteen,
+            Subbands::Eight,
+            128,
+        ),
+    ] {
+        let config = config(
+            SamplingFrequency::Hz44100,
+            mode,
+            blocks,
+            subbands,
+            AllocationMethod::Loudness,
+            bitpool,
+        );
+        assert!(config.frame_len() <= MAX_FRAME_LEN);
+        let mut seed = 0x1234_5678u32;
+        let _ = round_trip(config, 2, &mut seed);
+    }
+}
+
+#[test]
 fn rejects_out_of_range_configurations() {
-    for bitpool in [0u8, 1, 54, 255] {
+    // Mono with four subbands allows 2..=16 * 4 = 64 (B.5.1).
+    for bitpool in [0u8, 1, 65, 255] {
         let config = config(
             SamplingFrequency::Hz44100,
             ChannelMode::Mono,

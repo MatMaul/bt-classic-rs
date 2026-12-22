@@ -59,6 +59,22 @@ Representative types are in the
 - Accepted peer configurations are parsed exactly (`bt_classic_sbc::Configuration`)
   instead of being re-selected with local preferences; preferences are used
   only when the local device is the INT choosing a configuration to propose.
+- AVDTP capability lists are validated semantically: empty lists, duplicate
+  categories (except repeated Content Protection in a Get Capabilities
+  response), unknown categories in a configuration request, and category-
+  specific lengths/fields are rejected with the matching AVDTP error code.
+  Advertised RFD categories are ignored per AVDTP §4.17. Error codes
+  0x22-0x29 and the codec-specific range 0xC1-0xE5 (excluding RFU 0xDE/0xDF)
+  round-trip; unassigned/RFU codes are preserved as `Unknown`.
+- `MAX_SIGNAL_MESSAGE` is derived from the signaling packet budget
+  (`MAX_SIGNAL_PACKET`, 672 bytes) and `MAX_CAPABILITY_LEN` leaves room for
+  the two-octet Set Configuration SEID prefix. The session validates
+  `signaling_mtu` against that budget and checks §8.4.5 fragment lengths
+  (equal Start/Continue length, End not larger) and §8.4.6 unexpected Starts.
+- A Discover response requires at least one SEP entry, rejects duplicate
+  SEIDs, and keeps the first `MAX_REMOTE_SEPS` endpoints with
+  `DiscoveryComplete { truncated: true }` when a peer advertises more. A
+  session with no local SEP answers Discover with a Reject.
 - RTP framing carries the SBC payload; the sink validates sequence numbers and
   reports loss/reorder.
 - A2DP SBC requires the RTP marker bit to be zero in every media packet. The
@@ -72,7 +88,12 @@ Representative types are in the
 ## SBC and mSBC
 
 - The SBC encoder/decoder is fixed-point and allocation-free, with
-  const-generic state.
+  const-generic state. Configurations accept the A2DP bitpool field range
+  2-250 within the Appendix B.5.1 mode/subband bounds (bitpool <= 16 * subbands
+  for mono/dual channel, <= 32 * subbands for stereo/joint stereo).
+  `MAX_FRAME_LEN` is sized for the largest B.5.1-valid frame (524 bytes).
+  `Capabilities::a2dp_mandatory` still advertises the required High Quality
+  minimum maximum of 53, while peer capability ranges above 53 are accepted.
 - AVDTP SBC capability negotiation and the bitpool policy live in
   `bt-classic-sbc`.
 - mSBC uses 15 blocks, 8 subbands, bitpool 26, 16 kHz mono, plus H2 framing,

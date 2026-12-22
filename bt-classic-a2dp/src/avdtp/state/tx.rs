@@ -203,7 +203,10 @@ impl Session {
         seid: Option<u8>,
         body: &[u8],
     ) -> Result<(), Error> {
-        if body.len() > MAX_SIGNAL_MESSAGE || self.tx_queue.is_full() {
+        if body.len() > MAX_SIGNAL_MESSAGE {
+            return Err(Error::InvalidParameter);
+        }
+        if self.tx_queue.is_full() {
             return Err(Error::WouldBlock);
         }
         let mut message = PendingSignal {

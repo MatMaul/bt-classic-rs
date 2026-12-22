@@ -183,11 +183,13 @@ fn discover_configure_open_stream_and_close() {
             ..
         }
     )));
-    assert!(
-        events
-            .iter()
-            .any(|event| matches!(event, Event::DiscoveryComplete { count: 1 }))
-    );
+    assert!(events.iter().any(|event| matches!(
+        event,
+        Event::DiscoveryComplete {
+            count: 1,
+            truncated: false
+        }
+    )));
     assert_eq!(a.remote_seps().len(), 1);
 
     a.get_capabilities(pair.now, 1).unwrap();
@@ -702,6 +704,272 @@ fn fragmented_message_announces_the_total_packet_count() {
         announced >= 2,
         "fragmented message announced {announced} packets"
     );
+}
+
+#[test]
+fn long_capability_list_is_reassembled_across_fragments() {
+    let mut pair = Pair::new(1024);
+    pair.a
+        .register_psm(bt_classic_core::Psm::new(PSM).unwrap(), policy())
+        .unwrap();
+    pair.b
+        .register_psm(bt_classic_core::Psm::new(PSM).unwrap(), policy())
+        .unwrap();
+    pair.pump();
+
+    // 204-byte list: Media Transport plus a 200-byte Media Codec payload,
+    // larger than both the old 64-byte capability cap and 128-byte message cap.
+    let mut long_caps = Vec::from(&[0x01, 0x00, 0x07, 200u8][..]);
+    long_caps.extend_from_slice(&[0x00, 0x00]);
+    long_caps.resize(204, 0x55);
+
+    let config = SessionConfig {
+        max_signal_packet: 64,
+        ..SessionConfig::default()
+    };
+    let mut a = Session::new(config).unwrap();
+    let mut b = Session::new(config).unwrap();
+    a.add_local_sep(1, SepType::Source, MediaType::Audio, &long_caps)
+        .unwrap();
+    b.add_local_sep(1, SepType::Sink, MediaType::Audio, &long_caps)
+        .unwrap();
+
+    connect(&mut pair, &mut a, &mut b);
+    a.discover(pair.now).unwrap();
+    drive(&mut pair, &mut a, &mut b);
+    a.get_capabilities(pair.now, 1).unwrap();
+    drive(&mut pair, &mut a, &mut b);
+    assert_eq!(a.remote_sep(1).unwrap().capabilities(), long_caps);
+    assert!(
+        drain_events(&mut a)
+            .iter()
+            .any(|event| matches!(event, Event::CapabilitiesReceived { seid: 1 }))
+    );
+}
+
+#[test]
+fn fragmented_message_size_violations_are_discarded() {
+    let (mut pair, mut a, mut b) = setup();
+    connect(&mut pair, &mut a, &mut b);
+    let signaling = b.signaling_cid().unwrap();
+
+    // Continue with a different L2CAP payload length than Start (§8.4.5).
+    let start = [0x14, 0x03, 0x02, 0x04];
+    let continue_bad = [0x18, 0x00, 0x00];
+    b.handle_core_event(
+        pair.now,
+        &CoreEvent::L2capData {
+            handle: pair.handle,
+            cid: signaling,
+            data: &start,
+        },
+    )
+    .unwrap();
+    let malformed = b.counters().malformed_packets;
+    b.handle_core_event(
+        pair.now,
+        &CoreEvent::L2capData {
+            handle: pair.handle,
+            cid: signaling,
+            data: &continue_bad,
+        },
+    )
+    .unwrap();
+    assert_eq!(b.counters().malformed_packets, malformed + 1);
+    assert!(
+        drain_events(&mut b)
+            .iter()
+            .any(|event| matches!(event, Event::ProtocolError { .. }))
+    );
+    assert!(b.poll_action().is_none());
+
+    // A new Start while a fragment is active is an unexpected packet type.
+    b.handle_core_event(
+        pair.now,
+        &CoreEvent::L2capData {
+            handle: pair.handle,
+            cid: signaling,
+            data: &start,
+        },
+    )
+    .unwrap();
+    let malformed = b.counters().malformed_packets;
+    b.handle_core_event(
+        pair.now,
+        &CoreEvent::L2capData {
+            handle: pair.handle,
+            cid: signaling,
+            data: &start,
+        },
+    )
+    .unwrap();
+    assert_eq!(b.counters().malformed_packets, malformed + 1);
+    assert!(
+        drain_events(&mut b)
+            .iter()
+            .any(|event| matches!(event, Event::ProtocolError { .. }))
+    );
+    let _ = &mut a;
+}
+
+#[test]
+fn incomplete_fragment_times_out_as_a_timeout() {
+    let (mut pair, mut a, mut b) = setup();
+    connect(&mut pair, &mut a, &mut b);
+    let signaling = b.signaling_cid().unwrap();
+    let start = [0x14, 0x03, 0x02, 0x04];
+    b.handle_core_event(
+        pair.now,
+        &CoreEvent::L2capData {
+            handle: pair.handle,
+            cid: signaling,
+            data: &start,
+        },
+    )
+    .unwrap();
+    let deadline = b.next_deadline().expect("fragment deadline");
+    let malformed = b.counters().malformed_packets;
+    let timeouts = b.counters().timeouts;
+    b.handle_timeout(deadline);
+    assert_eq!(b.counters().timeouts, timeouts + 1);
+    assert_eq!(b.counters().malformed_packets, malformed);
+    assert!(drain_events(&mut b).iter().any(|event| matches!(
+        event,
+        Event::Timeout {
+            signal: SignalId::GetCapabilities
+        }
+    )));
+    let _ = &mut a;
+}
+
+#[test]
+fn discover_without_local_seps_is_rejected() {
+    let mut pair = Pair::new(1024);
+    pair.a
+        .register_psm(bt_classic_core::Psm::new(PSM).unwrap(), policy())
+        .unwrap();
+    pair.b
+        .register_psm(bt_classic_core::Psm::new(PSM).unwrap(), policy())
+        .unwrap();
+    pair.pump();
+    let mut a = Session::new(SessionConfig::default()).unwrap();
+    let mut b = Session::new(SessionConfig::default()).unwrap();
+    b.add_local_sep(1, SepType::Sink, MediaType::Audio, CAPS)
+        .unwrap();
+    connect(&mut pair, &mut a, &mut b);
+    let signaling = a.signaling_cid().unwrap();
+
+    let discover = [0x10, SignalId::Discover.as_raw()];
+    a.handle_core_event(
+        pair.now,
+        &CoreEvent::L2capData {
+            handle: pair.handle,
+            cid: signaling,
+            data: &discover,
+        },
+    )
+    .unwrap();
+    match a.poll_action().expect("discover reject") {
+        L2capAction::Send { data, .. } => {
+            assert_eq!(data, &[0x13, SignalId::Discover.as_raw(), 0x31]);
+        }
+        other => panic!("unexpected action {other:?}"),
+    }
+}
+
+#[test]
+fn discover_response_requires_seps_and_rejects_duplicates() {
+    let (mut pair, mut a, mut b) = setup();
+    connect(&mut pair, &mut a, &mut b);
+    let signaling = a.signaling_cid().unwrap();
+
+    for (label, data) in [("empty", &[][..]), ("odd", &[0x04][..])] {
+        a.discover(pair.now).unwrap();
+        let transaction = match a.poll_action().expect("discover command") {
+            L2capAction::Send { data, .. } => data[0] >> 4,
+            other => panic!("unexpected action {other:?}"),
+        };
+        a.handle_core_event(pair.now, &CoreEvent::L2capTxReady { cid: signaling })
+            .unwrap();
+        let mut packet = Vec::from(&[(transaction << 4) | 0x02, SignalId::Discover.as_raw()][..]);
+        packet.extend_from_slice(data);
+        a.handle_core_event(
+            pair.now,
+            &CoreEvent::L2capData {
+                handle: pair.handle,
+                cid: signaling,
+                data: &packet,
+            },
+        )
+        .unwrap();
+        assert!(
+            drain_events(&mut a)
+                .iter()
+                .any(|event| matches!(event, Event::ProtocolError { .. })),
+            "{label} discover response"
+        );
+    }
+    let _ = &mut b;
+
+    // Duplicate SEIDs are rejected.
+    a.discover(pair.now).unwrap();
+    let transaction = match a.poll_action().expect("discover command") {
+        L2capAction::Send { data, .. } => data[0] >> 4,
+        other => panic!("unexpected action {other:?}"),
+    };
+    let duplicate = [0x04, 0x00, 0x04, 0x00];
+    let mut packet = Vec::from(&[(transaction << 4) | 0x02, SignalId::Discover.as_raw()][..]);
+    packet.extend_from_slice(&duplicate);
+    a.handle_core_event(
+        pair.now,
+        &CoreEvent::L2capData {
+            handle: pair.handle,
+            cid: signaling,
+            data: &packet,
+        },
+    )
+    .unwrap();
+    assert!(a.remote_seps().is_empty());
+    assert!(
+        drain_events(&mut a)
+            .iter()
+            .any(|event| matches!(event, Event::ProtocolError { .. }))
+    );
+}
+
+#[test]
+fn discover_response_beyond_cache_is_truncated_not_fatal() {
+    let (mut pair, mut a, mut b) = setup();
+    connect(&mut pair, &mut a, &mut b);
+    let signaling = a.signaling_cid().unwrap();
+    a.discover(pair.now).unwrap();
+    let transaction = match a.poll_action().expect("discover command") {
+        L2capAction::Send { data, .. } => data[0] >> 4,
+        other => panic!("unexpected action {other:?}"),
+    };
+    let mut packet = Vec::from(&[(transaction << 4) | 0x02, SignalId::Discover.as_raw()][..]);
+    for seid in 1..=9u8 {
+        packet.extend_from_slice(&[seid << 2, 0x08]);
+    }
+    a.handle_core_event(
+        pair.now,
+        &CoreEvent::L2capData {
+            handle: pair.handle,
+            cid: signaling,
+            data: &packet,
+        },
+    )
+    .unwrap();
+    assert_eq!(a.remote_seps().len(), 8);
+    let events = drain_events(&mut a);
+    assert!(events.iter().any(|event| matches!(
+        event,
+        Event::DiscoveryComplete {
+            count: 8,
+            truncated: true
+        }
+    )));
+    let _ = &mut b;
 }
 
 #[test]

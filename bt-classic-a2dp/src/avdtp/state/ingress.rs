@@ -240,13 +240,20 @@ impl Session {
                 let Some(packets) = packet.num_packets else {
                     return self.protocol_failure(ProtocolError::BadHeaderFormat);
                 };
-                self.rx_fragment.reset();
+                if self.rx_fragment.active {
+                    // §8.4.6: a Start while a fragmented message is in
+                    // progress is an unexpected packet type in the sequence.
+                    // Discard the incomplete message and the offending Start.
+                    self.rx_fragment.reset();
+                    return self.protocol_failure(ProtocolError::BadLength);
+                }
                 self.rx_fragment.active = true;
                 self.rx_fragment.transaction = packet.transaction;
                 self.rx_fragment.message_type = packet.message_type;
                 self.rx_fragment.signal = signal;
                 self.rx_fragment.packets = packets;
                 self.rx_fragment.received = 1;
+                self.rx_fragment.packet_len = packet.payload_len;
                 self.rx_fragment.deadline = self.now.wrapping_add(self.config.response_timeout);
                 if self
                     .rx_fragment
@@ -268,7 +275,25 @@ impl Session {
                     self.rx_fragment.reset();
                     return self.protocol_failure(ProtocolError::BadLength);
                 }
+                // §8.4.5: Start and Continue packets of one fragmented message
+                // have the same L2CAP payload length; End is not larger.
+                let size_ok = match packet.packet_type {
+                    PacketType::Continue => packet.payload_len == self.rx_fragment.packet_len,
+                    PacketType::End => packet.payload_len <= self.rx_fragment.packet_len,
+                    PacketType::Start | PacketType::Single => false,
+                };
+                if !size_ok {
+                    self.rx_fragment.reset();
+                    return self.protocol_failure(ProtocolError::BadLength);
+                }
                 self.rx_fragment.received = self.rx_fragment.received.saturating_add(1);
+                if packet.packet_type == PacketType::Continue
+                    && self.rx_fragment.received >= self.rx_fragment.packets
+                {
+                    // The final packet of a fragmented message must be End.
+                    self.rx_fragment.reset();
+                    return self.protocol_failure(ProtocolError::BadLength);
+                }
                 if self
                     .rx_fragment
                     .data

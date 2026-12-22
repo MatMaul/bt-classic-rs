@@ -12,8 +12,9 @@ pub use sep::{
     RemoteSep, SepType, StreamState,
 };
 pub use signal::{
-    AVDTP_PSM, Body, Header, MAX_SEIDS, MAX_SIGNAL_MESSAGE, MAX_SIGNAL_PACKET, MessageType,
-    PacketType, ProtocolError, RejectBody, RejectDetail, SeidList, SepInfo, SignalId, SignalPacket,
+    AVDTP_PSM, Body, CapabilityContext, CapabilityListError, Header, MAX_SEIDS, MAX_SIGNAL_MESSAGE,
+    MAX_SIGNAL_PACKET, MessageType, PacketType, ProtocolError, RejectBody, RejectDetail, SeidList,
+    SepInfo, SignalId, SignalPacket,
 };
 pub use state::{
     CapabilityRejection, CapabilityValidator, Counters, Event, MAX_ACTIONS, MAX_EVENTS, Session,

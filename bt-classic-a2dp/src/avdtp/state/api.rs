@@ -7,6 +7,7 @@ impl Session {
     pub fn new(config: SessionConfig) -> Result<Self, Error> {
         if config.max_signal_packet < 4
             || usize::from(config.max_signal_packet) > MAX_SIGNAL_PACKET
+            || usize::from(config.signaling_mtu) > MAX_SIGNAL_MESSAGE
             || config.signaling_mtu < 48
             || config.media_mtu < 48
             || config.response_timeout == Duration::ZERO
@@ -177,16 +178,16 @@ impl Session {
             });
         }
         if self.rx_fragment.active && Instant::reached(now, self.rx_fragment.deadline) {
+            let signal = self.rx_fragment.signal;
             self.rx_fragment.reset();
-            self.counters.malformed_packets = self.counters.malformed_packets.saturating_add(1);
+            self.counters.timeouts = self.counters.timeouts.saturating_add(1);
             warn!(
                 "avdtp",
                 "fragment timeout",
+                u8("signal", signal.as_raw()),
                 text("discarding partial signaling message")
             );
-            self.emit(Event::ProtocolError {
-                error: ProtocolError::BadLength,
-            });
+            self.emit(Event::Timeout { signal });
         }
     }
 
@@ -336,7 +337,8 @@ impl Session {
         int_seid: u8,
         capabilities: &[u8],
     ) -> Result<(), Error> {
-        let capabilities = Capabilities::new(capabilities)?;
+        let capabilities = Capabilities::new_configuration(capabilities)
+            .map_err(|error| Error::Malformed(error.error))?;
         let Some(local) = self.local_seps.iter().find(|sep| sep.seid == int_seid) else {
             return Err(Error::NotFound);
         };
@@ -382,7 +384,8 @@ impl Session {
         seid: u8,
         capabilities: &[u8],
     ) -> Result<(), Error> {
-        let capabilities = Capabilities::new(capabilities)?;
+        let capabilities = Capabilities::new_configuration(capabilities)
+            .map_err(|error| Error::Malformed(error.error))?;
         let Some(stream) = self.stream else {
             return Err(Error::UnexpectedState);
         };

@@ -8,9 +8,10 @@
 //! - [`Capabilities`] parsing, encoding, intersection, and deterministic
 //!   selection for AVDTP SBC Media Codec capabilities;
 //! - a [`BitpoolPolicy`] that picks a bitpool from the negotiated range;
-//! - [`Encoder`] and [`Decoder`] implementations of the A2DP mandatory SBC
-//!   configurations (44.1/48 kHz, mono/dual/stereo/joint stereo, 4/8/12/16
-//!   blocks, 4/8 subbands, SNR/loudness allocation, bitpool 2-53, CRC);
+//! - [`Encoder`] and [`Decoder`] implementations of the A2DP SBC
+//!   configurations (44.1/48 kHz mandatory plus optional sampling rates,
+//!   mono/dual/stereo/joint stereo, 4/8/12/16 blocks, 4/8 subbands,
+//!   SNR/loudness allocation, bitpool 2-250 within the B.5.1 bounds, CRC);
 //! - mSBC (HFP wideband speech) support: the fixed 16 kHz mono codec
 //!   configuration in [`Config::msbc`], plus the H2 packet framing, sequence
 //!   tracking, and packet-loss concealment in [`msbc`].
@@ -38,7 +39,7 @@
 //!
 //! let pcm = [0i16; 256];
 //! let mut encoder = Encoder::new(config).unwrap();
-//! let mut frame = [0u8; 224];
+//! let mut frame = [0u8; bt_classic_sbc::MAX_FRAME_LEN];
 //! let len = encoder.encode(&pcm, &mut frame).unwrap();
 //!
 //! let mut decoder = Decoder::new();
@@ -84,9 +85,9 @@ pub use capabilities::{
     CAPABILITY_LEN, Capabilities, Configuration, ConfigurationError, choose_bitpool,
 };
 pub use config::{
-    AllocationMethod, BitpoolPolicy, Blocks, ChannelMode, Config, MAX_BITPOOL, MAX_FRAME_LEN,
-    MAX_PCM_SAMPLES, MIN_BITPOOL, MSBC_BITPOOL, MSBC_SYNC_WORD, Preferences, SBC_SYNC_WORD,
-    SamplingFrequency, Subbands,
+    A2DP_MANDATORY_MAX_BITPOOL, AllocationMethod, BitpoolPolicy, Blocks, ChannelMode, Config,
+    MAX_BITPOOL, MAX_FRAME_LEN, MAX_PCM_SAMPLES, MIN_BITPOOL, MSBC_BITPOOL, MSBC_SYNC_WORD,
+    Preferences, SBC_SYNC_WORD, SamplingFrequency, Subbands, max_bitpool_for,
 };
 pub use decoder::{DecodedFrame, Decoder};
 pub use encoder::Encoder;

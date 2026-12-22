@@ -128,6 +128,11 @@ impl Session {
     }
 
     pub(super) fn handle_discover(&mut self, transaction: u8) -> Result<(), Error> {
+        if self.local_seps.is_empty() {
+            // §8.6.2: an AVDTP_DISCOVER_RSP shall carry at least one SEP. A
+            // session with no local endpoint cannot answer a Discover.
+            return self.send_reject(transaction, SignalId::Discover, ProtocolError::BadState);
+        }
         let mut buffer = [0u8; MAX_LOCAL_SEPS * signal::SEP_INFO_LEN];
         let mut len = 0;
         for sep in &self.local_seps {
@@ -203,10 +208,14 @@ impl Session {
                 ProtocolError::BadServiceCategory,
             );
         }
-        let capabilities = match Capabilities::new(capabilities) {
+        let capabilities = match Capabilities::new_configuration(capabilities) {
             Ok(capabilities) => capabilities,
             Err(error) => {
-                return self.send_reject(transaction, SignalId::SetConfiguration, error);
+                return self.send_reject_category(
+                    transaction,
+                    SignalId::SetConfiguration,
+                    CapabilityRejection::new(error.category, error.error),
+                );
             }
         };
         if let Err(rejection) = self.validate_configuration(&local, &capabilities, false) {
@@ -261,25 +270,19 @@ impl Session {
         capabilities: &Capabilities,
         reconfigure: bool,
     ) -> Result<(), CapabilityRejection> {
+        // The list has already passed semantic validation through
+        // `Capabilities::new_configuration`; this pass applies the
+        // configuration-specific rules.
         let mut seen = 0u16;
         let mut has_transport = false;
         for capability in signal::capabilities(capabilities.as_slice()) {
             let capability = capability.map_err(|error| CapabilityRejection::new(0, error))?;
             let category = capability.category;
-            if category > category::DELAY_REPORTING {
-                return Err(CapabilityRejection::new(
-                    category,
-                    ProtocolError::BadServiceCategory,
-                ));
-            }
             let bit = 1u16 << category;
-            if seen & bit != 0 {
-                return Err(CapabilityRejection::new(
-                    category,
-                    ProtocolError::BadPayloadFormat,
-                ));
-            }
             seen |= bit;
+            if category == category::MEDIA_TRANSPORT {
+                has_transport = true;
+            }
             if reconfigure
                 && !matches!(
                     category,
@@ -290,32 +293,6 @@ impl Session {
                     category,
                     ProtocolError::InvalidCapabilities,
                 ));
-            }
-            let format_error = match category {
-                category::MEDIA_TRANSPORT => {
-                    has_transport = true;
-                    (!capability.data.is_empty()).then_some(ProtocolError::BadMediaTransportFormat)
-                }
-                category::REPORTING | category::DELAY_REPORTING => {
-                    (!capability.data.is_empty()).then_some(ProtocolError::BadLength)
-                }
-                category::RECOVERY => {
-                    (capability.data.len() != 3).then_some(ProtocolError::BadRecoveryFormat)
-                }
-                category::HEADER_COMPRESSION => {
-                    (capability.data.len() != 1).then_some(ProtocolError::BadRohcFormat)
-                }
-                category::MULTIPLEXING => None,
-                category::CONTENT_PROTECTION => {
-                    (capability.data.len() < 2).then_some(ProtocolError::BadContentProtectionFormat)
-                }
-                category::MEDIA_CODEC => {
-                    (capability.data.len() < 2).then_some(ProtocolError::BadPayloadFormat)
-                }
-                _ => None,
-            };
-            if let Some(error) = format_error {
-                return Err(CapabilityRejection::new(category, error));
             }
             if !reconfigure
                 && matches!(
@@ -404,10 +381,14 @@ impl Session {
         if stream.local_seid != seid || stream.state != StreamState::Open {
             return self.send_reject(transaction, SignalId::Reconfigure, ProtocolError::BadState);
         }
-        let capabilities = match Capabilities::new(capabilities) {
+        let capabilities = match Capabilities::new_configuration(capabilities) {
             Ok(capabilities) => capabilities,
             Err(error) => {
-                return self.send_reject(transaction, SignalId::Reconfigure, error);
+                return self.send_reject_category(
+                    transaction,
+                    SignalId::Reconfigure,
+                    CapabilityRejection::new(error.category, error.error),
+                );
             }
         };
         let Some(local) = self.local_seps.iter().copied().find(|sep| sep.seid == seid) else {
@@ -907,10 +888,12 @@ impl Session {
     }
 
     pub(super) fn handle_discover_response(&mut self, bytes: &[u8]) -> Result<(), Error> {
-        if !bytes.len().is_multiple_of(signal::SEP_INFO_LEN) {
+        if bytes.is_empty() || !bytes.len().is_multiple_of(signal::SEP_INFO_LEN) {
             return self.protocol_failure(ProtocolError::BadLength);
         }
         self.remote_seps.clear();
+        let mut seen_seids = 0u64;
+        let mut truncated = false;
         for chunk in bytes.as_chunks::<{ signal::SEP_INFO_LEN }>().0 {
             let info = match SepInfo::decode(chunk) {
                 Ok(info) => info,
@@ -919,9 +902,17 @@ impl Session {
                     return self.protocol_failure(error);
                 }
             };
-            if self.remote_seps.push(RemoteSep::new(info)).is_err() {
+            let bit = 1u64 << info.seid;
+            if seen_seids & bit != 0 {
                 self.remote_seps.clear();
-                return self.protocol_failure(ProtocolError::BadState);
+                return self.protocol_failure(ProtocolError::BadPayloadFormat);
+            }
+            seen_seids |= bit;
+            if self.remote_seps.push(RemoteSep::new(info)).is_err() {
+                // A peer may advertise more SEPs than this bounded cache
+                // holds. Keep the endpoints that fit and flag the truncation
+                // instead of failing discovery entirely.
+                truncated = true;
             }
         }
         let count = self.remote_seps.len() as u8;
@@ -938,8 +929,13 @@ impl Session {
                 in_use,
             });
         }
-        self.emit(Event::DiscoveryComplete { count });
-        debug!("avdtp", "discovery complete", u8("endpoints", count));
+        self.emit(Event::DiscoveryComplete { count, truncated });
+        debug!(
+            "avdtp",
+            "discovery complete",
+            u8("endpoints", count),
+            bool("truncated", truncated)
+        );
         Ok(())
     }
 
@@ -951,8 +947,8 @@ impl Session {
         let Some(index) = self.remote_seps.iter().position(|sep| sep.seid == seid) else {
             return self.protocol_failure(ProtocolError::BadAcpSeid);
         };
-        if self.remote_seps[index].set_capabilities(bytes).is_err() {
-            return self.protocol_failure(ProtocolError::BadPayloadFormat);
+        if let Err(error) = self.remote_seps[index].set_capabilities(bytes) {
+            return self.protocol_failure(error);
         }
         self.emit(Event::CapabilitiesReceived { seid });
         Ok(())

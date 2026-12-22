@@ -48,6 +48,8 @@ pub struct SessionConfig {
     /// Security requirements for stream setup.
     pub security: SecurityRequirements,
     /// Local receive MTU advertised for the signaling channel.
+    ///
+    /// Must not exceed [`MAX_SIGNAL_MESSAGE`].
     pub signaling_mtu: u16,
     /// Local receive MTU advertised for the media transport channel.
     pub media_mtu: u16,
@@ -127,7 +129,7 @@ pub struct Counters {
     pub wrong_transaction_labels: u32,
     /// Commands whose signal identifier is not supported.
     pub unsupported_signals: u32,
-    /// Signaling transactions that timed out.
+    /// Signaling transactions or fragmented messages that timed out.
     pub timeouts: u32,
     /// Inbound commands rejected by the state machine.
     pub rejected_commands: u32,
@@ -162,8 +164,11 @@ pub enum Event {
     },
     /// A Discover response was fully processed.
     DiscoveryComplete {
-        /// Number of remote endpoints.
+        /// Number of remote endpoints stored.
         count: u8,
+        /// Whether the response contained more endpoints than the cache could
+        /// hold and only the first `count` were stored.
+        truncated: bool,
     },
     /// Capabilities for a remote endpoint were cached.
     CapabilitiesReceived {
@@ -432,6 +437,8 @@ struct RxFragment {
     packets: u8,
     /// Number of signal packets received so far.
     received: u8,
+    /// L2CAP payload length of the Start packet (§8.4.5).
+    packet_len: usize,
     data: Vec<u8, MAX_SIGNAL_MESSAGE>,
     deadline: Instant,
 }
@@ -445,6 +452,7 @@ impl RxFragment {
             signal: SignalId::Unknown(0),
             packets: 0,
             received: 0,
+            packet_len: 0,
             data: Vec::new(),
             deadline: Instant::ZERO,
         }
@@ -454,6 +462,7 @@ impl RxFragment {
         self.active = false;
         self.packets = 0;
         self.received = 0;
+        self.packet_len = 0;
         self.data.clear();
     }
 }
@@ -593,6 +602,11 @@ mod tests {
             ..SessionConfig::default()
         };
         assert!(matches!(Session::new(config), Err(Error::InvalidParameter)));
+        let config = SessionConfig {
+            signaling_mtu: (MAX_SIGNAL_MESSAGE + 1) as u16,
+            ..SessionConfig::default()
+        };
+        assert!(matches!(Session::new(config), Err(Error::InvalidParameter)));
     }
 
     #[test]
@@ -619,8 +633,10 @@ mod tests {
 
     #[test]
     fn session_state_is_bounded() {
+        // Capability lists and signaling messages are sized for one full
+        // default L2CAP MTU (672 bytes); the static session stays bounded.
         let size = core::mem::size_of::<Session>();
-        assert!(size <= 3072, "Session is {size} bytes");
+        assert!(size <= 16384, "Session is {size} bytes");
     }
 
     #[test]

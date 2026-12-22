@@ -26,11 +26,15 @@ use bt_core::wire::{Reader, Writer};
 pub const AVDTP_PSM: u16 = 0x0019;
 const _: () = assert!(AVDTP_PSM == bt_classic_core::Psm::AVDTP.get());
 
-/// Maximum encoded signaling packet accepted by the default configuration.
+/// Maximum encoded signaling packet accepted by a session.
 pub const MAX_SIGNAL_PACKET: usize = 672;
 
 /// Maximum signal-specific body accepted by a session.
-pub const MAX_SIGNAL_MESSAGE: usize = 128;
+///
+/// AVDTP fragments oversized signaling messages to fit the L2CAP MTU. This
+/// bound matches the default signaling MTU/packet budget so a legal message
+/// up to one MTU is accepted and queued.
+pub const MAX_SIGNAL_MESSAGE: usize = MAX_SIGNAL_PACKET;
 
 /// AVDTP packet type.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -238,9 +242,13 @@ pub enum ProtocolError {
     UnsupportedConfiguration,
     /// The signal is not valid for the current stream state.
     BadState,
-    /// A codec-specific error code from a media-codec reject.
+    /// A codec-specific error code from a media-codec reject (0xC1-0xE5,
+    /// excluding the RFU values 0xDE-0xDF).
     #[error(ignore)]
     CodecSpecific(u8),
+    /// An unassigned, reserved, or RFU error code, preserved losslessly.
+    #[error(ignore)]
+    Unknown(u8),
 }
 
 impl ProtocolError {
@@ -265,7 +273,7 @@ impl ProtocolError {
             Self::BadMultiplexingFormat => 0x28,
             Self::UnsupportedConfiguration => 0x29,
             Self::BadState => 0x31,
-            Self::CodecSpecific(raw) => raw,
+            Self::CodecSpecific(raw) | Self::Unknown(raw) => raw,
         }
     }
 
@@ -273,6 +281,7 @@ impl ProtocolError {
     #[must_use]
     pub const fn from_raw(raw: u8) -> Self {
         match raw {
+            0x01 => Self::BadHeaderFormat,
             0x11 => Self::BadLength,
             0x12 => Self::BadAcpSeid,
             0x13 => Self::SepInUse,
@@ -289,8 +298,8 @@ impl ProtocolError {
             0x28 => Self::BadMultiplexingFormat,
             0x29 => Self::UnsupportedConfiguration,
             0x31 => Self::BadState,
-            0xC0..=0xE5 => Self::CodecSpecific(raw),
-            _ => Self::BadHeaderFormat,
+            0xC1..=0xDD | 0xE0..=0xE5 => Self::CodecSpecific(raw),
+            _ => Self::Unknown(raw),
         }
     }
 }
@@ -357,6 +366,9 @@ pub struct SignalPacket<'a> {
     pub data: &'a [u8],
     /// Number of signal packets announced by a Start packet.
     pub num_packets: Option<u8>,
+    /// Length of the complete L2CAP payload of this packet, including the
+    /// signaling header. Used to check the §8.4.5 fragment size rules.
+    pub payload_len: usize,
 }
 
 /// Decodes one signaling packet.
@@ -375,6 +387,7 @@ pub fn decode(packet: &[u8]) -> Result<SignalPacket<'_>, ProtocolError> {
                     signal: None,
                     data: reader.rest(),
                     num_packets: None,
+                    payload_len: packet.len(),
                 });
             }
             let signal_octet = reader.u8().map_err(|_| ProtocolError::BadLength)?;
@@ -388,6 +401,7 @@ pub fn decode(packet: &[u8]) -> Result<SignalPacket<'_>, ProtocolError> {
                 signal: Some(SignalId::from_raw(signal_octet)),
                 data: reader.rest(),
                 num_packets: None,
+                payload_len: packet.len(),
             })
         }
         PacketType::Start => {
@@ -409,16 +423,23 @@ pub fn decode(packet: &[u8]) -> Result<SignalPacket<'_>, ProtocolError> {
                 signal: Some(SignalId::from_raw(signal_octet)),
                 data: reader.rest(),
                 num_packets: Some(num),
+                payload_len: packet.len(),
             })
         }
-        PacketType::Continue | PacketType::End => Ok(SignalPacket {
-            transaction: header.transaction,
-            packet_type: header.packet_type,
-            message_type: header.message_type,
-            signal: None,
-            data: reader.rest(),
-            num_packets: None,
-        }),
+        PacketType::Continue | PacketType::End => {
+            if header.message_type == MessageType::GeneralReject {
+                return Err(ProtocolError::BadHeaderFormat);
+            }
+            Ok(SignalPacket {
+                transaction: header.transaction,
+                packet_type: header.packet_type,
+                message_type: header.message_type,
+                signal: None,
+                data: reader.rest(),
+                num_packets: None,
+                payload_len: packet.len(),
+            })
+        }
     }
 }
 
@@ -712,10 +733,142 @@ pub const fn capabilities(data: &[u8]) -> CapabilityIter<'_> {
     }
 }
 
-/// Validates that `data` is a well-formed capability list.
+/// Validates that `data` is a structurally well-formed capability list.
 pub fn validate_capabilities(data: &[u8]) -> Result<(), ProtocolError> {
     for capability in capabilities(data) {
         capability?;
+    }
+    Ok(())
+}
+
+/// The signaling context a capability list belongs to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CapabilityContext {
+    /// A capability list advertised in a Get Capabilities, Get All
+    /// Capabilities, or Get Configuration response, or stored on a local SEP.
+    Advertised,
+    /// A capability list in a Set Configuration or Reconfigure request.
+    Configuration,
+}
+
+/// A capability-list validation failure with the first failing category.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CapabilityListError {
+    /// First failing service category, or `0` when none applies.
+    pub category: u8,
+    /// AVDTP error code describing the failure.
+    pub error: ProtocolError,
+}
+
+impl CapabilityListError {
+    /// Creates a failure for `category` with `error`.
+    #[must_use]
+    pub const fn new(category: u8, error: ProtocolError) -> Self {
+        Self { category, error }
+    }
+}
+
+/// Validates a capability list structurally and semantically.
+///
+/// §8.21.1 allows at most one service capability element per category in a
+/// payload, except that a Get Capabilities response may repeat Content
+/// Protection. Each category's length and payload format is checked against
+/// §8.21.2-§8.21.9. In [`CapabilityContext::Advertised`] an unknown/RFD
+/// category is ignored as §4.17 requires; in
+/// [`CapabilityContext::Configuration`] it is rejected with
+/// `BAD_SERV_CATEGORY`.
+pub fn validate_service_capabilities(
+    data: &[u8],
+    context: CapabilityContext,
+) -> Result<(), CapabilityListError> {
+    if data.is_empty() {
+        return Err(CapabilityListError::new(0, ProtocolError::BadPayloadFormat));
+    }
+    let mut seen = [0u64; 4];
+    for capability in capabilities(data) {
+        let capability = capability.map_err(|error| CapabilityListError::new(0, error))?;
+        let category = capability.category;
+        if context == CapabilityContext::Configuration && category > category::DELAY_REPORTING {
+            return Err(CapabilityListError::new(
+                category,
+                ProtocolError::BadServiceCategory,
+            ));
+        }
+        let slot = usize::from(category >> 6);
+        let bit = 1u64 << (category & 63);
+        if seen[slot] & bit != 0
+            && !(context == CapabilityContext::Advertised
+                && category == category::CONTENT_PROTECTION)
+        {
+            return Err(CapabilityListError::new(
+                category,
+                ProtocolError::BadPayloadFormat,
+            ));
+        }
+        seen[slot] |= bit;
+        validate_capability_payload(category, capability.data, context)
+            .map_err(|error| CapabilityListError::new(category, error))?;
+    }
+    Ok(())
+}
+
+fn validate_capability_payload(
+    category: u8,
+    data: &[u8],
+    context: CapabilityContext,
+) -> Result<(), ProtocolError> {
+    match category {
+        category::MEDIA_TRANSPORT => {
+            if !data.is_empty() {
+                return Err(ProtocolError::BadMediaTransportFormat);
+            }
+        }
+        category::REPORTING | category::DELAY_REPORTING => {
+            if !data.is_empty() {
+                return Err(ProtocolError::BadLength);
+            }
+        }
+        category::RECOVERY => {
+            if data.len() != 3 {
+                return Err(ProtocolError::BadRecoveryFormat);
+            }
+            // Table 8.51: type 0x01 (RFC2733); 0x00 is Forbidden and other
+            // values are undefined. MRWS/MNMP are 0x01..=0x18.
+            if data[0] != 0x01 {
+                return Err(ProtocolError::BadRecoveryType);
+            }
+            if !(0x01..=0x18).contains(&data[1]) || !(0x01..=0x18).contains(&data[2]) {
+                return Err(ProtocolError::BadRecoveryFormat);
+            }
+        }
+        category::CONTENT_PROTECTION => {
+            if data.len() < 2 {
+                return Err(ProtocolError::BadContentProtectionFormat);
+            }
+        }
+        category::HEADER_COMPRESSION => {
+            if data.len() != 1 {
+                return Err(ProtocolError::BadRohcFormat);
+            }
+        }
+        category::MULTIPLEXING => {
+            // Table 8.56: a media entry plus optional reporting/recovery
+            // entries, 2 to 7 capability octets.
+            if !(2..=7).contains(&data.len()) {
+                return Err(ProtocolError::BadMultiplexingFormat);
+            }
+        }
+        category::MEDIA_CODEC => {
+            if data.len() < 2 {
+                return Err(ProtocolError::BadPayloadFormat);
+            }
+        }
+        _ => {
+            // In an advertisement, RFD categories are ignored (§4.17).
+            if context == CapabilityContext::Configuration {
+                return Err(ProtocolError::BadServiceCategory);
+            }
+        }
     }
     Ok(())
 }
@@ -736,9 +889,10 @@ pub fn encode_capability(
     category: u8,
     data: &[u8],
 ) -> Result<usize, ProtocolError> {
-    if category == 0 {
+    if category == 0 || category > category::DELAY_REPORTING {
         return Err(ProtocolError::BadServiceCategory);
     }
+    validate_capability_payload(category, data, CapabilityContext::Configuration)?;
     if data.len() > 0xff {
         return Err(ProtocolError::BadLength);
     }
@@ -1226,7 +1380,14 @@ pub fn decode_body(
             SignalId::Unknown(_) => Err(ProtocolError::NotSupportedCommand),
         },
         MessageType::Accept => match signal {
-            SignalId::Discover => Ok(Body::Discover(data)),
+            SignalId::Discover => {
+                // §8.6.2: there shall be at least one 2-octet SEP Information
+                // entry in an AVDTP_DISCOVER_RSP.
+                if data.is_empty() || !data.len().is_multiple_of(SEP_INFO_LEN) {
+                    return Err(ProtocolError::BadLength);
+                }
+                Ok(Body::Discover(data))
+            }
             SignalId::GetCapabilities | SignalId::GetAllCapabilities => {
                 Ok(Body::Capabilities(data))
             }
@@ -1678,5 +1839,170 @@ mod tests {
         let error = ProtocolError::from_raw(0xC3);
         assert_eq!(error, ProtocolError::CodecSpecific(0xC3));
         assert_eq!(error.as_raw(), 0xC3);
+    }
+
+    #[test]
+    fn error_code_boundaries_round_trip() {
+        for (raw, expected) in [
+            (0x22, ProtocolError::BadRecoveryType),
+            (0x23, ProtocolError::BadMediaTransportFormat),
+            (0x25, ProtocolError::BadRecoveryFormat),
+            (0x26, ProtocolError::BadRohcFormat),
+            (0x27, ProtocolError::BadContentProtectionFormat),
+            (0x28, ProtocolError::BadMultiplexingFormat),
+            (0x29, ProtocolError::UnsupportedConfiguration),
+            (0xC1, ProtocolError::CodecSpecific(0xC1)),
+            (0xDD, ProtocolError::CodecSpecific(0xDD)),
+            (0xE0, ProtocolError::CodecSpecific(0xE0)),
+            (0xE5, ProtocolError::CodecSpecific(0xE5)),
+        ] {
+            let error = ProtocolError::from_raw(raw);
+            assert_eq!(error, expected, "0x{raw:02x}");
+            assert_eq!(error.as_raw(), raw, "0x{raw:02x}");
+        }
+        for raw in [0x00, 0x15, 0x20, 0xC0, 0xDE, 0xDF, 0xE6, 0xFF] {
+            let error = ProtocolError::from_raw(raw);
+            assert_eq!(error, ProtocolError::Unknown(raw), "0x{raw:02x}");
+            assert_eq!(error.as_raw(), raw, "0x{raw:02x}");
+        }
+    }
+
+    #[test]
+    fn capability_validation_checks_uniqueness_and_formats() {
+        use CapabilityContext::{Advertised, Configuration};
+        // Duplicate categories are rejected except repeated Content Protection
+        // in an advertisement.
+        let duplicate = [category::MEDIA_TRANSPORT, 0, category::MEDIA_TRANSPORT, 0];
+        assert_eq!(
+            validate_service_capabilities(&duplicate, Advertised)
+                .unwrap_err()
+                .error,
+            ProtocolError::BadPayloadFormat
+        );
+        assert_eq!(
+            validate_service_capabilities(&duplicate, Configuration)
+                .unwrap_err()
+                .category,
+            category::MEDIA_TRANSPORT
+        );
+        let cp = [
+            category::CONTENT_PROTECTION,
+            2,
+            0,
+            1,
+            category::CONTENT_PROTECTION,
+            2,
+            0,
+            2,
+        ];
+        assert!(validate_service_capabilities(&cp, Advertised).is_ok());
+        assert_eq!(
+            validate_service_capabilities(&cp, Configuration)
+                .unwrap_err()
+                .error,
+            ProtocolError::BadPayloadFormat
+        );
+
+        // Empty lists are rejected semantically.
+        assert_eq!(
+            validate_service_capabilities(&[], Advertised)
+                .unwrap_err()
+                .error,
+            ProtocolError::BadPayloadFormat
+        );
+
+        // Category-specific lengths.
+        assert_eq!(
+            validate_service_capabilities(&[category::MEDIA_TRANSPORT, 1, 0], Configuration)
+                .unwrap_err()
+                .error,
+            ProtocolError::BadMediaTransportFormat
+        );
+        assert_eq!(
+            validate_service_capabilities(
+                &[category::RECOVERY, 3, 0x01, 0x00, 0x01],
+                Configuration
+            )
+            .unwrap_err()
+            .error,
+            ProtocolError::BadRecoveryFormat
+        );
+        assert_eq!(
+            validate_service_capabilities(
+                &[category::RECOVERY, 3, 0x02, 0x01, 0x01],
+                Configuration
+            )
+            .unwrap_err()
+            .error,
+            ProtocolError::BadRecoveryType
+        );
+        assert_eq!(
+            validate_service_capabilities(&[category::HEADER_COMPRESSION, 0], Configuration)
+                .unwrap_err()
+                .error,
+            ProtocolError::BadRohcFormat
+        );
+        assert_eq!(
+            validate_service_capabilities(&[category::CONTENT_PROTECTION, 1, 0], Configuration)
+                .unwrap_err()
+                .error,
+            ProtocolError::BadContentProtectionFormat
+        );
+        assert_eq!(
+            validate_service_capabilities(
+                &[category::MULTIPLEXING, 8, 0, 0, 0, 0, 0, 0, 0, 0],
+                Configuration
+            )
+            .unwrap_err()
+            .error,
+            ProtocolError::BadMultiplexingFormat
+        );
+        assert_eq!(
+            validate_service_capabilities(&[category::MEDIA_CODEC, 1, 0], Configuration)
+                .unwrap_err()
+                .error,
+            ProtocolError::BadPayloadFormat
+        );
+
+        // Unknown/RFD categories are ignored in advertisements but rejected in
+        // a configuration request.
+        let unknown = [0x0f, 2, 0xaa, 0xbb];
+        assert!(validate_service_capabilities(&unknown, Advertised).is_ok());
+        assert_eq!(
+            validate_service_capabilities(&unknown, Configuration)
+                .unwrap_err()
+                .error,
+            ProtocolError::BadServiceCategory
+        );
+    }
+
+    #[test]
+    fn discover_response_requires_at_least_one_sep_entry() {
+        assert_eq!(
+            decode_body(SignalId::Discover, MessageType::Accept, &[]),
+            Err(ProtocolError::BadLength)
+        );
+        assert_eq!(
+            decode_body(SignalId::Discover, MessageType::Accept, &[0x04]),
+            Err(ProtocolError::BadLength)
+        );
+        assert_eq!(
+            decode_body(SignalId::Discover, MessageType::Accept, &[0x04, 0x00]),
+            Ok(Body::Discover(&[0x04, 0x00]))
+        );
+    }
+
+    #[test]
+    fn general_reject_must_be_a_single_packet() {
+        // Continue/End with General Reject are malformed.
+        for header_octet in [0x09, 0x0d] {
+            assert_eq!(
+                decode(&[header_octet, 0x01]),
+                Err(ProtocolError::BadHeaderFormat)
+            );
+        }
+        // The packet length is exposed for §8.4.5 reassembly checks.
+        let decoded = decode(&[0x34, 0x01, 0x03, 0x01, 0x02]).unwrap();
+        assert_eq!(decoded.payload_len, 5);
     }
 }

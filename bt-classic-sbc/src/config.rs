@@ -301,11 +301,19 @@ impl AllocationMethod {
     }
 }
 
-/// The minimum bitpool accepted by the A2DP mandatory profile.
+/// The minimum bitpool value in the A2DP SBC bitpool field.
 pub const MIN_BITPOOL: u8 = 2;
 
-/// The maximum bitpool accepted by the A2DP mandatory profile.
-pub const MAX_BITPOOL: u8 = 53;
+/// The maximum bitpool value in the A2DP SBC bitpool field (§4.3.2.6).
+pub const MAX_BITPOOL: u8 = 250;
+
+/// The high-quality bitpool minimum an A2DP SNK must support.
+///
+/// A2DP §4.3.2.6 requires at least bitpool 2 through the High Quality value
+/// in Table 4.7 (at most 53 for 44.1 kHz joint stereo). A decoder may support
+/// larger values; this codec accepts every value within [`MAX_BITPOOL`] and
+/// the B.5.1 mode/subband bound.
+pub const A2DP_MANDATORY_MAX_BITPOOL: u8 = 53;
 
 /// The mSBC bitpool.
 pub const MSBC_BITPOOL: u8 = 26;
@@ -317,7 +325,25 @@ pub const SBC_SYNC_WORD: u8 = 0x9C;
 pub const MSBC_SYNC_WORD: u8 = 0xAD;
 
 /// The largest supported SBC frame, in bytes.
-pub const MAX_FRAME_LEN: usize = 224;
+///
+/// Derived from the B.5.1 bitpool bounds with [`MAX_BITPOOL`]: dual channel,
+/// 16 blocks, 8 subbands, bitpool 128 (`4 + 8 + 16 * 128 * 2 / 8 = 524`).
+pub const MAX_FRAME_LEN: usize = 524;
+
+/// Returns the B.5.1 maximum bitpool for `channel_mode` and `subbands`.
+#[must_use]
+pub const fn max_bitpool_for(channel_mode: ChannelMode, subbands: Subbands) -> u8 {
+    let multiplier: usize = match channel_mode {
+        ChannelMode::Mono | ChannelMode::DualChannel => 16,
+        ChannelMode::Stereo | ChannelMode::JointStereo => 32,
+    };
+    let limit = multiplier * subbands.count();
+    if limit > MAX_BITPOOL as usize {
+        MAX_BITPOOL
+    } else {
+        limit as u8
+    }
+}
 
 /// The largest interleaved PCM frame supported by the codec, in samples.
 pub const MAX_PCM_SAMPLES: usize = 256;
@@ -382,6 +408,9 @@ impl Config {
             return Ok(());
         }
         if self.bitpool < MIN_BITPOOL || self.bitpool > MAX_BITPOOL {
+            return Err(Error::InvalidParameter);
+        }
+        if self.bitpool > max_bitpool_for(self.channel_mode, self.subbands) {
             return Err(Error::InvalidParameter);
         }
         if self.frame_len() > MAX_FRAME_LEN {
@@ -523,7 +552,11 @@ impl BitpoolPolicy {
     /// requested budget cannot even carry `min`, `min` is returned so the caller
     /// can still stream at the lowest negotiated quality.
     pub const fn choose(self, config: Config, min: u8, max: u8) -> Result<u8, Error> {
-        if min < MIN_BITPOOL || max > MAX_BITPOOL || min > max {
+        if min < MIN_BITPOOL
+            || max > MAX_BITPOOL
+            || min > max
+            || max > max_bitpool_for(config.channel_mode, config.subbands)
+        {
             return Err(Error::InvalidParameter);
         }
         match self {
@@ -658,10 +691,47 @@ mod tests {
             config.with_bitpool(1).validate(),
             Err(Error::InvalidParameter)
         );
+        assert_eq!(config.with_bitpool(54).validate(), Ok(()));
+        assert_eq!(config.with_bitpool(250).validate(), Ok(()));
         assert_eq!(
-            config.with_bitpool(54).validate(),
+            config.with_bitpool(251).validate(),
             Err(Error::InvalidParameter)
         );
+
+        // B.5.1: mono with four subbands allows at most 16 * 4 = 64.
+        let mono = Config {
+            channel_mode: ChannelMode::Mono,
+            subbands: Subbands::Four,
+            bitpool: 64,
+            ..config
+        };
+        assert_eq!(mono.validate(), Ok(()));
+        assert_eq!(
+            mono.with_bitpool(65).validate(),
+            Err(Error::InvalidParameter)
+        );
+    }
+
+    #[test]
+    fn high_bitpool_frames_fit_the_frame_buffer() {
+        let dual = Config {
+            frequency: SamplingFrequency::Hz44100,
+            channel_mode: ChannelMode::DualChannel,
+            blocks: Blocks::Sixteen,
+            subbands: Subbands::Eight,
+            allocation: AllocationMethod::Loudness,
+            bitpool: 128,
+        };
+        assert_eq!(dual.validate(), Ok(()));
+        assert_eq!(dual.frame_len(), MAX_FRAME_LEN);
+
+        let stereo = Config {
+            channel_mode: ChannelMode::JointStereo,
+            bitpool: 250,
+            ..dual
+        };
+        assert_eq!(stereo.validate(), Ok(()));
+        assert!(stereo.frame_len() <= MAX_FRAME_LEN);
     }
 
     #[test]
