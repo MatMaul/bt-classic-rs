@@ -21,9 +21,10 @@
 //! # let _ = config;
 //! ```
 //!
-//! The records advertise the AVDTP PSM (`0x0019`) and the A2DP profile version
-//! 1.3. Codec capabilities are deliberately *not* part of the record: they are
-//! discovered with AVDTP `Get Capabilities` after the signaling channel opens.
+//! The records advertise the AVDTP PSM (`0x0019`), the AVDTP protocol version
+//! 1.3 (`0x0103`), and the A2DP profile version 1.4 (`0x0104`). Codec
+//! capabilities are deliberately *not* part of the record: they are discovered
+//! with AVDTP `Get Capabilities` after the signaling channel opens.
 //!
 //! # Class of Device and EIR
 //!
@@ -61,8 +62,8 @@ pub const L2CAP_UUID: Uuid = well_known::L2CAP;
 /// The AVDTP protocol UUID.
 pub const AVDTP_PROTOCOL: Uuid = Uuid::Uuid16(0x0019);
 
-/// The A2DP profile version advertised by the default records (1.3).
-pub const A2DP_PROFILE_VERSION: u16 = 0x0103;
+/// The A2DP profile version advertised by the default records (A2DP 1.4).
+pub const A2DP_PROFILE_VERSION: u16 = 0x0104;
 
 /// The AVDTP protocol version advertised by the default records (1.3).
 pub const AVDTP_VERSION: u16 = 0x0103;
@@ -77,11 +78,19 @@ pub mod source_features {
     pub const TUNER: u16 = 0x0004;
     /// The device has a mixer.
     pub const MIXER: u16 = 0x0008;
-    /// The device is a recorder.
-    pub const RECORDER: u16 = 0x0010;
 
-    /// The default source feature set.
-    pub const DEFAULT: u16 = PLAYER | MICROPHONE | TUNER | MIXER;
+    /// All feature bits defined for an Audio Source.
+    ///
+    /// Bits 4 to 15 are RFU and shall be zero.
+    pub const DEFINED: u16 = PLAYER | MICROPHONE | TUNER | MIXER;
+
+    /// The default feature mask for this crate's Audio Source facade.
+    ///
+    /// The facade plays a single encoded stream and does not implement the
+    /// microphone, tuner, or mixer functions, so it advertises only [`PLAYER`].
+    /// Callers building records for devices with those features should combine
+    /// the relevant feature bits explicitly.
+    pub const DEFAULT: u16 = PLAYER;
 }
 
 /// Audio Sink feature bits.
@@ -95,8 +104,17 @@ pub mod sink_features {
     /// The device is an amplifier.
     pub const AMPLIFIER: u16 = 0x0008;
 
-    /// The default sink feature set.
-    pub const DEFAULT: u16 = HEADPHONE | SPEAKER | RECORDER | AMPLIFIER;
+    /// All feature bits defined for an Audio Sink.
+    ///
+    /// Bits 4 to 15 are RFU and shall be zero.
+    pub const DEFINED: u16 = HEADPHONE | SPEAKER | RECORDER | AMPLIFIER;
+
+    /// The default feature mask for this crate's Audio Sink facade.
+    ///
+    /// The facade decodes and renders one stream, so it advertises
+    /// [`HEADPHONE`] as the generic sink class. Callers building records for
+    /// other sink types should combine the relevant feature bits explicitly.
+    pub const DEFAULT: u16 = HEADPHONE;
 }
 
 /// Builds an A2DP Audio Source service record with `features` in
@@ -277,20 +295,31 @@ pub struct RecordInfo {
 }
 
 impl RecordInfo {
+    /// Returns whether the advertised A2DP profile version is a compatible 1.x
+    /// version.
+    #[must_use]
+    pub const fn has_compatible_profile_version(&self) -> bool {
+        self.profile_version & 0xFF00 == 0x0100
+    }
+
     /// Returns whether the record is usable for `is_source`.
+    ///
+    /// A usable record advertises the opposite role, the AVDTP PSM, and a
+    /// compatible A2DP 1.x profile version.
     #[must_use]
     pub const fn usable_for(&self, is_source: bool) -> bool {
         let has_role = if is_source { self.sink } else { self.source };
-        has_role && self.avdtp_psm == AVDTP_PSM
+        has_role && self.avdtp_psm == AVDTP_PSM && self.has_compatible_profile_version()
     }
 }
 
 /// Parses an attribute list returned by SDP discovery.
 ///
 /// The function accepts records that contain the A2DP profile and returns the
-/// information needed to validate a peer. A missing AVDTP protocol descriptor
-/// or an A2DP PSM other than `0x0019` is rejected with [`Error::NotFound`]; a
-/// structurally malformed record is rejected with [`Error::Malformed`].
+/// information needed to validate a peer. A missing A2DP profile descriptor or
+/// an A2DP PSM other than `0x0019` is rejected with [`Error::NotFound`]; a
+/// structurally malformed record, including a profile descriptor without a
+/// readable version, is rejected with [`Error::Malformed`].
 pub fn parse_record(attributes: AttributeList<'_>) -> Result<RecordInfo, Error> {
     let view = RecordView::new(attributes);
     if view
@@ -318,6 +347,11 @@ pub fn parse_record(attributes: AttributeList<'_>) -> Result<RecordInfo, Error> 
     let Some(version) = view.profile_version(A2DP_PROFILE) else {
         return Err(Error::NotFound);
     };
+    if version == 0 {
+        return Err(Error::Malformed(
+            crate::avdtp::signal::ProtocolError::BadPayloadFormat,
+        ));
+    }
     info.profile_version = version;
 
     let Some(avdtp_psm) = view.l2cap_psm() else {
@@ -398,9 +432,25 @@ mod tests {
             assert_eq!(info.source, source);
             assert_eq!(info.sink, !source);
             assert_eq!(info.profile_version, A2DP_PROFILE_VERSION);
+            assert_eq!(info.profile_version, 0x0104);
             assert_eq!(info.avdtp_psm, AVDTP_PSM);
+            let expected_features = if source {
+                source_features::DEFAULT
+            } else {
+                sink_features::DEFAULT
+            };
+            assert_eq!(info.features, expected_features);
             assert!(info.usable_for(!source));
         }
+    }
+
+    #[test]
+    fn feature_masks_only_cover_defined_bits() {
+        assert_eq!(source_features::DEFINED, 0x000F);
+        assert_eq!(source_features::DEFAULT, source_features::PLAYER);
+        assert_eq!(source_features::DEFINED & 0x0010, 0);
+        assert_eq!(sink_features::DEFINED, 0x000F);
+        assert_eq!(sink_features::DEFAULT, sink_features::HEADPHONE);
     }
 
     #[test]
@@ -449,13 +499,71 @@ mod tests {
     }
 
     #[test]
+    fn peer_profile_version_is_required_and_validated() {
+        fn encode_source_record(profile_descriptor: &[Value<'_>]) -> ([u8; 256], usize) {
+            let class_ids = [Value::Uuid(well_known::A2DP_SOURCE)];
+            let l2cap = [Value::Uuid(well_known::L2CAP), Value::Uint16(AVDTP_PSM)];
+            let protocols = [Value::Sequence(&l2cap)];
+            let profiles = [Value::Sequence(profile_descriptor)];
+            let mut buffer = [0u8; 256];
+            let mut len = 0;
+            for (id, value) in [
+                (SERVICE_CLASS_ID_LIST, Value::Sequence(&class_ids)),
+                (PROTOCOL_DESCRIPTOR_LIST, Value::Sequence(&protocols)),
+                (
+                    BLUETOOTH_PROFILE_DESCRIPTOR_LIST,
+                    Value::Sequence(&profiles),
+                ),
+            ] {
+                len += Value::Uint16(id).encode(&mut buffer[len..]).unwrap();
+                len += value.encode(&mut buffer[len..]).unwrap();
+            }
+            (buffer, len)
+        }
+
+        let current = [Value::Uuid(A2DP_PROFILE), Value::Uint16(0x0104)];
+        let (buffer, len) = encode_source_record(&current);
+        let info = parse_record(AttributeList::new(&buffer[..len])).unwrap();
+        assert!(info.has_compatible_profile_version());
+        assert!(info.usable_for(false));
+
+        // Older 1.x peers remain compatible.
+        let older = [Value::Uuid(A2DP_PROFILE), Value::Uint16(0x0103)];
+        let (buffer, len) = encode_source_record(&older);
+        let info = parse_record(AttributeList::new(&buffer[..len])).unwrap();
+        assert!(info.has_compatible_profile_version());
+        assert!(info.usable_for(false));
+
+        // Another major version is parsed but not compatible.
+        let future_major = [Value::Uuid(A2DP_PROFILE), Value::Uint16(0x0200)];
+        let (buffer, len) = encode_source_record(&future_major);
+        let info = parse_record(AttributeList::new(&buffer[..len])).unwrap();
+        assert!(!info.has_compatible_profile_version());
+        assert!(!info.usable_for(false));
+
+        // A profile descriptor without a readable version is malformed.
+        let missing_version = [Value::Uuid(A2DP_PROFILE)];
+        let (buffer, len) = encode_source_record(&missing_version);
+        assert_eq!(
+            parse_record(AttributeList::new(&buffer[..len])),
+            Err(Error::Malformed(
+                crate::avdtp::signal::ProtocolError::BadPayloadFormat
+            ))
+        );
+    }
+
+    #[test]
     fn record_macros_build_valid_records() {
         let source = crate::a2dp_audio_source_record!(source_features::DEFAULT);
         let sink = crate::a2dp_audio_sink_record!(sink_features::DEFAULT);
         assert_eq!(source.handle, AUDIO_SOURCE_HANDLE);
         assert_eq!(sink.handle, AUDIO_SINK_HANDLE);
         bt_classic_core::sdp::server::validate_records(&[source, sink]).unwrap();
-        assert!(inspect_record(&source).unwrap().source);
-        assert!(inspect_record(&sink).unwrap().sink);
+        let source_info = inspect_record(&source).unwrap();
+        let sink_info = inspect_record(&sink).unwrap();
+        assert_eq!(source_info.features, source_features::DEFAULT);
+        assert_eq!(sink_info.features, sink_features::DEFAULT);
+        assert!(source_info.source);
+        assert!(sink_info.sink);
     }
 }

@@ -74,14 +74,21 @@ Representative types are in the
 
 - Audio Source: `ServiceClassIDList` contains Audio Source (`0x110A`) and
   Advanced Audio Distribution (`0x110D`); protocol descriptor is L2CAP with
-  AVDTP PSM `0x0019`; profile descriptor carries the A2DP version (default
-  1.3); `SupportedFeatures` (`0x0311`) advertises source features.
+  AVDTP PSM `0x0019` and AVDTP protocol version 1.3 (`0x0103`); profile
+  descriptor carries the A2DP version 1.4 (`0x0104`); `SupportedFeatures`
+  (`0x0311`) advertises source features. The default record advertises only
+  `PLAYER` (`0x0001`) because the facade does not implement microphone, tuner,
+  or mixer functions.
 - Audio Sink: `ServiceClassIDList` contains Audio Sink (`0x110B`) and Advanced
   Audio Distribution (`0x110D`); same protocol/profile descriptors with sink
-  feature bits.
+  feature bits. The default record advertises `HEADPHONE` (`0x0001`).
 - A2DP source searches for Audio Sink; A2DP sink searches for Audio Source.
 - `a2dp_audio_source_record!` and `a2dp_audio_sink_record!` build a record from
-a feature mask. Pass `name: b"..."` to override the default `ServiceName`.
+  a feature mask. Pass the bits for the features the device actually
+  implements, combine them with the `source_features`/`sink_features`
+  constants, and pass `name: b"..."` to override the default `ServiceName`.
+  Bits 4–15 of the source and sink feature attributes are RFU and shall be
+  zero.
 - The shared `SERVICE_NAME`, `PROVIDER_NAME`, and `SUPPORTED_FEATURES`
 attribute IDs are re-exported from `bt_classic_core::sdp`.
 - Codec capabilities are discovered through AVDTP, not SDP.
