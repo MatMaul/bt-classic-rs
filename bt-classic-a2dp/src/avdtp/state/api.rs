@@ -293,6 +293,7 @@ impl Session {
         self.tx_queue.clear();
         self.tx_in_flight = false;
         self.media_validated = false;
+        self.last_delay = 0;
         for sep in &mut self.local_seps {
             sep.state = StreamState::Idle;
         }
@@ -448,12 +449,30 @@ impl Session {
 
     /// Reports the sink latency to the peer, in tenths of a millisecond.
     ///
-    /// The ACP SEID is the peer's stream endpoint. This succeeds only when the
-    /// negotiated stream capabilities include Delay Reporting.
+    /// Delay Reports are sent from the SNK to the SRC, so the active local
+    /// endpoint must be a sink and the stream must be configured, open, or
+    /// streaming (§8.19.1, A2DP §5.1.1.2). The peer's SEID is used as the ACP
+    /// SEID. This succeeds only when the negotiated stream capabilities include
+    /// Delay Reporting.
     pub fn report_delay(&mut self, now: Instant, delay: u16) -> Result<(), Error> {
         let Some(stream) = self.stream else {
             return Err(Error::UnexpectedState);
         };
+        let Some(local) = self
+            .local_seps
+            .iter()
+            .find(|sep| sep.seid == stream.local_seid)
+        else {
+            return Err(Error::UnexpectedState);
+        };
+        if local.tsep != SepType::Sink
+            || !matches!(
+                stream.state,
+                StreamState::Configured | StreamState::Open | StreamState::Streaming
+            )
+        {
+            return Err(Error::UnexpectedState);
+        }
         if !stream
             .capabilities
             .contains_category(category::DELAY_REPORTING)
@@ -464,7 +483,7 @@ impl Session {
         self.send_command(
             now,
             SignalId::DelayReporting,
-            TxContext::DelayReporting,
+            TxContext::DelayReporting { delay },
             Body::Delay { acp_seid, delay },
         )
     }

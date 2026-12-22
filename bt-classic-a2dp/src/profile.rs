@@ -141,11 +141,18 @@ pub enum A2dpEvent {
         /// ACL connection handle.
         handle: ConnHandle,
     },
-    /// The peer reported its audio delay.
+    /// The sink reported its audio delay to this source.
     DelayReported {
         /// ACL connection handle.
         handle: ConnHandle,
         /// Reported delay in tenths of a millisecond.
+        delay: u16,
+    },
+    /// The source accepted a delay report sent by this sink.
+    DelayReportAccepted {
+        /// ACL connection handle.
+        handle: ConnHandle,
+        /// Accepted delay in tenths of a millisecond.
         delay: u16,
     },
     /// The ACL link disconnected.
@@ -508,8 +515,9 @@ pub const MAX_SBC_CAPABILITIES_LEN: usize = 12;
 /// so the capability would be dropped from its `SetConfiguration`.
 ///
 /// It is ready to pass to `Session::add_audio_sep` or `Session::set_configuration`.
-/// Delay Reporting belongs in a configuration only when the peer advertised it;
-/// local endpoints can advertise it unconditionally.
+/// Delay Reporting belongs in a configuration only when both endpoints support
+/// it; a sink advertises it unconditionally and a source offers it only when
+/// configured to.
 pub fn encode_sbc_capabilities(
     capabilities: &bt_classic_sbc::Capabilities,
     delay_reporting: bool,

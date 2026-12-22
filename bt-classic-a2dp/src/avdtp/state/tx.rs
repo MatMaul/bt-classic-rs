@@ -77,7 +77,7 @@ impl Session {
     pub(super) fn context_targets_seid(&self, context: TxContext, seid: u8) -> bool {
         match context {
             TxContext::Discover => false,
-            TxContext::DelayReporting => {
+            TxContext::DelayReporting { .. } => {
                 self.stream.is_some_and(|stream| stream.remote_seid == seid)
             }
             TxContext::SetConfiguration { acp_seid, .. } => acp_seid == seid,

@@ -851,6 +851,35 @@ fn disconnect_during_streaming_is_clean() {
 }
 
 #[test]
+fn source_can_disable_delay_reporting() {
+    let mut harness = Harness::with_configs(
+        SourceConfig {
+            delay_reporting: false,
+            ..SourceConfig::default()
+        },
+        SinkConfig::default(),
+    );
+    harness.setup();
+
+    let capabilities = harness.source.session().local_seps()[0].capabilities();
+    assert!(
+        !capabilities.windows(2).any(|window| window == [0x08, 0x00]),
+        "source must not advertise Delay Reporting: {capabilities:?}"
+    );
+    assert!(
+        harness
+            .source_events
+            .iter()
+            .all(|event| !matches!(event, A2dpEvent::DelayReported { .. }))
+    );
+    let now = harness.pair.now;
+    assert_eq!(
+        harness.sink.report_delay(now, 100),
+        Err(bt_classic_a2dp::Error::DelayNotNegotiated)
+    );
+}
+
+#[test]
 fn sink_reports_delay_to_the_source() {
     let mut harness = Harness::new();
     harness.setup();
@@ -865,6 +894,129 @@ fn sink_reports_delay_to_the_source() {
             .source_events
             .iter()
             .any(|event| matches!(event, A2dpEvent::DelayReported { delay: 150, .. }))
+    );
+    assert!(
+        harness
+            .sink_events
+            .iter()
+            .any(|event| matches!(event, A2dpEvent::DelayReportAccepted { delay: 150, .. }))
+    );
+}
+
+#[test]
+fn sink_sends_the_initial_delay_report_after_configuration() {
+    let mut harness = Harness::new();
+    harness.setup();
+
+    assert!(
+        harness
+            .source_events
+            .iter()
+            .any(|event| matches!(event, A2dpEvent::DelayReported { delay: 0, .. })),
+        "initial delay report missing: {:?}",
+        harness.source_events
+    );
+    assert!(
+        harness
+            .sink_events
+            .iter()
+            .any(|event| matches!(event, A2dpEvent::DelayReportAccepted { delay: 0, .. })),
+        "initial delay report confirmation missing: {:?}",
+        harness.sink_events
+    );
+}
+
+#[test]
+fn sink_reports_delay_changes_without_periodic_resends() {
+    let mut harness = Harness::new();
+    harness.setup();
+    let report_count = |events: &[A2dpEvent]| {
+        events
+            .iter()
+            .filter(|event| matches!(event, A2dpEvent::DelayReported { .. }))
+            .count()
+    };
+    let initial = report_count(&harness.source_events);
+
+    let now = harness.pair.now;
+    harness.sink.queue_delay_report(now, 80);
+    harness.sink.handle_timeout(now);
+    harness.drive();
+    assert_eq!(harness.source.last_delay(), 80);
+    let after_change = report_count(&harness.source_events);
+    assert_eq!(after_change, initial + 1);
+
+    // Supplying the same value does not send another report.
+    harness.sink.queue_delay_report(now, 80);
+    harness.sink.handle_timeout(now);
+    harness.drive();
+    assert_eq!(report_count(&harness.source_events), after_change);
+
+    // Time passing alone does not resend a report.
+    for _ in 0..3 {
+        harness.pair.now = harness.pair.now.wrapping_add(Duration::from_secs(1));
+        let now = harness.pair.now;
+        harness.sink.handle_timeout(now);
+        harness.source.handle_timeout(now);
+        harness.drive();
+    }
+    assert_eq!(report_count(&harness.source_events), after_change);
+
+    let now = harness.pair.now;
+    harness.sink.queue_delay_report(now, 120);
+    harness.sink.handle_timeout(now);
+    harness.drive();
+    assert_eq!(harness.source.last_delay(), 120);
+    assert_eq!(report_count(&harness.source_events), after_change + 1);
+}
+
+#[test]
+fn sink_queues_delay_report_before_configuration() {
+    let mut harness = Harness::new();
+    let now = harness.pair.now;
+    harness.sink.listen(now).unwrap();
+    harness.sink.queue_delay_report(now, 123);
+    harness.source.connect(now, support::stack::PEER_B).unwrap();
+    harness.wait_for_streaming();
+
+    assert_eq!(harness.source.last_delay(), 123);
+    assert!(
+        harness
+            .source_events
+            .iter()
+            .any(|event| matches!(event, A2dpEvent::DelayReported { delay: 123, .. }))
+    );
+}
+
+#[test]
+fn sink_initiated_setup_reports_delay_before_streaming() {
+    let mut harness = Harness::new();
+    harness.setup_sink_initiated();
+
+    let configured = harness
+        .source_events
+        .iter()
+        .position(|event| matches!(event, A2dpEvent::Configured { .. }))
+        .expect("source configured event");
+    let reported = harness
+        .source_events
+        .iter()
+        .position(|event| matches!(event, A2dpEvent::DelayReported { .. }))
+        .expect("source delay report event");
+    let streaming = harness
+        .source_events
+        .iter()
+        .position(|event| matches!(event, A2dpEvent::Streaming { .. }))
+        .expect("source streaming event");
+    assert!(
+        configured < reported,
+        "delay report must follow configuration: {:?}",
+        harness.source_events
+    );
+    assert!(
+        reported < streaming,
+        "initial delay report must precede streaming: {:?}",
+        harness.source_events
     );
 }
 

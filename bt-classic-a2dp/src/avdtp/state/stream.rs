@@ -70,6 +70,7 @@ impl Session {
         self.media = None;
         self.media_peer_mtu = None;
         self.media_validated = false;
+        self.last_delay = 0;
         Ok(())
     }
 
@@ -96,6 +97,7 @@ impl Session {
             self.stream = None;
             self.media_peer_mtu = None;
             self.media_validated = false;
+            self.last_delay = 0;
             for sep in &mut self.local_seps {
                 sep.state = StreamState::Idle;
             }
@@ -137,6 +139,7 @@ impl Session {
             {
                 local.state = StreamState::Idle;
             }
+            self.last_delay = 0;
             self.emit(Event::MediaClosed { cid, reason });
             Ok(())
         } else {
@@ -162,6 +165,7 @@ impl Session {
         self.action_data_len = 0;
         self.pending_sends = 0;
         self.media_validated = false;
+        self.last_delay = 0;
         for sep in &mut self.local_seps {
             sep.state = StreamState::Idle;
         }

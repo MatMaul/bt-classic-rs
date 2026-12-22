@@ -221,6 +221,24 @@ impl Session {
         if let Err(rejection) = self.validate_configuration(&local, &capabilities, false) {
             return self.send_reject_category(transaction, SignalId::SetConfiguration, rejection);
         }
+        // §8.21.9: a SNK that supports Delay Reporting shall always configure
+        // Delay Reporting when the remote SRC SEP offered it.
+        if local.tsep == SepType::Sink
+            && signal::find_capability(local.capabilities(), category::DELAY_REPORTING).is_some()
+            && self
+                .remote_sep(int_seid)
+                .is_some_and(|sep| sep.contains_category(category::DELAY_REPORTING))
+            && !capabilities.contains_category(category::DELAY_REPORTING)
+        {
+            return self.send_reject_category(
+                transaction,
+                SignalId::SetConfiguration,
+                CapabilityRejection::new(
+                    category::DELAY_REPORTING,
+                    ProtocolError::UnsupportedConfiguration,
+                ),
+            );
+        }
         let tsep = local.tsep;
         let media_type = local.media_type;
 
@@ -674,6 +692,46 @@ impl Session {
                 ProtocolError::BadAcpSeid,
             );
         }
+        // Delay Reports are sent from SNK (INT) to SRC (ACP), so the receiving
+        // local endpoint must be a source (§8.19.1, A2DP §5.1.1.2).
+        let Some(local) = self
+            .local_seps
+            .iter()
+            .find(|sep| sep.seid == stream.local_seid)
+        else {
+            return self.send_reject(
+                transaction,
+                SignalId::DelayReporting,
+                ProtocolError::BadAcpSeid,
+            );
+        };
+        if local.tsep != SepType::Source {
+            return self.send_reject(
+                transaction,
+                SignalId::DelayReporting,
+                ProtocolError::BadAcpSeid,
+            );
+        }
+        if !matches!(
+            stream.state,
+            StreamState::Configured | StreamState::Open | StreamState::Streaming
+        ) {
+            return self.send_reject(
+                transaction,
+                SignalId::DelayReporting,
+                ProtocolError::BadState,
+            );
+        }
+        if !stream
+            .capabilities
+            .contains_category(category::DELAY_REPORTING)
+        {
+            return self.send_reject(
+                transaction,
+                SignalId::DelayReporting,
+                ProtocolError::InvalidCapabilities,
+            );
+        }
         self.last_delay = delay;
         self.send_accept(transaction, SignalId::DelayReporting, Body::Empty)?;
         self.emit(Event::DelayReported { delay });
@@ -838,7 +896,10 @@ impl Session {
             (TxContext::Close { seid, .. }, Body::Empty) => self.handle_close_response(seid),
             (TxContext::Suspend { seid }, Body::Empty) => self.handle_suspend_response(seid),
             (TxContext::Abort { seid, .. }, Body::Empty) => self.handle_abort_response(seid),
-            (TxContext::DelayReporting, Body::Empty) => Ok(()),
+            (TxContext::DelayReporting { delay }, Body::Empty) => {
+                self.emit(Event::DelayReportAccepted { delay });
+                Ok(())
+            }
             (_, _) => self.protocol_failure(ProtocolError::BadLength),
         }
     }

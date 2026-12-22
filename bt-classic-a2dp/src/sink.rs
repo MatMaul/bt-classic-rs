@@ -13,7 +13,9 @@ use bt_core::collections::Deque;
 use bt_core::{BdAddr, ConnHandle, Duration, Error as CoreError, Instant};
 
 use crate::START_RETRY;
-use crate::avdtp::{self, MediaType, SepType, Session, SessionConfig};
+use crate::avdtp::{
+    self, MediaType, ProtocolError, RejectDetail, SepType, Session, SessionConfig, StreamState,
+};
 use crate::error::Error;
 use crate::profile::{
     A2dpEvent, CodecConfig, MAX_EVENTS, MAX_SBC_CAPABILITIES_LEN, SdpDiscovery,
@@ -34,9 +36,6 @@ pub const DEFAULT_PCM_SAMPLES: usize = 8192;
 /// a configuration default, not a derived codec property; callers can scale it
 /// for other SBC configurations.
 pub const DEFAULT_JITTER_TARGET: u32 = 128 * 8;
-
-/// How often a streaming sink reports its delay to the source.
-const DELAY_REPORT_INTERVAL: Duration = Duration::from_secs(1);
 
 /// How soon to retry a delay report that hit a busy signaling channel.
 const DELAY_RETRY_INTERVAL: Duration = Duration::from_millis(20);
@@ -159,12 +158,25 @@ pub struct A2dpSink<'a> {
     ssrc: Option<u32>,
     stats: SinkStats,
     /// The most recent delay requested by the application, in tenths of a
-    /// millisecond.
+    /// millisecond. `None` reports the default zero delay.
     delay: Option<u16>,
     /// When the next delay report is due.
     delay_due: Option<Instant>,
-    /// Whether the peer rejected Delay Reporting for the current stream.
+    /// The delay value waiting for the peer's response.
+    pending_delay: Option<u16>,
+    /// The delay value last accepted by the peer for this stream.
+    last_reported_delay: Option<u16>,
+    /// Whether Delay Reporting was not negotiated or the peer rejected it for
+    /// the current stream.
     delay_unsupported: bool,
+    /// Whether the sink initiated setup and Open waits for the initial Delay
+    /// Report to be sent.
+    pending_open: bool,
+    /// Whether the Get Capabilities fallback was used for the current remote
+    /// endpoint, so Delay Reporting may be omitted from its basic capabilities.
+    capabilities_fallback: bool,
+    /// Whether the current Set Configuration attempt included Delay Reporting.
+    attempted_delay_reporting: bool,
     events: Deque<A2dpEvent, MAX_EVENTS>,
     events_dropped: u32,
 }
@@ -182,6 +194,21 @@ fn same_stream_config(actual: bt_classic_sbc::Config, negotiated: bt_classic_sbc
         && actual.blocks == negotiated.blocks
         && actual.subbands == negotiated.subbands
         && actual.allocation == negotiated.allocation
+}
+
+/// Returns whether a Set Configuration rejection targets Delay Reporting.
+fn delay_reporting_rejection(error: ProtocolError, detail: Option<RejectDetail>) -> bool {
+    matches!(
+        detail,
+        Some(RejectDetail::ServiceCategory(category))
+            if category == avdtp::signal::category::DELAY_REPORTING
+    ) || (detail.is_none()
+        && matches!(
+            error,
+            ProtocolError::UnsupportedConfiguration
+                | ProtocolError::InvalidCapabilities
+                | ProtocolError::BadPayloadFormat
+        ))
 }
 
 impl<'a> A2dpSink<'a> {
@@ -218,7 +245,12 @@ impl<'a> A2dpSink<'a> {
             stats: SinkStats::default(),
             delay: None,
             delay_due: None,
+            pending_delay: None,
+            last_reported_delay: None,
             delay_unsupported: false,
+            pending_open: false,
+            capabilities_fallback: false,
+            attempted_delay_reporting: false,
             events: Deque::new(),
             events_dropped: 0,
         };
@@ -310,36 +342,86 @@ impl<'a> A2dpSink<'a> {
     /// Reports the sink's current audio delay to the source, in tenths of a
     /// millisecond.
     ///
-    /// This requires Delay Reporting to have been negotiated for the active
-    /// stream; otherwise [`Error::DelayNotNegotiated`] is returned. A report is
-    /// a normal AVDTP transaction, so [`Error::WouldBlock`] means another
-    /// signaling command is outstanding and the caller should retry later.
+    /// Delay Reports are sent only from a sink to a source. This requires
+    /// Delay Reporting to have been negotiated for the active stream and the
+    /// stream to be configured, open, or streaming; otherwise
+    /// [`Error::DelayNotNegotiated`] or [`Error::UnexpectedState`] is returned.
+    /// A report is a normal AVDTP transaction, so [`Error::WouldBlock`] means
+    /// another signaling command is outstanding and the caller should retry
+    /// later.
     ///
     /// Most applications should use [`Self::queue_delay_report`] instead, which
     /// keeps the latest value and schedules and retries the transaction itself.
     pub fn report_delay(&mut self, now: Instant, delay: u16) -> Result<(), Error> {
         self.now = now;
-        self.avdtp.report_delay(now, delay)
+        let result = self.avdtp.report_delay(now, delay);
+        match result {
+            Ok(()) => {
+                self.delay = Some(delay);
+                self.pending_delay = Some(delay);
+                self.delay_due = None;
+            }
+            Err(Error::DelayNotNegotiated) => {
+                self.delay_unsupported = true;
+                self.delay_due = None;
+            }
+            Err(_) => {}
+        }
+        result
     }
 
     /// Requests a delay report of `delay` tenths of a millisecond.
     ///
-    /// The latest value is kept and sent while the stream is active, so callers
-    /// can update it as often as they like without handling AVDTP retries. The
-    /// sink retries when the signaling channel is busy and stops once the peer
-    /// did not negotiate Delay Reporting.
+    /// The latest value is kept for the active stream. The mandatory first
+    /// report is sent immediately after the stream is configured, before Open;
+    /// a later report is sent only when this value changes. A rejected or
+    /// unanswered report marks Delay Reporting unsupported for the stream
+    /// instead of tearing it down, and a report that hits a busy signaling
+    /// channel is retried.
     pub fn queue_delay_report(&mut self, now: Instant, delay: u16) {
         self.now = now;
         self.delay = Some(delay);
-        if self.delay_due.is_none() && self.state == SinkState::Streaming {
+        self.schedule_delay_report(now);
+    }
+
+    /// Stops automatic delay reporting and forgets the requested value.
+    ///
+    /// The mandatory initial report still uses zero if no value is requested.
+    pub fn clear_delay_report(&mut self) {
+        self.delay = None;
+        self.delay_due = None;
+    }
+
+    /// Schedules a report when `delay` differs from the last accepted value.
+    fn schedule_delay_report(&mut self, now: Instant) {
+        if self.delay_unsupported || self.pending_delay.is_some() {
+            return;
+        }
+        let Some(delay) = self.delay else {
+            return;
+        };
+        if !self.delay_report_ready() {
+            return;
+        }
+        if self.last_reported_delay == Some(delay) {
+            self.delay_due = None;
+        } else {
             self.delay_due = Some(now);
         }
     }
 
-    /// Stops delay reporting and forgets the requested value.
-    pub fn clear_delay_report(&mut self) {
-        self.delay = None;
-        self.delay_due = None;
+    /// Returns whether the active stream can carry a Delay Report.
+    fn delay_report_ready(&self) -> bool {
+        self.avdtp.stream().is_some_and(|stream| {
+            matches!(
+                stream.state,
+                StreamState::Configured | StreamState::Open | StreamState::Streaming
+            ) && avdtp::signal::find_capability(
+                stream.capabilities,
+                avdtp::signal::category::DELAY_REPORTING,
+            )
+            .is_some()
+        })
     }
 
     /// Connects to a peer that provides an Audio Source service.
@@ -475,16 +557,41 @@ impl<'a> A2dpSink<'a> {
         if !Instant::reached(self.now, due) {
             return;
         }
-        if self.state != SinkState::Streaming || self.delay_unsupported {
+        if self.delay_unsupported || self.pending_delay.is_some() {
             self.delay_due = None;
             return;
         }
-        let Some(delay) = self.delay else {
+        let Some(stream) = self.avdtp.stream() else {
             self.delay_due = None;
             return;
         };
+        if !matches!(
+            stream.state,
+            StreamState::Configured | StreamState::Open | StreamState::Streaming
+        ) {
+            self.delay_due = None;
+            return;
+        }
+        if avdtp::signal::find_capability(
+            stream.capabilities,
+            avdtp::signal::category::DELAY_REPORTING,
+        )
+        .is_none()
+        {
+            self.delay_unsupported = true;
+            self.delay_due = None;
+            return;
+        }
+        let delay = self.delay.unwrap_or(0);
+        if self.last_reported_delay == Some(delay) {
+            self.delay_due = None;
+            return;
+        }
         match self.avdtp.report_delay(self.now, delay) {
-            Ok(()) => self.delay_due = Some(self.now.wrapping_add(DELAY_REPORT_INTERVAL)),
+            Ok(()) => {
+                self.pending_delay = Some(delay);
+                self.delay_due = None;
+            }
             Err(Error::WouldBlock) => {
                 self.delay_due = Some(self.now.wrapping_add(DELAY_RETRY_INTERVAL));
             }
@@ -493,6 +600,26 @@ impl<'a> A2dpSink<'a> {
                 self.delay_due = None;
             }
             Err(_) => self.delay_due = None,
+        }
+    }
+
+    /// Opens the stream once the initial Delay Report has been attempted.
+    fn try_open(&mut self) {
+        if !self.pending_open || self.delay_due.is_some() || self.pending_delay.is_some() {
+            return;
+        }
+        let Some(seid) = self.remote_seid else {
+            self.pending_open = false;
+            return;
+        };
+        self.state = SinkState::Opening;
+        match self.avdtp.open(self.now, seid) {
+            Ok(()) => self.pending_open = false,
+            Err(Error::WouldBlock) => {}
+            Err(error) => {
+                self.pending_open = false;
+                self.fail(error);
+            }
         }
     }
 
@@ -644,6 +771,7 @@ impl<'a> A2dpSink<'a> {
         while let Some(event) = self.avdtp.poll_event() {
             self.handle_avdtp_event(event);
         }
+        self.try_open();
     }
 
     fn handle_avdtp_event(&mut self, event: avdtp::Event) {
@@ -708,18 +836,17 @@ impl<'a> A2dpSink<'a> {
                 if let Some(handle) = self.handle {
                     self.emit(A2dpEvent::Configured { handle, codec });
                 }
+                // §8.19.1: the first Delay Report is sent immediately after
+                // configuration and before Open.
+                self.service_delay();
                 let initiator = self
                     .avdtp
                     .stream()
                     .map(|stream| stream.initiator)
                     .unwrap_or(false);
-                if initiator && let Some(seid) = self.remote_seid {
+                if initiator && self.remote_seid.is_some() {
+                    self.pending_open = true;
                     self.state = SinkState::Opening;
-                    if let Err(error) = self.avdtp.open(self.now, seid)
-                        && error != Error::WouldBlock
-                    {
-                        self.fail(error);
-                    }
                 }
             }
             avdtp::Event::Opened { .. } | avdtp::Event::MediaConnected { .. } => {
@@ -736,6 +863,8 @@ impl<'a> A2dpSink<'a> {
                 self.state = SinkState::Streaming;
                 self.reset_reception();
                 self.decoder = Some(Decoder::new());
+                self.schedule_delay_report(self.now);
+                self.service_delay();
                 info!("a2dp", "sink streaming", |line| {
                     if let Some(handle) = self.handle {
                         line.u16("handle", handle.raw());
@@ -752,10 +881,19 @@ impl<'a> A2dpSink<'a> {
                     self.emit(A2dpEvent::Suspended { handle });
                 }
             }
-            avdtp::Event::DelayReported { delay } => {
+            avdtp::Event::DelayReported { .. } => {
+                // The sink is always the INT for Delay Reporting (A2DP
+                // §5.1.1.2); the session rejects an inbound report addressed to
+                // a sink SEP, so it is never surfaced here.
+            }
+            avdtp::Event::DelayReportAccepted { delay } => {
+                self.pending_delay = None;
+                self.last_reported_delay = Some(delay);
+                self.delay_unsupported = false;
                 if let Some(handle) = self.handle {
-                    self.emit(A2dpEvent::DelayReported { handle, delay });
+                    self.emit(A2dpEvent::DelayReportAccepted { handle, delay });
                 }
+                self.schedule_delay_report(self.now);
             }
             avdtp::Event::Closed { .. } | avdtp::Event::Aborted { .. } => {
                 info!("a2dp", "sink stream stopped");
@@ -783,9 +921,32 @@ impl<'a> A2dpSink<'a> {
                     self.fail(Error::UnexpectedState);
                     return;
                 };
+                // Get Capabilities omits non-basic categories. Remember that
+                // this response may omit Delay Reporting (A2DP-SNK-023).
+                self.capabilities_fallback = true;
                 if let Err(error) = self.avdtp.get_capabilities(self.now, seid) {
                     self.fail(error);
                 }
+            }
+            avdtp::Event::Rejected {
+                signal: avdtp::SignalId::SetConfiguration,
+                error,
+                detail,
+            } => {
+                if self.attempted_delay_reporting
+                    && delay_reporting_rejection(error, detail)
+                    && self.retry_configuration_without_delay()
+                {
+                    return;
+                }
+                self.fail(Error::Rejected(error));
+            }
+            avdtp::Event::Rejected {
+                signal: avdtp::SignalId::DelayReporting,
+                error: _,
+                detail: _,
+            } => {
+                self.mark_delay_unsupported();
             }
             avdtp::Event::Rejected {
                 signal: _,
@@ -793,6 +954,11 @@ impl<'a> A2dpSink<'a> {
                 detail: _,
             } => {
                 self.fail(Error::Rejected(error));
+            }
+            avdtp::Event::Timeout {
+                signal: avdtp::SignalId::DelayReporting,
+            } => {
+                self.mark_delay_unsupported();
             }
             avdtp::Event::Timeout { .. } => self.fail(Error::Timeout),
             avdtp::Event::ProtocolError { error } => self.fail(Error::Malformed(error)),
@@ -827,6 +993,8 @@ impl<'a> A2dpSink<'a> {
         };
         self.tried_seps |= 1u64 << seid;
         self.remote_seid = Some(seid);
+        self.capabilities_fallback = false;
+        self.attempted_delay_reporting = false;
         self.state = SinkState::Negotiating;
         // GetCapabilities omits non-basic categories such as Delay Reporting.
         // Ask for the complete list; older peers that reject GetAllCapabilities
@@ -848,8 +1016,9 @@ impl<'a> A2dpSink<'a> {
                 .local_capabilities
                 .intersect(&remote_capabilities)?;
             let config = common.select(&self.config.preferences)?;
-            let delay_reporting =
-                remote.contains_category(crate::avdtp::signal::category::DELAY_REPORTING);
+            let delay_reporting = remote
+                .contains_category(crate::avdtp::signal::category::DELAY_REPORTING)
+                || self.capabilities_fallback;
             let mut capabilities = [0u8; MAX_SBC_CAPABILITIES_LEN];
             let len = encode_sbc_capabilities(
                 &bt_classic_sbc::Capabilities::from_config(config),
@@ -858,6 +1027,7 @@ impl<'a> A2dpSink<'a> {
             )?;
             self.avdtp
                 .set_configuration(self.now, seid, self.local_seid, &capabilities[..len])?;
+            self.attempted_delay_reporting = delay_reporting;
             self.codec = Some(CodecConfig::sbc(config));
             self.decoder = Some(Decoder::new());
             self.state = SinkState::Negotiating;
@@ -877,9 +1047,59 @@ impl<'a> A2dpSink<'a> {
         )?;
         self.codec = Some(CodecConfig::sbc(config));
         self.decoder = Some(Decoder::new());
-        // A new configuration may or may not negotiate Delay Reporting.
-        self.delay_unsupported = false;
+        // A new configuration may or may not negotiate Delay Reporting; reset
+        // the reporting state and require the mandatory first report.
+        let negotiated = avdtp::signal::find_capability(
+            stream.capabilities,
+            avdtp::signal::category::DELAY_REPORTING,
+        )
+        .is_some();
+        self.delay_unsupported = !negotiated;
+        self.pending_delay = None;
+        self.last_reported_delay = None;
+        self.delay_due = if negotiated { Some(self.now) } else { None };
+        self.capabilities_fallback = false;
+        self.attempted_delay_reporting = false;
         Ok(())
+    }
+
+    /// Marks Delay Reporting unsupported for the current stream without
+    /// tearing it down.
+    fn mark_delay_unsupported(&mut self) {
+        warn!("a2dp", "delay reporting unsupported for stream");
+        self.delay_unsupported = true;
+        self.delay_due = None;
+        self.pending_delay = None;
+    }
+
+    /// Retries the pending configuration without Delay Reporting after the
+    /// peer rejected the capability.
+    fn retry_configuration_without_delay(&mut self) -> bool {
+        self.attempted_delay_reporting = false;
+        let Some(seid) = self.remote_seid else {
+            return false;
+        };
+        let Some(codec) = self.codec else {
+            return false;
+        };
+        let mut capabilities = [0u8; MAX_SBC_CAPABILITIES_LEN];
+        let Ok(len) = encode_sbc_capabilities(
+            &bt_classic_sbc::Capabilities::from_config(codec.sbc),
+            false,
+            &mut capabilities,
+        ) else {
+            return false;
+        };
+        match self
+            .avdtp
+            .set_configuration(self.now, seid, self.local_seid, &capabilities[..len])
+        {
+            Ok(()) => {
+                self.state = SinkState::Negotiating;
+                true
+            }
+            Err(_) => false,
+        }
     }
 
     fn try_start(&mut self) {
@@ -1102,6 +1322,12 @@ impl<'a> A2dpSink<'a> {
         self.reset_reception();
         self.delay = None;
         self.delay_due = None;
+        self.pending_delay = None;
+        self.last_reported_delay = None;
+        self.delay_unsupported = false;
+        self.pending_open = false;
+        self.capabilities_fallback = false;
+        self.attempted_delay_reporting = false;
     }
 
     fn reset_link(&mut self) {
@@ -1605,15 +1831,18 @@ mod tests {
     }
 
     #[test]
-    fn set_delay_schedules_a_report_deadline() {
+    fn queue_delay_report_before_a_stream_is_kept_until_configured() {
         let mut sink = ready_sink::<1024>();
         assert!(!sink.is_listening());
 
         sink.queue_delay_report(Instant::ZERO, 42);
-        assert_eq!(sink.next_deadline(), Some(Instant::ZERO));
+        // No configured stream exists yet, so the value is retained but no
+        // report deadline is armed.
+        assert_eq!(sink.delay, Some(42));
+        assert_eq!(sink.next_deadline(), None);
 
         sink.clear_delay_report();
-        // Only the AVDTP deadline remains, which there is none of here.
+        assert_eq!(sink.delay, None);
         assert_eq!(sink.next_deadline(), None);
     }
 
@@ -1737,6 +1966,244 @@ mod tests {
         while let Some(event) = sink.poll_event() {
             assert!(!matches!(event, A2dpEvent::Configured { .. }));
         }
+    }
+
+    #[test]
+    fn rejected_delay_report_keeps_the_stream_alive() {
+        let (mut sink, handle, signaling) = configured_sink_with_delay_report();
+        let rejected = [
+            0x03,
+            avdtp::SignalId::DelayReporting.as_raw(),
+            avdtp::ProtocolError::NotSupportedCommand.as_raw(),
+        ];
+        sink.handle_core_event(
+            Instant::ZERO,
+            &Event::L2capData {
+                handle,
+                cid: signaling,
+                data: &rejected,
+            },
+        )
+        .unwrap();
+        assert!(sink.avdtp.stream().is_some());
+        assert_eq!(sink.state(), SinkState::Listening);
+        assert!(sink.delay_unsupported);
+        while let Some(event) = sink.poll_event() {
+            assert!(
+                !matches!(event, A2dpEvent::Error(_)),
+                "a rejected delay report must not fail the stream: {event:?}"
+            );
+        }
+        assert!(sink.poll_action().is_none());
+    }
+
+    #[test]
+    fn timed_out_delay_report_keeps_the_stream_alive() {
+        let (mut sink, _handle, _signaling) = configured_sink_with_delay_report();
+        let deadline = sink
+            .avdtp
+            .next_deadline()
+            .expect("delay report transaction deadline");
+        let now = deadline.wrapping_add(Duration::from_millis(1));
+        sink.handle_timeout(now);
+        assert!(sink.avdtp.stream().is_some());
+        assert!(sink.delay_unsupported);
+        while let Some(event) = sink.poll_event() {
+            assert!(
+                !matches!(event, A2dpEvent::Error(_)),
+                "a timed-out delay report must not fail the stream: {event:?}"
+            );
+        }
+    }
+
+    fn poll_send(sink: &mut A2dpSink<'static>, cid: ChannelId) -> Vec<u8> {
+        let data = match sink.poll_action().expect("send action") {
+            L2capAction::Send { cid: actual, data } => {
+                assert_eq!(actual, cid);
+                data.to_vec()
+            }
+            other => panic!("unexpected action {other:?}"),
+        };
+        sink.handle_core_event(Instant::ZERO, &Event::L2capTxReady { cid })
+            .unwrap();
+        data
+    }
+
+    fn feed_inbound(sink: &mut A2dpSink<'static>, handle: ConnHandle, cid: ChannelId, data: &[u8]) {
+        sink.handle_core_event(Instant::ZERO, &Event::L2capData { handle, cid, data })
+            .unwrap();
+    }
+
+    #[test]
+    fn sink_probes_delay_reporting_after_get_capabilities_fallback() {
+        let mut sink = sink_with::<64>(SinkConfig::default());
+        let handle = ConnHandle::new(1).unwrap();
+        let signaling = ChannelId::new(0x40).unwrap();
+        sink.connect_direct(Instant::ZERO, handle, BdAddr::NULL)
+            .unwrap();
+        let _ = sink.poll_action();
+        sink.handle_core_event(
+            Instant::ZERO,
+            &Event::L2capChannelOpened {
+                handle,
+                cid: signaling,
+                psm: AVDTP_PSM,
+                mtu: 672,
+                direction: bt_classic_core::ChannelDirection::Outbound,
+            },
+        )
+        .unwrap();
+
+        let discover = poll_send(&mut sink, signaling);
+        assert_eq!(discover[1], avdtp::SignalId::Discover.as_raw());
+        let discover_label = discover[0] >> 4;
+        // One source SEP: seid 1, audio, not in use.
+        feed_inbound(
+            &mut sink,
+            handle,
+            signaling,
+            &[(discover_label << 4) | 0x02, 0x01, 0x04, 0x00],
+        );
+
+        let get_all = poll_send(&mut sink, signaling);
+        assert_eq!(get_all[1], avdtp::SignalId::GetAllCapabilities.as_raw());
+        let get_all_label = get_all[0] >> 4;
+        feed_inbound(
+            &mut sink,
+            handle,
+            signaling,
+            &[
+                (get_all_label << 4) | 0x03,
+                avdtp::SignalId::GetAllCapabilities.as_raw(),
+                avdtp::ProtocolError::NotSupportedCommand.as_raw(),
+            ],
+        );
+
+        let get_capabilities = poll_send(&mut sink, signaling);
+        assert_eq!(
+            get_capabilities[1],
+            avdtp::SignalId::GetCapabilities.as_raw()
+        );
+        let get_capabilities_label = get_capabilities[0] >> 4;
+        let basic_capabilities = [
+            0x01u8, 0x00, // Media Transport
+            0x07, 0x06, 0x00, 0x00, 0x18, 0x4a, 0x11, 0x11, // SBC
+        ];
+        let mut response = vec![
+            (get_capabilities_label << 4) | 0x02,
+            avdtp::SignalId::GetCapabilities.as_raw(),
+        ];
+        response.extend_from_slice(&basic_capabilities);
+        feed_inbound(&mut sink, handle, signaling, &response);
+
+        // Get Capabilities legally omits Delay Reporting, but the sink probes
+        // it because it supports the mandatory SNK feature.
+        let set_configuration = poll_send(&mut sink, signaling);
+        assert_eq!(
+            set_configuration[1],
+            avdtp::SignalId::SetConfiguration.as_raw()
+        );
+        let set_configuration_label = set_configuration[0] >> 4;
+        assert!(
+            set_configuration[4..]
+                .windows(2)
+                .any(|window| window == [0x08, 0x00]),
+            "Delay Reporting capability missing: {set_configuration:?}"
+        );
+
+        // The peer rejects Delay Reporting; the sink retries without it.
+        feed_inbound(
+            &mut sink,
+            handle,
+            signaling,
+            &[
+                (set_configuration_label << 4) | 0x03,
+                avdtp::SignalId::SetConfiguration.as_raw(),
+                0x08,
+                avdtp::ProtocolError::UnsupportedConfiguration.as_raw(),
+            ],
+        );
+        let retry = poll_send(&mut sink, signaling);
+        assert_eq!(retry[1], avdtp::SignalId::SetConfiguration.as_raw());
+        let retry_label = retry[0] >> 4;
+        assert!(
+            !retry[4..].windows(2).any(|window| window == [0x08, 0x00]),
+            "Delay Reporting was not removed from the retry: {retry:?}"
+        );
+        feed_inbound(
+            &mut sink,
+            handle,
+            signaling,
+            &[
+                (retry_label << 4) | 0x02,
+                avdtp::SignalId::SetConfiguration.as_raw(),
+            ],
+        );
+
+        let open = poll_send(&mut sink, signaling);
+        assert_eq!(open[1], avdtp::SignalId::Open.as_raw());
+        assert!(sink.codec().is_some());
+        assert!(sink.avdtp.stream().is_some_and(|stream| {
+            !stream
+                .capabilities
+                .windows(2)
+                .any(|window| window == [0x08, 0x00])
+        }));
+        while let Some(event) = sink.poll_event() {
+            assert!(
+                !matches!(event, A2dpEvent::Error(_)),
+                "fallback negotiation must not fail: {event:?}"
+            );
+        }
+    }
+
+    fn configured_sink_with_delay_report() -> (A2dpSink<'static>, ConnHandle, ChannelId) {
+        let mut sink = sink_with::<64>(SinkConfig::default());
+        let (handle, signaling) = inbound_signaling(&mut sink);
+        let accepted = [
+            0x60,
+            avdtp::SignalId::SetConfiguration.as_raw(),
+            0x04,
+            0x08,
+            0x01,
+            0x00,
+            0x07,
+            0x06,
+            0x00,
+            0x00,
+            0x18,
+            0x4a,
+            0x11,
+            0x11,
+            0x08,
+            0x00,
+        ];
+        sink.handle_core_event(
+            Instant::ZERO,
+            &Event::L2capData {
+                handle,
+                cid: signaling,
+                data: &accepted,
+            },
+        )
+        .unwrap();
+        match sink.poll_action().expect("set configuration accept") {
+            L2capAction::Send { data, .. } => assert_eq!(data, &[0x62, 0x03]),
+            other => panic!("unexpected action {other:?}"),
+        }
+        // The signaling channel carries one message at a time; acknowledge the
+        // Accept so the queued initial Delay Report is transmitted.
+        sink.handle_core_event(Instant::ZERO, &Event::L2capTxReady { cid: signaling })
+            .unwrap();
+        match sink.poll_action().expect("initial delay report") {
+            L2capAction::Send { data, .. } => {
+                assert_eq!(data[1], avdtp::SignalId::DelayReporting.as_raw());
+                assert_eq!(data[2], 0x08);
+                assert_eq!(&data[3..5], &[0, 0]);
+            }
+            other => panic!("unexpected action {other:?}"),
+        }
+        (sink, handle, signaling)
     }
 
     #[test]

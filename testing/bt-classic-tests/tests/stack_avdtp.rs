@@ -1352,7 +1352,7 @@ fn get_configuration_and_reconfigure() {
 }
 
 #[test]
-fn delay_reporting_is_accepted() {
+fn delay_reporting_is_accepted_by_the_source() {
     let (mut pair, mut a, mut b) = setup();
     connect(&mut pair, &mut a, &mut b);
     a.discover(pair.now).unwrap();
@@ -1362,8 +1362,50 @@ fn delay_reporting_is_accepted() {
     a.open(pair.now, 1).unwrap();
     drive(&mut pair, &mut a, &mut b);
 
-    let signaling = b.signaling_cid().unwrap();
+    let signaling = a.signaling_cid().unwrap();
     // Command, Delay Reporting, ACP SEID 1, delay 200.
+    let packet = [0x00, 0x0d, 0x04, 0x00, 0xc8];
+    a.handle_core_event(
+        pair.now,
+        &CoreEvent::L2capData {
+            handle: pair.handle,
+            cid: signaling,
+            data: &packet,
+        },
+    )
+    .unwrap();
+    let action = a.poll_action().expect("delay reporting accept");
+    match action {
+        L2capAction::Send { cid, data } => {
+            assert_eq!(cid, signaling);
+            assert_eq!(data, &[0x02, 0x0d]);
+        }
+        other => panic!("unexpected action {other:?}"),
+    }
+    assert_eq!(a.last_delay(), 200);
+    assert!(
+        drain_events(&mut a)
+            .iter()
+            .any(|event| matches!(event, Event::DelayReported { delay: 200 }))
+    );
+    a.disconnect().unwrap();
+    assert_eq!(a.last_delay(), 0);
+    let _ = &mut b;
+}
+
+#[test]
+fn delay_reporting_is_rejected_at_a_sink() {
+    let (mut pair, mut a, mut b) = setup();
+    connect(&mut pair, &mut a, &mut b);
+    a.discover(pair.now).unwrap();
+    drive(&mut pair, &mut a, &mut b);
+    a.set_configuration(pair.now, 1, 1, CAPS).unwrap();
+    drive(&mut pair, &mut a, &mut b);
+    a.open(pair.now, 1).unwrap();
+    drive(&mut pair, &mut a, &mut b);
+    let _ = drain_events(&mut b);
+
+    let signaling = b.signaling_cid().unwrap();
     let packet = [0x00, 0x0d, 0x04, 0x00, 0xc8];
     b.handle_core_event(
         pair.now,
@@ -1374,21 +1416,55 @@ fn delay_reporting_is_accepted() {
         },
     )
     .unwrap();
-    let action = b.poll_action().expect("delay reporting accept");
-    match action {
+    match b.poll_action().expect("delay reporting reject") {
         L2capAction::Send { cid, data } => {
             assert_eq!(cid, signaling);
-            assert_eq!(data, &[0x02, 0x0d]);
+            assert_eq!(data, &[0x03, 0x0d, ProtocolError::BadAcpSeid.as_raw()]);
         }
         other => panic!("unexpected action {other:?}"),
     }
-    assert_eq!(b.last_delay(), 200);
+    assert_eq!(b.last_delay(), 0);
     assert!(
-        drain_events(&mut b)
+        !drain_events(&mut b)
             .iter()
-            .any(|event| matches!(event, Event::DelayReported { delay: 200 }))
+            .any(|event| matches!(event, Event::DelayReported { .. }))
     );
     let _ = &mut a;
+}
+
+#[test]
+fn delay_reporting_is_rejected_when_not_negotiated() {
+    let (mut pair, mut a, mut b) = setup();
+    connect(&mut pair, &mut a, &mut b);
+    a.discover(pair.now).unwrap();
+    drive(&mut pair, &mut a, &mut b);
+    a.set_configuration(pair.now, 1, 1, CAPS_NO_DELAY).unwrap();
+    drive(&mut pair, &mut a, &mut b);
+    a.open(pair.now, 1).unwrap();
+    drive(&mut pair, &mut a, &mut b);
+
+    let signaling = a.signaling_cid().unwrap();
+    let packet = [0x00, 0x0d, 0x04, 0x00, 0xc8];
+    a.handle_core_event(
+        pair.now,
+        &CoreEvent::L2capData {
+            handle: pair.handle,
+            cid: signaling,
+            data: &packet,
+        },
+    )
+    .unwrap();
+    match a.poll_action().expect("delay reporting reject") {
+        L2capAction::Send { data, .. } => {
+            assert_eq!(
+                data,
+                &[0x03, 0x0d, ProtocolError::InvalidCapabilities.as_raw()]
+            );
+        }
+        other => panic!("unexpected action {other:?}"),
+    }
+    assert_eq!(a.last_delay(), 0);
+    let _ = &mut b;
 }
 
 #[test]
@@ -1401,6 +1477,7 @@ fn delay_reporting_is_sent_by_the_sink() {
     drive(&mut pair, &mut a, &mut b);
     a.open(pair.now, 1).unwrap();
     drive(&mut pair, &mut a, &mut b);
+    assert_eq!(a.report_delay(pair.now, 99), Err(Error::UnexpectedState));
 
     b.report_delay(pair.now, 250).unwrap();
     assert_eq!(b.report_delay(pair.now, 251), Err(Error::WouldBlock));
@@ -1411,6 +1488,38 @@ fn delay_reporting_is_sent_by_the_sink() {
             .iter()
             .any(|event| matches!(event, Event::DelayReported { delay: 250 }))
     );
+    assert!(
+        drain_events(&mut b)
+            .iter()
+            .any(|event| matches!(event, Event::DelayReportAccepted { delay: 250 }))
+    );
+}
+
+#[test]
+fn sink_configures_delay_reporting_when_offered_by_the_source() {
+    let (mut pair, mut a, mut b) = setup();
+    connect(&mut pair, &mut a, &mut b);
+    a.discover(pair.now).unwrap();
+    drive(&mut pair, &mut a, &mut b);
+    b.discover(pair.now).unwrap();
+    drive(&mut pair, &mut a, &mut b);
+    b.get_all_capabilities(pair.now, 1).unwrap();
+    drive(&mut pair, &mut a, &mut b);
+    assert!(b.remote_sep(1).unwrap().contains_category(0x08));
+
+    a.set_configuration(pair.now, 1, 1, CAPS_NO_DELAY).unwrap();
+    drive(&mut pair, &mut a, &mut b);
+    assert!(a.stream().is_none());
+    assert!(b.stream().is_none());
+    let events = drain_events(&mut a);
+    assert!(events.iter().any(|event| matches!(
+        event,
+        Event::Rejected {
+            signal: SignalId::SetConfiguration,
+            error: ProtocolError::UnsupportedConfiguration,
+            detail: Some(RejectDetail::ServiceCategory(0x08)),
+        }
+    )));
 }
 
 #[test]

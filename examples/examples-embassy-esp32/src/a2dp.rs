@@ -337,6 +337,9 @@ impl A2dpTone {
             A2dpEvent::DelayReported { delay, .. } => {
                 debug!("a2dp: sink reports {} tenth(s) of a ms of delay", delay)
             }
+            A2dpEvent::DelayReportAccepted { delay, .. } => {
+                debug!("a2dp: source accepted delay report {}", delay)
+            }
             A2dpEvent::PcmUnderrun { frames, .. } => {
                 warn!("a2dp: {} frame(s) of PCM underrun", frames)
             }

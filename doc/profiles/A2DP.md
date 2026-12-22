@@ -26,10 +26,17 @@ depends on the profile crate.
   reorder, underrun, and overrun.
 - Security is checked before stream setup; the profile emits
   `SecurityRequired` and never pairs by itself.
-- Delay Reporting is negotiated as an AVDTP service category.
-  `A2dpSink::set_delay` keeps the latest latency and schedules the Delay
-  Reporting transaction itself, retrying a busy signaling channel and stopping
-  after `Error::DelayNotNegotiated`; `clear_delay` forgets it.
+- Delay Reporting is negotiated as an AVDTP service category. The SNK is always
+  the INT and the SRC is always the ACP for Delay Reporting (A2DP §5.1.1.2); a
+  source can stop offering it with `SourceConfig::delay_reporting`.
+  `A2dpSink::queue_delay_report` keeps the latest latency and the sink sends the
+  mandatory first report immediately after the stream is configured (before
+  Open), then sends another report only when the value changes. A rejected or
+  timed-out report marks Delay Reporting unsupported for the stream without
+  tearing it down, a busy signaling channel is retried, and `clear_delay_report`
+  forgets the requested value. Accepted reports emit
+  `A2dpEvent::DelayReportAccepted`; reports received by a source emit
+  `A2dpEvent::DelayReported`.
 - `A2dpSink::buffered_frames` reports whole frames from the negotiated channel
   count, and `discard_pcm` drops frames for clock-drift correction without
   reporting `PcmUnderrun`.
@@ -83,7 +90,14 @@ Representative types are in the
   source never encodes a larger count.
 - The AVDTP `Session` never retains media payloads: `Event::MediaData` reports
   the full SDU length, and facades decode the borrowed core L2CAP event directly.
-- Delay Reporting is negotiated as an AVDTP service category.
+- Delay Reporting follows AVDTP §8.19: the session requires negotiated Delay
+  Reporting, the SNK local SEP for outbound reports, the SRC local SEP for
+  inbound reports, and a `Configured`, `Open`, or `Streaming` stream. An ACP sink
+  that supports Delay Reporting rejects a `SetConfiguration` omitting a remote
+  SRC SEP's offered Delay Reporting with `UNSUPPORTED_CONFIGURATION` (§8.21.9).
+  When the sink is the INT and fallback `GetCapabilities` omits Delay Reporting,
+  it probes the capability in `SetConfiguration` and retries without it if the
+  source rejects the category.
 
 ## SBC and mSBC
 

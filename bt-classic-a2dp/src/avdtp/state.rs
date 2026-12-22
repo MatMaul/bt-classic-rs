@@ -274,6 +274,11 @@ pub enum Event {
         /// Reported delay in tenths of a millisecond.
         delay: u16,
     },
+    /// The peer accepted a Delay Report sent by this sink.
+    DelayReportAccepted {
+        /// Accepted delay in tenths of a millisecond.
+        delay: u16,
+    },
     /// The link does not satisfy the configured security requirements.
     SecurityRequired {
         /// ACL connection handle.
@@ -433,7 +438,9 @@ enum TxContext {
         seid: u8,
         previous: Option<StreamState>,
     },
-    DelayReporting,
+    DelayReporting {
+        delay: u16,
+    },
 }
 
 #[derive(Clone, Copy)]

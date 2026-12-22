@@ -68,6 +68,11 @@ pub struct SourceConfig {
     pub preferences: Preferences,
     /// RTP payload type.
     pub payload_type: u8,
+    /// Whether to offer Delay Reporting in the local SEP capabilities.
+    ///
+    /// Delay Reporting is mandatory for a sink and optional for a source; when
+    /// `false` this source neither advertises nor configures the capability.
+    pub delay_reporting: bool,
     /// RTP synchronization source identifier.
     pub ssrc: u32,
     /// Initial RTP sequence number.
@@ -94,6 +99,7 @@ impl Default for SourceConfig {
             local_capabilities: bt_classic_sbc::Capabilities::a2dp_mandatory(),
             preferences: Preferences::default(),
             payload_type: rtp::DEFAULT_PAYLOAD_TYPE,
+            delay_reporting: true,
             ssrc: 0x1234_5678,
             initial_sequence: 0,
             initial_timestamp: 0,
@@ -195,8 +201,11 @@ impl<'a, const MEDIA_LEN: usize> A2dpSource<'a, MEDIA_LEN> {
             events_dropped: 0,
         };
         let mut capabilities = [0u8; MAX_SBC_CAPABILITIES_LEN];
-        let len =
-            encode_sbc_capabilities(&source.config.local_capabilities, true, &mut capabilities)?;
+        let len = encode_sbc_capabilities(
+            &source.config.local_capabilities,
+            source.config.delay_reporting,
+            &mut capabilities,
+        )?;
         source
             .avdtp
             .set_capability_validator(crate::profile::validate_a2dp_capabilities);
@@ -843,8 +852,8 @@ impl<'a, const MEDIA_LEN: usize> A2dpSource<'a, MEDIA_LEN> {
                 .intersect(&remote_capabilities)?;
             let config = common.select(&self.config.preferences)?;
             let encoder = Encoder::new(config)?;
-            let delay_reporting =
-                remote.contains_category(crate::avdtp::signal::category::DELAY_REPORTING);
+            let delay_reporting = self.config.delay_reporting
+                && remote.contains_category(crate::avdtp::signal::category::DELAY_REPORTING);
             let mut capabilities = [0u8; MAX_SBC_CAPABILITIES_LEN];
             let len = encode_sbc_capabilities(
                 &bt_classic_sbc::Capabilities::from_config(config),
