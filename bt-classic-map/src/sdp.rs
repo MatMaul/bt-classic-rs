@@ -5,7 +5,10 @@
 //! and supported-feature attributes. The records use the MAP record-handle
 //! range so they compose with the other profiles.
 
-use bt_classic_core::{AttributeList, sdp::RecordView};
+use bt_classic_core::{
+    AttributeList, AttributeRange, sdp::DiscoveryError, sdp::RecordView, sdp::SdpProbe,
+    sdp::SdpProbeDescriptor,
+};
 use bt_classic_obex::sdp::{Bearer, BearerInfo, BearerPreference};
 use bt_classic_rfcomm::ServerChannel;
 use bt_core::Uuid;
@@ -289,29 +292,53 @@ pub fn parse_record_with_preference(
     Ok(info)
 }
 
-/// The profile's specialization of the shared OBEX discovery driver.
-pub(crate) type Discovery = bt_classic_obex::sdp::ObexDiscovery<RecordInfo>;
+/// The profile's specialization of the shared core SDP probe.
+pub(crate) type Discovery = SdpProbe<RecordInfo, BearerPreference>;
 
-pub(crate) use bt_classic_core::sdp::DiscoveryError;
-
-static DISCOVERY_ATTRIBUTES_WITH_FEATURES: &[bt_classic_core::sdp::AttributeRange] = bt_classic_core::sdp_discovery_attributes![
-    bt_classic_core::sdp::AttributeRange::single(ADDITIONAL_PROTOCOL_DESCRIPTOR_LIST),
-    bt_classic_core::sdp::AttributeRange::single(GOEP_L2CAP_PSM_ATTRIBUTE),
-    bt_classic_core::sdp::AttributeRange::single(MAS_INSTANCE_ID_ATTRIBUTE),
-    bt_classic_core::sdp::AttributeRange::single(SUPPORTED_MESSAGE_TYPES_ATTRIBUTE),
-    bt_classic_core::sdp::AttributeRange::single(SUPPORTED_FEATURES_ATTRIBUTE),
+static DISCOVERY_ATTRIBUTES_WITH_FEATURES: &[AttributeRange] = bt_classic_core::sdp_discovery_attributes![
+    AttributeRange::single(ADDITIONAL_PROTOCOL_DESCRIPTOR_LIST),
+    AttributeRange::single(GOEP_L2CAP_PSM_ATTRIBUTE),
+    AttributeRange::single(MAS_INSTANCE_ID_ATTRIBUTE),
+    AttributeRange::single(SUPPORTED_MESSAGE_TYPES_ATTRIBUTE),
+    AttributeRange::single(SUPPORTED_FEATURES_ATTRIBUTE),
 ];
 
-/// Creates an idle MAS client discovery.
-#[must_use]
-pub(crate) const fn mas_discovery(max_bytes: u16) -> Discovery {
-    Discovery::new(MAS, DISCOVERY_ATTRIBUTES_WITH_FEATURES, max_bytes)
+fn decode_mas(
+    attributes: AttributeList<'_>,
+    preference: &BearerPreference,
+) -> Result<Option<RecordInfo>, DiscoveryError> {
+    parse_record_with_preference(attributes, *preference)
+        .map(|info| info.usable_for_client().then_some(info))
+        .map_err(|_| DiscoveryError::NotFound)
 }
 
-/// Creates an idle MNS client discovery.
+fn decode_mns(
+    attributes: AttributeList<'_>,
+    preference: &BearerPreference,
+) -> Result<Option<RecordInfo>, DiscoveryError> {
+    parse_record_with_preference(attributes, *preference)
+        .map(|info| info.usable_for_notification().then_some(info))
+        .map_err(|_| DiscoveryError::NotFound)
+}
+
+/// Declarative MAS client-side SDP probe descriptor.
+pub(crate) const MAS_DISCOVERY_DESCRIPTOR: SdpProbeDescriptor<RecordInfo, BearerPreference> =
+    SdpProbeDescriptor::new(&[MAS], DISCOVERY_ATTRIBUTES_WITH_FEATURES, 512, decode_mas);
+
+/// Declarative MNS client-side SDP probe descriptor.
+pub(crate) const MNS_DISCOVERY_DESCRIPTOR: SdpProbeDescriptor<RecordInfo, BearerPreference> =
+    SdpProbeDescriptor::new(&[MNS], DISCOVERY_ATTRIBUTES_WITH_FEATURES, 512, decode_mns);
+
+/// Creates an idle MAS client discovery probe.
 #[must_use]
-pub(crate) const fn mns_discovery(max_bytes: u16) -> Discovery {
-    Discovery::new(MNS, DISCOVERY_ATTRIBUTES_WITH_FEATURES, max_bytes)
+pub(crate) const fn mas_discovery(max_bytes: u16, preference: BearerPreference) -> Discovery {
+    SdpProbe::with_context(MAS_DISCOVERY_DESCRIPTOR, preference).with_max_bytes(max_bytes)
+}
+
+/// Creates an idle MNS client discovery probe.
+#[must_use]
+pub(crate) const fn mns_discovery(max_bytes: u16, preference: BearerPreference) -> Discovery {
+    SdpProbe::with_context(MNS_DISCOVERY_DESCRIPTOR, preference).with_max_bytes(max_bytes)
 }
 
 /// Returns the SDP UUID searched for a MAS client.
@@ -473,8 +500,14 @@ mod tests {
 
     #[test]
     fn discovery_uses_the_service_uuids() {
-        assert_eq!(mas_discovery(512).pattern(), &[MAS]);
-        assert_eq!(mns_discovery(512).pattern(), &[MNS]);
+        assert_eq!(
+            mas_discovery(512, BearerPreference::PreferL2cap).pattern(),
+            &[MAS]
+        );
+        assert_eq!(
+            mns_discovery(512, BearerPreference::PreferL2cap).pattern(),
+            &[MNS]
+        );
         assert!(MAS.matches(Uuid::Uuid16(0x1132)));
         assert!(MNS.matches(Uuid::Uuid16(0x1133)));
         assert!(MAP.matches(Uuid::Uuid16(0x1134)));
@@ -485,7 +518,7 @@ mod tests {
         use bt_classic_core::L2capAction;
 
         let handle = ConnHandle::new(0x0001).unwrap();
-        let mut discovery = mas_discovery(512);
+        let mut discovery = mas_discovery(512, BearerPreference::PreferL2cap);
         discovery.start(handle).unwrap();
         assert_eq!(
             discovery.pop_action(),

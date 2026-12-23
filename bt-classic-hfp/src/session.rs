@@ -3,8 +3,8 @@
 use bt_core::{debug, info, warn};
 
 use bt_classic_core::{
-    ChannelDirection, EscoParams, Event, L2capAction, L2capEvent, LinkEvent, PacketStatusFlag,
-    ScoLinkType, ScoParams, SecurityState, sdp::SDP_PSM,
+    ChannelDirection, EscoParams, Event, L2capEvent, LinkEvent, PacketStatusFlag, ScoLinkType,
+    ScoParams, SecurityState, sdp::SDP_PSM, sdp::SdpProbe, sdp::SdpProbeOutcome,
 };
 use bt_classic_rfcomm::{MAX_DATA_EVENT, RfcommEvent, RfcommSession, ServerChannel};
 use bt_classic_sbc::msbc::{MSBC_PACKET_LEN, MSBC_PCM_SAMPLES, MsbcDecoder, MsbcEncoder};
@@ -15,7 +15,7 @@ use super::at::{
     AtCommand, AtParser, IndicatorLayout, IndicatorValues, LineBuilder, PhoneNumber, push_line,
     push_response_line,
 };
-use super::sdp::{self, Discovery, SdpAction, discovery};
+use super::sdp::{self, RecordInfo, discovery};
 use super::{
     AT_TX_CAPACITY, AudioCodec, CONTROL_ACTIONS, CallState, HfpAction, HfpConfig, HfpEvent,
     HfpRole, HfpState, Indicators,
@@ -108,7 +108,7 @@ enum AgAwait {
 pub(crate) struct Engine<'a, const SCO_PACKET: usize, const EVENTS: usize> {
     role: HfpRole,
     config: HfpConfig,
-    discovery: Discovery,
+    discovery: SdpProbe<RecordInfo>,
     at: AtParser,
     at_tx: ByteQueue<AT_TX_CAPACITY>,
     now: Instant,

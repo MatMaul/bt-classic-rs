@@ -3,7 +3,7 @@
 use bt_classic_core::{
     ChannelDirection, ChannelId, ConnectionResult, CoreEventHandler, Event, HostOps, L2capAction,
     L2capEvent, LinkEvent, Listening, OwnerId, Psm, Registrar, SdpEvent, SecurityState, Timeline,
-    sdp::SDP_PSM,
+    sdp::SDP_PSM, sdp::SdpProbe, sdp::SdpProbeOutcome,
 };
 use bt_core::collections::{Deque, Vec};
 use bt_core::{BdAddr, ConnHandle, Error as CoreError, Instant, Status};
@@ -15,7 +15,7 @@ use crate::bnep::{
 use crate::common::{OutMessage, QueuedAction, QueuedEvent};
 use crate::error::Error;
 use crate::profile::{PanConfig, PanEvent, PanState};
-use crate::sdp::{self as pan_sdp, Discovery, DiscoveryError, RecordInfo, SdpAction};
+use crate::sdp::{self as pan_sdp, RecordInfo};
 
 struct Link<const FILTERS: usize> {
     handle: ConnHandle,
@@ -26,7 +26,7 @@ struct Link<const FILTERS: usize> {
     awaiting_security: bool,
     cid: Option<ChannelId>,
     mtu: u16,
-    discovery: Discovery,
+    discovery: SdpProbe<RecordInfo>,
     info: Option<RecordInfo>,
     peer_role: Option<PanRole>,
     awaiting_setup_response: bool,
@@ -48,7 +48,7 @@ impl<const FILTERS: usize> Link<FILTERS> {
             awaiting_security: false,
             cid: None,
             mtu: 0,
-            discovery: pan_sdp::discovery(),
+            discovery: pan_sdp::discovery().with_max_bytes(_config.sdp_max_bytes),
             info: None,
             peer_role: None,
             awaiting_setup_response: false,
@@ -446,34 +446,57 @@ impl<
         let Some(sdp) = event.sdp() else {
             return Ok(());
         };
+        let handle = match sdp {
+            SdpEvent::ServiceRecord { handle, .. }
+            | SdpEvent::Complete { handle, .. }
+            | SdpEvent::More { handle }
+            | SdpEvent::Error { handle, .. } => handle,
+        };
+        let Some(index) = self.link_index(handle) else {
+            return Ok(());
+        };
         match sdp {
-            SdpEvent::ServiceRecord {
-                handle, attributes, ..
-            } => self.on_sdp_record(handle, attributes),
-            SdpEvent::More { handle } => {
-                let Some(index) = self.link_index(handle) else {
-                    return Ok(());
-                };
-                if !self.links[index].discovery.owns_transaction(handle) {
-                    return Ok(());
+            SdpEvent::ServiceRecord { .. } => {
+                if let Ok(SdpProbeOutcome::Record { info, .. }) =
+                    self.links[index].discovery.handle_event(event)
+                    && let Some(info) = info
+                {
+                    self.links[index].info = Some(info);
                 }
-                self.links[index].discovery.on_more(handle);
+                Ok(())
+            }
+            SdpEvent::More { .. } => {
+                let _ = self.links[index].discovery.handle_event(event);
                 self.drain_sdp(index)
             }
-            SdpEvent::Complete { handle, .. } => self.on_sdp_complete(handle),
-            SdpEvent::Error { handle, error } => {
-                let Some(index) = self.link_index(handle) else {
-                    return Ok(());
-                };
-                if !self.links[index].discovery.owns_transaction(handle) {
-                    return Ok(());
-                }
-                let _ = self.links[index].discovery.on_error(handle, error);
+            SdpEvent::Complete { .. } => {
+                let result = self.links[index].discovery.handle_event(event);
                 self.drain_sdp(index)?;
-                self.links[index].state = PanState::Idle;
-                self.links[index].deadline = None;
-                self.emit(QueuedEvent::Error(Error::Sdp(error)));
-                Err(Error::Sdp(error))
+                match result {
+                    Ok(SdpProbeOutcome::Complete { info, .. }) => {
+                        self.links[index].info = Some(info);
+                        self.begin_connect(index)
+                    }
+                    Ok(_) => Ok(()),
+                    Err(error) => {
+                        let error = Error::from(error);
+                        self.links[index].state = PanState::Idle;
+                        self.links[index].deadline = None;
+                        self.emit(QueuedEvent::Error(error));
+                        Err(error)
+                    }
+                }
+            }
+            SdpEvent::Error { .. } => {
+                if let Err(error) = self.links[index].discovery.handle_event(event) {
+                    self.drain_sdp(index)?;
+                    let error = Error::from(error);
+                    self.links[index].state = PanState::Idle;
+                    self.links[index].deadline = None;
+                    self.emit(QueuedEvent::Error(error));
+                    return Err(error);
+                }
+                Ok(())
             }
         }
     }
@@ -538,13 +561,11 @@ impl<
                     let Some(index) = self.link_index(handle) else {
                         continue;
                     };
-                    let discovery = &self.links[index].discovery;
-                    return Some(L2capAction::SdpSearch {
-                        handle,
-                        pattern: discovery.pattern(),
-                        attributes: discovery.attributes(),
-                        max_bytes: self.config.sdp_max_bytes,
-                    });
+                    return Some(
+                        self.links[index]
+                            .discovery
+                            .l2cap_action(bt_classic_core::sdp::DiscoveryAction::Search(handle)),
+                    );
                 }
                 QueuedAction::SdpContinue(handle) => {
                     return Some(L2capAction::SdpContinue { handle });
@@ -888,64 +909,14 @@ impl<
         })
     }
 
-    fn on_sdp_record(
-        &mut self,
-        handle: ConnHandle,
-        attributes: bt_classic_core::AttributeList<'_>,
-    ) -> Result<(), Error> {
-        let Some(index) = self.link_index(handle) else {
-            return Ok(());
-        };
-        if !self.links[index].discovery.owns_transaction(handle) {
-            return Ok(());
-        }
-        match pan_sdp::parse_record(attributes) {
-            Ok(info) => {
-                self.links[index].info = Some(info);
-                self.links[index].discovery.on_record(Ok(Some(info)));
-            }
-            Err(_) => {
-                self.links[index]
-                    .discovery
-                    .on_record(Err(DiscoveryError::NotFound));
-            }
-        }
-        Ok(())
-    }
-
-    fn on_sdp_complete(&mut self, handle: ConnHandle) -> Result<(), Error> {
-        let Some(index) = self.link_index(handle) else {
-            return Ok(());
-        };
-        if !self.links[index].discovery.owns_transaction(handle) {
-            return Ok(());
-        }
-        let result = self.links[index]
-            .discovery
-            .on_complete(handle)
-            .map_err(Error::from);
-        self.drain_sdp(index)?;
-        match result {
-            Ok(info) => {
-                self.links[index].info = Some(info);
-                self.begin_connect(index)
-            }
-            Err(error) => {
-                self.links[index].state = PanState::Idle;
-                self.links[index].deadline = None;
-                self.emit(QueuedEvent::Error(error));
-                Err(error)
-            }
-        }
-    }
-
     fn drain_sdp(&mut self, index: usize) -> Result<(), Error> {
         while let Some(action) = self.links[index].discovery.pop_action() {
             let queued = match action {
-                SdpAction::Connect(handle) => QueuedAction::SdpConnect(handle),
-                SdpAction::Search(handle) => QueuedAction::SdpSearch(handle),
-                SdpAction::Continue(handle) => QueuedAction::SdpContinue(handle),
-                SdpAction::Disconnect(handle) => QueuedAction::SdpDisconnect(handle),
+                L2capAction::SdpConnect { handle } => QueuedAction::SdpConnect(handle),
+                L2capAction::SdpSearch { handle, .. } => QueuedAction::SdpSearch(handle),
+                L2capAction::SdpContinue { handle } => QueuedAction::SdpContinue(handle),
+                L2capAction::SdpDisconnect { handle } => QueuedAction::SdpDisconnect(handle),
+                _ => continue,
             };
             self.push_action(queued)?;
         }

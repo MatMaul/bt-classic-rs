@@ -244,6 +244,65 @@ States: `Idle`, `ConnectingL2cap`, `WaitingResponse`, `Parsing`,
 The core has a single per-link SDP client, shared by every profile. Start one
 discovery at a time per link.
 
+## Declarative profile probe
+
+Profiles do not implement the client discovery lifecycle. Each role declares
+one `SdpProbeDescriptor<T, C>` with its search pattern, requested attributes,
+maximum response size, and a callback that decodes and validates one service
+record:
+
+```rust
+pub type SdpProbeDecoder<T, C = ()> =
+    for<'a> fn(AttributeList<'a>, &C) -> Result<Option<T>, DiscoveryError>;
+
+pub struct SdpProbeDescriptor<T: Copy, C: Copy = ()> {
+    pub pattern: &'static [Uuid],
+    pub attributes: &'static [AttributeRange],
+    pub max_bytes: u16,
+    pub decode: SdpProbeDecoder<T, C>,
+}
+```
+
+`C` carries per-facade decoding configuration such as an OBEX bearer
+preference. A descriptor is a plain `Copy` value, so it can be a `const` or
+`static` with no allocation. `SdpProbe<T, C>` owns the bounded state and drives
+the complete lifecycle: connect, search, continuation, completion/failure, and
+disconnect. `handle_event` consumes core events, runs the descriptor's decoder
+for matching `ServiceRecord` events, and reports `Record`, `Complete`, or
+`Ignored`; `pop_action` yields ordinary `L2capAction` values carrying the
+descriptor's parameters. Applying them through `drive_for`/`L2capAction::apply_for`
+with the profile's owner preserves core owner routing, the one-client-per-link
+queue in `PendingSdp`, and deferred/retry ordering. `SdpProbe` implements
+`ActionSource`, so a standalone probe can be driven directly by `drive_for`.
+
+Role and feature validation stays in the profile decoder: returning
+`Ok(None)` or `DiscoveryError::NotFound` rejects a record (for example the
+wrong HSP/HFP role), while other parse failures determine the final
+`DiscoveryError`. `SdpProbe` keeps the low-level `Discovery<T>` state machine
+for callers that need manual record delivery; the `ObexDiscovery` wrapper
+retains its runtime-pattern API on top of the probe.
+
+## Transaction ownership
+
+Each SDP client (and its outbound SDP L2CAP channel) is stamped with the
+`OwnerId` passed to `sdp_connect_for` or to `L2capAction::apply_for` through
+`PendingSdp`. Every SDP client event and the SDP channel's L2CAP events carry
+that owner in `RoutedEvent`, so `dispatch` and `ComposedStack` deliver them
+only to the owning facade. Search, continue, disconnect, and raw requests on a
+transaction owned by another facade fail with `Error::NotOwner`.
+
+The core still allows one SDP client per link. When two profiles start
+discovery on the same link, the first connect wins and the second returns
+`WouldBlock`; `PendingSdp` keeps each deferred operation with its owner,
+deduplicates connects, disconnects, and continuations per owner, and retries
+in order after the first transaction closes its channel. The shared
+`SdpProbe`/`Discovery` state machines also ignore events for handles outside
+their active transaction, so broadcast or legacy fan-out does not cross-talk
+into an idle profile.
+
+Use `poll_routed_event` plus `dispatch` (or `ComposedStack`) for concurrent
+multi-profile SDP use, including in standalone facades and test harnesses.
+
 ## Memory and continuation
 
 - SDP PDUs fit within the L2CAP MTU; the client uses the channel buffers.
@@ -398,6 +457,8 @@ const ATTRIBUTES: &[AttributeRange] = sdp_discovery_attributes![
 ];
 ```
 
+Profiles normally use a `SdpProbeDescriptor` and `SdpProbe` (see
+[Declarative profile probe](#declarative-profile-probe)). The lower-level
 `Discovery` holds a search pattern of up to `MAX_SERVICE_UUIDS` (12) UUIDs.
 `Discovery::new` and `start_with` take a single UUID;
 `start_with_pattern` takes a slice for an AND search where every UUID must
@@ -408,7 +469,10 @@ peer refuses the SDP L2CAP connection) fails the discovery with
 `DiscoveryError::NotFound`, clears queued actions, and returns it to idle so it
 can be retried. `Event::L2capChannelClosed` carries the channel PSM and
 direction so closes of other PSMs, inbound channels, or channels on another
-connection are ignored.
+connection are ignored. `on_record`, `on_complete`, `on_more`, and `on_error`
+ignore events that do not belong to the discovery's active transaction;
+`on_complete` returns `Ok(None)` and `on_error` returns `None` for a foreign
+event.
 
 The universal attribute IDs have a single definition in
 `bt_classic_core::sdp`: `SERVICE_NAME` (`0x0100`), `PROVIDER_NAME` (`0x0102`),

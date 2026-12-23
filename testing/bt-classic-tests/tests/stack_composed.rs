@@ -3,8 +3,8 @@
 #[cfg(feature = "map")]
 use bt_classic::stack::MAP_NOTIFICATION_OWNER;
 use bt_classic::stack::{
-    A2DP_OWNER, AUDIO_OWNER, AVRCP_OWNER, ComposedStack, Config, DefaultComposedStack,
-    HfpRoleConfig, HspRoleConfig, Media, RFCOMM_OWNER, SPP_OWNER,
+    A2DP_OWNER, AUDIO_OWNER, AVRCP_OWNER, ComposedStack, Config, DefaultComposedStack, HFP_OWNER,
+    HSP_OWNER, HfpRoleConfig, HspRoleConfig, Media, RFCOMM_OWNER, SPP_OWNER,
 };
 #[cfg(feature = "sink")]
 use bt_classic::stack::{A2dpRoleConfig, AvrcpRoleConfig};
@@ -58,6 +58,10 @@ struct FakeStack {
     rejects: usize,
     disconnects: usize,
     sco_accepts: usize,
+    sdp_connect_owners: Vec<OwnerId>,
+    sdp_disconnect_owners: Vec<OwnerId>,
+    sdp_search_owners: Vec<OwnerId>,
+    sdp_continue_owners: Vec<OwnerId>,
 }
 
 impl FakeStack {
@@ -73,6 +77,10 @@ impl FakeStack {
             rejects: 0,
             disconnects: 0,
             sco_accepts: 0,
+            sdp_connect_owners: Vec::new(),
+            sdp_disconnect_owners: Vec::new(),
+            sdp_search_owners: Vec::new(),
+            sdp_continue_owners: Vec::new(),
         }
     }
 
@@ -138,6 +146,38 @@ impl HostOps for FakeStack {
     }
 
     fn sdp_continue(&mut self, _handle: ConnHandle) -> Result<(), Error> {
+        Ok(())
+    }
+
+    fn sdp_connect_for(
+        &mut self,
+        _now: bt_core::Instant,
+        _handle: ConnHandle,
+        owner: OwnerId,
+    ) -> Result<(), Error> {
+        self.sdp_connect_owners.push(owner);
+        Ok(())
+    }
+
+    fn sdp_disconnect_for(&mut self, _handle: ConnHandle, owner: OwnerId) -> Result<(), Error> {
+        self.sdp_disconnect_owners.push(owner);
+        Ok(())
+    }
+
+    fn sdp_search_attributes_for(
+        &mut self,
+        _handle: ConnHandle,
+        _pattern: &[Uuid],
+        _attributes: &[AttributeRange],
+        _max_bytes: u16,
+        owner: OwnerId,
+    ) -> Result<(), Error> {
+        self.sdp_search_owners.push(owner);
+        Ok(())
+    }
+
+    fn sdp_continue_for(&mut self, _handle: ConnHandle, owner: OwnerId) -> Result<(), Error> {
+        self.sdp_continue_owners.push(owner);
         Ok(())
     }
 
@@ -397,6 +437,8 @@ fn register_assigns_one_owner_per_profile() {
     assert_ne!(A2DP_OWNER, AVRCP_OWNER);
     assert_ne!(A2DP_OWNER, RFCOMM_OWNER);
     assert_ne!(SPP_OWNER, AUDIO_OWNER);
+    assert_ne!(HFP_OWNER, HSP_OWNER);
+    assert_eq!(HFP_OWNER, AUDIO_OWNER);
 }
 
 #[test]
@@ -699,6 +741,36 @@ fn hfp_and_hsp_share_one_rfcomm_session() {
     fixture.stack.service(now, &mut fixture.fake).unwrap();
     assert!(fixture.stack.hfp().unwrap().is_audio_active());
     assert!(!fixture.stack.hsp().unwrap().is_audio_active());
+}
+
+#[test]
+fn audio_profiles_tag_their_sdp_transactions_with_distinct_owners() {
+    let mut fixture = fixture();
+    let now = bt_core::Instant::ZERO;
+    fixture
+        .stack
+        .handle_event(now, RoutedEvent::new(connected_event(), None))
+        .unwrap();
+
+    fixture
+        .stack
+        .hfp()
+        .unwrap()
+        .connect(now, bt_core::BdAddr::NULL)
+        .unwrap();
+    fixture
+        .stack
+        .hsp()
+        .unwrap()
+        .connect(now, bt_core::BdAddr::NULL)
+        .unwrap();
+    fixture.stack.service(now, &mut fixture.fake).unwrap();
+
+    assert_eq!(
+        fixture.fake.sdp_connect_owners,
+        std::vec![HFP_OWNER, HSP_OWNER],
+        "each audio profile starts its own SDP transaction"
+    );
 }
 
 #[test]

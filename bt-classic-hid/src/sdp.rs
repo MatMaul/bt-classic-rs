@@ -10,7 +10,8 @@
 //! profile crates.
 
 use bt_classic_core::{
-    AttributeList, sdp::ADDITIONAL_PROTOCOL_DESCRIPTOR_LIST, sdp::RecordView, sdp::protocol_psm,
+    AttributeList, AttributeRange, sdp::ADDITIONAL_PROTOCOL_DESCRIPTOR_LIST, sdp::DiscoveryError,
+    sdp::RecordView, sdp::SdpProbe, sdp::SdpProbeDescriptor, sdp::protocol_psm,
 };
 use bt_core::{Uuid, well_known};
 
@@ -399,24 +400,35 @@ fn interrupt_psm(attributes: AttributeList<'_>) -> Option<u16> {
     None
 }
 
-/// The profile's specialization of the shared SDP discovery machine.
-pub(crate) type Discovery = bt_classic_core::sdp::Discovery<RecordInfo>;
-
-pub(crate) use bt_classic_core::sdp::DiscoveryAction as SdpAction;
-pub(crate) use bt_classic_core::sdp::DiscoveryError;
-
-static DISCOVERY_ATTRIBUTES: &[bt_classic_core::sdp::AttributeRange] = bt_classic_core::sdp_discovery_attributes![
-    bt_classic_core::sdp::AttributeRange::single(ADDITIONAL_PROTOCOL_DESCRIPTOR_LIST),
-    bt_classic_core::sdp::AttributeRange {
+static DISCOVERY_ATTRIBUTES: &[AttributeRange] = bt_classic_core::sdp_discovery_attributes![
+    AttributeRange::single(ADDITIONAL_PROTOCOL_DESCRIPTOR_LIST),
+    AttributeRange {
         start: HID_DEVICE_RELEASE_NUMBER,
         end: HID_BOOT_DEVICE,
     },
 ];
 
-/// Creates an idle HID service discovery.
+fn decode_record(
+    attributes: AttributeList<'_>,
+    _context: &(),
+) -> Result<Option<RecordInfo>, DiscoveryError> {
+    parse_record(attributes)
+        .map(|info| info.usable_for_client().then_some(info))
+        .map_err(|_| DiscoveryError::NotFound)
+}
+
+/// Declarative HID host client-side SDP probe descriptor.
+pub(crate) const DISCOVERY_DESCRIPTOR: SdpProbeDescriptor<RecordInfo> = SdpProbeDescriptor::new(
+    &[HUMAN_INTERFACE_DEVICE],
+    DISCOVERY_ATTRIBUTES,
+    512,
+    decode_record,
+);
+
+/// Creates an idle HID service discovery probe.
 #[must_use]
-pub(crate) const fn discovery() -> Discovery {
-    Discovery::new(HUMAN_INTERFACE_DEVICE, DISCOVERY_ATTRIBUTES)
+pub(crate) const fn discovery() -> SdpProbe<RecordInfo> {
+    SdpProbe::new(DISCOVERY_DESCRIPTOR)
 }
 
 #[cfg(test)]

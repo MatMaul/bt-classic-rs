@@ -6,7 +6,7 @@ use bt_core::{debug, info, warn};
 use bt_classic_core::pcm::PcmRing;
 use bt_classic_core::{
     CoreEventHandler, Event, HostOps, L2capAction, L2capEvent, LinkEvent, OwnerId, Psm, Registrar,
-    Timeline,
+    Timeline, sdp::SdpProbe, sdp::SdpProbeOutcome,
 };
 use bt_classic_sbc::{Encoder, Preferences};
 use bt_core::collections::Deque;
@@ -16,7 +16,7 @@ use crate::START_RETRY;
 use crate::avdtp::{self, MediaType, SepType, Session, SessionConfig, StreamState};
 use crate::error::Error;
 use crate::profile::{
-    A2dpEvent, CodecConfig, Deferred, MAX_EVENTS, MAX_SBC_CAPABILITIES_LEN, MediaTx, SdpDiscovery,
+    A2dpEvent, CodecConfig, Deferred, MAX_EVENTS, MAX_SBC_CAPABILITIES_LEN, MediaTx,
     encode_reconfigure_sbc_capabilities, encode_sbc_capabilities,
 };
 use crate::rtp;
@@ -181,7 +181,7 @@ impl SourceConfig {
 pub struct A2dpSource<'a, const MEDIA_LEN: usize = DEFAULT_MEDIA_LEN> {
     config: SourceConfig,
     avdtp: Session,
-    discovery: SdpDiscovery,
+    discovery: SdpProbe<RecordInfo>,
     local_seid: u8,
     remote_seid: Option<u8>,
     /// Remote endpoints already probed while looking for an SBC-capable sink.
@@ -224,7 +224,7 @@ impl<'a, const MEDIA_LEN: usize> A2dpSource<'a, MEDIA_LEN> {
         let mut source = Self {
             config,
             avdtp,
-            discovery: SdpDiscovery::new(true),
+            discovery: crate::sdp::source_probe(),
             local_seid: 0,
             remote_seid: None,
             tried_seps: 0,
@@ -776,15 +776,15 @@ impl<'a, const MEDIA_LEN: usize> A2dpSource<'a, MEDIA_LEN> {
         }
 
         if self.is_sdp_input(event) {
-            match self.discovery.handle_input(event) {
-                Ok(Some(info)) => {
+            match self.discovery.handle_event(event) {
+                Ok(SdpProbeOutcome::Complete { info, .. }) => {
                     self.remote_record = Some(info);
                     if let Some(handle) = self.handle {
                         let _ = self.begin_signaling(handle);
                     }
                 }
-                Ok(None) => {}
-                Err(error) => self.handle_discovery_error(error),
+                Ok(SdpProbeOutcome::Record { .. } | SdpProbeOutcome::Ignored) => {}
+                Err(error) => self.handle_discovery_error(error.into()),
             }
             return Ok(());
         }
@@ -819,7 +819,7 @@ impl<'a, const MEDIA_LEN: usize> A2dpSource<'a, MEDIA_LEN> {
                 Ok(())
             }
             Err(error) => {
-                self.fail(error);
+                self.fail(error.into());
                 Ok(())
             }
         }

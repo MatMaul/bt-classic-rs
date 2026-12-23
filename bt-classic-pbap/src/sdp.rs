@@ -5,7 +5,10 @@
 //! `SupportedFeatures` attribute. The records use the PBAP record-handle range
 //! so they compose with the other profiles.
 
-use bt_classic_core::{AttributeList, sdp::RecordView};
+use bt_classic_core::{
+    AttributeList, AttributeRange, sdp::DiscoveryError, sdp::RecordView, sdp::SdpProbe,
+    sdp::SdpProbeDescriptor,
+};
 use bt_classic_obex::sdp::{Bearer, BearerInfo, BearerPreference};
 use bt_classic_rfcomm::ServerChannel;
 use bt_core::{Uuid, well_known};
@@ -224,25 +227,37 @@ pub fn parse_record_with_preference(
     Ok(info)
 }
 
-/// The profile's specialization of the shared OBEX discovery driver.
-pub(crate) type Discovery = bt_classic_obex::sdp::ObexDiscovery<RecordInfo>;
+/// The profile's specialization of the shared core SDP probe.
+pub(crate) type Discovery = SdpProbe<RecordInfo, BearerPreference>;
 
-pub(crate) use bt_classic_core::sdp::DiscoveryError;
-
-static DISCOVERY_ATTRIBUTES: &[bt_classic_core::sdp::AttributeRange] = bt_classic_core::sdp_discovery_attributes![
-    bt_classic_core::sdp::AttributeRange::single(ADDITIONAL_PROTOCOL_DESCRIPTOR_LIST),
-    bt_classic_core::sdp::AttributeRange::single(SUPPORTED_FEATURES_ATTRIBUTE),
-    bt_classic_core::sdp::AttributeRange::single(GOEP_L2CAP_PSM_ATTRIBUTE),
+static DISCOVERY_ATTRIBUTES: &[AttributeRange] = bt_classic_core::sdp_discovery_attributes![
+    AttributeRange::single(ADDITIONAL_PROTOCOL_DESCRIPTOR_LIST),
+    AttributeRange::single(SUPPORTED_FEATURES_ATTRIBUTE),
+    AttributeRange::single(GOEP_L2CAP_PSM_ATTRIBUTE),
 ];
 
-/// Creates an idle PBAP client discovery.
-#[must_use]
-pub(crate) const fn discovery(max_bytes: u16) -> Discovery {
-    Discovery::new(
-        well_known::PHONEBOOK_ACCESS_PSE,
+fn decode_record(
+    attributes: AttributeList<'_>,
+    preference: &BearerPreference,
+) -> Result<Option<RecordInfo>, DiscoveryError> {
+    parse_record_with_preference(attributes, *preference)
+        .map(|info| info.usable_for_client().then_some(info))
+        .map_err(|_| DiscoveryError::NotFound)
+}
+
+/// Declarative PBAP client-side SDP probe descriptor.
+pub(crate) const DISCOVERY_DESCRIPTOR: SdpProbeDescriptor<RecordInfo, BearerPreference> =
+    SdpProbeDescriptor::new(
+        &[well_known::PHONEBOOK_ACCESS_PSE],
         DISCOVERY_ATTRIBUTES,
-        max_bytes,
-    )
+        512,
+        decode_record,
+    );
+
+/// Creates an idle PBAP client discovery probe.
+#[must_use]
+pub(crate) const fn discovery(max_bytes: u16, preference: BearerPreference) -> Discovery {
+    SdpProbe::with_context(DISCOVERY_DESCRIPTOR, preference).with_max_bytes(max_bytes)
 }
 
 /// Returns the SDP UUID searched by a client.
@@ -290,7 +305,7 @@ mod tests {
 
     #[test]
     fn discovery_uses_the_pse_uuid() {
-        let machine = discovery(512);
+        let machine = discovery(512, BearerPreference::PreferL2cap);
         assert_eq!(machine.pattern(), &[PSE]);
         assert!(PSE.matches(Uuid::Uuid16(0x112f)));
         assert!(PCE.matches(Uuid::Uuid16(0x112e)));
@@ -377,7 +392,7 @@ mod tests {
         use bt_core::ConnHandle;
 
         let handle = ConnHandle::new(0x0001).unwrap();
-        let mut discovery = discovery(512);
+        let mut discovery = discovery(512, BearerPreference::PreferL2cap);
         discovery.start(handle).unwrap();
         assert_eq!(
             discovery.pop_action(),

@@ -64,17 +64,17 @@ Per-unit costs:
 | `ObexL2capTransport` | 304 | L2CAP policy/lifecycle only; no session |
 | `ObexRfcommTransport` | 656 | Reassembly buffer and RFCOMM policy only; no session |
 | `DualBearer` | 968 | Two transports plus active-bearer state; no session |
-| `BipClient` | 6,944 | `ObexSession` + `ObexDiscovery` |
+| `BipClient` | 6,944 | `ObexSession` + `SdpProbe` |
 | `BipServer` | 6,832 | `ObexSession` |
-| `PbapClient` | 8,784 | One `ObexSession` + two transports + `ObexDiscovery` |
+| `PbapClient` | 8,784 | One `ObexSession` + two transports + `SdpProbe` |
 | `PbapServer` (dual) | 8,528 | One `ObexSession` + `DualBearer` + profile state |
 | `PbapL2capServer` | 7,864 | One `ObexSession` + L2CAP transport |
 | `PbapRfcommServer` | 8,216 | One `ObexSession` + RFCOMM transport |
-| `MapClient` | 8,784 | One `ObexSession` + two transports + `ObexDiscovery` |
+| `MapClient` | 8,784 | One `ObexSession` + two transports + `SdpProbe` |
 | `MapServer` (dual) | 8,528 | One `ObexSession` + `DualBearer` + profile state |
 | `MapL2capServer` | 7,864 | One `ObexSession` + L2CAP transport |
 | `MapRfcommServer` | 8,216 | One `ObexSession` + RFCOMM transport |
-| `MapNotificationClient` | 8,648 | One `ObexSession` + two transports + `ObexDiscovery` |
+| `MapNotificationClient` | 8,648 | One `ObexSession` + two transports + `SdpProbe` |
 | `MapNotificationServer` (dual) | 8,528 | One `ObexSession` + `DualBearer` + profile state |
 | `MapNotificationL2capServer` | 7,864 | One `ObexSession` + L2CAP transport |
 | `MapNotificationRfcommServer` | 8,216 | One `ObexSession` + RFCOMM transport |

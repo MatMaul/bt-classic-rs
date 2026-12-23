@@ -99,7 +99,8 @@ impl L2capAction<'_> {
     /// before the action reaches the stack. `SdpSearch` and `SdpContinue`
     /// return the core error, and all variants queue [`Error::WouldBlock`] in
     /// `pending` for a later retry. `SdpDisconnect` also treats `NotFound` as a
-    /// no-op.
+    /// no-op. SDP actions run as an unowned transaction; use [`Self::apply_for`]
+    /// when the action belongs to a profile facade.
     pub fn apply<S: HostOps>(
         self,
         stack: &mut S,
@@ -114,7 +115,10 @@ impl L2capAction<'_> {
     /// Channel-scoped variants are rejected with [`Error::NotOwner`] when the
     /// channel belongs to another facade. A connect assigns the new channel to
     /// `owner`. Accept and reject may claim a channel that has no owner yet;
-    /// send and disconnect require the channel to belong to `owner`.
+    /// send and disconnect require the channel to belong to `owner`. SDP
+    /// actions stamp the SDP client and its L2CAP channel with `owner`, and
+    /// search, continue, and disconnect require the transaction to belong to
+    /// `owner`.
     pub fn apply_for<S: HostOps>(
         self,
         owner: OwnerId,
@@ -123,7 +127,7 @@ impl L2capAction<'_> {
         pending: &mut PendingActions,
     ) -> Result<(), Error> {
         match self {
-            Self::SdpConnect { handle } => pending.sdp.connect(stack, now, handle),
+            Self::SdpConnect { handle } => pending.sdp.connect_for(stack, now, handle, owner),
             Self::SdpSearch {
                 handle,
                 pattern,
@@ -131,9 +135,11 @@ impl L2capAction<'_> {
                 max_bytes,
             } => pending
                 .sdp
-                .search_attributes(stack, now, handle, pattern, attributes, max_bytes),
-            Self::SdpContinue { handle } => pending.sdp.continue_transaction(stack, now, handle),
-            Self::SdpDisconnect { handle } => pending.sdp.disconnect(stack, handle),
+                .search_attributes_for(stack, now, handle, pattern, attributes, max_bytes, owner),
+            Self::SdpContinue { handle } => pending
+                .sdp
+                .continue_transaction_for(stack, now, handle, owner),
+            Self::SdpDisconnect { handle } => pending.sdp.disconnect_for(stack, handle, owner),
             Self::Connect {
                 handle,
                 psm,

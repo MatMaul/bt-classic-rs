@@ -1,7 +1,7 @@
 //! A2DP action application, event mapping, and shared test configuration.
 
 use bt_classic_a2dp::SinkConfig;
-use bt_classic_core::{DefaultHost, ErtmParams, L2capAction, L2capModeMask, PsmPolicy};
+use bt_classic_core::{DefaultHost, ErtmParams, L2capAction, L2capModeMask, OwnerId, PsmPolicy};
 use bt_classic_sbc::{
     AllocationMethod, BitpoolPolicy, Blocks, Capabilities, ChannelMode, Config as SbcConfig,
     Preferences, SamplingFrequency, Subbands,
@@ -57,6 +57,17 @@ pub fn apply_action(
     pending: &mut PendingL2cap,
 ) -> Result<(), String> {
     l2cap::apply_action(stack, now, action, pending)
+}
+
+/// Applies one A2DP facade action on behalf of `owner`.
+pub fn apply_action_for(
+    stack: &mut DefaultHost,
+    now: Instant,
+    action: L2capAction<'_>,
+    pending: &mut PendingL2cap,
+    owner: OwnerId,
+) -> Result<(), String> {
+    l2cap::apply_action_for(stack, now, action, pending, owner)
 }
 
 /// Rebuilds the core event a facade consumes from an owned record.

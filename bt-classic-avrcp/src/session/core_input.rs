@@ -64,8 +64,8 @@ impl<
         if self.role != AvrcpRole::Controller {
             return Ok(());
         }
-        match sdp::handle_input(&mut self.discovery, event) {
-            Ok(Some(info)) => {
+        match self.discovery.handle_event(event) {
+            Ok(SdpProbeOutcome::Complete { info, .. }) => {
                 self.peer_features = info.features;
                 self.peer_version = info.profile_version;
                 let Some(handle) = self.handle else {
@@ -83,8 +83,9 @@ impl<
                 self.peer_cover_art_psm = info.cover_art_psm;
                 self.begin_control(handle, psm, info.browsing_psm)
             }
-            Ok(None) => Ok(()),
+            Ok(SdpProbeOutcome::Record { .. } | SdpProbeOutcome::Ignored) => Ok(()),
             Err(error) => {
+                let error = Error::from(error);
                 if self.config.control_psm_fallback
                     && self.state == AvrcpState::Discovering
                     && !self.control.is_open()
@@ -149,17 +150,7 @@ impl<
 
     pub(crate) fn poll_action(&mut self) -> Option<L2capAction<'_>> {
         if let Some(action) = self.discovery.pop_action() {
-            return Some(match action {
-                SdpAction::Connect(handle) => L2capAction::SdpConnect { handle },
-                SdpAction::Search(handle) => L2capAction::SdpSearch {
-                    handle,
-                    pattern: self.discovery.pattern(),
-                    attributes: self.discovery.attributes(),
-                    max_bytes: self.config.sdp_max_bytes,
-                },
-                SdpAction::Continue(handle) => L2capAction::SdpContinue { handle },
-                SdpAction::Disconnect(handle) => L2capAction::SdpDisconnect { handle },
-            });
+            return Some(action);
         }
 
         if let Some(action) = self.actions.pop_front() {

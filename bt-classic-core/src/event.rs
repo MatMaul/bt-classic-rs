@@ -604,9 +604,10 @@ pub enum Event<'a> {
 /// An application event together with the facade that owns it.
 ///
 /// The core stamps channel-scoped L2CAP events with the [`OwnerId`] assigned
-/// to their PSM or channel. Link, GAP, SDP, SCO, and other broadcast events
-/// have no owner. Use [`crate::dispatch`] to deliver a routed event to the
-/// facades that should see it.
+/// to their PSM or channel, and SDP client and SDP-channel events with the
+/// owner of their transaction. Link, GAP, SCO, and other broadcast events have
+/// no owner. Use [`crate::dispatch`] to deliver a routed event to the facades
+/// that should see it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct RoutedEvent<'a> {

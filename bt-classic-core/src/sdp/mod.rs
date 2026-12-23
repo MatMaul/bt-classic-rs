@@ -112,6 +112,7 @@ mod discovery;
 mod element;
 mod error;
 pub mod pdu;
+mod probe;
 mod record;
 pub mod server;
 mod service;
@@ -137,6 +138,7 @@ pub use pdu::{
     ServiceSearchAttributeResponse, ServiceSearchRequest, ServiceSearchResponse, UuidIter,
     UuidList, normalize_attribute_ranges,
 };
+pub use probe::{SdpProbe, SdpProbeDecoder, SdpProbeDescriptor, SdpProbeOutcome};
 pub use record::RecordView;
 pub use server::{
     ADDITIONAL_PROTOCOL_DESCRIPTOR_LIST, APPLICATION_RECORD_HANDLE_MIN, Attribute,

@@ -10,14 +10,16 @@
 //! use SPP alone. A shared session must have routing enabled (the composed
 //! stack disables `auto_accept` and routes inbound DLCs by server channel).
 
-use bt_classic_core::{Event, HostOps, L2capAction, LinkEvent, SecurityState};
+use bt_classic_core::{
+    Event, HostOps, L2capAction, LinkEvent, SecurityState, sdp::SdpProbe, sdp::SdpProbeOutcome,
+};
 use bt_classic_rfcomm::{MAX_DATA_EVENT, RfcommEvent, RfcommSession, ServerChannel, frame};
 use bt_core::collections::Deque;
 use bt_core::{BdAddr, ConnHandle, Error as CoreError, Instant, Status};
 
 use crate::error::Error;
 use crate::profile::{SppConfig, SppEvent, SppState};
-use crate::sdp::{self, Discovery, RecordInfo, SdpAction};
+use crate::sdp::{self, RecordInfo};
 
 #[derive(Clone, Copy, Debug)]
 enum QueuedEvent {
@@ -84,7 +86,7 @@ enum RfcommStep {
 pub struct SppCore<const MAX_EVENTS: usize = 16> {
     config: SppConfig,
     now: Instant,
-    discovery: Discovery,
+    discovery: SdpProbe<RecordInfo>,
     state: SppState,
     handle: Option<ConnHandle>,
     addr: Option<BdAddr>,
@@ -112,7 +114,7 @@ impl<const MAX_EVENTS: usize> SppCore<MAX_EVENTS> {
         Ok(Self {
             config,
             now: Instant::ZERO,
-            discovery: sdp::discovery(),
+            discovery: sdp::discovery().with_max_bytes(config.sdp_max_bytes),
             state: SppState::Idle,
             handle: None,
             addr: None,
@@ -412,21 +414,7 @@ impl<const MAX_EVENTS: usize> SppCore<MAX_EVENTS> {
     /// RFCOMM lifecycle and data actions are emitted by the shared session, not
     /// by this core.
     pub fn poll_action(&mut self) -> Option<L2capAction<'_>> {
-        if self.discovery.has_action() {
-            let action = self.discovery.pop_action()?;
-            return Some(match action {
-                SdpAction::Connect(handle) => L2capAction::SdpConnect { handle },
-                SdpAction::Search(handle) => L2capAction::SdpSearch {
-                    handle,
-                    pattern: self.discovery.pattern(),
-                    attributes: self.discovery.attributes(),
-                    max_bytes: self.config.sdp_max_bytes,
-                },
-                SdpAction::Continue(handle) => L2capAction::SdpContinue { handle },
-                SdpAction::Disconnect(handle) => L2capAction::SdpDisconnect { handle },
-            });
-        }
-        None
+        self.discovery.pop_action()
     }
 
     /// Returns whether an SDP action is queued.
@@ -532,12 +520,11 @@ impl<const MAX_EVENTS: usize> SppCore<MAX_EVENTS> {
             }
         }
 
-        // Ignore the SDP channel lifecycle that the shared session also sees;
-        // the discovery only consumes service records and completion events.
-        match sdp::handle_input(&mut self.discovery, event) {
-            Ok(Some(info)) => self.on_record(info, rfcomm)?,
-            Ok(None) => {}
+        match self.discovery.handle_event(event) {
+            Ok(SdpProbeOutcome::Complete { info, .. }) => self.on_record(info, rfcomm)?,
+            Ok(SdpProbeOutcome::Record { .. } | SdpProbeOutcome::Ignored) => {}
             Err(error) => {
+                let error = Error::from(error);
                 self.emit(QueuedEvent::Error(error));
                 return Err(error);
             }

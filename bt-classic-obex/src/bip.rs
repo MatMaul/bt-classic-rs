@@ -8,7 +8,7 @@
 
 use bt_classic_core::{
     CoreEventHandler, Event, HostOps, L2capAction, L2capEvent, LinkEvent, Listening, OwnerId,
-    Registrar, SdpEvent, SecurityRequirements, Timeline, sdp::SDP_PSM,
+    Registrar, SecurityRequirements, Timeline, sdp::SDP_PSM, sdp::SdpProbe, sdp::SdpProbeOutcome,
 };
 use bt_core::{ConnHandle, Instant, Status, Uuid, well_known};
 
@@ -315,7 +315,8 @@ pub struct BipClient<
 > {
     core: ObexSession<PACKET, BODY, EVENTS, OUT>,
     transport: ObexL2capTransport<PACKET, BODY, ACTIONS, EVENTS, OUT>,
-    discovery: sdp::ObexDiscovery<sdp::RecordInfo>,
+    discovery: SdpProbe<sdp::RecordInfo>,
+    discovery_uuid: Uuid,
     handle: Option<ConnHandle>,
     error: Option<Error>,
     now: Instant,
@@ -357,11 +358,8 @@ impl<
         Ok(Self {
             core,
             transport,
-            discovery: sdp::ObexDiscovery::new(
-                config.discovery_uuid,
-                sdp::DISCOVERY_ATTRIBUTES,
-                config.sdp_max_bytes,
-            ),
+            discovery: sdp::bip_discovery().with_max_bytes(config.sdp_max_bytes),
+            discovery_uuid: config.discovery_uuid,
             handle: None,
             error: None,
             now: Instant::ZERO,
@@ -385,7 +383,9 @@ impl<
         }
         self.handle = Some(handle);
         self.error = None;
-        self.discovery.start(handle).map_err(Error::from)
+        self.discovery
+            .start_with(handle, self.discovery_uuid)
+            .map_err(Error::from)
     }
 
     /// Connects to a known cover-art OBEX PSM.
@@ -613,8 +613,17 @@ impl<
             }
             _ => {}
         }
-        if let Some(sdp) = event.sdp() {
-            self.handle_sdp(sdp)?;
+        if event.sdp().is_some() {
+            match self.discovery.handle_event(event) {
+                Ok(SdpProbeOutcome::Complete { handle, info }) => {
+                    let psm = info.l2cap_psm.unwrap_or(sdp::PSM);
+                    self.handle = Some(handle);
+                    self.transport
+                        .connect_direct(&mut self.core, self.now, handle, psm)?;
+                }
+                Ok(SdpProbeOutcome::Record { .. } | SdpProbeOutcome::Ignored) => {}
+                Err(error) => self.error = Some(error.into()),
+            }
         }
         Ok(())
     }
@@ -636,52 +645,6 @@ impl<
                 self.discovery.abort(handle);
             } else {
                 self.discovery.reset();
-            }
-        }
-    }
-
-    fn handle_sdp(&mut self, event: SdpEvent<'_>) -> Result<(), Error> {
-        let handle = match event {
-            SdpEvent::ServiceRecord { handle, .. }
-            | SdpEvent::Complete { handle, .. }
-            | SdpEvent::More { handle }
-            | SdpEvent::Error { handle, .. } => handle,
-        };
-        if !self.discovery.owns_transaction(handle) {
-            return Ok(());
-        }
-        match event {
-            SdpEvent::ServiceRecord { attributes, .. } => {
-                self.discovery.on_record(
-                    sdp::parse_record(attributes)
-                        .map(|info| info.usable_for_l2cap().then_some(info))
-                        .map_err(|_| sdp::DiscoveryError::NotFound),
-                );
-                Ok(())
-            }
-            SdpEvent::More { handle } => {
-                self.discovery.on_more(handle);
-                Ok(())
-            }
-            SdpEvent::Complete { handle, .. } => {
-                let result = self.discovery.on_complete(handle).map_err(Error::from);
-                match result {
-                    Ok(info) => {
-                        let psm = info.l2cap_psm.unwrap_or(sdp::PSM);
-                        self.handle = Some(handle);
-                        self.transport
-                            .connect_direct(&mut self.core, self.now, handle, psm)
-                    }
-                    Err(error) => {
-                        self.error = Some(error);
-                        Ok(())
-                    }
-                }
-            }
-            SdpEvent::Error { handle, error } => {
-                let _ = self.discovery.on_error(handle, error);
-                self.error = Some(Error::Sdp(error));
-                Ok(())
             }
         }
     }

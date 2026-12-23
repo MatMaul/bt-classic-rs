@@ -10,13 +10,15 @@ impl<'a, const SCO_PACKET: usize, const EVENTS: usize> Engine<'a, SCO_PACKET, EV
     ) -> Result<Self, Error> {
         config.validate()?;
         let (tx_pcm, rx_pcm) = pcm.into_parts();
+        let discovery = match role {
+            HspRole::Headset => discovery(),
+            HspRole::AudioGateway => sdp::discovery_for_audio_gateway(),
+        }
+        .with_max_bytes(config.sdp_max_bytes);
         Ok(Self {
             role,
             config,
-            discovery: match role {
-                HspRole::Headset => discovery(),
-                HspRole::AudioGateway => sdp::discovery_for_audio_gateway(),
-            },
+            discovery,
             at: AtParser::new(),
             at_tx: ByteQueue::new(),
             now: Instant::ZERO,

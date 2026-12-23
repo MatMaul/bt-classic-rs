@@ -9,8 +9,7 @@
 //! profile crates.
 
 use bt_classic_core::{
-    AttributeList, Event, L2capEvent, SdpEvent, sdp::Discovery as CoreDiscovery,
-    sdp::DiscoveryError, sdp::RecordView,
+    AttributeList, sdp::DiscoveryError, sdp::RecordView, sdp::SdpProbe, sdp::SdpProbeDescriptor,
 };
 use bt_core::{Uuid, well_known};
 
@@ -122,78 +121,26 @@ pub fn parse_record(attributes: AttributeList<'_>) -> Result<RecordInfo, Error> 
     })
 }
 
-/// The profile's specialization of the shared SDP discovery machine.
-pub(crate) type Discovery = CoreDiscovery<RecordInfo>;
+static DISCOVERY_ATTRIBUTES: &[bt_classic_core::sdp::AttributeRange] =
+    bt_classic_core::sdp_discovery_attributes![];
 
-pub(crate) use bt_classic_core::sdp::DiscoveryAction as SdpAction;
-
-/// Creates an idle SPP service discovery.
-#[must_use]
-pub(crate) const fn discovery() -> Discovery {
-    Discovery::new(SPP_PROFILE, bt_classic_core::sdp_discovery_attributes![])
+fn decode_record(
+    attributes: AttributeList<'_>,
+    _context: &(),
+) -> Result<Option<RecordInfo>, DiscoveryError> {
+    parse_record(attributes)
+        .map(Some)
+        .map_err(|_| DiscoveryError::NotFound)
 }
 
-/// Feeds one core event to `discovery`.
-pub(crate) fn handle_input(
-    discovery: &mut Discovery,
-    event: &Event<'_>,
-) -> Result<Option<RecordInfo>, Error> {
-    if let Some(l2cap) = event.l2cap() {
-        return match l2cap {
-            L2capEvent::Opened {
-                handle,
-                cid,
-                psm,
-                direction,
-                ..
-            } => {
-                discovery.on_channel_opened(handle, cid, psm, direction);
-                Ok(None)
-            }
-            L2capEvent::Closed {
-                handle,
-                cid,
-                psm,
-                direction,
-                ..
-            } => {
-                discovery.on_channel_closed(handle, cid, psm, direction)?;
-                Ok(None)
-            }
-            _ => Ok(None),
-        };
-    }
+/// Declarative SPP client-side SDP probe descriptor.
+pub(crate) const DISCOVERY_DESCRIPTOR: SdpProbeDescriptor<RecordInfo> =
+    SdpProbeDescriptor::new(&[SPP_PROFILE], DISCOVERY_ATTRIBUTES, 672, decode_record);
 
-    let Some(sdp) = event.sdp() else {
-        return Ok(None);
-    };
-    let handle = match sdp {
-        SdpEvent::ServiceRecord { handle, .. }
-        | SdpEvent::Complete { handle, .. }
-        | SdpEvent::More { handle }
-        | SdpEvent::Error { handle, .. } => handle,
-    };
-    if !discovery.owns_transaction(handle) {
-        return Ok(None);
-    }
-    match sdp {
-        SdpEvent::ServiceRecord { attributes, .. } => {
-            discovery.on_record(
-                parse_record(attributes)
-                    .map(Some)
-                    .map_err(|_| DiscoveryError::NotFound),
-            );
-            Ok(None)
-        }
-        SdpEvent::Complete { handle, .. } => {
-            discovery.on_complete(handle).map(Some).map_err(Error::from)
-        }
-        SdpEvent::More { handle } => {
-            discovery.on_more(handle);
-            Ok(None)
-        }
-        SdpEvent::Error { handle, error } => Err(Error::from(discovery.on_error(handle, error))),
-    }
+/// Creates an idle SPP service discovery probe.
+#[must_use]
+pub(crate) const fn discovery() -> SdpProbe<RecordInfo> {
+    SdpProbe::new(DISCOVERY_DESCRIPTOR)
 }
 
 #[cfg(test)]

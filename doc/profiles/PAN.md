@@ -10,7 +10,8 @@ handshake, Ethernet frame transport, and filters.
 - **BNEP** (`bnep.rs`) runs over one L2CAP channel on PSM `0x000F` and
   multiplexes Ethernet frames and control messages.
 - **SDP** (`sdp.rs`) provides the NAP (`0x1116`), GN (`0x1117`), and PANU
-  (`0x1115`) records, record parsing, and the shared discovery machine.
+  (`0x1115`) records, record parsing, and the core declarative SDP probe
+  descriptor.
 - **`Pan`** (`session.rs`) owns the SDP/L2CAP lifecycle, the setup handshake,
   filters, and the application event/action queues.
 

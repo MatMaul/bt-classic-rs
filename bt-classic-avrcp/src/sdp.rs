@@ -10,8 +10,8 @@
 //! Target (`0x110C`).
 
 use bt_classic_core::{
-    AttributeList, Event, L2capEvent, SdpEvent, sdp::Discovery as CoreDiscovery,
-    sdp::DiscoveryError, sdp::RecordView, sdp::protocol_psm,
+    AttributeList, AttributeRange, sdp::DiscoveryError, sdp::RecordView, sdp::SdpProbe,
+    sdp::SdpProbeDescriptor, sdp::protocol_psm,
 };
 use bt_core::{Uuid, well_known};
 
@@ -435,82 +435,28 @@ pub fn parse_record(attributes: AttributeList<'_>) -> Result<RecordInfo, Error> 
     Ok(info)
 }
 
-/// The profile's specialization of the shared SDP discovery machine.
-pub(crate) type Discovery = CoreDiscovery<RecordInfo>;
+static DISCOVERY_ATTRIBUTES: &[AttributeRange] =
+    bt_classic_core::sdp_discovery_attributes![AttributeRange::single(
+        ADDITIONAL_PROTOCOL_DESCRIPTOR_LIST
+    ),];
 
-pub(crate) use bt_classic_core::sdp::DiscoveryAction as SdpAction;
-
-/// Creates an idle controller-side discovery.
-#[must_use]
-pub(crate) const fn discovery() -> Discovery {
-    Discovery::new(
-        well_known::AVRCP_TARGET,
-        bt_classic_core::sdp_discovery_attributes![bt_classic_core::sdp::AttributeRange::single(
-            ADDITIONAL_PROTOCOL_DESCRIPTOR_LIST
-        ),],
-    )
+fn decode_record(
+    attributes: AttributeList<'_>,
+    _context: &(),
+) -> Result<Option<RecordInfo>, DiscoveryError> {
+    parse_record(attributes)
+        .map(|info| info.usable_for_controller().then_some(info))
+        .map_err(|_| DiscoveryError::NotFound)
 }
 
-/// Feeds one core event to `discovery`.
-pub(crate) fn handle_input(
-    discovery: &mut Discovery,
-    event: &Event<'_>,
-) -> Result<Option<RecordInfo>, Error> {
-    if let Some(l2cap) = event.l2cap() {
-        return match l2cap {
-            L2capEvent::Opened {
-                handle,
-                cid,
-                psm,
-                direction,
-                ..
-            } => {
-                discovery.on_channel_opened(handle, cid, psm, direction);
-                Ok(None)
-            }
-            L2capEvent::Closed {
-                handle,
-                cid,
-                psm,
-                direction,
-                ..
-            } => {
-                discovery.on_channel_closed(handle, cid, psm, direction)?;
-                Ok(None)
-            }
-            _ => Ok(None),
-        };
-    }
-    let Some(sdp) = event.sdp() else {
-        return Ok(None);
-    };
-    let handle = match sdp {
-        SdpEvent::ServiceRecord { handle, .. }
-        | SdpEvent::Complete { handle, .. }
-        | SdpEvent::More { handle }
-        | SdpEvent::Error { handle, .. } => handle,
-    };
-    if !discovery.owns_transaction(handle) {
-        return Ok(None);
-    }
-    match sdp {
-        SdpEvent::ServiceRecord { attributes, .. } => {
-            discovery.on_record(
-                parse_record(attributes)
-                    .map(|info| info.usable_for_controller().then_some(info))
-                    .map_err(|_| DiscoveryError::NotFound),
-            );
-            Ok(None)
-        }
-        SdpEvent::Complete { handle, .. } => {
-            discovery.on_complete(handle).map(Some).map_err(Error::from)
-        }
-        SdpEvent::More { handle } => {
-            discovery.on_more(handle);
-            Ok(None)
-        }
-        SdpEvent::Error { handle, error } => Err(Error::from(discovery.on_error(handle, error))),
-    }
+/// Declarative AVRCP controller-side SDP probe descriptor.
+pub(crate) const DISCOVERY_DESCRIPTOR: SdpProbeDescriptor<RecordInfo> =
+    SdpProbeDescriptor::new(&[AVRCP_TARGET], DISCOVERY_ATTRIBUTES, 512, decode_record);
+
+/// Creates an idle controller-side discovery probe.
+#[must_use]
+pub(crate) const fn discovery() -> SdpProbe<RecordInfo> {
+    SdpProbe::new(DISCOVERY_DESCRIPTOR)
 }
 
 #[cfg(test)]
@@ -524,36 +470,38 @@ mod tests {
     fn failed_discovery_releases_the_sdp_channel() {
         let mut machine = discovery();
         machine.start(HANDLE).unwrap();
-        assert_eq!(machine.pop_action(), Some(SdpAction::Connect(HANDLE)));
-        handle_input(
-            &mut machine,
-            &Event::L2capChannelOpened {
+        assert_eq!(
+            machine.pop_action(),
+            Some(bt_classic_core::L2capAction::SdpConnect { handle: HANDLE })
+        );
+        machine
+            .handle_event(&bt_classic_core::Event::L2capChannelOpened {
                 handle: HANDLE,
                 cid: bt_classic_core::ChannelId::new(0x40).unwrap(),
                 psm: bt_classic_core::sdp::SDP_PSM,
                 mtu: 672,
                 direction: bt_classic_core::ChannelDirection::Outbound,
-            },
-        )
-        .unwrap();
-        assert_eq!(machine.pop_action(), Some(SdpAction::Search(HANDLE)));
+            })
+            .unwrap();
+        assert!(matches!(
+            machine.pop_action(),
+            Some(bt_classic_core::L2capAction::SdpSearch { .. })
+        ));
 
-        let error = handle_input(
-            &mut machine,
-            &Event::SdpError {
+        let error = machine
+            .handle_event(&bt_classic_core::Event::SdpError {
                 handle: HANDLE,
                 error: bt_classic_core::SdpError::Malformed,
-            },
-        )
-        .unwrap_err();
+            })
+            .unwrap_err();
         assert!(matches!(
-            error,
+            Error::from(error),
             Error::Sdp(bt_classic_core::SdpError::Malformed)
         ));
         assert!(!machine.is_active());
         assert_eq!(
             machine.pop_action(),
-            Some(SdpAction::Disconnect(HANDLE)),
+            Some(bt_classic_core::L2capAction::SdpDisconnect { handle: HANDLE }),
             "a failed discovery must release the SDP channel"
         );
     }

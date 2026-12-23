@@ -520,6 +520,7 @@ impl PendingSco {
 #[derive(Debug)]
 struct PendingSdpSearch {
     handle: ConnHandle,
+    owner: OwnerId,
     pattern: Vec<Uuid, MAX_SERVICE_UUIDS>,
     attributes: Vec<AttributeRange, MAX_PENDING_SDP_ATTRIBUTES>,
     max_bytes: u16,
@@ -530,14 +531,17 @@ struct PendingSdpSearch {
 /// The core allows one SDP client per link, so an SDP connect that races
 /// another profile is queued here instead of being retried by the application.
 /// Search and continuation requests that return `WouldBlock` while the
-/// previous response is still being delivered are queued the same way. Handles
-/// are deduplicated for connects, disconnects, and continuations.
+/// previous response is still being delivered are queued the same way. Each
+/// deferred operation retains its [`OwnerId`], so a queued connect from one
+/// profile stays distinct from another profile waiting on the same link.
+/// Handles are deduplicated per owner for connects, disconnects, and
+/// continuations.
 #[derive(Debug, Default)]
 pub struct PendingSdp {
-    connects: Deque<ConnHandle, MAX_PENDING_SDP>,
-    disconnects: Deque<ConnHandle, MAX_PENDING_SDP>,
+    connects: Deque<(ConnHandle, OwnerId), MAX_PENDING_SDP>,
+    disconnects: Deque<(ConnHandle, OwnerId), MAX_PENDING_SDP>,
     searches: Deque<PendingSdpSearch, MAX_PENDING_SDP>,
-    continues: Deque<ConnHandle, MAX_PENDING_SDP>,
+    continues: Deque<(ConnHandle, OwnerId), MAX_PENDING_SDP>,
 }
 
 impl PendingSdp {
@@ -568,12 +572,26 @@ impl PendingSdp {
         now: Instant,
         handle: ConnHandle,
     ) -> Result<(), Error> {
-        match stack.sdp_connect(now, handle) {
+        self.connect_for(stack, now, handle, OwnerId::UNOWNED)
+    }
+
+    /// Opens an SDP channel on behalf of `owner`, or queues the request for a
+    /// later retry.
+    pub fn connect_for(
+        &mut self,
+        stack: &mut impl HostOps,
+        now: Instant,
+        handle: ConnHandle,
+        owner: OwnerId,
+    ) -> Result<(), Error> {
+        match stack.sdp_connect_for(now, handle, owner) {
             Ok(()) | Err(Error::NotFound) => Ok(()),
             Err(Error::WouldBlock) => {
-                if !self.connects.iter().any(|queued| *queued == handle) {
+                if !self.connects.iter().any(|(queued_handle, queued_owner)| {
+                    *queued_handle == handle && *queued_owner == owner
+                }) {
                     self.connects
-                        .push_back(handle)
+                        .push_back((handle, owner))
                         .map_err(|_| Error::NoResources)?;
                 }
                 Ok(())
@@ -588,12 +606,29 @@ impl PendingSdp {
         stack: &mut impl HostOps,
         handle: ConnHandle,
     ) -> Result<(), Error> {
-        match stack.sdp_disconnect(handle) {
+        self.disconnect_for(stack, handle, OwnerId::UNOWNED)
+    }
+
+    /// Closes an SDP channel on behalf of `owner`, or queues the request for a
+    /// later retry.
+    pub fn disconnect_for(
+        &mut self,
+        stack: &mut impl HostOps,
+        handle: ConnHandle,
+        owner: OwnerId,
+    ) -> Result<(), Error> {
+        match stack.sdp_disconnect_for(handle, owner) {
             Ok(()) | Err(Error::NotFound) => Ok(()),
             Err(Error::WouldBlock) => {
-                if !self.disconnects.iter().any(|queued| *queued == handle) {
+                if !self
+                    .disconnects
+                    .iter()
+                    .any(|(queued_handle, queued_owner)| {
+                        *queued_handle == handle && *queued_owner == owner
+                    })
+                {
                     self.disconnects
-                        .push_back(handle)
+                        .push_back((handle, owner))
                         .map_err(|_| Error::NoResources)?;
                 }
                 Ok(())
@@ -613,8 +648,32 @@ impl PendingSdp {
         attributes: &[AttributeRange],
         max_bytes: u16,
     ) -> Result<(), Error> {
+        self.search_attributes_for(
+            stack,
+            now,
+            handle,
+            pattern,
+            attributes,
+            max_bytes,
+            OwnerId::UNOWNED,
+        )
+    }
+
+    /// Issues an SDP combined search/attribute request on behalf of `owner`,
+    /// or queues it for a later retry when the client reports `WouldBlock`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn search_attributes_for(
+        &mut self,
+        stack: &mut impl HostOps,
+        now: Instant,
+        handle: ConnHandle,
+        pattern: &[Uuid],
+        attributes: &[AttributeRange],
+        max_bytes: u16,
+        owner: OwnerId,
+    ) -> Result<(), Error> {
         let _ = now;
-        match stack.sdp_search_attributes(handle, pattern, attributes, max_bytes) {
+        match stack.sdp_search_attributes_for(handle, pattern, attributes, max_bytes, owner) {
             Ok(()) => Ok(()),
             Err(Error::WouldBlock) => {
                 let mut pattern_vec = Vec::new();
@@ -628,6 +687,7 @@ impl PendingSdp {
                 self.searches
                     .push_back(PendingSdpSearch {
                         handle,
+                        owner,
                         pattern: pattern_vec,
                         attributes: attribute_vec,
                         max_bytes,
@@ -646,13 +706,27 @@ impl PendingSdp {
         now: Instant,
         handle: ConnHandle,
     ) -> Result<(), Error> {
+        self.continue_transaction_for(stack, now, handle, OwnerId::UNOWNED)
+    }
+
+    /// Continues an SDP transaction on behalf of `owner`, or queues the
+    /// continuation for a later retry when the client reports `WouldBlock`.
+    pub fn continue_transaction_for(
+        &mut self,
+        stack: &mut impl HostOps,
+        now: Instant,
+        handle: ConnHandle,
+        owner: OwnerId,
+    ) -> Result<(), Error> {
         let _ = now;
-        match stack.sdp_continue(handle) {
+        match stack.sdp_continue_for(handle, owner) {
             Ok(()) => Ok(()),
             Err(Error::WouldBlock) => {
-                if !self.continues.iter().any(|queued| *queued == handle) {
+                if !self.continues.iter().any(|(queued_handle, queued_owner)| {
+                    *queued_handle == handle && *queued_owner == owner
+                }) {
                     self.continues
-                        .push_back(handle)
+                        .push_back((handle, owner))
                         .map_err(|_| Error::NoResources)?;
                 }
                 Ok(())
@@ -671,12 +745,12 @@ impl PendingSdp {
     /// the operations queued behind it stay deferred for the next pass.
     pub fn retry(&mut self, stack: &mut impl HostOps, now: Instant) -> Result<(), Error> {
         let mut disconnects = core::mem::take(&mut self.disconnects);
-        while let Some(handle) = disconnects.pop_front() {
-            match stack.sdp_disconnect(handle) {
-                Ok(()) | Err(Error::NotFound) => {}
+        while let Some((handle, owner)) = disconnects.pop_front() {
+            match stack.sdp_disconnect_for(handle, owner) {
+                Ok(()) | Err(Error::NotFound | Error::NotOwner) => {}
                 Err(Error::WouldBlock) => self
                     .disconnects
-                    .push_back(handle)
+                    .push_back((handle, owner))
                     .map_err(|_| Error::NoResources)?,
                 Err(error) => {
                     requeue(&mut self.disconnects, &mut disconnects);
@@ -686,12 +760,12 @@ impl PendingSdp {
         }
 
         let mut connects = core::mem::take(&mut self.connects);
-        while let Some(handle) = connects.pop_front() {
-            match stack.sdp_connect(now, handle) {
-                Ok(()) | Err(Error::NotFound) => {}
+        while let Some((handle, owner)) = connects.pop_front() {
+            match stack.sdp_connect_for(now, handle, owner) {
+                Ok(()) | Err(Error::NotFound | Error::NotOwner) => {}
                 Err(Error::WouldBlock) => self
                     .connects
-                    .push_back(handle)
+                    .push_back((handle, owner))
                     .map_err(|_| Error::NoResources)?,
                 Err(error) => {
                     requeue(&mut self.connects, &mut connects);
@@ -702,13 +776,14 @@ impl PendingSdp {
 
         let mut searches = core::mem::take(&mut self.searches);
         while let Some(request) = searches.pop_front() {
-            match stack.sdp_search_attributes(
+            match stack.sdp_search_attributes_for(
                 request.handle,
                 request.pattern.as_slice(),
                 request.attributes.as_slice(),
                 request.max_bytes,
+                request.owner,
             ) {
-                Ok(()) | Err(Error::NotFound) => {}
+                Ok(()) | Err(Error::NotFound | Error::NotOwner) => {}
                 Err(Error::WouldBlock) => {
                     self.searches
                         .push_back(request)
@@ -724,12 +799,12 @@ impl PendingSdp {
         }
 
         let mut continues = core::mem::take(&mut self.continues);
-        while let Some(handle) = continues.pop_front() {
-            match stack.sdp_continue(handle) {
-                Ok(()) | Err(Error::NotFound) => {}
+        while let Some((handle, owner)) = continues.pop_front() {
+            match stack.sdp_continue_for(handle, owner) {
+                Ok(()) | Err(Error::NotFound | Error::NotOwner) => {}
                 Err(Error::WouldBlock) => {
                     self.continues
-                        .push_back(handle)
+                        .push_back((handle, owner))
                         .map_err(|_| Error::NoResources)?;
                     requeue(&mut self.continues, &mut continues);
                     break;
@@ -784,8 +859,8 @@ impl PendingActions {
 mod tests {
     use super::{PendingL2cap, PendingSco, PendingSdp};
     use crate::{
-        AttributeRange, ChannelId, ConnectionResult, HostOps, L2capChannelParams, PsmPolicy,
-        ScoParams,
+        AttributeRange, ChannelId, ConnectionResult, HostOps, L2capChannelParams, OwnerId,
+        PsmPolicy, ScoParams,
     };
     use bt_core::{ConnHandle, Error, HostRejectReason, Instant, Uuid};
     use std::cell::{Cell, RefCell};
@@ -812,6 +887,7 @@ mod tests {
         sco_fail: Cell<Option<&'static str>>,
         sdp_defer: Cell<bool>,
         sdp_fail: Cell<Option<&'static str>>,
+        sdp_owners: RefCell<std::vec::Vec<OwnerId>>,
     }
 
     impl Fake {
@@ -893,6 +969,38 @@ mod tests {
         }
 
         fn sdp_continue(&mut self, _handle: ConnHandle) -> Result<(), Error> {
+            self.sdp_result("sdp_continue")
+        }
+
+        fn sdp_connect_for(
+            &mut self,
+            _now: Instant,
+            _handle: ConnHandle,
+            owner: OwnerId,
+        ) -> Result<(), Error> {
+            self.sdp_owners.borrow_mut().push(owner);
+            self.sdp_result("sdp_connect")
+        }
+
+        fn sdp_disconnect_for(&mut self, _handle: ConnHandle, owner: OwnerId) -> Result<(), Error> {
+            self.sdp_owners.borrow_mut().push(owner);
+            self.sdp_result("sdp_disconnect")
+        }
+
+        fn sdp_search_attributes_for(
+            &mut self,
+            _handle: ConnHandle,
+            _pattern: &[Uuid],
+            _attributes: &[AttributeRange],
+            _max_bytes: u16,
+            owner: OwnerId,
+        ) -> Result<(), Error> {
+            self.sdp_owners.borrow_mut().push(owner);
+            self.sdp_result("sdp_search_attributes")
+        }
+
+        fn sdp_continue_for(&mut self, _handle: ConnHandle, owner: OwnerId) -> Result<(), Error> {
+            self.sdp_owners.borrow_mut().push(owner);
             self.sdp_result("sdp_continue")
         }
 
@@ -1181,6 +1289,51 @@ mod tests {
         pending.retry(&mut fake, now).unwrap();
         assert_eq!(&*fake.calls.borrow(), &["send"]);
         assert!(pending.is_empty());
+    }
+
+    #[test]
+    fn owner_tagged_sdp_connects_are_distinct_and_preserve_order() {
+        let now = Instant::from_micros(0);
+        let handle = ConnHandle::new(1).unwrap();
+        let first = OwnerId::new(1);
+        let second = OwnerId::new(2);
+        let mut fake = Fake::default();
+        fake.sdp_defer.set(true);
+        let mut pending = PendingSdp::new();
+
+        pending.connect_for(&mut fake, now, handle, first).unwrap();
+        pending.connect_for(&mut fake, now, handle, first).unwrap();
+        pending.connect_for(&mut fake, now, handle, second).unwrap();
+
+        fake.sdp_defer.set(false);
+        fake.sdp_owners.borrow_mut().clear();
+        pending.retry(&mut fake, now).unwrap();
+        assert_eq!(
+            &*fake.sdp_owners.borrow(),
+            &[first, second],
+            "same-owner connects are deduplicated while another owner stays queued"
+        );
+        assert!(pending.is_empty());
+    }
+
+    #[test]
+    fn owner_tagged_sdp_requests_reach_the_host() {
+        let now = Instant::from_micros(0);
+        let handle = ConnHandle::new(1).unwrap();
+        let pattern = [Uuid::Uuid16(0x1101)];
+        let attributes = [AttributeRange::single(0x0000)];
+        let owner = OwnerId::new(7);
+        let mut fake = Fake::default();
+        let mut pending = PendingSdp::new();
+
+        pending
+            .search_attributes_for(&mut fake, now, handle, &pattern, &attributes, 672, owner)
+            .unwrap();
+        pending
+            .continue_transaction_for(&mut fake, now, handle, owner)
+            .unwrap();
+        pending.disconnect_for(&mut fake, handle, owner).unwrap();
+        assert_eq!(&*fake.sdp_owners.borrow(), &[owner, owner, owner]);
     }
 
     #[test]

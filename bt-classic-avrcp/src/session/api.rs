@@ -24,11 +24,12 @@ impl<
             return Err(Error::InvalidParameter);
         }
         Self::validate_buffers()?;
+        let discovery = discovery().with_max_bytes(config.sdp_max_bytes);
         Ok(Self {
             role,
             config,
             target: config.target,
-            discovery: discovery(),
+            discovery,
             control: Channel::new(),
             browsing: Channel::new(),
             actions: Deque::new(),

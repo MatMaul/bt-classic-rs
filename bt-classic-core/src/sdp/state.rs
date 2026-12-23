@@ -4,6 +4,7 @@ use bt_core::{debug, warn};
 
 use bt_core::collections::Vec;
 
+use crate::OwnerId;
 use crate::l2cap::ChannelId;
 use bt_core::addr::ConnHandle;
 use bt_core::error::Error;
@@ -96,6 +97,7 @@ struct SearchAttributeStream {
 
 struct Client<const L2CAP_MTU: usize> {
     handle: ConnHandle,
+    owner: OwnerId,
     cid: ChannelId,
     state: ClientState,
     transaction_id: u16,
@@ -144,9 +146,10 @@ enum PreparedKind<const L2CAP_MTU: usize> {
 }
 
 impl<const L2CAP_MTU: usize> Client<L2CAP_MTU> {
-    fn new(handle: ConnHandle, cid: ChannelId) -> Self {
+    fn new(handle: ConnHandle, owner: OwnerId, cid: ChannelId) -> Self {
         Self {
             handle,
+            owner,
             cid,
             state: ClientState::Connecting,
             transaction_id: 0,
@@ -514,9 +517,9 @@ impl<const L2CAP_MTU: usize> Client<L2CAP_MTU> {
         let mut delivery = self.delivery?;
         if delivery.remaining == 0 {
             self.delivery = None;
-            return Some(delivery.terminal_event(self.handle));
+            return Some(delivery.terminal_event(self.handle, self.owner));
         }
-        match delivery.next_record(self.response.as_slice(), self.handle) {
+        match delivery.next_record(self.response.as_slice(), self.handle, self.owner) {
             Some(event) => {
                 delivery.remaining -= 1;
                 self.delivery = Some(delivery);
@@ -526,6 +529,7 @@ impl<const L2CAP_MTU: usize> Client<L2CAP_MTU> {
                 self.delivery = None;
                 Some(ClientEvent::Error {
                     handle: self.handle,
+                    owner: self.owner,
                     error: SdpError::Malformed,
                 })
             }
@@ -564,7 +568,12 @@ enum RecordCursor {
 }
 
 impl RecordCursor {
-    fn next_record(&mut self, raw: &[u8], handle: ConnHandle) -> Option<ClientEvent> {
+    fn next_record(
+        &mut self,
+        raw: &[u8],
+        handle: ConnHandle,
+        owner: OwnerId,
+    ) -> Option<ClientEvent> {
         match self {
             Self::None => None,
             Self::Search { handles, index } => {
@@ -575,6 +584,7 @@ impl RecordCursor {
                 *index = (*index).checked_add(1)?;
                 Some(ClientEvent::ServiceRecord {
                     handle,
+                    owner,
                     record_handle,
                     offset: 0,
                     len: 0,
@@ -592,6 +602,7 @@ impl RecordCursor {
                 *emitted = true;
                 Some(ClientEvent::ServiceRecord {
                     handle,
+                    owner,
                     record_handle: *record_handle,
                     offset: *offset,
                     len: *len,
@@ -604,6 +615,7 @@ impl RecordCursor {
                 *cursor = offset.checked_add(list.as_bytes().len())?;
                 Some(ClientEvent::ServiceRecord {
                     handle,
+                    owner,
                     record_handle: list.service_record_handle().unwrap_or(0),
                     offset,
                     len: list.as_bytes().len(),
@@ -622,18 +634,28 @@ struct Delivery {
 }
 
 impl Delivery {
-    fn next_record(&mut self, raw: &[u8], handle: ConnHandle) -> Option<ClientEvent> {
-        self.records.next_record(raw, handle)
+    fn next_record(
+        &mut self,
+        raw: &[u8],
+        handle: ConnHandle,
+        owner: OwnerId,
+    ) -> Option<ClientEvent> {
+        self.records.next_record(raw, handle, owner)
     }
 
-    fn terminal_event(self, handle: ConnHandle) -> ClientEvent {
+    fn terminal_event(self, handle: ConnHandle, owner: OwnerId) -> ClientEvent {
         match self.terminal {
             Terminal::Complete { total_records } => ClientEvent::Complete {
                 handle,
+                owner,
                 total_records,
             },
-            Terminal::More => ClientEvent::More { handle },
-            Terminal::Error(error) => ClientEvent::Error { handle, error },
+            Terminal::More => ClientEvent::More { handle, owner },
+            Terminal::Error(error) => ClientEvent::Error {
+                handle,
+                owner,
+                error,
+            },
         }
     }
 }
@@ -711,12 +733,13 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
         &mut self,
         handle: ConnHandle,
         cid: ChannelId,
+        owner: OwnerId,
     ) -> Result<(), Error> {
         if self.client_index(handle).is_some() {
             return Err(Error::WouldBlock);
         }
         let index = self.free_client_slot().ok_or(Error::NoResources)?;
-        self.clients[index] = Some(Client::new(handle, cid));
+        self.clients[index] = Some(Client::new(handle, owner, cid));
         Ok(())
     }
 
@@ -743,6 +766,26 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
             .flatten()
             .find(|client| client.handle == handle)
             .map(|client| client.cid)
+    }
+
+    /// Returns the owner of the SDP client on `handle`, if any.
+    pub(crate) fn client_owner(&self, handle: ConnHandle) -> Option<OwnerId> {
+        self.clients
+            .iter()
+            .flatten()
+            .find(|client| client.handle == handle)
+            .map(|client| client.owner)
+    }
+
+    /// Checks that `owner` owns the SDP client transaction on `handle`.
+    pub(crate) fn authorize_client(&self, handle: ConnHandle, owner: OwnerId) -> Result<(), Error> {
+        let index = self.client_index(handle).ok_or(Error::NotFound)?;
+        let client = self.clients[index].as_ref().ok_or(Error::NotFound)?;
+        if client.owner == owner {
+            Ok(())
+        } else {
+            Err(Error::NotOwner)
+        }
     }
 
     /// Returns the most recent response retained for the client on `handle`.
@@ -778,10 +821,19 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
             .iter()
             .position(|slot| slot.as_ref().is_some_and(|client| client.cid == cid));
         if let Some(index) = index {
-            let active = self.clients[index].as_ref().is_some_and(|client| {
-                client.delivery.is_some()
-                    || !matches!(client.state, ClientState::Idle | ClientState::Connecting)
-            });
+            let (active, owner) =
+                self.clients[index]
+                    .as_ref()
+                    .map_or((false, OwnerId::UNOWNED), |client| {
+                        (
+                            client.delivery.is_some()
+                                || !matches!(
+                                    client.state,
+                                    ClientState::Idle | ClientState::Connecting
+                                ),
+                            client.owner,
+                        )
+                    });
             self.clients[index] = None;
             if active {
                 warn!(
@@ -792,6 +844,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                 );
                 let _ = effects.push(ClientEvent::Error {
                     handle,
+                    owner,
                     error: SdpError::ConnectionClosed,
                 });
             }
@@ -1201,12 +1254,14 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
         if client.cid != cid {
             return effects;
         }
+        let owner = client.owner;
         // A response is still being delivered record by record. Accepting a new
         // PDU would overwrite the retained bytes those records reference, so
         // reject it explicitly instead of losing them.
         if client.delivery.is_some() {
             let _ = effects.push(ClientEvent::Error {
                 handle,
+                owner,
                 error: SdpError::Malformed,
             });
             return effects;
@@ -1222,6 +1277,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                 client.transaction_deadline = None;
                 let _ = effects.push(ClientEvent::Error {
                     handle,
+                    owner,
                     error: SdpError::Malformed,
                 });
                 return effects;
@@ -1234,6 +1290,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                 client.transaction_deadline = None;
                 let _ = effects.push(ClientEvent::Error {
                     handle,
+                    owner,
                     error: SdpError::Malformed,
                 });
                 return effects;
@@ -1253,6 +1310,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                 client.transaction_deadline = None;
                 let _ = effects.push(ClientEvent::Error {
                     handle,
+                    owner,
                     error: SdpError::Malformed,
                 });
                 return effects;
@@ -1265,6 +1323,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                 client.transaction_deadline = None;
                 let _ = effects.push(ClientEvent::Error {
                     handle,
+                    owner,
                     error: SdpError::Malformed,
                 });
                 return effects;
@@ -1287,6 +1346,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
             client.transaction_deadline = None;
             let _ = effects.push(ClientEvent::Error {
                 handle,
+                owner,
                 error: SdpError::Malformed,
             });
             return effects;
@@ -1296,6 +1356,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
             let len = client.response.len();
             let _ = effects.push(ClientEvent::Raw {
                 handle,
+                owner,
                 offset: 0,
                 len,
             });
@@ -1308,6 +1369,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
         if client.state != ClientState::WaitingResponse {
             let _ = effects.push(ClientEvent::Error {
                 handle,
+                owner,
                 error: SdpError::Malformed,
             });
             client.clear_accumulation();
@@ -1326,6 +1388,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
             client.transaction_deadline = None;
             let _ = effects.push(ClientEvent::Error {
                 handle,
+                owner,
                 error: SdpError::Malformed,
             });
             return effects;
@@ -1363,7 +1426,11 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                                 client.request = None;
                                 client.deadline = None;
                                 client.transaction_deadline = None;
-                                let _ = effects.push(ClientEvent::Error { handle, error });
+                                let _ = effects.push(ClientEvent::Error {
+                                    handle,
+                                    owner,
+                                    error,
+                                });
                             }
                             return effects;
                         }
@@ -1379,6 +1446,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                         client.transaction_deadline = None;
                         let _ = effects.push(ClientEvent::Error {
                             handle,
+                            owner,
                             error: SdpError::NoResources,
                         });
                         return effects;
@@ -1396,6 +1464,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                         client.transaction_deadline = None;
                         let _ = effects.push(ClientEvent::Error {
                             handle,
+                            owner,
                             error: SdpError::Malformed,
                         });
                         return effects;
@@ -1418,7 +1487,11 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                 client.request = None;
                 client.deadline = None;
                 client.transaction_deadline = None;
-                let _ = effects.push(ClientEvent::Error { handle, error });
+                let _ = effects.push(ClientEvent::Error {
+                    handle,
+                    owner,
+                    error,
+                });
             }
         }
         effects
@@ -1474,6 +1547,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
             }
             let active = !matches!(client.state, ClientState::Idle | ClientState::Connecting);
             let handle = client.handle;
+            let owner = client.owner;
             client.state = ClientState::Idle;
             client.request = None;
             client.deadline = None;
@@ -1484,6 +1558,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                 warn!("sdp", "response timeout", u16("handle", handle.raw()));
                 let _ = effects.push(ClientEvent::Error {
                     handle,
+                    owner,
                     error: SdpError::Timeout,
                 });
             }
@@ -1737,7 +1812,11 @@ fn receive_continuation<const L2CAP_MTU: usize>(
                     client.request = None;
                     client.deadline = None;
                     client.transaction_deadline = None;
-                    let _ = effects.push(ClientEvent::Error { handle, error });
+                    let _ = effects.push(ClientEvent::Error {
+                        handle,
+                        owner: client.owner,
+                        error,
+                    });
                 }
             }
         }
@@ -1764,7 +1843,11 @@ fn receive_continuation<const L2CAP_MTU: usize>(
             client.request = None;
             client.deadline = None;
             client.transaction_deadline = None;
-            let _ = effects.push(ClientEvent::Error { handle, error });
+            let _ = effects.push(ClientEvent::Error {
+                handle,
+                owner: client.owner,
+                error,
+            });
         }
     }
     effects
@@ -1804,7 +1887,11 @@ fn receive_stream_continuation<const L2CAP_MTU: usize>(
         client.deadline = None;
         client.transaction_deadline = None;
         client.delivery = None;
-        let _ = effects.push(ClientEvent::Error { handle, error });
+        let _ = effects.push(ClientEvent::Error {
+            handle,
+            owner: client.owner,
+            error,
+        });
     }
     effects
 }
@@ -1938,7 +2025,9 @@ mod tests {
     fn client_state() -> (SdpState<1, 1, 672>, ChannelId) {
         let cid = ChannelId::new(0x40).expect("channel id");
         let mut state = SdpState::<1, 1, 672>::new(SdpConfig::default());
-        state.start_connect(HANDLE, cid).expect("connect");
+        state
+            .start_connect(HANDLE, cid, OwnerId::UNOWNED)
+            .expect("connect");
         state.on_channel_opened(HANDLE, cid);
         (state, cid)
     }
@@ -2561,7 +2650,9 @@ mod tests {
             transaction_timeout: Duration::from_secs(5),
             ..SdpConfig::default()
         });
-        state.start_connect(HANDLE, cid).expect("connect");
+        state
+            .start_connect(HANDLE, cid, OwnerId::UNOWNED)
+            .expect("connect");
         state.on_channel_opened(HANDLE, cid);
         state
             .start_search(&[Uuid::Uuid16(0x1101)], 4, Instant::ZERO)

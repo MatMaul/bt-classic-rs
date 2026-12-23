@@ -722,8 +722,8 @@ impl Default for L2capChannelParams {
 ///
 /// The core never interprets an owner. An application assigns one owner to
 /// each facade, registers the facade's PSMs with that owner, and routes
-/// channel-scoped events by [`crate::RoutedEvent::owner`]. Channels that no
-/// facade owns (for example an internal SDP channel) use [`Self::UNOWNED`],
+/// channel-scoped and SDP transaction events by [`crate::RoutedEvent::owner`].
+/// Channels and SDP transactions that no facade owns use [`Self::UNOWNED`],
 /// which the dispatcher treats as a broadcast event.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, derive_more::Debug)]
 #[debug("OwnerId({})", _0)]

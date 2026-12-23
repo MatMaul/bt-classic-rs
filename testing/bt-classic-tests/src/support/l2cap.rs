@@ -5,7 +5,7 @@
 //! [`bt_classic_core::L2capAction::apply`] directly. This module keeps the
 //! mapping in one place for both harnesses.
 
-use bt_classic_core::{DefaultHost, L2capAction, Psm};
+use bt_classic_core::{DefaultHost, L2capAction, OwnerId, Psm};
 use bt_core::Instant;
 
 use super::pending::PendingL2cap;
@@ -17,11 +17,26 @@ pub fn apply_action(
     action: L2capAction<'_>,
     pending: &mut PendingL2cap,
 ) -> Result<(), String> {
+    apply_action_for(stack, now, action, pending, OwnerId::UNOWNED)
+}
+
+/// Applies one shared SDP/L2CAP action on behalf of `owner`.
+///
+/// SDP operations keep `owner` across deferral and retry, so a harness that
+/// drives several standalone facades on one link can route their SDP events
+/// independently. Non-SDP L2CAP actions use the existing harness queues.
+pub fn apply_action_for(
+    stack: &mut DefaultHost,
+    now: Instant,
+    action: L2capAction<'_>,
+    pending: &mut PendingL2cap,
+    owner: OwnerId,
+) -> Result<(), String> {
     match action {
         L2capAction::SdpConnect { handle } => {
             pending
                 .sdp
-                .connect(stack, now, handle)
+                .connect_for(stack, now, handle, owner)
                 .map_err(|error| format!("SDP connect failed: {error:?}"))?;
         }
         L2capAction::SdpSearch {
@@ -32,19 +47,19 @@ pub fn apply_action(
         } => {
             pending
                 .sdp
-                .search_attributes(stack, now, handle, pattern, attributes, max_bytes)
+                .search_attributes_for(stack, now, handle, pattern, attributes, max_bytes, owner)
                 .map_err(|error| format!("SDP search failed: {error:?}"))?;
         }
         L2capAction::SdpContinue { handle } => {
             pending
                 .sdp
-                .continue_transaction(stack, now, handle)
+                .continue_transaction_for(stack, now, handle, owner)
                 .map_err(|error| format!("SDP continue failed: {error:?}"))?;
         }
         L2capAction::SdpDisconnect { handle } => {
             pending
                 .sdp
-                .disconnect(stack, handle)
+                .disconnect_for(stack, handle, owner)
                 .map_err(|error| format!("SDP disconnect failed: {error:?}"))?;
         }
         L2capAction::Connect {

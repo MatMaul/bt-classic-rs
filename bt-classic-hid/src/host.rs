@@ -13,7 +13,7 @@ use bt_core::collections::{Deque, Vec};
 use bt_classic_core::{
     ChannelDirection, ChannelId, ConnectionResult, CoreEventHandler, Event, HostOps, L2capAction,
     L2capEvent, LinkEvent, OwnerId, Psm, Registrar, SdpEvent, SecurityState, Timeline,
-    sdp::SDP_PSM,
+    sdp::SDP_PSM, sdp::SdpProbe, sdp::SdpProbeOutcome,
 };
 use bt_core::{BdAddr, ConnHandle, Error as CoreError, Instant, Status};
 
@@ -21,10 +21,9 @@ use crate::common::{OutMessage, QueuedAction, QueuedEvent};
 use crate::error::Error;
 use crate::hidp::{self, HandshakeStatus, Message, Protocol, ReportType};
 use crate::profile::{
-    CONTROL_CHANNEL_PSM, HID_SERVICE_UUID, HidChannels, HidEvent, HidHostConfig, HidState,
-    INTERRUPT_CHANNEL_PSM,
+    CONTROL_CHANNEL_PSM, HidChannels, HidEvent, HidHostConfig, HidState, INTERRUPT_CHANNEL_PSM,
 };
-use crate::sdp::{self as hid_sdp, Discovery, DiscoveryError, RecordInfo, SdpAction};
+use crate::sdp::{self as hid_sdp, RecordInfo};
 
 const MAX_PENDING_REQUESTS: usize = 4;
 
@@ -60,7 +59,7 @@ struct HostLink<const DESCRIPTOR: usize> {
     control: Option<ChannelId>,
     interrupt: Option<ChannelId>,
     mtu: u16,
-    discovery: Discovery,
+    discovery: SdpProbe<RecordInfo>,
     info: Option<RecordInfo>,
     descriptor: Vec<u8, DESCRIPTOR>,
     report_ids: bool,
@@ -84,7 +83,7 @@ impl<const DESCRIPTOR: usize> HostLink<DESCRIPTOR> {
             control: None,
             interrupt: None,
             mtu: 0,
-            discovery: hid_sdp::discovery(),
+            discovery: hid_sdp::discovery().with_max_bytes(config.sdp_max_bytes),
             info: None,
             descriptor: Vec::new(),
             report_ids: config.report_ids.unwrap_or(false),
@@ -538,34 +537,61 @@ impl<
         let Some(sdp) = event.sdp() else {
             return Ok(());
         };
+        let handle = match sdp {
+            SdpEvent::ServiceRecord { handle, .. }
+            | SdpEvent::Complete { handle, .. }
+            | SdpEvent::More { handle }
+            | SdpEvent::Error { handle, .. } => handle,
+        };
+        let Some(index) = self.link_index(handle) else {
+            return Ok(());
+        };
         match sdp {
-            SdpEvent::ServiceRecord {
-                handle, attributes, ..
-            } => self.on_sdp_record(handle, attributes),
-            SdpEvent::More { handle } => {
-                let Some(index) = self.link_index(handle) else {
-                    return Ok(());
-                };
-                if !self.links[index].discovery.owns_transaction(handle) {
-                    return Ok(());
+            SdpEvent::ServiceRecord { .. } => {
+                if let Ok(SdpProbeOutcome::Record { attributes, .. }) =
+                    self.links[index].discovery.handle_event(event)
+                {
+                    self.on_sdp_record(index, attributes)?;
                 }
-                self.links[index].discovery.on_more(handle);
+                Ok(())
+            }
+            SdpEvent::More { .. } => {
+                let _ = self.links[index].discovery.handle_event(event);
                 self.drain_sdp(index)
             }
-            SdpEvent::Complete { handle, .. } => self.on_sdp_complete(handle),
-            SdpEvent::Error { handle, error } => {
-                let Some(index) = self.link_index(handle) else {
-                    return Ok(());
-                };
-                if !self.links[index].discovery.owns_transaction(handle) {
-                    return Ok(());
-                }
-                let _ = self.links[index].discovery.on_error(handle, error);
+            SdpEvent::Complete { .. } => {
+                let result = self.links[index].discovery.handle_event(event);
                 self.drain_sdp(index)?;
-                self.links[index].state = HidState::Idle;
-                self.links[index].deadline = None;
-                self.emit(QueuedEvent::Error(Error::Sdp(error)));
-                Err(Error::Sdp(error))
+                match result {
+                    Ok(SdpProbeOutcome::Complete { info, .. }) => {
+                        self.links[index].info = Some(info);
+                        self.begin_connect(index)
+                    }
+                    Ok(_) => Ok(()),
+                    Err(error) => {
+                        let error = Error::from(error);
+                        warn!(
+                            "hidp",
+                            "SDP discovery failed",
+                            text("no usable HID service record")
+                        );
+                        self.links[index].state = HidState::Idle;
+                        self.links[index].deadline = None;
+                        self.emit(QueuedEvent::Error(error));
+                        Err(error)
+                    }
+                }
+            }
+            SdpEvent::Error { .. } => {
+                if let Err(error) = self.links[index].discovery.handle_event(event) {
+                    self.drain_sdp(index)?;
+                    let error = Error::from(error);
+                    self.links[index].state = HidState::Idle;
+                    self.links[index].deadline = None;
+                    self.emit(QueuedEvent::Error(error));
+                    return Err(error);
+                }
+                Ok(())
             }
         }
     }
@@ -651,13 +677,11 @@ impl<
                     let Some(index) = self.link_index(handle) else {
                         continue;
                     };
-                    let discovery = &self.links[index].discovery;
-                    return Some(L2capAction::SdpSearch {
-                        handle,
-                        pattern: discovery.pattern(),
-                        attributes: discovery.attributes(),
-                        max_bytes: self.config.sdp_max_bytes,
-                    });
+                    return Some(
+                        self.links[index]
+                            .discovery
+                            .l2cap_action(bt_classic_core::sdp::DiscoveryAction::Search(handle)),
+                    );
                 }
                 QueuedAction::SdpContinue(handle) => {
                     return Some(L2capAction::SdpContinue { handle });
@@ -1047,7 +1071,7 @@ impl<
         let handle = self.links[index].handle;
         self.links[index]
             .discovery
-            .start_with(handle, HID_SERVICE_UUID)
+            .start(handle)
             .map_err(Error::from)?;
         debug!(
             "hidp",
@@ -1126,15 +1150,9 @@ impl<
 
     fn on_sdp_record(
         &mut self,
-        handle: ConnHandle,
+        index: usize,
         attributes: bt_classic_core::AttributeList<'_>,
     ) -> Result<(), Error> {
-        let Some(index) = self.link_index(handle) else {
-            return Ok(());
-        };
-        if !self.links[index].discovery.owns_transaction(handle) {
-            return Ok(());
-        }
         let parsed = hid_sdp::parse_record(attributes);
         if let Ok(info) = parsed {
             if info.usable_for_client() {
@@ -1171,52 +1189,17 @@ impl<
                 text("not a usable HID service record")
             );
         }
-        self.links[index].discovery.on_record(
-            parsed
-                .map(|info| info.usable_for_client().then_some(info))
-                .map_err(|_| DiscoveryError::NotFound),
-        );
         Ok(())
-    }
-
-    fn on_sdp_complete(&mut self, handle: ConnHandle) -> Result<(), Error> {
-        let Some(index) = self.link_index(handle) else {
-            return Ok(());
-        };
-        if !self.links[index].discovery.owns_transaction(handle) {
-            return Ok(());
-        }
-        let result = self.links[index]
-            .discovery
-            .on_complete(handle)
-            .map_err(Error::from);
-        self.drain_sdp(index)?;
-        match result {
-            Ok(info) => {
-                self.links[index].info = Some(info);
-                self.begin_connect(index)
-            }
-            Err(error) => {
-                warn!(
-                    "hidp",
-                    "SDP discovery failed",
-                    text("no usable HID service record")
-                );
-                self.links[index].state = HidState::Idle;
-                self.links[index].deadline = None;
-                self.emit(QueuedEvent::Error(error));
-                Err(error)
-            }
-        }
     }
 
     fn drain_sdp(&mut self, index: usize) -> Result<(), Error> {
         while let Some(action) = self.links[index].discovery.pop_action() {
             let queued = match action {
-                SdpAction::Connect(handle) => QueuedAction::SdpConnect(handle),
-                SdpAction::Search(handle) => QueuedAction::SdpSearch(handle),
-                SdpAction::Continue(handle) => QueuedAction::SdpContinue(handle),
-                SdpAction::Disconnect(handle) => QueuedAction::SdpDisconnect(handle),
+                L2capAction::SdpConnect { handle } => QueuedAction::SdpConnect(handle),
+                L2capAction::SdpSearch { handle, .. } => QueuedAction::SdpSearch(handle),
+                L2capAction::SdpContinue { handle } => QueuedAction::SdpContinue(handle),
+                L2capAction::SdpDisconnect { handle } => QueuedAction::SdpDisconnect(handle),
+                _ => continue,
             };
             self.push_action(queued)?;
         }

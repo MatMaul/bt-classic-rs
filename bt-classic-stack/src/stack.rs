@@ -11,7 +11,7 @@
 use bt_classic_core::Registrar;
 #[cfg(any(feature = "pbap-server", feature = "map-server"))]
 use bt_classic_core::{CoreEventHandler, Listening, Timeline};
-use bt_classic_core::{Event, HostOps, OwnerId, PendingActions, RoutedEvent};
+use bt_classic_core::{Event, HostOps, L2capAction, OwnerId, PendingActions, RoutedEvent};
 use bt_classic_rfcomm::{MuxEvent, RfcommEvent, RfcommMux, RoutedRfcommEvent, ServerChannel};
 use bt_core::Instant;
 
@@ -24,9 +24,9 @@ use bt_classic_avrcp::DefaultAvrcpController;
 #[cfg(feature = "avrcp-target")]
 use bt_classic_avrcp::DefaultAvrcpTarget;
 #[cfg(any(feature = "hfp-ag", feature = "hfp-hf"))]
-use bt_classic_hfp::{HfpCore, HfpRole, HfpState};
+use bt_classic_hfp::{HfpAction, HfpCore, HfpRole, HfpState};
 #[cfg(any(feature = "hsp-ag", feature = "hsp-hs"))]
-use bt_classic_hsp::{HspCore, HspRole, HspState};
+use bt_classic_hsp::{HspAction, HspCore, HspRole, HspState};
 #[cfg(feature = "map-server")]
 use bt_classic_map::{DefaultMapNotificationServer, DefaultMapServer};
 #[cfg(any(feature = "pbap-server", feature = "map-server"))]
@@ -62,7 +62,11 @@ pub const A2DP_OWNER: OwnerId = OwnerId::new(2);
 /// The owner assigned to the AVRCP profile.
 #[cfg(any(feature = "avrcp-target", feature = "avrcp-controller"))]
 pub const AVRCP_OWNER: OwnerId = OwnerId::new(3);
-/// The owner assigned to the HFP and HSP profiles.
+/// The owner assigned to the HFP and HSP profiles when only one audio
+/// profile is compiled.
+///
+/// When both HFP and HSP are compiled each profile gets its own owner so their
+/// SDP transactions cannot be routed to the other profile.
 #[cfg(any(
     feature = "hfp-ag",
     feature = "hfp-hf",
@@ -70,6 +74,24 @@ pub const AVRCP_OWNER: OwnerId = OwnerId::new(3);
     feature = "hsp-hs"
 ))]
 pub const AUDIO_OWNER: OwnerId = OwnerId::new(4);
+/// The owner assigned to the HFP profile.
+#[cfg(any(feature = "hfp-ag", feature = "hfp-hf"))]
+pub const HFP_OWNER: OwnerId = AUDIO_OWNER;
+/// The owner assigned to the HSP profile.
+///
+/// It shares [`AUDIO_OWNER`] when HFP is not compiled, and is distinct when
+/// both audio profiles can coexist on one link.
+#[cfg(all(
+    any(feature = "hsp-ag", feature = "hsp-hs"),
+    not(any(feature = "hfp-ag", feature = "hfp-hf"))
+))]
+pub const HSP_OWNER: OwnerId = AUDIO_OWNER;
+/// The owner assigned to the HSP profile when HFP is also compiled.
+#[cfg(all(
+    any(feature = "hsp-ag", feature = "hsp-hs"),
+    any(feature = "hfp-ag", feature = "hfp-hf")
+))]
+pub const HSP_OWNER: OwnerId = OwnerId::new(8);
 /// The owner assigned to the SPP serial port.
 #[cfg(feature = "spp")]
 pub const SPP_OWNER: OwnerId = OwnerId::new(5);
@@ -792,44 +814,27 @@ impl<
             feature = "hsp-ag",
             feature = "hsp-hs"
         ))]
-        if routed.is_for(AUDIO_OWNER) {
-            if is_sco_event(&routed.event) {
-                match self.active_audio {
-                    #[cfg(any(feature = "hfp-ag", feature = "hfp-hf"))]
-                    Some(Slot::Hfp) => {
-                        if let Some(hfp) = self.hfp.as_mut() {
-                            note_error(
-                                &mut error,
-                                hfp.handle_core_event(now, &routed.event, &mut self.mux),
-                            );
-                        }
-                    }
-                    #[cfg(any(feature = "hsp-ag", feature = "hsp-hs"))]
-                    Some(Slot::Hsp) => {
-                        if let Some(hsp) = self.hsp.as_mut() {
-                            note_error(
-                                &mut error,
-                                hsp.handle_core_event(now, &routed.event, &mut self.mux),
-                            );
-                        }
-                    }
-                    _ => {}
-                }
-            } else {
-                #[cfg(any(feature = "hfp-ag", feature = "hfp-hf"))]
-                if let Some(hfp) = self.hfp.as_mut() {
-                    note_error(
-                        &mut error,
-                        hfp.handle_core_event(now, &routed.event, &mut self.mux),
-                    );
-                }
-                #[cfg(any(feature = "hsp-ag", feature = "hsp-hs"))]
-                if let Some(hsp) = self.hsp.as_mut() {
-                    note_error(
-                        &mut error,
-                        hsp.handle_core_event(now, &routed.event, &mut self.mux),
-                    );
-                }
+        {
+            let sco = is_sco_event(&routed.event);
+            #[cfg(any(feature = "hfp-ag", feature = "hfp-hf"))]
+            if routed.is_for(HFP_OWNER)
+                && (!sco || matches!(self.active_audio, Some(Slot::Hfp)))
+                && let Some(hfp) = self.hfp.as_mut()
+            {
+                note_error(
+                    &mut error,
+                    hfp.handle_core_event(now, &routed.event, &mut self.mux),
+                );
+            }
+            #[cfg(any(feature = "hsp-ag", feature = "hsp-hs"))]
+            if routed.is_for(HSP_OWNER)
+                && (!sco || matches!(self.active_audio, Some(Slot::Hsp)))
+                && let Some(hsp) = self.hsp.as_mut()
+            {
+                note_error(
+                    &mut error,
+                    hsp.handle_core_event(now, &routed.event, &mut self.mux),
+                );
             }
         }
 
@@ -879,7 +884,16 @@ impl<
         if let Some(hfp) = self.hfp.as_mut() {
             hfp.flush(&mut self.mux);
             while let Some(action) = hfp.poll_action(&mut self.mux) {
-                action.apply_for(AUDIO_OWNER, core, now, &mut self.pending)?;
+                let owner = match &action {
+                    HfpAction::L2cap(
+                        L2capAction::SdpConnect { .. }
+                        | L2capAction::SdpSearch { .. }
+                        | L2capAction::SdpContinue { .. }
+                        | L2capAction::SdpDisconnect { .. },
+                    ) => HFP_OWNER,
+                    _ => RFCOMM_OWNER,
+                };
+                action.apply_for(owner, core, now, &mut self.pending)?;
             }
         }
 
@@ -887,7 +901,16 @@ impl<
         if let Some(hsp) = self.hsp.as_mut() {
             hsp.flush(&mut self.mux);
             while let Some(action) = hsp.poll_action(&mut self.mux) {
-                action.apply_for(AUDIO_OWNER, core, now, &mut self.pending)?;
+                let owner = match &action {
+                    HspAction::L2cap(
+                        L2capAction::SdpConnect { .. }
+                        | L2capAction::SdpSearch { .. }
+                        | L2capAction::SdpContinue { .. }
+                        | L2capAction::SdpDisconnect { .. },
+                    ) => HSP_OWNER,
+                    _ => RFCOMM_OWNER,
+                };
+                action.apply_for(owner, core, now, &mut self.pending)?;
             }
         }
 
@@ -1527,9 +1550,9 @@ fn owner_for_slot(slot: Slot) -> Option<OwnerId> {
         #[cfg(any(feature = "avrcp-target", feature = "avrcp-controller"))]
         Slot::AvrcpControl | Slot::AvrcpBrowsing => Some(AVRCP_OWNER),
         #[cfg(any(feature = "hfp-ag", feature = "hfp-hf"))]
-        Slot::Hfp => Some(AUDIO_OWNER),
+        Slot::Hfp => Some(HFP_OWNER),
         #[cfg(any(feature = "hsp-ag", feature = "hsp-hs"))]
-        Slot::Hsp => Some(AUDIO_OWNER),
+        Slot::Hsp => Some(HSP_OWNER),
         #[cfg(feature = "spp")]
         Slot::Spp => Some(SPP_OWNER),
         #[cfg(any(feature = "pbap-server", feature = "map-server"))]

@@ -72,9 +72,11 @@ Every facade is driven the same way, regardless of profile:
   profiles use the `ObexProfile`/`ListeningObexProfile` bundles instead.
 
 Channel-scoped L2CAP events carry the `OwnerId` assigned to their PSM or
-channel. `RoutedHandler` and `dispatch` deliver an event only to the matching
-facade and broadcast link, security, GAP, SDP, and SCO events to everyone. The
-ownerless `poll_event` route remains available when routing is not needed.
+channel, and SDP client and SDP-channel events carry the owner of their
+transaction. `RoutedHandler` and `dispatch` deliver an owned event only to the
+matching facade and broadcast link, security, GAP, SCO, and other unowned
+events to everyone. The ownerless `poll_event` route remains available when
+routing is not needed.
 
 Profiles return the core's shared `L2capAction` for SDP and L2CAP operations.
 Profiles with extra operations (HFP/HSP SCO) wrap it in their own enum, which
@@ -178,9 +180,11 @@ and the bounded event queue, but no handle, channel, RFCOMM, or SDP state.
 `ObexL2capTransport` and `ObexRfcommTransport` own bearer policy and lifecycle
 and take `&mut ObexSession` for operations that need protocol state.
 `ObexBearer` is the server-side bearer surface; `DualBearer` implements it for
-the first-connection-wins combination of both transports. `ObexDiscovery` is
-the client-side SDP driver, and `drive_obex`/`drive_obex_for` apply a facade's
-L2CAP/SDP and RFCOMM action queues. `ObexAction` wraps either an `L2capAction`
+the first-connection-wins combination of both transports. Profile clients use the
+core declarative `SdpProbeDescriptor`/`SdpProbe` flow (with the historical
+`ObexDiscovery` wrapper kept for runtime-pattern callers), and
+`drive_obex`/`drive_obex_for` apply a facade's L2CAP/SDP and RFCOMM action
+queues. `ObexAction` wraps either an `L2capAction`
 or an `RfcommObexAction`. See [OBEX and BIP](profiles/OBEX.md) and the
 [`bt-classic-obex` rustdoc](https://docs.rs/bt-classic-obex/latest/bt_classic_obex/).
 

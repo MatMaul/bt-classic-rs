@@ -116,8 +116,8 @@ forward-looking plan is in [`PLAN.md`](../PLAN.md).
   3-byte length and emits actions for a shared `RfcommSession`, with
   credit-aware `WouldBlock` retry without packet loss or duplication. SDP
   parsing is bearer-aware (L2CAP, RFCOMM, both, and fallback). The
-  `ObexDiscovery` driver keeps SDP state in the client facades: BIP, PBAP, and
-  MAP each own one and pass the selected bearer to
+  core `SdpProbe` descriptors drive SDP discovery in the client facades: BIP,
+  PBAP, and MAP each own one and pass the selected bearer to
   `connect_direct`/`connect_channel`, so the transports and servers carry no
   discovery state. BIP Image Pull `BipClient`/`BipServer` helpers, image-properties parsing, and
   Imaging Responder records use the L2CAP adapter. Simulated two-stack tests
@@ -185,8 +185,8 @@ forward-looking plan is in [`PLAN.md`](../PLAN.md).
   `panu_demo`.
 - Composed stack: `bt-classic-stack` provides `ComposedStack`, one shared
   RFCOMM multiplexer for HFP, HSP, SPP, PBAP, and MAP, owner-tagged
-  core-event routing, action application with per-profile owners, deferred
-  action retries, and aggregated deadlines. It composes the A2DP source, AVRCP
+  core-event routing (including SDP transactions), action application with
+  per-profile owners, deferred action retries, and aggregated deadlines. It composes the A2DP source, AVRCP
   target, HFP/HSP Audio Gateway, and SPP facades behind feature flags, plus the
   opt-in PBAP PSE, MAP MAS, and MAP MNS servers. PBAP and MAP MAS share the OBEX
   L2CAP PSM, so `Config::obex_server` selects one; MAP MNS has its own PSM. The

@@ -134,6 +134,10 @@ pub use stack::A2DP_OWNER;
 pub use stack::AUDIO_OWNER;
 #[cfg(any(feature = "avrcp-target", feature = "avrcp-controller"))]
 pub use stack::AVRCP_OWNER;
+#[cfg(any(feature = "hfp-ag", feature = "hfp-hf"))]
+pub use stack::HFP_OWNER;
+#[cfg(any(feature = "hsp-ag", feature = "hsp-hs"))]
+pub use stack::HSP_OWNER;
 #[cfg(feature = "map-server")]
 pub use stack::MAP_NOTIFICATION_OWNER;
 #[cfg(any(feature = "pbap-server", feature = "map-server"))]

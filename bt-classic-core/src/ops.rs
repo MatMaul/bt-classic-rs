@@ -32,8 +32,9 @@ use bt_core::{ConnHandle, Error, HostRejectReason, Instant, Uuid};
 /// A profile facade that consumes core events.
 ///
 /// Implementing this trait lets an application hand its facades to [`dispatch`],
-/// which delivers channel-scoped L2CAP events only to the facade that owns the
-/// PSM or channel and broadcasts link, GAP, SDP, and SCO events to every facade.
+/// which delivers channel-scoped L2CAP events and SDP transaction events only
+/// to the facade that owns them, and broadcasts link, GAP, SCO, and other
+/// unowned events to every facade.
 ///
 /// An implementation usually forwards to the facade's inherent
 /// `handle_core_event` method:
@@ -106,10 +107,10 @@ impl<'a> RoutedHandler<'a> {
 
 /// Delivers one routed core event to the facades that should see it.
 ///
-/// Channel-scoped L2CAP events go only to the facade whose [`OwnerId`] matches
-/// [`RoutedEvent::owner`]. Every other event is broadcast to all handlers. A
-/// facade rejection is passed to `on_error`; the remaining handlers still see
-/// the event.
+/// Channel-scoped L2CAP events and SDP transaction events go only to the
+/// facade whose [`OwnerId`] matches [`RoutedEvent::owner`]. Every other event
+/// is broadcast to all handlers. A facade rejection is passed to `on_error`;
+/// the remaining handlers still see the event.
 pub fn dispatch(
     now: Instant,
     routed: RoutedEvent<'_>,
@@ -187,8 +188,25 @@ pub trait HostOps {
     /// Opens the SDP channel to `handle`.
     fn sdp_connect(&mut self, now: Instant, handle: ConnHandle) -> Result<(), Error>;
 
+    /// Opens the SDP channel to `handle` on behalf of `owner`.
+    fn sdp_connect_for(
+        &mut self,
+        now: Instant,
+        handle: ConnHandle,
+        owner: OwnerId,
+    ) -> Result<(), Error> {
+        let _ = owner;
+        self.sdp_connect(now, handle)
+    }
+
     /// Closes the SDP channel to `handle`.
     fn sdp_disconnect(&mut self, handle: ConnHandle) -> Result<(), Error>;
+
+    /// Closes the SDP channel to `handle` on behalf of `owner`.
+    fn sdp_disconnect_for(&mut self, handle: ConnHandle, owner: OwnerId) -> Result<(), Error> {
+        let _ = owner;
+        self.sdp_disconnect(handle)
+    }
 
     /// Issues an SDP service search and attribute request.
     fn sdp_search_attributes(
@@ -199,8 +217,28 @@ pub trait HostOps {
         max_bytes: u16,
     ) -> Result<(), Error>;
 
+    /// Issues an SDP service search and attribute request on behalf of `owner`.
+    fn sdp_search_attributes_for(
+        &mut self,
+        handle: ConnHandle,
+        pattern: &[Uuid],
+        attributes: &[AttributeRange],
+        max_bytes: u16,
+        owner: OwnerId,
+    ) -> Result<(), Error> {
+        let _ = owner;
+        self.sdp_search_attributes(handle, pattern, attributes, max_bytes)
+    }
+
     /// Continues an SDP transaction after a partial response.
     fn sdp_continue(&mut self, handle: ConnHandle) -> Result<(), Error>;
+
+    /// Continues an SDP transaction after a partial response on behalf of
+    /// `owner`.
+    fn sdp_continue_for(&mut self, handle: ConnHandle, owner: OwnerId) -> Result<(), Error> {
+        let _ = owner;
+        self.sdp_continue(handle)
+    }
 
     /// Returns the facade that owns `cid`, or `None` when the channel is gone.
     fn l2cap_owner(&self, cid: ChannelId) -> Option<OwnerId>;
@@ -303,8 +341,21 @@ impl<
         Host::sdp_connect(self, now, handle)
     }
 
+    fn sdp_connect_for(
+        &mut self,
+        now: Instant,
+        handle: ConnHandle,
+        owner: OwnerId,
+    ) -> Result<(), Error> {
+        Host::sdp_connect_for(self, now, handle, owner)
+    }
+
     fn sdp_disconnect(&mut self, handle: ConnHandle) -> Result<(), Error> {
         Host::sdp_disconnect(self, handle)
+    }
+
+    fn sdp_disconnect_for(&mut self, handle: ConnHandle, owner: OwnerId) -> Result<(), Error> {
+        Host::sdp_disconnect_for(self, handle, owner)
     }
 
     fn sdp_search_attributes(
@@ -317,8 +368,23 @@ impl<
         Host::sdp_search_attributes(self, handle, pattern, attributes, max_bytes)
     }
 
+    fn sdp_search_attributes_for(
+        &mut self,
+        handle: ConnHandle,
+        pattern: &[Uuid],
+        attributes: &[AttributeRange],
+        max_bytes: u16,
+        owner: OwnerId,
+    ) -> Result<(), Error> {
+        Host::sdp_search_attributes_for(self, handle, pattern, attributes, max_bytes, owner)
+    }
+
     fn sdp_continue(&mut self, handle: ConnHandle) -> Result<(), Error> {
         Host::sdp_continue(self, handle)
+    }
+
+    fn sdp_continue_for(&mut self, handle: ConnHandle, owner: OwnerId) -> Result<(), Error> {
+        Host::sdp_continue_for(self, handle, owner)
     }
 
     fn l2cap_owner(&self, cid: ChannelId) -> Option<OwnerId> {

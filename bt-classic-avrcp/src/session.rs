@@ -25,10 +25,11 @@ use crate::profile::{
     AvrcpConfig, AvrcpEvent, AvrcpRole, AvrcpState, MAX_DEFAULT_COVER_ART, PassthroughOperation,
     TargetConfig,
 };
-use crate::sdp::{self, Discovery, SdpAction, discovery};
+use crate::sdp::{RecordInfo, discovery};
 use bt_classic_core::{
     ChannelDirection, ChannelId, ConnectionResult, DEFAULT_MTU, Event, L2capAction,
     L2capChannelParams, L2capEvent, LinkEvent, SecurityRequirements, SecurityState, sdp::SDP_PSM,
+    sdp::SdpProbe, sdp::SdpProbeOutcome,
 };
 use bt_core::collections::Deque;
 use bt_core::{BdAddr, ConnHandle, Instant, Status};
@@ -312,7 +313,7 @@ pub(crate) struct Engine<
     role: AvrcpRole,
     config: AvrcpConfig,
     target: TargetConfig,
-    discovery: Discovery,
+    discovery: SdpProbe<RecordInfo>,
     control: Channel<MAX_CONTROL_OUT, CONTROL_MESSAGE, PACKET>,
     browsing: Channel<MAX_BROWSING_OUT, BROWSING_MESSAGE, BROWSING_PACKET>,
     actions: Deque<ControlAction, MAX_ACTIONS>,

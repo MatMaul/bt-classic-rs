@@ -10,8 +10,7 @@
 //! mSBC advertises 1.6 (`0x0106`) and the codec-negotiation feature bit.
 
 use bt_classic_core::{
-    AttributeList, Event, L2capEvent, SdpEvent, sdp::Discovery as CoreDiscovery,
-    sdp::DiscoveryError, sdp::RecordView,
+    AttributeList, sdp::DiscoveryError, sdp::RecordView, sdp::SdpProbe, sdp::SdpProbeDescriptor,
 };
 use bt_core::{Uuid, well_known};
 
@@ -25,7 +24,6 @@ pub use bt_classic_rfcomm::ServerChannel;
 pub use bt_classic_rfcomm::sdp::{l2cap_protocol, rfcomm_protocol};
 pub use bt_core::well_known as sdp_well_known;
 
-use super::HfpRole;
 use crate::error::Error;
 
 /// The Hands-Free profile UUID.
@@ -217,94 +215,54 @@ pub fn parse_record(attributes: AttributeList<'_>) -> Result<RecordInfo, Error> 
     Ok(info)
 }
 
-/// The profile's specialization of the shared SDP discovery machine.
-pub(crate) type Discovery = CoreDiscovery<RecordInfo>;
+static DISCOVERY_ATTRIBUTES: &[bt_classic_core::sdp::AttributeRange] =
+    bt_classic_core::sdp_discovery_attributes![];
 
-pub(crate) use bt_classic_core::sdp::DiscoveryAction as SdpAction;
-
-/// Creates an idle Hands-Free-side discovery.
-#[must_use]
-pub(crate) const fn discovery() -> Discovery {
-    Discovery::new(
-        well_known::HANDS_FREE_AUDIO_GATEWAY,
-        bt_classic_core::sdp_discovery_attributes![],
-    )
+fn decode_hands_free(
+    attributes: AttributeList<'_>,
+    _context: &(),
+) -> Result<Option<RecordInfo>, DiscoveryError> {
+    parse_record(attributes)
+        .map(|info| info.usable_for_hands_free().then_some(info))
+        .map_err(|_| DiscoveryError::NotFound)
 }
 
-/// Creates an idle Audio-Gateway-side discovery (the peer's Hands-Free record).
-#[must_use]
-pub(crate) const fn discovery_for_audio_gateway() -> Discovery {
-    Discovery::new(
-        well_known::HANDS_FREE,
-        bt_classic_core::sdp_discovery_attributes![],
-    )
+fn decode_audio_gateway(
+    attributes: AttributeList<'_>,
+    _context: &(),
+) -> Result<Option<RecordInfo>, DiscoveryError> {
+    parse_record(attributes)
+        .map(|info| info.usable_for_audio_gateway().then_some(info))
+        .map_err(|_| DiscoveryError::NotFound)
 }
 
-/// Feeds one core event to `discovery`.
-pub(crate) fn handle_input(
-    discovery: &mut Discovery,
-    event: &Event<'_>,
-    role: HfpRole,
-) -> Result<Option<RecordInfo>, Error> {
-    if let Some(l2cap) = event.l2cap() {
-        return match l2cap {
-            L2capEvent::Opened {
-                handle,
-                cid,
-                psm,
-                direction,
-                ..
-            } => {
-                discovery.on_channel_opened(handle, cid, psm, direction);
-                Ok(None)
-            }
-            L2capEvent::Closed {
-                handle,
-                cid,
-                psm,
-                direction,
-                ..
-            } => {
-                discovery.on_channel_closed(handle, cid, psm, direction)?;
-                Ok(None)
-            }
-            _ => Ok(None),
-        };
-    }
-    let Some(sdp) = event.sdp() else {
-        return Ok(None);
-    };
-    let handle = match sdp {
-        SdpEvent::ServiceRecord { handle, .. }
-        | SdpEvent::Complete { handle, .. }
-        | SdpEvent::More { handle }
-        | SdpEvent::Error { handle, .. } => handle,
-    };
-    if !discovery.owns_transaction(handle) {
-        return Ok(None);
-    }
-    match sdp {
-        SdpEvent::ServiceRecord { attributes, .. } => {
-            let usable = match role {
-                HfpRole::HandsFree => RecordInfo::usable_for_hands_free,
-                HfpRole::AudioGateway => RecordInfo::usable_for_audio_gateway,
-            };
-            discovery.on_record(
-                parse_record(attributes)
-                    .map(|info| usable(&info).then_some(info))
-                    .map_err(|_| DiscoveryError::NotFound),
-            );
-            Ok(None)
-        }
-        SdpEvent::Complete { handle, .. } => {
-            discovery.on_complete(handle).map(Some).map_err(Error::from)
-        }
-        SdpEvent::More { handle } => {
-            discovery.on_more(handle);
-            Ok(None)
-        }
-        SdpEvent::Error { handle, error } => Err(Error::from(discovery.on_error(handle, error))),
-    }
+/// Declarative Hands-Free client-side SDP probe descriptor.
+pub(crate) const HANDS_FREE_DESCRIPTOR: SdpProbeDescriptor<RecordInfo> = SdpProbeDescriptor::new(
+    &[well_known::HANDS_FREE_AUDIO_GATEWAY],
+    DISCOVERY_ATTRIBUTES,
+    672,
+    decode_hands_free,
+);
+
+/// Declarative Audio Gateway client-side SDP probe descriptor.
+pub(crate) const AUDIO_GATEWAY_DESCRIPTOR: SdpProbeDescriptor<RecordInfo> = SdpProbeDescriptor::new(
+    &[well_known::HANDS_FREE],
+    DISCOVERY_ATTRIBUTES,
+    672,
+    decode_audio_gateway,
+);
+
+/// Creates an idle Hands-Free-side discovery probe.
+#[must_use]
+pub(crate) const fn discovery() -> SdpProbe<RecordInfo> {
+    SdpProbe::new(HANDS_FREE_DESCRIPTOR)
+}
+
+/// Creates an idle Audio-Gateway-side discovery probe (the peer's Hands-Free
+/// record).
+#[must_use]
+pub(crate) const fn discovery_for_audio_gateway() -> SdpProbe<RecordInfo> {
+    SdpProbe::new(AUDIO_GATEWAY_DESCRIPTOR)
 }
 
 #[cfg(test)]

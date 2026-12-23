@@ -6,7 +6,7 @@ use bt_core::{debug, info, warn};
 use bt_classic_core::pcm::PcmRing;
 use bt_classic_core::{
     ChannelId, CoreEventHandler, Event, HostOps, L2capAction, L2capEvent, LinkEvent, OwnerId, Psm,
-    Registrar, Timeline,
+    Registrar, Timeline, sdp::SdpProbe, sdp::SdpProbeOutcome,
 };
 use bt_classic_sbc::{Decoder, Preferences};
 use bt_core::collections::Deque;
@@ -18,7 +18,7 @@ use crate::avdtp::{
 };
 use crate::error::Error;
 use crate::profile::{
-    A2dpEvent, CodecConfig, Deferred, MAX_EVENTS, MAX_SBC_CAPABILITIES_LEN, SdpDiscovery,
+    A2dpEvent, CodecConfig, Deferred, MAX_EVENTS, MAX_SBC_CAPABILITIES_LEN,
     encode_reconfigure_sbc_capabilities, encode_sbc_capabilities,
 };
 use crate::rtp;
@@ -229,7 +229,7 @@ pub struct SinkStats {
 pub struct A2dpSink<'a> {
     config: SinkConfig,
     avdtp: Session,
-    discovery: SdpDiscovery,
+    discovery: SdpProbe<RecordInfo>,
     local_seid: u8,
     remote_seid: Option<u8>,
     /// Remote endpoints already probed while looking for an SBC-capable source.
@@ -328,7 +328,7 @@ impl<'a> A2dpSink<'a> {
         let mut sink = Self {
             config,
             avdtp,
-            discovery: SdpDiscovery::new(false),
+            discovery: crate::sdp::sink_probe(),
             local_seid: 0,
             remote_seid: None,
             tried_seps: 0,
@@ -994,10 +994,10 @@ impl<'a> A2dpSink<'a> {
         }
 
         if self.is_sdp_input(event) {
-            match self.discovery.handle_input(event) {
-                Ok(Some(info)) => self.finish_discovery(info),
-                Ok(None) => {}
-                Err(error) => self.handle_discovery_error(error),
+            match self.discovery.handle_event(event) {
+                Ok(SdpProbeOutcome::Complete { info, .. }) => self.finish_discovery(info),
+                Ok(SdpProbeOutcome::Record { .. } | SdpProbeOutcome::Ignored) => {}
+                Err(error) => self.handle_discovery_error(error.into()),
             }
             return Ok(());
         }
@@ -1066,7 +1066,7 @@ impl<'a> A2dpSink<'a> {
             }
             Err(error) => {
                 self.discover_for_connect = false;
-                self.fail(error);
+                self.fail(error.into());
             }
         }
     }

@@ -37,7 +37,10 @@
 //! through [`bt_classic_core::HostConfig::eir`] or
 //! [`bt_classic_core::Host::set_eir`].
 
-use bt_classic_core::{AttributeList, Service, ServiceRecord, sdp::RecordView};
+use bt_classic_core::{
+    AttributeList, AttributeRange, Service, ServiceRecord, sdp::DiscoveryError, sdp::RecordView,
+    sdp::SdpProbe, sdp::SdpProbeDescriptor,
+};
 use bt_core::{Uuid, well_known};
 
 pub use bt_classic_core::{
@@ -384,6 +387,57 @@ pub fn inspect_record(record: &ServiceRecord) -> Result<RecordInfo, Error> {
             .map_err(|_| Error::Malformed(crate::avdtp::signal::ProtocolError::BadPayloadFormat))?;
     }
     parse_record(AttributeList::new(&encoded[..len]))
+}
+
+static DISCOVERY_ATTRIBUTES: &[AttributeRange] = bt_classic_core::sdp_discovery_attributes![];
+
+fn decode_for_source(
+    attributes: AttributeList<'_>,
+    _context: &(),
+) -> Result<Option<RecordInfo>, DiscoveryError> {
+    decode_record(attributes, true)
+}
+
+fn decode_for_sink(
+    attributes: AttributeList<'_>,
+    _context: &(),
+) -> Result<Option<RecordInfo>, DiscoveryError> {
+    decode_record(attributes, false)
+}
+
+fn decode_record(
+    attributes: AttributeList<'_>,
+    is_source: bool,
+) -> Result<Option<RecordInfo>, DiscoveryError> {
+    parse_record(attributes)
+        .map(|info| info.usable_for(is_source).then_some(info))
+        .map_err(|error| match error {
+            Error::Sdp(error) => DiscoveryError::Sdp(error),
+            Error::Malformed(_) => DiscoveryError::Malformed,
+            _ => DiscoveryError::NotFound,
+        })
+}
+
+/// Declarative A2DP Source probe descriptor: searches for an Audio Sink and
+/// validates that the record is usable by a source.
+pub(crate) const SOURCE_PROBE: SdpProbeDescriptor<RecordInfo> =
+    SdpProbeDescriptor::new(&[A2DP_SINK], DISCOVERY_ATTRIBUTES, 672, decode_for_source);
+
+/// Declarative A2DP Sink probe descriptor: searches for an Audio Source and
+/// validates that the record is usable by a sink.
+pub(crate) const SINK_PROBE: SdpProbeDescriptor<RecordInfo> =
+    SdpProbeDescriptor::new(&[A2DP_SOURCE], DISCOVERY_ATTRIBUTES, 672, decode_for_sink);
+
+/// Creates an idle A2DP Source discovery probe.
+#[must_use]
+pub(crate) const fn source_probe() -> SdpProbe<RecordInfo> {
+    SdpProbe::new(SOURCE_PROBE)
+}
+
+/// Creates an idle A2DP Sink discovery probe.
+#[must_use]
+pub(crate) const fn sink_probe() -> SdpProbe<RecordInfo> {
+    SdpProbe::new(SINK_PROBE)
 }
 
 /// Returns the media-codec service category of an AVDTP capability list, if

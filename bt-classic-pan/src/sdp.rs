@@ -5,7 +5,10 @@
 //! record also carries the network access attributes. Records use the PAN
 //! record-handle range so they compose with the other profile crates.
 
-use bt_classic_core::{AttributeList, sdp::ADDITIONAL_PROTOCOL_DESCRIPTOR_LIST, sdp::RecordView};
+use bt_classic_core::{
+    AttributeList, AttributeRange, sdp::ADDITIONAL_PROTOCOL_DESCRIPTOR_LIST, sdp::DiscoveryError,
+    sdp::RecordView, sdp::SdpProbe, sdp::SdpProbeDescriptor,
+};
 use bt_core::Uuid;
 
 // Re-exported for `pan_record!` and for applications that build records by hand.
@@ -235,24 +238,31 @@ pub fn ipv6_subnet<'a>(attributes: AttributeList<'a>) -> Option<&'a str> {
     attributes.get(IPV6_SUBNET)?.as_str()
 }
 
-/// The profile's specialization of the shared SDP discovery machine.
-pub(crate) type Discovery = bt_classic_core::sdp::Discovery<RecordInfo>;
-
-pub(crate) use bt_classic_core::sdp::DiscoveryAction as SdpAction;
-pub(crate) use bt_classic_core::sdp::DiscoveryError;
-
-static DISCOVERY_ATTRIBUTES: &[bt_classic_core::sdp::AttributeRange] = bt_classic_core::sdp_discovery_attributes![
-    bt_classic_core::sdp::AttributeRange::single(ADDITIONAL_PROTOCOL_DESCRIPTOR_LIST),
-    bt_classic_core::sdp::AttributeRange {
+static DISCOVERY_ATTRIBUTES: &[AttributeRange] = bt_classic_core::sdp_discovery_attributes![
+    AttributeRange::single(ADDITIONAL_PROTOCOL_DESCRIPTOR_LIST),
+    AttributeRange {
         start: SECURITY_DESCRIPTION,
         end: IPV6_SUBNET,
     },
 ];
 
-/// Creates an idle PAN service discovery.
+fn decode_record(
+    attributes: AttributeList<'_>,
+    _context: &(),
+) -> Result<Option<RecordInfo>, DiscoveryError> {
+    parse_record(attributes)
+        .map(Some)
+        .map_err(|_| DiscoveryError::NotFound)
+}
+
+/// Declarative PAN client-side SDP probe descriptor.
+pub(crate) const DISCOVERY_DESCRIPTOR: SdpProbeDescriptor<RecordInfo> =
+    SdpProbeDescriptor::new(&[NAP_UUID], DISCOVERY_ATTRIBUTES, 672, decode_record);
+
+/// Creates an idle PAN service discovery probe.
 #[must_use]
-pub(crate) const fn discovery() -> Discovery {
-    Discovery::new(NAP_UUID, DISCOVERY_ATTRIBUTES)
+pub(crate) const fn discovery() -> SdpProbe<RecordInfo> {
+    SdpProbe::new(DISCOVERY_DESCRIPTOR)
 }
 
 #[cfg(test)]

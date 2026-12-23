@@ -19,7 +19,9 @@ impl<
     /// Returns the next application event together with the facade that owns it.
     ///
     /// Channel-scoped L2CAP events carry the owner assigned to their PSM or
-    /// channel; link, GAP, SDP, and SCO events are broadcast (`owner` is `None`).
+    /// channel, and SDP client events carry the owner of their transaction.
+    /// Link, GAP, SCO, and other broadcast events have no owner (`owner` is
+    /// `None`).
     pub fn poll_routed_event(&mut self) -> Option<RoutedEvent<'_>> {
         // The previous synchronous packet has been dropped by the caller; its
         // buffer can be reused.
@@ -104,16 +106,21 @@ impl<
                 .is_some_and(|link| link.rx_queued && link.rx.is_some()),
             EventMeta::SdpServiceRecord {
                 handle,
+                owner,
                 offset,
                 len,
                 ..
             }
             | EventMeta::SdpRawResponse {
                 handle,
+                owner,
                 offset,
                 len,
                 ..
-            } => self.sdp.attributes(handle, offset, len).is_some(),
+            } => {
+                self.sdp.client_owner(handle) == Some(owner)
+                    && self.sdp.attributes(handle, offset, len).is_some()
+            }
             _ => false,
         }
     }
@@ -131,30 +138,44 @@ impl<
         Some(match event {
             ClientEvent::ServiceRecord {
                 handle,
+                owner,
                 record_handle,
                 offset,
                 len,
             } => EventMeta::SdpServiceRecord {
                 handle,
+                owner,
                 record_handle,
                 offset,
                 len,
             },
             ClientEvent::Complete {
                 handle,
+                owner,
                 total_records,
             } => EventMeta::SdpComplete {
                 handle,
+                owner,
                 total_records,
             },
-            ClientEvent::More { handle } => EventMeta::SdpMore { handle },
-            ClientEvent::Error { handle, error } => EventMeta::SdpError { handle, error },
+            ClientEvent::More { handle, owner } => EventMeta::SdpMore { handle, owner },
+            ClientEvent::Error {
+                handle,
+                owner,
+                error,
+            } => EventMeta::SdpError {
+                handle,
+                owner,
+                error,
+            },
             ClientEvent::Raw {
                 handle,
+                owner,
                 offset,
                 len,
             } => EventMeta::SdpRawResponse {
                 handle,
+                owner,
                 offset,
                 len,
             },
@@ -205,10 +226,14 @@ impl<
             }
             EventMeta::SdpServiceRecord {
                 handle,
+                owner,
                 record_handle,
                 offset,
                 len,
             } => {
+                if self.sdp.client_owner(handle) != Some(owner) {
+                    return None;
+                }
                 self.sdp.note_event_resolved(handle);
                 let data = self.sdp.attributes(handle, offset, len)?;
                 Some(Event::SdpServiceRecord {
@@ -219,9 +244,13 @@ impl<
             }
             EventMeta::SdpRawResponse {
                 handle,
+                owner,
                 offset,
                 len,
             } => {
+                if self.sdp.client_owner(handle) != Some(owner) {
+                    return None;
+                }
                 self.sdp.note_event_resolved(handle);
                 let data = self.sdp.attributes(handle, offset, len)?;
                 Some(Event::SdpRawResponse { handle, data })
@@ -396,12 +425,14 @@ impl<
             match effect {
                 ClientEvent::ServiceRecord {
                     handle,
+                    owner,
                     record_handle,
                     offset,
                     len,
                 } => {
                     let enqueued = self.push_event(EventMeta::SdpServiceRecord {
                         handle,
+                        owner,
                         record_handle,
                         offset,
                         len,
@@ -412,26 +443,38 @@ impl<
                 }
                 ClientEvent::Complete {
                     handle,
+                    owner,
                     total_records,
                 } => {
                     let _ = self.push_event(EventMeta::SdpComplete {
                         handle,
+                        owner,
                         total_records,
                     });
                 }
-                ClientEvent::More { handle } => {
-                    let _ = self.push_event(EventMeta::SdpMore { handle });
+                ClientEvent::More { handle, owner } => {
+                    let _ = self.push_event(EventMeta::SdpMore { handle, owner });
                 }
-                ClientEvent::Error { handle, error } => {
-                    let _ = self.push_event(EventMeta::SdpError { handle, error });
+                ClientEvent::Error {
+                    handle,
+                    owner,
+                    error,
+                } => {
+                    let _ = self.push_event(EventMeta::SdpError {
+                        handle,
+                        owner,
+                        error,
+                    });
                 }
                 ClientEvent::Raw {
                     handle,
+                    owner,
                     offset,
                     len,
                 } => {
                     let enqueued = self.push_event(EventMeta::SdpRawResponse {
                         handle,
+                        owner,
                         offset,
                         len,
                     });
@@ -716,23 +759,28 @@ pub(super) enum EventMeta {
     },
     SdpServiceRecord {
         handle: ConnHandle,
+        owner: OwnerId,
         record_handle: u32,
         offset: usize,
         len: usize,
     },
     SdpComplete {
         handle: ConnHandle,
+        owner: OwnerId,
         total_records: u16,
     },
     SdpMore {
         handle: ConnHandle,
+        owner: OwnerId,
     },
     SdpError {
         handle: ConnHandle,
+        owner: OwnerId,
         error: SdpError,
     },
     SdpRawResponse {
         handle: ConnHandle,
+        owner: OwnerId,
         offset: usize,
         len: usize,
     },
@@ -1067,13 +1115,18 @@ impl EventMeta {
             }
             Self::SdpComplete {
                 handle,
+                owner: _,
                 total_records,
             } => Some(Event::SdpComplete {
                 handle,
                 total_records,
             }),
-            Self::SdpMore { handle } => Some(Event::SdpMore { handle }),
-            Self::SdpError { handle, error } => Some(Event::SdpError { handle, error }),
+            Self::SdpMore { handle, owner: _ } => Some(Event::SdpMore { handle }),
+            Self::SdpError {
+                handle,
+                owner: _,
+                error,
+            } => Some(Event::SdpError { handle, error }),
             Self::SdpServerConfigError { error } => Some(Event::SdpServerConfigError { error }),
             // Payload-bearing variants are resolved in `poll_event`.
             Self::DeviceDiscovered { .. }
@@ -1097,7 +1150,12 @@ impl EventMeta {
             | Self::L2capTxReady { owner, .. }
             | Self::RxOverrun { owner, .. }
             | Self::L2capFlush { owner, .. }
-            | Self::SecurityRequired { owner, .. } => (owner != OwnerId::UNOWNED).then_some(owner),
+            | Self::SecurityRequired { owner, .. }
+            | Self::SdpServiceRecord { owner, .. }
+            | Self::SdpComplete { owner, .. }
+            | Self::SdpMore { owner, .. }
+            | Self::SdpError { owner, .. }
+            | Self::SdpRawResponse { owner, .. } => (owner != OwnerId::UNOWNED).then_some(owner),
             _ => None,
         }
     }
@@ -1164,6 +1222,43 @@ mod tests {
                 psm: 0x1001,
                 requirements: SecurityRequirements::NONE,
                 owner,
+            },
+        ];
+        for meta in metas {
+            assert_eq!(meta.owner(), Some(owner));
+        }
+    }
+
+    #[test]
+    fn sdp_events_report_the_transaction_owner() {
+        let owner = OwnerId::new(5);
+        let metas = [
+            EventMeta::SdpServiceRecord {
+                handle: handle(),
+                owner,
+                record_handle: 0x1000,
+                offset: 0,
+                len: 0,
+            },
+            EventMeta::SdpComplete {
+                handle: handle(),
+                owner,
+                total_records: 0,
+            },
+            EventMeta::SdpMore {
+                handle: handle(),
+                owner,
+            },
+            EventMeta::SdpError {
+                handle: handle(),
+                owner,
+                error: SdpError::Malformed,
+            },
+            EventMeta::SdpRawResponse {
+                handle: handle(),
+                owner,
+                offset: 0,
+                len: 0,
             },
         ];
         for meta in metas {

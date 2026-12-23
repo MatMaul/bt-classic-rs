@@ -83,16 +83,17 @@ Where the implementation lives. Paths are relative to the repository root.
 
 ## Profiles
 
-- `bt-classic-a2dp/src/profile.rs` — the shared A2DP SDP discovery state and the
+- `bt-classic-a2dp/src/profile.rs` — A2DP event/config types and the
   `bt_classic_core::L2capAction::apply` helper for applications that drive a
-  `DefaultHost`.
+  `DefaultHost`; the source and sink SDP probe descriptors are in `sdp.rs`.
 - `bt-classic-a2dp/src/avdtp/` — AVDTP signaling and stream state, including
   `SessionConfig::psm_policy`. The `state` machine is split into `api`, `tx`,
   `ingress`, `signaling`, `stream`, and `actions` submodules.
 - `bt-classic-a2dp/src/source.rs`, `sink.rs` — profile facades and their
   `register_psm` helpers. Both take a caller-provided `PcmRing` for their PCM
   storage.
-- `bt-classic-a2dp/src/rtp.rs`, `sdp.rs` — RTP and SDP records.
+- `bt-classic-a2dp/src/rtp.rs`, `sdp.rs` — RTP, A2DP service records, and the
+  declarative source/sink SDP probe descriptors.
 - `bt-classic-sbc/src/` — SBC codec, AVDTP capability handling, and `msbc.rs`
   for HFP wideband framing and concealment.
 - `bt-classic-rfcomm/src/frame.rs` — TS 07.10 address/control/length/credit/
@@ -164,15 +165,15 @@ Where the implementation lives. Paths are relative to the repository root.
   `DualBearer` first-connection-wins transport combination, and the shared
   `ObexSession` ownership model.
 - `bt-classic-obex/src/sdp.rs` — bearer-aware OBEX records, `BearerInfo`,
-  `BearerPreference`, and the `ObexDiscovery` client driver shared by the OBEX
-  client facades.
+  `BearerPreference`, the BIP probe descriptor, and the `ObexDiscovery`
+  compatibility wrapper for the runtime-pattern API.
 - `bt-classic-obex/src/action.rs` — `ObexAction`, `RfcommObexAction`, apply
   helpers, and `ObexActionSource`.
 - `bt-classic-obex/src/bip.rs` — BIP Image Pull client/server helpers over the
   L2CAP adapter, image handles, object types, and image-properties parsing.
 - `bt-classic-obex/src/sdp.rs` — bearer-aware OBEX records and discovery
-  (`Bearer`, `BearerInfo`, `BearerPreference`), plus BIP Imaging Responder
-  helpers.
+  (`Bearer`, `BearerInfo`, `BearerPreference`), the BIP probe descriptor, and BIP
+  Imaging Responder helpers.
 - `bt-classic-obex/src/profile.rs` — bearer-neutral session config, public
   events, `GetRequest`/`ResponseSpec`, and header/role/state types.
 - `bt-classic-pbap/src/client.rs` — the `PbapClient` PCE facade: PSE SDP

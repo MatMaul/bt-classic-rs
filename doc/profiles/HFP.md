@@ -94,7 +94,10 @@ Audio:
   channel.
 - `bt-classic-stack` owns one `RfcommSession` and one `HfpCore`/`HspCore` per
   configured profile. It routes inbound DLCs by server channel and later traffic
-  by DLCI, applying each core's actions with the audio owner.
+  by DLCI. Shared RFCOMM session actions use `RFCOMM_OWNER`, while each core's
+  SDP discovery actions use its own owner (`HFP_OWNER`/`HSP_OWNER`, with
+  `AUDIO_OWNER` preserved when only one audio profile is compiled), so HFP and
+  HSP can discover concurrently without cross-talk.
 - `Config::hfp` and `Config::hsp` select which cores are constructed. The two
   server channels must differ, and the SDP records advertise them.
 - The shared session is built with `auto_accept = false` so the stack accepts

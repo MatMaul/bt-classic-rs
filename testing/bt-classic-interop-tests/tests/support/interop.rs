@@ -24,7 +24,9 @@ use std::thread;
 use std::time::{Duration as StdDuration, Instant as StdInstant};
 
 use bt_classic_a2dp::Error as A2dpError;
-use bt_classic_core::{ChannelId, DefaultHost, Event as CoreEvent, L2capAction, SecurityManager};
+use bt_classic_core::{
+    ChannelId, DefaultHost, Event as CoreEvent, L2capAction, RoutedEvent, SecurityManager,
+};
 use bt_classic_tests::support::{a2dp as shared_a2dp, pending::PendingL2cap, record::CoreRecord};
 use bt_core::{BdAddr, ConnHandle, Instant, PbFlag};
 
@@ -974,6 +976,14 @@ impl HciLink {
     where
         F: FnMut(Instant, CoreEvent<'_>) -> Result<(), String>,
     {
+        self.service_routed(now, |now, routed| on_event(now, routed.event))
+    }
+
+    /// Services the link like [`Self::service`], preserving event ownership.
+    pub fn service_routed<F>(&mut self, now: Instant, mut on_event: F) -> Result<(), String>
+    where
+        F: FnMut(Instant, RoutedEvent<'_>) -> Result<(), String>,
+    {
         if self.closed {
             return Ok(());
         }
@@ -1049,11 +1059,11 @@ impl HciLink {
                 Err(error) => return Err(format!("HCI read failed: {error}")),
             }
 
-            while let Some(event) = self.stack.poll_event() {
+            while let Some(routed) = self.stack.poll_routed_event() {
                 if self.answer_security {
-                    self.security.handle_event(&event);
+                    self.security.handle_event(&routed.event);
                 }
-                on_event(now, event)?;
+                on_event(now, routed)?;
             }
             if self.answer_security {
                 self.security.service(now, &mut self.stack);

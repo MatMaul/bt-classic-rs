@@ -1,6 +1,6 @@
 //! HFP action application and event mapping.
 
-use bt_classic_core::DefaultHost;
+use bt_classic_core::{DefaultHost, OwnerId};
 use bt_classic_hfp::HfpAction;
 use bt_core::Instant;
 
@@ -18,8 +18,29 @@ pub fn apply_action(
     pending_l2cap: &mut PendingL2cap,
     pending_sco: &mut PendingSco,
 ) -> Result<(), String> {
+    apply_action_for(
+        stack,
+        now,
+        action,
+        pending_l2cap,
+        pending_sco,
+        OwnerId::UNOWNED,
+    )
+}
+
+/// Applies one HFP facade action on behalf of `owner`.
+pub fn apply_action_for(
+    stack: &mut DefaultHost,
+    now: Instant,
+    action: HfpAction<'_>,
+    pending_l2cap: &mut PendingL2cap,
+    pending_sco: &mut PendingSco,
+    owner: OwnerId,
+) -> Result<(), String> {
     match action {
-        HfpAction::L2cap(action) => l2cap::apply_action(stack, now, action, pending_l2cap)?,
+        HfpAction::L2cap(action) => {
+            l2cap::apply_action_for(stack, now, action, pending_l2cap, owner)?
+        }
         HfpAction::SetupSco { handle, params } => {
             stack
                 .setup_sco(now, handle, params)

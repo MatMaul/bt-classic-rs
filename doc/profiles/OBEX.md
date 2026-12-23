@@ -20,14 +20,15 @@ duplicating OBEX operation, continuation, SRM, and timeout logic.
   not own an `RfcommSession` or an `ObexSession`.
 - `action` — `ObexAction`, `RfcommObexAction`, and `ObexActionSource`.
 - `bip` — BIP Image Pull helpers on the L2CAP adapter.
-- `sdp` — bearer-aware OBEX records and the `ObexDiscovery` client driver.
+- `sdp` — bearer-aware OBEX records, the BIP probe descriptor, and the
+  `ObexDiscovery` compatibility wrapper.
 
 `ObexConfig` contains only bearer-neutral policy: the OBEX target UUID, SRM,
 maximum packet size, and response timeout. L2CAP PSM/MTU/security policy
 belongs to `ObexL2capConfig`; the RFCOMM server channel and security policy
 belong to `ObexRfcommConfig`. Service discovery is not adapter policy: a client
-facade owns an `ObexDiscovery` and passes the selected PSM or server channel to
-`connect_direct` or `connect_channel`.
+facade owns a core `SdpProbe` built from its descriptor and passes the selected
+PSM or server channel to `connect_direct` or `connect_channel`.
 
 ## Protocol core
 
@@ -68,7 +69,7 @@ impl ObexSession<...> {
 lifecycle, and the explicit `connect_direct` path for an already-known PSM. It
 feeds each SDU to `ObexSession::received` and maps `poll_packet` to
 `L2capAction::Send`; every protocol operation takes `&mut ObexSession`. A
-client that needs SDP discovery owns an `ObexDiscovery` and calls
+client that needs SDP discovery owns a core `SdpProbe` and calls
 `connect_direct` with the PSM it selects.
 
 ## RFCOMM transport and sharing
@@ -128,12 +129,16 @@ default and falls back to RFCOMM; `PreferRfcomm`, `L2capOnly`, and
 `RfcommOnly` are also available. A record whose L2CAP entry is the RFCOMM
 multiplexer PSM is not treated as an OBEX L2CAP bearer.
 
-Client-side discovery is driven by `ObexDiscovery<T>`. It wraps the core
-`Discovery<T>` state machine, maps queued actions to `L2capAction` values, and
-remembers the maximum SDP response size. Each client facade owns one, feeds it
-`Event::sdp` and the SDP channel open/close events, and polls it for actions
-before polling its bearer adapter. The adapters carry no discovery state, so a
-server pays nothing for a feature it never uses.
+Client-side discovery is driven by the core declarative probe: each profile
+client owns an `SdpProbe` built from a descriptor that declares its search
+pattern, requested attributes, maximum response size, and record decoder (with
+the client's `BearerPreference` as the decoding context). `SdpProbe` drives
+connect/search/continue/disconnect and yields `L2capAction` values, preserving
+owner routing, one-client-per-link queueing, and deferred retry through
+`PendingActions`. Each client feeds the probe core events and polls it before
+its bearer adapter. The adapters carry no discovery state, so a server pays
+nothing for a feature it never uses. `ObexDiscovery<T>` remains as a
+compatibility wrapper for the runtime-pattern API.
 
 ## BIP Image Pull
 

@@ -6,8 +6,8 @@
 //! mapping functions in the sibling modules.
 
 use bt_classic_core::{
-    AttributeList, ChannelDirection, ChannelId, DefaultHost, Event as CoreEvent, PacketStatusFlag,
-    ScoLinkType, SdpError, SecurityRequirements,
+    AttributeList, ChannelDirection, ChannelId, DefaultHost, Event as CoreEvent, OwnerId,
+    PacketStatusFlag, ScoLinkType, SdpError, SecurityRequirements,
 };
 use bt_core::{BdAddr, ConnHandle, Role, Status};
 
@@ -321,6 +321,15 @@ impl CoreRecord {
     }
 }
 
+/// A recorded event together with the owner the core assigned to it.
+#[derive(Clone, Debug)]
+pub struct RoutedCoreRecord {
+    /// The facade that owns the event, or `None` for a broadcast event.
+    pub owner: Option<OwnerId>,
+    /// The owned event.
+    pub record: CoreRecord,
+}
+
 /// Drains every core event the profile harnesses can forward.
 ///
 /// `poll_event` can return `None` once while discarding a stale payload event
@@ -337,6 +346,29 @@ pub fn drain_core(stack: &mut DefaultHost) -> Vec<CoreRecord> {
         idle = 0;
         if let Some(record) = CoreRecord::from_core(event) {
             records.push(record);
+        }
+    }
+    records
+}
+
+/// Drains every core event together with its routing owner.
+///
+/// Harnesses that drive several standalone facades on one link use this to
+/// route each event only to the facade whose owner matches.
+pub fn drain_routed_core(stack: &mut DefaultHost) -> Vec<RoutedCoreRecord> {
+    let mut records = Vec::new();
+    let mut idle = 0;
+    while idle < 8 {
+        let Some(routed) = stack.poll_routed_event() else {
+            idle += 1;
+            continue;
+        };
+        idle = 0;
+        if let Some(record) = CoreRecord::from_core(routed.event) {
+            records.push(RoutedCoreRecord {
+                owner: routed.owner,
+                record,
+            });
         }
     }
     records

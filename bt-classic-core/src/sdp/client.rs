@@ -4,6 +4,8 @@ use bt_core::collections::Vec;
 
 use bt_core::addr::ConnHandle;
 
+use crate::OwnerId;
+
 use super::error::SdpError;
 use super::{pdu::MAX_CONTINUATION_STATE, pdu::MAX_SERVICE_UUIDS};
 use bt_core::Uuid;
@@ -41,23 +43,28 @@ pub(crate) struct RequestContext<const L2CAP_MTU: usize> {
 pub(crate) enum ClientEvent {
     ServiceRecord {
         handle: ConnHandle,
+        owner: OwnerId,
         record_handle: u32,
         offset: usize,
         len: usize,
     },
     Complete {
         handle: ConnHandle,
+        owner: OwnerId,
         total_records: u16,
     },
     More {
         handle: ConnHandle,
+        owner: OwnerId,
     },
     Error {
         handle: ConnHandle,
+        owner: OwnerId,
         error: SdpError,
     },
     Raw {
         handle: ConnHandle,
+        owner: OwnerId,
         offset: usize,
         len: usize,
     },

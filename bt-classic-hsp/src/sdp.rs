@@ -7,8 +7,7 @@
 //! channel and the `RemoteAudioVolumeControl` attribute (`0x0302`).
 
 use bt_classic_core::{
-    AttributeList, Event, L2capEvent, SdpEvent, sdp::Discovery as CoreDiscovery,
-    sdp::DiscoveryError, sdp::RecordView,
+    AttributeList, sdp::DiscoveryError, sdp::RecordView, sdp::SdpProbe, sdp::SdpProbeDescriptor,
 };
 use bt_core::{Uuid, well_known};
 
@@ -21,7 +20,6 @@ pub use bt_classic_rfcomm::ServerChannel;
 pub use bt_classic_rfcomm::sdp::{l2cap_protocol, rfcomm_protocol};
 pub use bt_core::well_known as sdp_well_known;
 
-use super::HspRole;
 use crate::error::Error;
 
 /// The Headset profile UUID.
@@ -202,98 +200,56 @@ pub fn parse_record(attributes: AttributeList<'_>) -> Result<RecordInfo, Error> 
     Ok(info)
 }
 
-/// The profile's specialization of the shared SDP discovery machine.
-pub(crate) type Discovery = CoreDiscovery<RecordInfo>;
+static DISCOVERY_ATTRIBUTES: &[bt_classic_core::sdp::AttributeRange] =
+    bt_classic_core::sdp_discovery_attributes![bt_classic_core::sdp::AttributeRange::single(
+        REMOTE_AUDIO_VOLUME_CONTROL
+    )];
 
-pub(crate) use bt_classic_core::sdp::DiscoveryAction as SdpAction;
-
-/// Creates an idle Headset-side discovery.
-#[must_use]
-pub(crate) const fn discovery() -> Discovery {
-    Discovery::new(
-        well_known::HEADSET_AUDIO_GATEWAY,
-        bt_classic_core::sdp_discovery_attributes![bt_classic_core::sdp::AttributeRange::single(
-            REMOTE_AUDIO_VOLUME_CONTROL
-        )],
-    )
+fn decode_headset(
+    attributes: AttributeList<'_>,
+    _context: &(),
+) -> Result<Option<RecordInfo>, DiscoveryError> {
+    parse_record(attributes)
+        .map(|info| info.usable_for_headset().then_some(info))
+        .map_err(|_| DiscoveryError::NotFound)
 }
 
-/// Creates an idle Audio-Gateway-side discovery (the peer's Headset record).
-#[must_use]
-pub(crate) const fn discovery_for_audio_gateway() -> Discovery {
-    Discovery::new(
-        well_known::HEADSET,
-        bt_classic_core::sdp_discovery_attributes![bt_classic_core::sdp::AttributeRange::single(
-            REMOTE_AUDIO_VOLUME_CONTROL
-        )],
-    )
+fn decode_audio_gateway(
+    attributes: AttributeList<'_>,
+    _context: &(),
+) -> Result<Option<RecordInfo>, DiscoveryError> {
+    parse_record(attributes)
+        .map(|info| info.usable_for_audio_gateway().then_some(info))
+        .map_err(|_| DiscoveryError::NotFound)
 }
 
-/// Feeds one core event to `discovery`.
-pub(crate) fn handle_input(
-    discovery: &mut Discovery,
-    event: &Event<'_>,
-    role: HspRole,
-) -> Result<Option<RecordInfo>, Error> {
-    if let Some(l2cap) = event.l2cap() {
-        return match l2cap {
-            L2capEvent::Opened {
-                handle,
-                cid,
-                psm,
-                direction,
-                ..
-            } => {
-                discovery.on_channel_opened(handle, cid, psm, direction);
-                Ok(None)
-            }
-            L2capEvent::Closed {
-                handle,
-                cid,
-                psm,
-                direction,
-                ..
-            } => {
-                discovery.on_channel_closed(handle, cid, psm, direction)?;
-                Ok(None)
-            }
-            _ => Ok(None),
-        };
-    }
-    let Some(sdp) = event.sdp() else {
-        return Ok(None);
-    };
-    let handle = match sdp {
-        SdpEvent::ServiceRecord { handle, .. }
-        | SdpEvent::Complete { handle, .. }
-        | SdpEvent::More { handle }
-        | SdpEvent::Error { handle, .. } => handle,
-    };
-    if !discovery.owns_transaction(handle) {
-        return Ok(None);
-    }
-    match sdp {
-        SdpEvent::ServiceRecord { attributes, .. } => {
-            let usable = match role {
-                HspRole::Headset => RecordInfo::usable_for_headset,
-                HspRole::AudioGateway => RecordInfo::usable_for_audio_gateway,
-            };
-            discovery.on_record(
-                parse_record(attributes)
-                    .map(|info| usable(&info).then_some(info))
-                    .map_err(|_| DiscoveryError::NotFound),
-            );
-            Ok(None)
-        }
-        SdpEvent::Complete { handle, .. } => {
-            discovery.on_complete(handle).map(Some).map_err(Error::from)
-        }
-        SdpEvent::More { handle } => {
-            discovery.on_more(handle);
-            Ok(None)
-        }
-        SdpEvent::Error { handle, error } => Err(Error::from(discovery.on_error(handle, error))),
-    }
+/// Declarative Headset client-side SDP probe descriptor.
+pub(crate) const HEADSET_DESCRIPTOR: SdpProbeDescriptor<RecordInfo> = SdpProbeDescriptor::new(
+    &[well_known::HEADSET_AUDIO_GATEWAY],
+    DISCOVERY_ATTRIBUTES,
+    672,
+    decode_headset,
+);
+
+/// Declarative Audio Gateway client-side SDP probe descriptor.
+pub(crate) const AUDIO_GATEWAY_DESCRIPTOR: SdpProbeDescriptor<RecordInfo> = SdpProbeDescriptor::new(
+    &[well_known::HEADSET],
+    DISCOVERY_ATTRIBUTES,
+    672,
+    decode_audio_gateway,
+);
+
+/// Creates an idle Headset-side discovery probe.
+#[must_use]
+pub(crate) const fn discovery() -> SdpProbe<RecordInfo> {
+    SdpProbe::new(HEADSET_DESCRIPTOR)
+}
+
+/// Creates an idle Audio-Gateway-side discovery probe (the peer's Headset
+/// record).
+#[must_use]
+pub(crate) const fn discovery_for_audio_gateway() -> SdpProbe<RecordInfo> {
+    SdpProbe::new(AUDIO_GATEWAY_DESCRIPTOR)
 }
 
 #[cfg(test)]

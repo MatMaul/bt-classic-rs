@@ -1,10 +1,11 @@
 mod support;
 
 use bt_classic_core::{
-    Attribute, AttributeRange, DefaultHost, ElementType, Event, HostConfig, SdpError, Service,
-    ServiceRecord, ServiceSet, Value, sdp_services_from_records,
+    Attribute, AttributeRange, DefaultHost, ElementType, Event, HostConfig, L2capAction, OwnerId,
+    PendingActions, SdpError, Service, ServiceRecord, ServiceSet, Value, sdp::SDP_PSM,
+    sdp_services_from_records,
 };
-use bt_core::{Instant, well_known};
+use bt_core::{Error, Instant, well_known};
 use support::{fake_controller::FakeController, stack::Pair};
 
 const RECORD_HANDLE: u32 = 0x0001_2345;
@@ -201,6 +202,27 @@ fn connected_pair(server_records: ServiceSet, acl_mtu: u16) -> Pair {
     drain(&mut pair.b);
 
     pair
+}
+
+fn drain_routed<F>(stack: &mut DefaultHost, mut handle: F)
+where
+    F: for<'a> FnMut(Option<OwnerId>, Event<'a>),
+{
+    let mut idle = 0;
+    while idle < 8 {
+        let Some(routed) = stack.poll_routed_event() else {
+            idle += 1;
+            continue;
+        };
+        idle = 0;
+        handle(routed.owner, routed.event);
+    }
+}
+
+fn authored_pair() -> Pair {
+    let mut server_config = HostConfig::default();
+    server_config.sdp.services = sdp_services_from_records![RECORDS[0]];
+    Pair::with_configs(1024, HostConfig::default(), server_config)
 }
 
 fn record_events(events: &[TestEvent]) -> Vec<(u32, Vec<AttributeView>)> {
@@ -748,6 +770,207 @@ fn missing_record_reports_invalid_handle() {
         event,
         TestEvent::SdpError(SdpError::InvalidServiceRecordHandle)
     )));
+}
+
+#[test]
+fn sdp_transaction_events_carry_the_owner_and_reject_foreign_access() {
+    let first = OwnerId::new(1);
+    let second = OwnerId::new(2);
+    let mut pair = authored_pair();
+
+    pair.a
+        .sdp_connect_for(pair.now, pair.handle, first)
+        .unwrap();
+    assert_eq!(pair.a.sdp_owner(pair.handle), Some(first));
+    pair.pump();
+
+    let mut channel_opened = false;
+    drain_routed(&mut pair.a, |owner, event| {
+        if let Event::L2capChannelOpened { psm, .. } = event
+            && psm == SDP_PSM
+        {
+            assert_eq!(owner, Some(first));
+            channel_opened = true;
+        }
+    });
+    assert!(channel_opened, "the SDP channel did not open");
+
+    let pattern = [well_known::SERIAL_PORT];
+    let attributes = [AttributeRange::single(0x0000)];
+    assert_eq!(
+        pair.a
+            .sdp_search_attributes_for(pair.handle, &pattern, &attributes, 1024, second),
+        Err(Error::NotOwner)
+    );
+    assert_eq!(
+        pair.a.sdp_disconnect_for(pair.handle, second),
+        Err(Error::NotOwner)
+    );
+    assert_eq!(pair.a.sdp_owner(pair.handle), Some(first));
+
+    pair.a
+        .sdp_search_attributes_for(pair.handle, &pattern, &attributes, 1024, first)
+        .unwrap();
+    pair.pump();
+    let mut records = 0;
+    let mut complete = false;
+    drain_routed(&mut pair.a, |owner, event| {
+        if event.sdp().is_some() {
+            assert_eq!(owner, Some(first));
+        }
+        match event {
+            Event::SdpServiceRecord { .. } => records += 1,
+            Event::SdpComplete { .. } => complete = true,
+            _ => {}
+        }
+    });
+    assert!(records > 0);
+    assert!(complete);
+
+    pair.a.sdp_disconnect_for(pair.handle, first).unwrap();
+    for _ in 0..8 {
+        pair.pump();
+        drain_routed(&mut pair.a, |owner, event| {
+            if let Event::L2capChannelClosed { psm, .. } = event
+                && psm == SDP_PSM
+            {
+                assert_eq!(owner, Some(first));
+            }
+        });
+        if pair.a.sdp_owner(pair.handle).is_none() {
+            break;
+        }
+    }
+    assert_eq!(pair.a.sdp_owner(pair.handle), None);
+
+    pair.a
+        .sdp_connect_for(pair.now, pair.handle, second)
+        .unwrap();
+    assert_eq!(pair.a.sdp_owner(pair.handle), Some(second));
+    pair.pump();
+    let mut channel_opened = false;
+    drain_routed(&mut pair.a, |owner, event| {
+        if let Event::L2capChannelOpened { psm, .. } = event
+            && psm == SDP_PSM
+        {
+            assert_eq!(owner, Some(second));
+            channel_opened = true;
+        }
+    });
+    assert!(channel_opened, "the second SDP channel did not open");
+}
+
+#[test]
+fn concurrent_profiles_keep_their_sdp_transactions_separate() {
+    let first = OwnerId::new(1);
+    let second = OwnerId::new(2);
+    let pattern = [well_known::SERIAL_PORT];
+    let attributes = [AttributeRange::single(0x0000)];
+    let mut pair = authored_pair();
+    let mut pending = PendingActions::new();
+
+    L2capAction::SdpConnect {
+        handle: pair.handle,
+    }
+    .apply_for(first, &mut pair.a, pair.now, &mut pending)
+    .unwrap();
+    L2capAction::SdpConnect {
+        handle: pair.handle,
+    }
+    .apply_for(second, &mut pair.a, pair.now, &mut pending)
+    .unwrap();
+    assert_eq!(pair.a.sdp_owner(pair.handle), Some(first));
+    assert!(!pending.is_empty());
+
+    pair.pump();
+    let mut opened_first = false;
+    drain_routed(&mut pair.a, |owner, event| {
+        if let Event::L2capChannelOpened { psm, .. } = event
+            && psm == SDP_PSM
+        {
+            assert_eq!(owner, Some(first));
+            opened_first = true;
+        }
+    });
+    assert!(opened_first);
+
+    // The first profile discovers while the second is still queued.
+    L2capAction::SdpSearch {
+        handle: pair.handle,
+        pattern: &pattern,
+        attributes: &attributes,
+        max_bytes: 1024,
+    }
+    .apply_for(first, &mut pair.a, pair.now, &mut pending)
+    .unwrap();
+    pair.pump();
+    let mut first_sdp_events = 0;
+    let mut first_complete = false;
+    drain_routed(&mut pair.a, |owner, event| {
+        if event.sdp().is_some() {
+            assert_eq!(owner, Some(first));
+            first_sdp_events += 1;
+        }
+        if matches!(event, Event::SdpComplete { .. }) {
+            first_complete = true;
+        }
+    });
+    assert!(first_sdp_events > 0);
+    assert!(first_complete);
+    assert_eq!(pair.a.sdp_owner(pair.handle), Some(first));
+
+    L2capAction::SdpDisconnect {
+        handle: pair.handle,
+    }
+    .apply_for(first, &mut pair.a, pair.now, &mut pending)
+    .unwrap();
+    for _ in 0..8 {
+        pair.pump();
+        drain_routed(&mut pair.a, |_, _| {});
+        if pair.a.sdp_owner(pair.handle).is_none() {
+            break;
+        }
+    }
+    assert_eq!(pair.a.sdp_owner(pair.handle), None);
+
+    // The deferred connect from the second profile now runs under its owner.
+    pending.retry(&mut pair.a, pair.now).unwrap();
+    assert_eq!(pair.a.sdp_owner(pair.handle), Some(second));
+    pair.pump();
+    let mut opened_second = false;
+    drain_routed(&mut pair.a, |owner, event| {
+        if let Event::L2capChannelOpened { psm, .. } = event
+            && psm == SDP_PSM
+        {
+            assert_eq!(owner, Some(second));
+            opened_second = true;
+        }
+    });
+    assert!(opened_second);
+
+    L2capAction::SdpSearch {
+        handle: pair.handle,
+        pattern: &pattern,
+        attributes: &attributes,
+        max_bytes: 1024,
+    }
+    .apply_for(second, &mut pair.a, pair.now, &mut pending)
+    .unwrap();
+    pair.pump();
+    let mut second_sdp_events = 0;
+    let mut second_complete = false;
+    drain_routed(&mut pair.a, |owner, event| {
+        if event.sdp().is_some() {
+            assert_eq!(owner, Some(second));
+            second_sdp_events += 1;
+        }
+        if matches!(event, Event::SdpComplete { .. }) {
+            second_complete = true;
+        }
+    });
+    assert!(second_sdp_events > 0);
+    assert!(second_complete);
+    assert_eq!(pair.a.sdp_owner(pair.handle), Some(second));
 }
 
 #[test]

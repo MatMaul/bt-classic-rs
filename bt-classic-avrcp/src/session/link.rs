@@ -182,20 +182,9 @@ impl<
             if self.role != AvrcpRole::Controller {
                 return Ok(());
             }
-            let event = Event::L2capChannelOpened {
-                handle,
-                cid,
-                psm,
-                mtu,
-                direction,
-            };
-            return match sdp::handle_input(&mut self.discovery, &event) {
-                Ok(_) => Ok(()),
-                Err(error) => {
-                    self.emit(QueuedEvent::Error(error));
-                    Err(error)
-                }
-            };
+            self.discovery
+                .on_channel_opened(handle, cid, psm, direction);
+            return Ok(());
         }
 
         if psm != CONTROL_PSM && psm != BROWSING_PSM {
@@ -340,15 +329,10 @@ impl<
                 self.state = AvrcpState::Connected;
             }
         } else if self.role == AvrcpRole::Controller {
-            // The SDP discovery state machine owns its own channel.
-            let event = Event::L2capChannelClosed {
-                handle,
-                cid,
-                psm,
-                direction,
-                reason,
-            };
-            let _ = sdp::handle_input(&mut self.discovery, &event);
+            // The SDP probe owns its own channel.
+            let _ = self
+                .discovery
+                .on_channel_closed(handle, cid, psm, direction);
         }
         Ok(())
     }

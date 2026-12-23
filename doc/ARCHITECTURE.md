@@ -348,15 +348,17 @@ stream reassembly rules.
 
 ### Multi-profile composition
 
-- The core tags channel-scoped L2CAP events with the `OwnerId` assigned to
-  their PSM or channel. `Host::poll_routed_event` returns a `RoutedEvent`; the
-  ownerless `Host::poll_event` remains available when routing is not needed.
+- The core tags channel-scoped L2CAP events and SDP transaction events with
+  the `OwnerId` assigned to their PSM, channel, or SDP transaction.
+  `Host::poll_routed_event` returns a `RoutedEvent`; the ownerless
+  `Host::poll_event` remains available when routing is not needed.
 - An application calls `Registrar::register(facade, host, owner)` for each
   facade, using the same owner it passes to `RoutedHandler`. Registration
   installs the PSM policies and assigns their owner in one step, so routing and
   registration cannot drift. `dispatch(now, routed, handlers, on_error)` then
-  delivers an owned L2CAP event only to the matching facade and broadcasts
-  link, security, GAP, SDP, and SCO events to every facade.
+  delivers an owned L2CAP or SDP event only to the matching facade and
+  broadcasts link, security, GAP, SCO, and other unowned events to every
+  facade.
 - `Timeline` (`handle_timeout`/`next_deadline`) and `Listening`
   (`listen`/`is_listening`) complete the lifecycle. `Profile` bundles event
   handling, registration, and timers; `ActionProfile` adds `ActionSource`, and
@@ -508,24 +510,33 @@ does not poll a second outbound packet until that one is delivered.
   event, not in `main` before `Runner::run`. The `audio_source` example does
   this on its first post-`Ready` service pass.
 - **Multi-profile event fan-out:** use `poll_routed_event` plus `dispatch` so
-  each facade only receives channel-scoped L2CAP events for the owner assigned
-  to its PSMs. If an application still calls every facade's
+  each facade only receives channel-scoped L2CAP events and SDP transaction
+  events for its owner. If an application still calls every facade's
   `handle_core_event` directly, each facade must ignore PSMs and CIDs it does
   not own; do not reject a foreign PSM or disconnect a foreign channel, or a
   composed app tears down another profile's channel (an A2DP source used to
-  disconnect the AVRCP control channel this way).
+  disconnect the AVRCP control channel this way). The shared
+  `sdp::SdpProbe`/`sdp::Discovery` state machines also ignore SDP events
+  outside their own transaction, so a broadcast event cannot fail an idle
+  profile.
   `L2capAccept`/`L2capReject` also treat `NotFound` as a no-op because a peer
   may close an inbound channel before the action is applied.
 - **Unowned channels are broadcast:** channels created before `set_psm_owner`
   (or for a PSM that was never assigned) have `OwnerId::UNOWNED` and are
-  delivered to every handler, preserving the old behavior.
+  delivered to every handler, preserving the old behavior. The core still
+  allows one SDP client per link; an SDP connect on an occupied link returns
+  `WouldBlock` and `PendingSdp` keeps each profile's deferred connect under its
+  own owner.
 - **Apply actions on behalf of their owner:** use `L2capAction::apply_for`,
   `ProfileAction::apply_for`, `drive_for`, or `Actions::drive_for`. These reject
   a send or disconnect against a channel owned by another facade with
-  `Error::NotOwner`. The ownerless `apply`/`drive` path uses
-  `OwnerId::UNOWNED`; it works on unowned channels and is rejected on owned
-  ones. A connect assigns the new channel to the action owner, and accept or
-  reject may claim a channel that has not been assigned yet.
+  `Error::NotOwner`. SDP actions stamp the SDP client and its L2CAP channel
+  with the action owner; search, continue, and disconnect fail with
+  `Error::NotOwner` when acting on another owner's transaction. The ownerless
+  `apply`/`drive` path uses `OwnerId::UNOWNED`; it works on unowned channels
+  and transactions and is rejected on owned ones. A connect assigns the new
+  channel to the action owner, and accept or reject may claim a channel that
+  has not been assigned yet.
 - **`bt-hci` adapter:** `ControllerToHostPacket::Sync` exposes no raw header
   accessor, and both `SyncPacket::handle()` and
   `AclPacket::handle()` assert on reserved handles `0xF00`–`0xFFF`; validate

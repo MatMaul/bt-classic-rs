@@ -4,16 +4,12 @@
 //! [`Event`] values and emit [`L2capAction`] values that
 //! the application applies to the core `Host`.
 
-use bt_classic_core::{
-    ChannelId, Event, L2capAction, L2capEvent, OwnerId, SdpEvent, SecurityRequirements,
-    sdp::Discovery as CoreDiscovery, sdp::DiscoveryAction, sdp::DiscoveryError,
-};
-use bt_core::{ConnHandle, Instant, Status, well_known};
+use bt_classic_core::{ChannelId, L2capAction, OwnerId, SecurityRequirements};
+use bt_core::{ConnHandle, Instant, Status};
 
 use crate::avdtp::signal::{self, category};
 use crate::avdtp::{CapabilityRejection, ProtocolError};
 use crate::error::Error;
-use crate::sdp::{self, RecordInfo};
 
 /// Maximum number of queued application events.
 pub const MAX_EVENTS: usize = 16;
@@ -237,142 +233,6 @@ pub enum A2dpEvent {
 }
 
 /// The attributes needed to validate an A2DP record.
-pub(crate) static A2DP_ATTRIBUTES: &[bt_classic_core::sdp::AttributeRange] =
-    bt_classic_core::sdp_discovery_attributes![];
-/// The SDP discovery state machine shared by the source and sink facades.
-pub(crate) struct SdpDiscovery {
-    expects_sink: bool,
-    inner: CoreDiscovery<RecordInfo>,
-}
-
-impl SdpDiscovery {
-    /// Creates a discovery state machine.
-    #[must_use]
-    pub(crate) const fn new(expects_sink: bool) -> Self {
-        let pattern = if expects_sink {
-            well_known::A2DP_SINK
-        } else {
-            well_known::A2DP_SOURCE
-        };
-        Self {
-            expects_sink,
-            inner: CoreDiscovery::new(pattern, A2DP_ATTRIBUTES),
-        }
-    }
-
-    /// Starts discovery on `handle`.
-    pub(crate) fn start(&mut self, handle: ConnHandle) -> Result<(), Error> {
-        self.inner.start(handle)?;
-        Ok(())
-    }
-
-    /// Returns whether discovery is in progress.
-    #[must_use]
-    pub(crate) const fn is_active(&self) -> bool {
-        self.inner.is_active()
-    }
-
-    /// Aborts discovery and queues a channel close.
-    pub(crate) fn abort(&mut self, handle: ConnHandle) {
-        self.inner.abort(handle);
-    }
-
-    /// Resets discovery without emitting an action.
-    pub(crate) fn reset(&mut self) {
-        self.inner.reset();
-    }
-
-    /// Consumes one core input.
-    ///
-    /// Only locally initiated SDP channels are adopted; an inbound channel
-    /// belongs to the core SDP server and can complete concurrently with
-    /// discovery on the same link.
-    ///
-    /// Returns `Some(info)` exactly once, when discovery completes with a
-    /// usable record.
-    pub(crate) fn handle_input(&mut self, event: &Event<'_>) -> Result<Option<RecordInfo>, Error> {
-        if let Some(l2cap) = event.l2cap() {
-            return match l2cap {
-                L2capEvent::Opened {
-                    handle,
-                    cid,
-                    psm,
-                    direction,
-                    ..
-                } => {
-                    self.inner.on_channel_opened(handle, cid, psm, direction);
-                    Ok(None)
-                }
-                L2capEvent::Closed {
-                    handle,
-                    cid,
-                    psm,
-                    direction,
-                    ..
-                } => {
-                    self.inner.on_channel_closed(handle, cid, psm, direction)?;
-                    Ok(None)
-                }
-                _ => Ok(None),
-            };
-        }
-        let Some(sdp) = event.sdp() else {
-            return Ok(None);
-        };
-        let handle = match sdp {
-            SdpEvent::ServiceRecord { handle, .. }
-            | SdpEvent::Complete { handle, .. }
-            | SdpEvent::More { handle }
-            | SdpEvent::Error { handle, .. } => handle,
-        };
-        if !self.inner.owns_transaction(handle) {
-            return Ok(None);
-        }
-        match sdp {
-            SdpEvent::ServiceRecord { attributes, .. } => {
-                let expects_sink = self.expects_sink;
-                self.inner.on_record(
-                    sdp::parse_record(attributes)
-                        .map(|info| info.usable_for(expects_sink).then_some(info))
-                        .map_err(|error| match error {
-                            Error::Sdp(error) => DiscoveryError::Sdp(error),
-                            Error::Malformed(_) => DiscoveryError::Malformed,
-                            _ => DiscoveryError::NotFound,
-                        }),
-                );
-                Ok(None)
-            }
-            SdpEvent::Complete { handle, .. } => self
-                .inner
-                .on_complete(handle)
-                .map(Some)
-                .map_err(Error::from),
-            SdpEvent::More { handle } => {
-                self.inner.on_more(handle);
-                Ok(None)
-            }
-            SdpEvent::Error { handle, error } => {
-                Err(Error::from(self.inner.on_error(handle, error)))
-            }
-        }
-    }
-
-    /// Returns the next pending SDP action.
-    pub(crate) fn pop_action(&mut self) -> Option<L2capAction<'_>> {
-        match self.inner.pop_action()? {
-            DiscoveryAction::Connect(handle) => Some(L2capAction::SdpConnect { handle }),
-            DiscoveryAction::Search(handle) => Some(L2capAction::SdpSearch {
-                handle,
-                pattern: self.inner.pattern(),
-                attributes: self.inner.attributes(),
-                max_bytes: 672,
-            }),
-            DiscoveryAction::Continue(handle) => Some(L2capAction::SdpContinue { handle }),
-            DiscoveryAction::Disconnect(handle) => Some(L2capAction::SdpDisconnect { handle }),
-        }
-    }
-}
-
 /// A2DP codec-specific error codes from GAVDP/A2DP Table 5.5.
 mod error_code {
     pub const INVALID_CODEC_TYPE: u8 = 0xC1;
@@ -607,6 +467,7 @@ pub(crate) fn encode_reconfigure_sbc_capabilities(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bt_classic_core::Event;
     use bt_classic_core::{EncryptionEnabled, LinkEvent, SdpError, SecurityState};
 
     const HANDLE: ConnHandle = ConnHandle::new(0x0001).unwrap();
@@ -654,14 +515,14 @@ mod tests {
 
     #[test]
     fn failed_discovery_releases_the_sdp_channel() {
-        let mut discovery = SdpDiscovery::new(true);
+        let mut discovery = crate::sdp::source_probe();
         discovery.start(HANDLE).unwrap();
         assert!(matches!(
             discovery.pop_action(),
             Some(L2capAction::SdpConnect { .. })
         ));
         discovery
-            .handle_input(&Event::L2capChannelOpened {
+            .handle_event(&Event::L2capChannelOpened {
                 handle: HANDLE,
                 cid: bt_classic_core::ChannelId::new(0x40).unwrap(),
                 psm: bt_classic_core::sdp::SDP_PSM,
@@ -675,12 +536,15 @@ mod tests {
         ));
 
         let error = discovery
-            .handle_input(&Event::SdpError {
+            .handle_event(&Event::SdpError {
                 handle: HANDLE,
                 error: SdpError::Malformed,
             })
             .unwrap_err();
-        assert!(matches!(error, Error::Sdp(SdpError::Malformed)));
+        assert!(matches!(
+            Error::from(error),
+            Error::Sdp(SdpError::Malformed)
+        ));
         assert!(!discovery.is_active());
         assert!(
             matches!(

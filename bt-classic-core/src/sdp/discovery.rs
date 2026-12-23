@@ -58,6 +58,7 @@ enum Phase {
 }
 
 enum Pattern {
+    Static(&'static [Uuid]),
     Single(Uuid),
     Multiple(Vec<Uuid, MAX_SERVICE_UUIDS>),
 }
@@ -65,6 +66,7 @@ enum Pattern {
 impl Pattern {
     fn as_slice(&self) -> &[Uuid] {
         match self {
+            Self::Static(uuids) => uuids,
             Self::Single(uuid) => core::slice::from_ref(uuid),
             Self::Multiple(uuids) => uuids.as_slice(),
         }
@@ -97,6 +99,29 @@ impl<T: Copy> Discovery<T> {
             error: None,
             pending: Deque::new(),
             pattern: Pattern::Single(pattern),
+            attributes,
+        }
+    }
+
+    /// Creates an idle discovery for a static search `pattern` and
+    /// `attributes`.
+    ///
+    /// This is the constructor the declarative [`SdpProbeDescriptor`](super::SdpProbeDescriptor)
+    /// uses so a descriptor's pattern slice is borrowed rather than copied into
+    /// the discovery state.
+    #[must_use]
+    pub const fn new_with_pattern(
+        pattern: &'static [Uuid],
+        attributes: &'static [AttributeRange],
+    ) -> Self {
+        Self {
+            phase: Phase::Idle,
+            handle: None,
+            cid: None,
+            info: None,
+            error: None,
+            pending: Deque::new(),
+            pattern: Pattern::Static(pattern),
             attributes,
         }
     }
@@ -141,6 +166,10 @@ impl<T: Copy> Discovery<T> {
     fn begin(&mut self, handle: ConnHandle) -> Result<(), DiscoveryError> {
         if self.phase != Phase::Idle {
             return Err(DiscoveryError::UnexpectedState);
+        }
+        let pattern = self.pattern.as_slice();
+        if pattern.is_empty() || pattern.len() > MAX_SERVICE_UUIDS {
+            return Err(DiscoveryError::Malformed);
         }
         self.phase = Phase::Connecting;
         self.handle = Some(handle);
@@ -269,36 +298,44 @@ impl<T: Copy> Discovery<T> {
         self.error = None;
     }
 
-    /// Records a parsed service record.
+    /// Records a parsed service record for the transaction on `handle`.
     ///
-    /// `Ok(None)` means the record parsed but is not usable for this profile.
-    /// A [`DiscoveryError::NotFound`] is treated the same way; other errors are
-    /// remembered and reported when the transaction completes.
-    pub fn on_record(&mut self, result: Result<Option<T>, DiscoveryError>) {
-        if self.phase != Phase::Searching {
-            return;
+    /// Returns whether the record belonged to this discovery's transaction;
+    /// events outside it are ignored. `Ok(None)` means the record parsed but
+    /// is not usable for this profile. A [`DiscoveryError::NotFound`] is
+    /// treated the same way; other errors are remembered and reported when
+    /// the transaction completes.
+    pub fn on_record(
+        &mut self,
+        handle: ConnHandle,
+        result: Result<Option<T>, DiscoveryError>,
+    ) -> bool {
+        if !self.owns_transaction(handle) {
+            return false;
         }
         match result {
             Ok(Some(info)) => self.info = Some(info),
             Ok(None) | Err(DiscoveryError::NotFound) => {}
             Err(error) => self.error = Some(error),
         }
+        true
     }
 
     /// Completes discovery, queues the channel close, and returns the record.
     ///
-    /// Returns [`DiscoveryError::UnexpectedState`] when this discovery does
-    /// not own the active transaction on `handle`.
-    pub fn on_complete(&mut self, handle: ConnHandle) -> Result<T, DiscoveryError> {
+    /// Returns `Ok(None)` when this discovery does not own the active
+    /// transaction on `handle`, so a profile that receives a broadcast SDP
+    /// event ignores another transaction without treating it as an error.
+    pub fn on_complete(&mut self, handle: ConnHandle) -> Result<Option<T>, DiscoveryError> {
         if !self.owns_transaction(handle) {
-            return Err(DiscoveryError::UnexpectedState);
+            return Ok(None);
         }
         self.phase = Phase::Idle;
         self.handle = None;
         self.cid = None;
         let _ = self.pending.push_back(DiscoveryAction::Disconnect(handle));
         match self.info.take() {
-            Some(info) => Ok(info),
+            Some(info) => Ok(Some(info)),
             None => Err(self.error.take().unwrap_or(DiscoveryError::NotFound)),
         }
     }
@@ -311,13 +348,16 @@ impl<T: Copy> Discovery<T> {
     }
 
     /// Abandons discovery after an SDP transaction error.
+    ///
+    /// Returns `None` when the error belongs to another transaction, so a
+    /// broadcast SDP event cannot fail an idle profile.
     #[must_use]
-    pub fn on_error(&mut self, handle: ConnHandle, error: SdpError) -> DiscoveryError {
+    pub fn on_error(&mut self, handle: ConnHandle, error: SdpError) -> Option<DiscoveryError> {
         if !self.owns_transaction(handle) {
-            return DiscoveryError::UnexpectedState;
+            return None;
         }
         self.abort(handle);
-        DiscoveryError::Sdp(error)
+        Some(DiscoveryError::Sdp(error))
     }
 
     /// Returns the next queued action.
@@ -377,14 +417,14 @@ mod tests {
             Some(DiscoveryAction::Search(handle))
         );
 
-        discovery.on_record(Ok(Some(7)));
+        discovery.on_record(handle, Ok(Some(7)));
         discovery.on_more(handle);
         assert_eq!(
             discovery.pop_action(),
             Some(DiscoveryAction::Continue(handle))
         );
 
-        assert_eq!(discovery.on_complete(handle), Ok(7));
+        assert_eq!(discovery.on_complete(handle), Ok(Some(7)));
         assert!(!discovery.is_active());
         assert_eq!(
             discovery.pop_action(),
@@ -422,7 +462,7 @@ mod tests {
             discovery.pop_action(),
             Some(DiscoveryAction::Search(handle))
         );
-        discovery.on_record(Ok(None));
+        discovery.on_record(handle, Ok(None));
         assert_eq!(discovery.on_complete(handle), Err(DiscoveryError::NotFound));
         assert_eq!(
             discovery.pop_action(),
@@ -557,7 +597,7 @@ mod tests {
         let _ = failed.pop_action();
         assert_eq!(
             failed.on_error(handle, SdpError::Malformed),
-            DiscoveryError::Sdp(SdpError::Malformed)
+            Some(DiscoveryError::Sdp(SdpError::Malformed))
         );
         assert!(!failed.is_active());
         assert_eq!(
@@ -577,13 +617,10 @@ mod tests {
 
         // A profile that is still connecting must not consume another
         // profile's SDP transaction on the same link.
-        discovery.on_record(Ok(Some(7)));
+        discovery.on_record(handle, Ok(Some(7)));
         discovery.on_more(handle);
         assert_eq!(discovery.pop_action(), None);
-        assert_eq!(
-            discovery.on_complete(handle),
-            Err(DiscoveryError::UnexpectedState)
-        );
+        assert_eq!(discovery.on_complete(handle), Ok(None));
         assert!(discovery.is_active());
 
         discovery.on_channel_opened(handle, cid(), SDP_PSM, ChannelDirection::Outbound);
@@ -592,12 +629,10 @@ mod tests {
         assert!(!discovery.owns_transaction(other_handle));
 
         // Once it owns the transaction, another link's completion is ignored.
-        assert_eq!(
-            discovery.on_complete(other_handle),
-            Err(DiscoveryError::UnexpectedState)
-        );
+        assert_eq!(discovery.on_complete(other_handle), Ok(None));
+        assert_eq!(discovery.on_error(other_handle, SdpError::Malformed), None);
         assert!(discovery.is_active());
-        discovery.on_record(Ok(Some(7)));
-        assert_eq!(discovery.on_complete(handle), Ok(7));
+        discovery.on_record(handle, Ok(Some(7)));
+        assert_eq!(discovery.on_complete(handle), Ok(Some(7)));
     }
 }

@@ -10,8 +10,8 @@
 //! HFP, AVRCP, and RFCOMM records.
 
 use bt_classic_core::{
-    AttributeList, AttributeRange, ChannelDirection, ChannelId, L2capAction,
-    sdp::Discovery as CoreDiscovery, sdp::RecordView, sdp::SdpError, sdp::protocol_psm,
+    AttributeList, AttributeRange, ChannelDirection, ChannelId, L2capAction, sdp::DiscoveryError,
+    sdp::RecordView, sdp::SdpError, sdp::SdpProbe, sdp::SdpProbeDescriptor, sdp::protocol_psm,
     sdp::protocol_rfcomm_channel,
 };
 use bt_core::{ConnHandle, Uuid, well_known};
@@ -331,24 +331,50 @@ pub fn parse_record_with_preference(
     Ok(info)
 }
 
-pub(crate) use bt_classic_core::sdp::DiscoveryAction as SdpAction;
-pub(crate) use bt_classic_core::sdp::DiscoveryError;
-
 pub(crate) static DISCOVERY_ATTRIBUTES: &[AttributeRange] = bt_classic_core::sdp_discovery_attributes![
     AttributeRange::single(ADDITIONAL_PROTOCOL_DESCRIPTOR_LIST),
     AttributeRange::single(GOEP_L2CAP_PSM),
 ];
 
+fn decode_bip_record(
+    attributes: AttributeList<'_>,
+    _context: &(),
+) -> Result<Option<RecordInfo>, DiscoveryError> {
+    parse_record(attributes)
+        .map(|info| info.usable_for_l2cap().then_some(info))
+        .map_err(|_| DiscoveryError::NotFound)
+}
+
+/// Declarative BIP Image Pull client-side SDP probe descriptor.
+pub(crate) const BIP_DISCOVERY_DESCRIPTOR: SdpProbeDescriptor<RecordInfo> = SdpProbeDescriptor::new(
+    &[well_known::IMAGING_RESPONDER],
+    DISCOVERY_ATTRIBUTES,
+    512,
+    decode_bip_record,
+);
+
+/// Creates an idle BIP client-side SDP discovery probe.
+#[must_use]
+pub(crate) const fn bip_discovery() -> SdpProbe<RecordInfo> {
+    SdpProbe::new(BIP_DISCOVERY_DESCRIPTOR)
+}
+
+fn decode_outside_probe<T: Copy>(
+    _attributes: AttributeList<'_>,
+    _context: &(),
+) -> Result<Option<T>, DiscoveryError> {
+    Ok(None)
+}
+
 /// An OBEX client-side SDP discovery driver.
 ///
-/// This wraps the core [`CoreDiscovery`] state machine and turns its queued
-/// actions into [`L2capAction`] values, so every OBEX client facade drives
-/// service discovery the same way. The transport types (`ObexL2capTransport`,
-/// `ObexRfcommTransport`) own no discovery state; the client facade owns one of these
-/// and calls [`Self::start`] before opening its bearer.
+/// This is the historical low-level runtime-pattern API: it wraps the core
+/// [`SdpProbe`] and exposes manual `on_record`/`on_complete` entries for
+/// callers that decode records themselves. Profile clients use the declarative
+/// descriptor probe directly; the type is retained so existing applications
+/// and tests keep compiling.
 pub struct ObexDiscovery<T: Copy> {
-    inner: CoreDiscovery<T>,
-    max_bytes: u16,
+    inner: SdpProbe<T, ()>,
 }
 
 impl<T: Copy> ObexDiscovery<T> {
@@ -356,8 +382,13 @@ impl<T: Copy> ObexDiscovery<T> {
     #[must_use]
     pub const fn new(pattern: Uuid, attributes: &'static [AttributeRange], max_bytes: u16) -> Self {
         Self {
-            inner: CoreDiscovery::new(pattern, attributes),
-            max_bytes,
+            inner: SdpProbe::from_pattern(
+                pattern,
+                attributes,
+                max_bytes,
+                decode_outside_probe::<T>,
+                (),
+            ),
         }
     }
 
@@ -416,13 +447,19 @@ impl<T: Copy> ObexDiscovery<T> {
         self.inner.on_channel_closed(handle, cid, psm, direction)
     }
 
-    /// Records a parsed service record.
-    pub fn on_record(&mut self, result: Result<Option<T>, DiscoveryError>) {
-        self.inner.on_record(result);
+    /// Records a parsed service record for the transaction on `handle`.
+    pub fn on_record(
+        &mut self,
+        handle: ConnHandle,
+        result: Result<Option<T>, DiscoveryError>,
+    ) -> bool {
+        self.inner.on_record(handle, result)
     }
 
     /// Completes discovery, queues the channel close, and returns the record.
-    pub fn on_complete(&mut self, handle: ConnHandle) -> Result<T, DiscoveryError> {
+    ///
+    /// Returns `Ok(None)` when the event belongs to another transaction.
+    pub fn on_complete(&mut self, handle: ConnHandle) -> Result<Option<T>, DiscoveryError> {
         self.inner.on_complete(handle)
     }
 
@@ -433,24 +470,13 @@ impl<T: Copy> ObexDiscovery<T> {
 
     /// Abandons discovery after an SDP transaction error.
     #[must_use]
-    pub fn on_error(&mut self, handle: ConnHandle, error: SdpError) -> DiscoveryError {
+    pub fn on_error(&mut self, handle: ConnHandle, error: SdpError) -> Option<DiscoveryError> {
         self.inner.on_error(handle, error)
     }
 
     /// Returns the next action to apply to the core, if any.
     pub fn pop_action(&mut self) -> Option<L2capAction<'_>> {
-        let action = self.inner.pop_action()?;
-        Some(match action {
-            SdpAction::Connect(handle) => L2capAction::SdpConnect { handle },
-            SdpAction::Search(handle) => L2capAction::SdpSearch {
-                handle,
-                pattern: self.inner.pattern(),
-                attributes: self.inner.attributes(),
-                max_bytes: self.max_bytes,
-            },
-            SdpAction::Continue(handle) => L2capAction::SdpContinue { handle },
-            SdpAction::Disconnect(handle) => L2capAction::SdpDisconnect { handle },
-        })
+        self.inner.pop_action()
     }
 
     /// Returns whether an action is queued.

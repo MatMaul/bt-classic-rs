@@ -29,20 +29,7 @@ impl<'a, const SCO_PACKET: usize, const EVENTS: usize> Engine<'a, SCO_PACKET, EV
                     ControlAction::Disconnect { handle } => HspAction::DisconnectSco { handle },
                 })
             }
-            ActionKind::Discovery => {
-                let action = self.discovery.pop_action()?;
-                Some(HspAction::L2cap(match action {
-                    SdpAction::Connect(handle) => L2capAction::SdpConnect { handle },
-                    SdpAction::Search(handle) => L2capAction::SdpSearch {
-                        handle,
-                        pattern: self.discovery.pattern(),
-                        attributes: self.discovery.attributes(),
-                        max_bytes: self.config.sdp_max_bytes,
-                    },
-                    SdpAction::Continue(handle) => L2capAction::SdpContinue { handle },
-                    SdpAction::Disconnect(handle) => L2capAction::SdpDisconnect { handle },
-                }))
-            }
+            ActionKind::Discovery => self.discovery.pop_action().map(HspAction::L2cap),
             ActionKind::Audio => self.take_audio(),
             ActionKind::Rfcomm => rfcomm.poll_action().map(HspAction::L2cap),
         }
@@ -170,8 +157,8 @@ impl<'a, const SCO_PACKET: usize, const EVENTS: usize> Engine<'a, SCO_PACKET, EV
             _ => {}
         }
         if self.is_sdp_input(event) {
-            match sdp::handle_input(&mut self.discovery, event, self.role) {
-                Ok(Some(info)) => {
+            match self.discovery.handle_event(event) {
+                Ok(SdpProbeOutcome::Complete { info, .. }) => {
                     self.peer_volume_control = Some(info.volume_control);
                     if let Some(handle) = self.handle
                         && self.dlci.is_none()
@@ -180,8 +167,9 @@ impl<'a, const SCO_PACKET: usize, const EVENTS: usize> Engine<'a, SCO_PACKET, EV
                         self.begin_rfcomm(handle, channel, rfcomm)?;
                     }
                 }
-                Ok(None) => {}
+                Ok(SdpProbeOutcome::Record { .. } | SdpProbeOutcome::Ignored) => {}
                 Err(error) => {
+                    let error = Error::from(error);
                     self.emit(HspEvent::Error(error));
                     return Err(error);
                 }

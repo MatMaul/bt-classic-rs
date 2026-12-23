@@ -15,7 +15,7 @@ use std::time::{Duration as StdDuration, Instant as StdInstant};
 
 use bt_classic_a2dp::{A2dpEvent, A2dpSource, SourceConfig, SourceState};
 use bt_classic_core::{
-    DefaultHost, Event as CoreEvent, HostConfig, SdpConfig, ServiceRecord, ServiceSet,
+    DefaultHost, Event as CoreEvent, HostConfig, OwnerId, SdpConfig, ServiceRecord, ServiceSet,
     sdp_services_from_records,
 };
 use bt_classic_hfp::ServerChannel;
@@ -42,6 +42,9 @@ use super::interop::{
 /// A2DP packets produced before the profile switch. The peer uses the same
 /// count for both its RTP validation and its HFP PCM sequence.
 const A2DP_PACKETS: u32 = AUDIO_PACKETS;
+
+const A2DP_OWNER: OwnerId = OwnerId::new(1);
+const HFP_OWNER: OwnerId = OwnerId::new(2);
 
 const CONNECT_TIMEOUT: StdDuration = StdDuration::from_secs(25);
 const EVENT_TIMEOUT: StdDuration = StdDuration::from_secs(25);
@@ -434,8 +437,8 @@ impl A2dpHfpHarness {
         } = self;
 
         let mut failure = None;
-        link.service(now, |now, event| {
-            match &event {
+        link.service_routed(now, |now, routed| {
+            match &routed.event {
                 CoreEvent::InitFailed { stage, status } => {
                     failure = Some(format!(
                         "HCI initialization failed at {stage:?}: {status:?}"
@@ -446,13 +449,17 @@ impl A2dpHfpHarness {
                 }
                 _ => {}
             }
-            if let Some(record) = CoreRecord::from_core(event) {
-                if let Some(input) = shared_a2dp::input(&record) {
+            if let Some(record) = CoreRecord::from_core(routed.event) {
+                if (routed.owner.is_none() || routed.owner == Some(A2DP_OWNER))
+                    && let Some(input) = shared_a2dp::input(&record)
+                {
                     source.handle_core_event(now, &input).map_err(|error| {
                         format!("the A2DP source rejected a core event: {error:?}")
                     })?;
                 }
-                if let Some(input) = shared_hfp::input(&record) {
+                if (routed.owner.is_none() || routed.owner == Some(HFP_OWNER))
+                    && let Some(input) = shared_hfp::input(&record)
+                {
                     hfp.handle_core_event(now, &input).map_err(|error| {
                         format!("the HFP endpoint rejected a core event: {error:?}")
                     })?;
@@ -843,10 +850,17 @@ fn apply_actions(
     pending_sco: &mut PendingSco,
 ) -> Result<(), String> {
     while let Some(action) = source.poll_action() {
-        link.apply(now, action)?;
+        shared_a2dp::apply_action_for(&mut link.stack, now, action, &mut link.pending, A2DP_OWNER)?;
     }
     while let Some(action) = hfp.poll_action() {
-        shared_hfp::apply_action(&mut link.stack, now, action, &mut link.pending, pending_sco)?;
+        shared_hfp::apply_action_for(
+            &mut link.stack,
+            now,
+            action,
+            &mut link.pending,
+            pending_sco,
+            HFP_OWNER,
+        )?;
     }
     Ok(())
 }

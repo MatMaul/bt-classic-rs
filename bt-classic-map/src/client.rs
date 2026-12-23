@@ -8,10 +8,10 @@
 //! `RfcommSession` and applies the RFCOMM actions this facade emits.
 
 use bt_classic_core::{
-    CoreEventHandler, Event, HostOps, L2capEvent, LinkEvent, OwnerId, Registrar, SdpEvent,
-    Timeline, sdp::SDP_PSM,
+    CoreEventHandler, Event, HostOps, L2capEvent, LinkEvent, OwnerId, Registrar, Timeline,
+    sdp::SDP_PSM, sdp::SdpProbeOutcome,
 };
-use bt_classic_obex::sdp::{Bearer, BearerPreference};
+use bt_classic_obex::sdp::Bearer;
 use bt_classic_obex::{
     GetRequest, ObexAction, ObexEvent, ObexL2capConfig, ObexL2capTransport, ObexRfcommConfig,
     ObexRfcommTransport, ObexRole, ObexSession, PutRequest,
@@ -48,7 +48,6 @@ pub struct MapClient<
     l2cap: ObexL2capTransport<PACKET, BODY, ACTIONS, EVENTS, OUT>,
     rfcomm: ObexRfcommTransport<PACKET, BODY, ACTIONS, EVENTS, OUT>,
     discovery: Discovery,
-    preference: BearerPreference,
     bearer: Option<Bearer>,
     handle: Option<ConnHandle>,
     state: ClientState,
@@ -110,8 +109,7 @@ impl<
             core,
             l2cap,
             rfcomm,
-            discovery: sdp::mas_discovery(config.sdp_max_bytes),
-            preference: config.preference,
+            discovery: sdp::mas_discovery(config.sdp_max_bytes, config.preference),
             bearer: None,
             handle: None,
             state: ClientState::Idle,
@@ -561,8 +559,8 @@ impl<
                 _ => {}
             }
         }
-        if let Some(sdp) = event.sdp() {
-            self.handle_sdp(sdp)?;
+        if event.sdp().is_some() {
+            self.handle_sdp(event)?;
         }
         Ok(())
     }
@@ -734,60 +732,34 @@ impl<
         })
     }
 
-    fn handle_sdp(&mut self, event: SdpEvent<'_>) -> Result<(), Error> {
-        let handle = match event {
-            SdpEvent::ServiceRecord { handle, .. }
-            | SdpEvent::Complete { handle, .. }
-            | SdpEvent::More { handle }
-            | SdpEvent::Error { handle, .. } => handle,
-        };
-        if !self.discovery.owns_transaction(handle) {
-            return Ok(());
-        }
-        match event {
-            SdpEvent::ServiceRecord { attributes, .. } => {
-                self.discovery.on_record(
-                    sdp::parse_record_with_preference(attributes, self.preference)
-                        .map(|info| info.usable_for_client().then_some(info))
-                        .map_err(|_| sdp::DiscoveryError::NotFound),
-                );
-            }
-            SdpEvent::More { handle } => self.discovery.on_more(handle),
-            SdpEvent::Complete { handle, .. } => {
-                let result = self.discovery.on_complete(handle).map_err(Error::from);
-                match result {
-                    Ok(info) => match info.bearer {
-                        Some(Bearer::L2cap { psm }) => {
-                            self.bearer = Some(Bearer::L2cap { psm });
-                            self.l2cap
-                                .connect_direct(&mut self.core, self.now, handle, psm)?;
-                            self.state = ClientState::Connecting;
-                        }
-                        Some(Bearer::Rfcomm { server_channel }) => {
-                            self.bearer = Some(Bearer::Rfcomm { server_channel });
-                            self.rfcomm.connect_channel(
-                                &mut self.core,
-                                self.now,
-                                handle,
-                                server_channel,
-                            )?;
-                            self.state = ClientState::Connecting;
-                        }
-                        None => {
-                            self.state = ClientState::Idle;
-                            self.set_error(Error::NotFound);
-                        }
-                    },
-                    Err(error) => {
-                        self.state = ClientState::Idle;
-                        self.set_error(error);
-                    }
+    fn handle_sdp(&mut self, event: &Event<'_>) -> Result<(), Error> {
+        match self.discovery.handle_event(event) {
+            Ok(SdpProbeOutcome::Complete { handle, info }) => match info.bearer {
+                Some(Bearer::L2cap { psm }) => {
+                    self.bearer = Some(Bearer::L2cap { psm });
+                    self.l2cap
+                        .connect_direct(&mut self.core, self.now, handle, psm)?;
+                    self.state = ClientState::Connecting;
                 }
-            }
-            SdpEvent::Error { handle, error } => {
-                let _ = self.discovery.on_error(handle, error);
+                Some(Bearer::Rfcomm { server_channel }) => {
+                    self.bearer = Some(Bearer::Rfcomm { server_channel });
+                    self.rfcomm.connect_channel(
+                        &mut self.core,
+                        self.now,
+                        handle,
+                        server_channel,
+                    )?;
+                    self.state = ClientState::Connecting;
+                }
+                None => {
+                    self.state = ClientState::Idle;
+                    self.set_error(Error::NotFound);
+                }
+            },
+            Ok(SdpProbeOutcome::Record { .. } | SdpProbeOutcome::Ignored) => {}
+            Err(error) => {
                 self.state = ClientState::Idle;
-                self.set_error(Error::Sdp(error));
+                self.set_error(error.into());
             }
         }
         Ok(())
