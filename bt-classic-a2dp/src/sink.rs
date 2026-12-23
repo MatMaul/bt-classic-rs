@@ -18,10 +18,11 @@ use crate::avdtp::{
 };
 use crate::error::Error;
 use crate::profile::{
-    A2dpEvent, CodecConfig, MAX_EVENTS, MAX_SBC_CAPABILITIES_LEN, SdpDiscovery,
-    encode_sbc_capabilities,
+    A2dpEvent, CodecConfig, Deferred, MAX_EVENTS, MAX_SBC_CAPABILITIES_LEN, SdpDiscovery,
+    encode_reconfigure_sbc_capabilities, encode_sbc_capabilities,
 };
 use crate::rtp;
+use crate::sdp::RecordInfo;
 
 /// Recommended capacity of the caller-provided sink PCM ring, in samples.
 ///
@@ -92,12 +93,57 @@ pub enum SinkState {
     FindingEndpoint,
     /// Codec capabilities are being exchanged.
     Negotiating,
-    /// The media transport channel is opening.
+    /// The stream is configured and waiting for Open.
+    Configured,
+    /// The stream establishment procedure or media channel is in progress.
     Opening,
+    /// The stream is open and can be started.
+    Open,
     /// Audio is streaming.
     Streaming,
     /// The stream is open but suspended.
     Suspended,
+    /// The stream release procedure is in progress.
+    Closing,
+    /// The stream abort procedure is in progress.
+    Aborting,
+}
+
+/// A deferred sink signaling operation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SinkAction {
+    Discover,
+    GetCapabilities {
+        seid: u8,
+        all: bool,
+    },
+    SetConfiguration {
+        seid: u8,
+        config: bt_classic_sbc::Config,
+        delay_reporting: bool,
+    },
+    Open {
+        seid: u8,
+    },
+    Start {
+        seid: u8,
+    },
+    Suspend {
+        seid: u8,
+    },
+    Reconfigure {
+        seid: u8,
+        config: bt_classic_sbc::Config,
+    },
+    Close {
+        seid: u8,
+    },
+    Abort {
+        seid: u8,
+    },
+    GetConfiguration {
+        seid: u8,
+    },
 }
 
 /// Sink configuration.
@@ -197,7 +243,10 @@ pub struct A2dpSink<'a> {
     initiated: bool,
     awaiting_security: bool,
     listening: bool,
-    pending_start: bool,
+    pending: Option<Deferred<SinkAction>>,
+    discover_for_connect: bool,
+    awaiting_configuration: bool,
+    remote_record: Option<RecordInfo>,
     state: SinkState,
     pcm: PcmRing<'a, i16>,
     scratch: [i16; bt_classic_sbc::MAX_PCM_SAMPLES],
@@ -292,7 +341,10 @@ impl<'a> A2dpSink<'a> {
             initiated: false,
             awaiting_security: false,
             listening: false,
-            pending_start: false,
+            pending: None,
+            discover_for_connect: false,
+            awaiting_configuration: false,
+            remote_record: None,
             state: SinkState::Idle,
             pcm,
             scratch: [0; bt_classic_sbc::MAX_PCM_SAMPLES],
@@ -395,6 +447,12 @@ impl<'a> A2dpSink<'a> {
         (frames.saturating_mul(10_000) / rate).min(u64::from(u16::MAX)) as u16
     }
 
+    /// Returns the most recently discovered remote A2DP service record.
+    #[must_use]
+    pub const fn remote_record(&self) -> Option<RecordInfo> {
+        self.remote_record
+    }
+
     /// Returns the AVDTP session for advanced use.
     #[must_use]
     pub const fn session(&self) -> &Session {
@@ -402,17 +460,21 @@ impl<'a> A2dpSink<'a> {
     }
 
     /// Starts listening for an inbound stream.
+    ///
+    /// When the ACL handle is already known, the sink also queries the peer's
+    /// Audio Source record so the remote AVDTP version and service record are
+    /// available during setup.
     pub fn listen(&mut self, now: Instant) -> Result<(), Error> {
         self.now = now;
         if !matches!(self.state, SinkState::Idle) {
             return Err(Error::UnexpectedState);
         }
         self.listening = true;
-        self.state = if self.handle.is_some() {
-            SinkState::Listening
+        if let Some(handle) = self.handle {
+            self.begin_discovery(handle, false);
         } else {
-            SinkState::WaitingForLink
-        };
+            self.state = SinkState::WaitingForLink;
+        }
         Ok(())
     }
 
@@ -515,7 +577,8 @@ impl<'a> A2dpSink<'a> {
             Some(handle) if self.addr == Some(addr) => {
                 self.addr = Some(addr);
                 self.connect_requested = false;
-                self.begin_discovery(handle)
+                self.begin_discovery(handle, true);
+                Ok(())
             }
             Some(_) => {
                 let _ = self.avdtp.disconnect();
@@ -566,6 +629,116 @@ impl<'a> A2dpSink<'a> {
         self.listening = false;
         self.clear_connection_state();
         result
+    }
+
+    /// Starts an open sink stream.
+    ///
+    /// This works for a stream opened by either role and for resuming a
+    /// suspended stream.
+    pub fn start(&mut self, now: Instant) -> Result<(), Error> {
+        self.now = now;
+        if !matches!(self.state, SinkState::Open | SinkState::Suspended) {
+            return Err(Error::UnexpectedState);
+        }
+        let seid = self.remote_seid.ok_or(Error::UnexpectedState)?;
+        self.schedule_action(SinkAction::Start { seid })
+    }
+
+    /// Suspends an active stream.
+    pub fn suspend(&mut self, now: Instant) -> Result<(), Error> {
+        self.now = now;
+        if self.state != SinkState::Streaming {
+            return Err(Error::UnexpectedState);
+        }
+        let seid = self.remote_seid.ok_or(Error::UnexpectedState)?;
+        self.schedule_action(SinkAction::Suspend { seid })
+    }
+
+    /// Closes the stream while keeping the ACL and listening state.
+    ///
+    /// An active stream stays in [`SinkState::Closing`] until the peer confirms
+    /// the release. Calling `close` while setup is in progress cancels discovery
+    /// and signaling work.
+    pub fn close(&mut self, now: Instant) -> Result<(), Error> {
+        self.now = now;
+        if self.state == SinkState::Closing {
+            return Ok(());
+        }
+        let seid = self
+            .remote_seid
+            .or_else(|| self.avdtp.stream().map(|stream| stream.remote_seid));
+        let stream_state = self.avdtp.stream().map(|stream| stream.state);
+        if let Some(seid) = seid
+            && stream_state.is_some_and(|state| {
+                matches!(
+                    state,
+                    StreamState::Configured | StreamState::Open | StreamState::Streaming
+                )
+            })
+        {
+            let previous = self.state;
+            self.state = SinkState::Closing;
+            if let Err(error) = self.schedule_action(SinkAction::Close { seid }) {
+                self.state = previous;
+                return Err(error);
+            }
+            return Ok(());
+        }
+        if let Some(handle) = self.handle {
+            self.discovery.abort(handle);
+        }
+        let _ = self.avdtp.disconnect();
+        self.stop_stream();
+        self.connect_requested = false;
+        self.discover_for_connect = false;
+        self.awaiting_security = false;
+        self.initiated = false;
+        self.state = self.resting_state();
+        Ok(())
+    }
+
+    /// Aborts the active stream, resetting both endpoints to idle.
+    pub fn abort(&mut self, now: Instant) -> Result<(), Error> {
+        self.now = now;
+        let seid = self
+            .remote_seid
+            .or_else(|| self.avdtp.stream().map(|stream| stream.remote_seid))
+            .ok_or(Error::UnexpectedState)?;
+        let previous = self.state;
+        self.state = SinkState::Aborting;
+        if let Err(error) = self.schedule_action(SinkAction::Abort { seid }) {
+            self.state = previous;
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    /// Reconfigures the open stream with `config`.
+    ///
+    /// The stream must be open (suspended or not yet started); the negotiated
+    /// codec is updated when the peer accepts the Reconfigure command.
+    pub fn reconfigure(
+        &mut self,
+        now: Instant,
+        config: bt_classic_sbc::Config,
+    ) -> Result<(), Error> {
+        self.now = now;
+        let stream = self.avdtp.stream().ok_or(Error::UnexpectedState)?;
+        if stream.state != StreamState::Open {
+            return Err(Error::UnexpectedState);
+        }
+        let seid = stream.remote_seid;
+        self.schedule_action(SinkAction::Reconfigure { seid, config })
+    }
+
+    /// Requests the peer's current stream configuration.
+    ///
+    /// The result is delivered as [`A2dpEvent::ConfigurationReceived`].
+    pub fn get_configuration(&mut self, now: Instant) -> Result<(), Error> {
+        self.now = now;
+        let stream = self.avdtp.stream().ok_or(Error::UnexpectedState)?;
+        let seid = stream.remote_seid;
+        self.schedule_action(SinkAction::GetConfiguration { seid })
     }
 
     /// Reads interleaved `i16` samples from the PCM ring.
@@ -622,11 +795,8 @@ impl<'a> A2dpSink<'a> {
     /// Returns the next profile deadline.
     pub fn next_deadline(&self) -> Option<Instant> {
         let mut deadline = self.avdtp.next_deadline();
-        if self.pending_start {
-            // Not `self.now`: that is the last instant the facade saw, which the
-            // runner has already passed, so the deadline would be due on every
-            // pass while the stream cannot start yet, spinning the runner.
-            deadline = bt_core::earliest([deadline, Some(self.now.wrapping_add(START_RETRY))]);
+        if let Some(pending) = self.pending {
+            deadline = bt_core::earliest([deadline, Some(pending.retry_at)]);
         }
         bt_core::earliest([deadline, self.delay_due, self.jitter_deadline])
     }
@@ -634,13 +804,12 @@ impl<'a> A2dpSink<'a> {
     /// Expires timers and retries deferred operations.
     pub fn handle_timeout(&mut self, now: Instant) {
         self.now = now;
-        if self.pending_start {
-            self.try_start();
-        }
         self.service_delay();
         self.service_jitter(now);
         self.avdtp.handle_timeout(now);
         self.drain_avdtp();
+        self.run_pending(false);
+        self.try_open();
     }
 
     /// Sends the latest delay when its report is due.
@@ -706,14 +875,19 @@ impl<'a> A2dpSink<'a> {
             self.pending_open = false;
             return;
         };
+        if matches!(
+            self.pending,
+            Some(Deferred {
+                action: SinkAction::Open { .. },
+                ..
+            })
+        ) {
+            return;
+        }
+        self.pending_open = false;
         self.state = SinkState::Opening;
-        match self.avdtp.open(self.now, seid) {
-            Ok(()) => self.pending_open = false,
-            Err(Error::WouldBlock) => {}
-            Err(error) => {
-                self.pending_open = false;
-                self.fail(error);
-            }
+        if let Err(error) = self.schedule_action(SinkAction::Open { seid }) {
+            self.fail(error);
         }
     }
 
@@ -757,9 +931,9 @@ impl<'a> A2dpSink<'a> {
                     self.emit(A2dpEvent::Connected { handle, addr });
                     if self.connect_requested {
                         self.connect_requested = false;
-                        self.begin_discovery(handle)?;
+                        self.begin_discovery(handle, true);
                     } else if self.listening {
-                        self.state = SinkState::Listening;
+                        self.begin_discovery(handle, false);
                     }
                     return Ok(());
                 }
@@ -781,7 +955,7 @@ impl<'a> A2dpSink<'a> {
                     if self.awaiting_security && self.config.avdtp.security.is_satisfied_by(state) {
                         self.awaiting_security = false;
                         if let Some(handle) = self.handle {
-                            self.begin_signaling(handle)?;
+                            let _ = self.begin_signaling(handle);
                         }
                     }
                     return Ok(());
@@ -821,16 +995,9 @@ impl<'a> A2dpSink<'a> {
 
         if self.is_sdp_input(event) {
             match self.discovery.handle_input(event) {
-                Ok(Some(info)) => {
-                    let _ = info;
-                    if let Some(handle) = self.handle {
-                        self.begin_signaling(handle)?;
-                    }
-                }
+                Ok(Some(info)) => self.finish_discovery(info),
                 Ok(None) => {}
-                Err(error) => {
-                    return Err(error);
-                }
+                Err(error) => self.handle_discovery_error(error),
             }
             return Ok(());
         }
@@ -888,18 +1055,59 @@ impl<'a> A2dpSink<'a> {
         event.sdp().is_some()
     }
 
-    fn begin_discovery(&mut self, handle: ConnHandle) -> Result<(), Error> {
-        self.state = SinkState::Discovering;
-        self.discovery.start(handle)
+    fn begin_discovery(&mut self, handle: ConnHandle, for_connect: bool) {
+        if self.discovery.is_active() {
+            return;
+        }
+        match self.discovery.start(handle) {
+            Ok(()) => {
+                self.state = SinkState::Discovering;
+                self.discover_for_connect = for_connect;
+            }
+            Err(error) => {
+                self.discover_for_connect = false;
+                self.fail(error);
+            }
+        }
+    }
+
+    fn finish_discovery(&mut self, info: RecordInfo) {
+        self.remote_record = Some(info);
+        let for_connect = self.discover_for_connect;
+        self.discover_for_connect = false;
+        if for_connect {
+            if let Some(handle) = self.handle {
+                let _ = self.begin_signaling(handle);
+            }
+        } else if self.state == SinkState::Discovering {
+            self.state = self.resting_state();
+        }
+    }
+
+    fn handle_discovery_error(&mut self, error: Error) {
+        self.connect_requested = false;
+        self.discover_for_connect = false;
+        self.emit(A2dpEvent::Error(error));
+        if self.state == SinkState::Discovering {
+            self.state = self.resting_state();
+        }
     }
 
     fn begin_signaling(&mut self, handle: ConnHandle) -> Result<(), Error> {
-        self.state = SinkState::Connecting;
+        if self.avdtp.signaling_cid().is_some() {
+            if self.initiated {
+                self.drive_endpoint_discovery();
+            } else {
+                self.state = SinkState::Connecting;
+            }
+            return Ok(());
+        }
         match self.avdtp.connect_signaling(self.now, handle) {
             Ok(initiated) => {
                 // A source that opened the signaling channel itself is the
                 // initiator; a sink only answers its commands.
                 self.initiated = initiated;
+                self.state = SinkState::Connecting;
                 Ok(())
             }
             Err(Error::InsufficientSecurity) => {
@@ -908,8 +1116,16 @@ impl<'a> A2dpSink<'a> {
                 self.drain_avdtp();
                 Ok(())
             }
-            Err(error) => Err(error),
+            Err(error) => {
+                self.fail(error);
+                Err(error)
+            }
         }
+    }
+
+    fn drive_endpoint_discovery(&mut self) {
+        self.state = SinkState::FindingEndpoint;
+        self.dispatch_action(SinkAction::Discover);
     }
 
     fn drain_avdtp(&mut self) {
@@ -923,10 +1139,7 @@ impl<'a> A2dpSink<'a> {
         match event {
             avdtp::Event::SignalingConnected { .. } => {
                 if self.initiated {
-                    self.state = SinkState::FindingEndpoint;
-                    if let Err(error) = self.avdtp.discover(self.now) {
-                        self.fail(error);
-                    }
+                    self.drive_endpoint_discovery();
                 } else if self.listening {
                     self.state = SinkState::Listening;
                 }
@@ -938,6 +1151,16 @@ impl<'a> A2dpSink<'a> {
                 }
             }
             avdtp::Event::CapabilitiesReceived { seid } => {
+                if self.awaiting_configuration {
+                    self.awaiting_configuration = false;
+                    if self.remote_seid == Some(seid)
+                        && let Some(handle) = self.handle
+                        && let Ok(codec) = self.peer_configuration(seid)
+                    {
+                        self.emit(A2dpEvent::ConfigurationReceived { handle, codec });
+                    }
+                    return;
+                }
                 if self.remote_seid != Some(seid) {
                     return;
                 }
@@ -960,10 +1183,11 @@ impl<'a> A2dpSink<'a> {
                     }
                 }
             }
-            avdtp::Event::Configured { .. } => {
-                // This event also arrives after a peer-initiated Reconfigure, so
-                // always adopt the current stream configuration instead of only
-                // doing it on the first negotiation.
+            avdtp::Event::Configured { remote_seid, .. } => {
+                // This event also arrives after a Reconfigure, so always adopt
+                // the current stream configuration instead of only doing it on
+                // the first negotiation.
+                self.remote_seid = Some(remote_seid);
                 let previous = self.codec;
                 if let Err(error) = self.adopt_configuration() {
                     self.fail(error);
@@ -984,25 +1208,62 @@ impl<'a> A2dpSink<'a> {
                 // §8.19.1: the first Delay Report is sent immediately after
                 // configuration and before Open.
                 self.service_delay();
-                let initiator = self
-                    .avdtp
-                    .stream()
-                    .map(|stream| stream.initiator)
-                    .unwrap_or(false);
-                if initiator && self.remote_seid.is_some() {
-                    self.pending_open = true;
-                    self.state = SinkState::Opening;
+                let Some(stream) = self.avdtp.stream() else {
+                    self.fail(Error::UnexpectedState);
+                    return;
+                };
+                let stream_state = stream.state;
+                let initiator = stream.initiator;
+                match stream_state {
+                    StreamState::Configured => {
+                        if initiator && self.remote_seid.is_some() {
+                            self.pending_open = true;
+                            self.state = SinkState::Opening;
+                        } else {
+                            self.state = SinkState::Configured;
+                        }
+                    }
+                    StreamState::Open => {
+                        // Reconfigure leaves the stream OPEN: keep the current
+                        // facade state and do not issue Open.
+                        if !matches!(
+                            self.state,
+                            SinkState::Open | SinkState::Suspended | SinkState::Streaming
+                        ) {
+                            self.state = SinkState::Open;
+                        }
+                    }
+                    _ => {}
                 }
             }
-            avdtp::Event::Opened { .. } | avdtp::Event::MediaConnected { .. } => {
+            avdtp::Event::Opened { remote_seid, .. } => {
+                self.remote_seid = Some(remote_seid);
                 let initiator = self
                     .avdtp
                     .stream()
                     .map(|stream| stream.initiator)
                     .unwrap_or(false);
                 if initiator {
-                    self.try_start();
+                    self.state = SinkState::Opening;
+                    self.request_start();
+                } else {
+                    self.state = SinkState::Open;
+                    self.run_pending(true);
                 }
+            }
+            avdtp::Event::MediaConnected { .. } => {
+                if self.state == SinkState::Opening {
+                    self.state = SinkState::Open;
+                }
+                let initiator = self
+                    .avdtp
+                    .stream()
+                    .map(|stream| stream.initiator)
+                    .unwrap_or(false);
+                if initiator {
+                    self.request_start();
+                }
+                self.run_pending(true);
             }
             avdtp::Event::Started { .. } => {
                 self.state = SinkState::Streaming;
@@ -1040,20 +1301,53 @@ impl<'a> A2dpSink<'a> {
                 }
                 self.schedule_delay_report(self.now);
             }
-            avdtp::Event::Closed { .. } | avdtp::Event::Aborted { .. } => {
-                info!("a2dp", "sink stream stopped");
+            avdtp::Event::Closed { .. } => {
+                info!("a2dp", "sink stream closed");
+                let active = self.codec.is_some() || self.remote_seid.is_some();
                 self.stop_stream();
+                self.pending = None;
                 self.state = self.resting_state();
+                if active && let Some(handle) = self.handle {
+                    self.emit(A2dpEvent::Closed { handle });
+                }
             }
-            avdtp::Event::MediaClosed { .. } => {
+            avdtp::Event::Aborted { .. } => {
+                info!("a2dp", "sink stream aborted");
+                let active = self.codec.is_some();
+                self.stop_stream();
+                self.pending = None;
+                self.state = self.resting_state();
+                if active && let Some(handle) = self.handle {
+                    self.emit(A2dpEvent::Aborted { handle });
+                }
+            }
+            avdtp::Event::MediaClosed { reason, .. } => {
+                if matches!(self.state, SinkState::Closing | SinkState::Aborting) {
+                    return;
+                }
                 info!("a2dp", "sink media closed");
+                let active = self.codec.is_some()
+                    || self.remote_seid.is_some()
+                    || self.state == SinkState::Opening
+                    || self.state == SinkState::Open;
                 self.stop_stream();
+                self.pending = None;
                 self.state = self.resting_state();
+                if active && let Some(handle) = self.handle {
+                    self.emit(A2dpEvent::MediaClosed { handle, reason });
+                }
             }
-            avdtp::Event::SignalingClosed { .. } => {
+            avdtp::Event::SignalingClosed { handle, reason } => {
                 info!("a2dp", "signaling closed");
                 self.stop_stream();
+                self.pending = None;
+                self.discover_for_connect = false;
+                self.awaiting_configuration = false;
+                self.connect_requested = false;
+                self.awaiting_security = false;
+                self.initiated = false;
                 self.state = self.resting_state();
+                self.emit(A2dpEvent::SignalingClosed { handle, reason });
             }
             avdtp::Event::SecurityRequired {
                 handle,
@@ -1074,9 +1368,7 @@ impl<'a> A2dpSink<'a> {
                 // Get Capabilities omits non-basic categories. Remember that
                 // this response may omit Delay Reporting (A2DP-SNK-023).
                 self.capabilities_fallback = true;
-                if let Err(error) = self.avdtp.get_capabilities(self.now, seid) {
-                    self.fail(error);
-                }
+                self.dispatch_action(SinkAction::GetCapabilities { seid, all: false });
             }
             avdtp::Event::Rejected {
                 signal: avdtp::SignalId::SetConfiguration,
@@ -1089,7 +1381,18 @@ impl<'a> A2dpSink<'a> {
                 {
                     return;
                 }
-                self.fail(Error::Rejected(error));
+                if self.try_next_source_sep().is_err() {
+                    self.fail(Error::Rejected(error));
+                }
+            }
+            avdtp::Event::Rejected {
+                signal: avdtp::SignalId::GetCapabilities,
+                error,
+                detail: _,
+            } => {
+                if self.try_next_source_sep().is_err() {
+                    self.fail(Error::Rejected(error));
+                }
             }
             avdtp::Event::Rejected {
                 signal: avdtp::SignalId::DelayReporting,
@@ -1097,6 +1400,18 @@ impl<'a> A2dpSink<'a> {
                 detail: _,
             } => {
                 self.mark_delay_unsupported();
+            }
+            avdtp::Event::Rejected {
+                signal:
+                    avdtp::SignalId::Suspend
+                    | avdtp::SignalId::Reconfigure
+                    | avdtp::SignalId::GetConfiguration,
+                error,
+                detail: _,
+            } => {
+                self.pending = None;
+                self.awaiting_configuration = false;
+                self.emit(A2dpEvent::Error(Error::Rejected(error)));
             }
             avdtp::Event::Rejected {
                 signal: _,
@@ -1109,6 +1424,16 @@ impl<'a> A2dpSink<'a> {
                 signal: avdtp::SignalId::DelayReporting,
             } => {
                 self.mark_delay_unsupported();
+            }
+            avdtp::Event::Timeout {
+                signal:
+                    avdtp::SignalId::Suspend
+                    | avdtp::SignalId::Reconfigure
+                    | avdtp::SignalId::GetConfiguration,
+            } => {
+                self.pending = None;
+                self.awaiting_configuration = false;
+                self.emit(A2dpEvent::Error(Error::Timeout));
             }
             avdtp::Event::Timeout { .. } => self.fail(Error::Timeout),
             avdtp::Event::ProtocolError { error } => self.fail(Error::Malformed(error)),
@@ -1150,15 +1475,27 @@ impl<'a> A2dpSink<'a> {
         // GetCapabilities omits non-basic categories such as Delay Reporting.
         // Ask for the complete list; older peers that reject GetAllCapabilities
         // fall back to GetCapabilities below.
-        self.avdtp.get_all_capabilities(self.now, seid)
+        self.dispatch_action(SinkAction::GetCapabilities { seid, all: true });
+        Ok(())
     }
 
     const fn sep_tried(&self, seid: u8) -> bool {
         self.tried_seps & (1u64 << seid) != 0
     }
 
+    /// Returns the peer's last configuration as a resolved SBC configuration.
+    fn peer_configuration(&self, seid: u8) -> Result<CodecConfig, Error> {
+        let remote = self.avdtp.remote_sep(seid).ok_or(Error::NotFound)?;
+        let config = crate::profile::resolve_sbc_configuration(
+            &self.config.local_capabilities,
+            remote.capabilities(),
+            self.config.preferences.bitpool,
+        )?;
+        Ok(CodecConfig::sbc(config))
+    }
+
     fn negotiate(&mut self, seid: u8) {
-        let result = (|| -> Result<(), Error> {
+        let result = (|| -> Result<(bt_classic_sbc::Config, bool), Error> {
             let remote = self.avdtp.remote_sep(seid).ok_or(Error::NotFound)?;
             let capability = crate::sdp::sbc_capability(remote.capabilities())?;
             let remote_capabilities = bt_classic_sbc::Capabilities::decode(capability)?;
@@ -1170,22 +1507,20 @@ impl<'a> A2dpSink<'a> {
             let delay_reporting = remote
                 .contains_category(crate::avdtp::signal::category::DELAY_REPORTING)
                 || self.capabilities_fallback;
-            let mut capabilities = [0u8; MAX_SBC_CAPABILITIES_LEN];
-            let len = encode_sbc_capabilities(
-                &bt_classic_sbc::Capabilities::from_config(config),
-                delay_reporting,
-                &mut capabilities,
-            )?;
-            self.avdtp
-                .set_configuration(self.now, seid, self.local_seid, &capabilities[..len])?;
-            self.attempted_delay_reporting = delay_reporting;
-            self.codec = Some(CodecConfig::sbc(config));
-            self.decoder = Some(Decoder::new());
-            self.state = SinkState::Negotiating;
-            Ok(())
+            Ok((config, delay_reporting))
         })();
-        if let Err(error) = result {
-            self.fail(error);
+        match result {
+            Ok((config, delay_reporting)) => {
+                self.codec = Some(CodecConfig::sbc(config));
+                self.decoder = Some(Decoder::new());
+                self.state = SinkState::Negotiating;
+                self.dispatch_action(SinkAction::SetConfiguration {
+                    seid,
+                    config,
+                    delay_reporting,
+                });
+            }
+            Err(error) => self.fail(error),
         }
     }
 
@@ -1233,44 +1568,178 @@ impl<'a> A2dpSink<'a> {
         let Some(codec) = self.codec else {
             return false;
         };
-        let mut capabilities = [0u8; MAX_SBC_CAPABILITIES_LEN];
-        let Ok(len) = encode_sbc_capabilities(
-            &bt_classic_sbc::Capabilities::from_config(codec.sbc),
-            false,
-            &mut capabilities,
-        ) else {
-            return false;
-        };
-        match self
-            .avdtp
-            .set_configuration(self.now, seid, self.local_seid, &capabilities[..len])
-        {
-            Ok(()) => {
-                self.state = SinkState::Negotiating;
-                true
-            }
-            Err(_) => false,
-        }
+        self.state = SinkState::Negotiating;
+        self.dispatch_action(SinkAction::SetConfiguration {
+            seid,
+            config: codec.sbc,
+            delay_reporting: false,
+        });
+        true
     }
 
-    fn try_start(&mut self) {
-        if self.pending_start {
-            self.pending_start = false;
-        }
-        if self.state == SinkState::Streaming {
+    /// Requests an automatic Start for the initiator role.
+    fn request_start(&mut self) {
+        if matches!(
+            self.state,
+            SinkState::Streaming | SinkState::Suspended | SinkState::Closing | SinkState::Aborting
+        ) {
             return;
         }
-        if self.avdtp.media_cid().is_none() {
-            self.pending_start = true;
+        if matches!(
+            self.pending,
+            Some(Deferred {
+                action: SinkAction::Start { .. },
+                ..
+            })
+        ) {
             return;
         }
         let Some(seid) = self.remote_seid else {
             return;
         };
-        match self.avdtp.start(self.now, seid) {
-            Ok(()) => {}
-            Err(Error::WouldBlock) => self.pending_start = true,
-            Err(error) => self.fail(error),
+        if self
+            .avdtp
+            .stream()
+            .is_none_or(|stream| stream.state != StreamState::Open)
+        {
+            return;
+        }
+        self.dispatch_action(SinkAction::Start { seid });
+    }
+
+    /// Attempts `action` immediately, deferring it when the session is busy.
+    fn schedule_action(&mut self, action: SinkAction) -> Result<(), Error> {
+        let deadline = self.now.wrapping_add(self.config.avdtp.response_timeout);
+        match self.execute_action(action) {
+            Ok(()) => {
+                self.pending = None;
+                Ok(())
+            }
+            Err(error) if error.is_would_block() => {
+                self.pending = Some(Deferred {
+                    action,
+                    retry_at: self.now.wrapping_add(START_RETRY),
+                    deadline,
+                });
+                Ok(())
+            }
+            Err(error) => {
+                self.pending = None;
+                Err(error)
+            }
+        }
+    }
+
+    fn dispatch_action(&mut self, action: SinkAction) {
+        if let Err(error) = self.schedule_action(action) {
+            self.fail(error);
+        }
+    }
+
+    fn execute_action(&mut self, action: SinkAction) -> Result<(), Error> {
+        match action {
+            SinkAction::Discover => self.avdtp.discover(self.now),
+            SinkAction::GetCapabilities { seid, all } => {
+                if all {
+                    self.avdtp.get_all_capabilities(self.now, seid)
+                } else {
+                    self.avdtp.get_capabilities(self.now, seid)
+                }
+            }
+            SinkAction::SetConfiguration {
+                seid,
+                config,
+                delay_reporting,
+            } => {
+                let mut capabilities = [0u8; MAX_SBC_CAPABILITIES_LEN];
+                let len = encode_sbc_capabilities(
+                    &bt_classic_sbc::Capabilities::from_config(config),
+                    delay_reporting,
+                    &mut capabilities,
+                )?;
+                self.avdtp.set_configuration(
+                    self.now,
+                    seid,
+                    self.local_seid,
+                    &capabilities[..len],
+                )?;
+                self.attempted_delay_reporting = delay_reporting;
+                self.state = SinkState::Negotiating;
+                Ok(())
+            }
+            SinkAction::Open { seid } => {
+                self.avdtp.open(self.now, seid)?;
+                self.pending_open = false;
+                self.state = SinkState::Opening;
+                Ok(())
+            }
+            SinkAction::Start { seid } => {
+                if self.avdtp.media_cid().is_none() {
+                    return Err(Error::WouldBlock);
+                }
+                self.avdtp.start(self.now, seid)
+            }
+            SinkAction::Suspend { seid } => self.avdtp.suspend(self.now, seid),
+            SinkAction::Reconfigure { seid, config } => {
+                let mut capabilities = [0u8; MAX_SBC_CAPABILITIES_LEN];
+                let len = encode_reconfigure_sbc_capabilities(
+                    &bt_classic_sbc::Capabilities::from_config(config),
+                    &mut capabilities,
+                )?;
+                self.avdtp.reconfigure(self.now, seid, &capabilities[..len])
+            }
+            SinkAction::Close { seid } => {
+                self.avdtp.close(self.now, seid)?;
+                self.state = SinkState::Closing;
+                Ok(())
+            }
+            SinkAction::Abort { seid } => {
+                self.avdtp.abort(self.now, seid)?;
+                self.state = SinkState::Aborting;
+                Ok(())
+            }
+            SinkAction::GetConfiguration { seid } => {
+                self.avdtp.get_configuration(self.now, seid)?;
+                self.awaiting_configuration = true;
+                Ok(())
+            }
+        }
+    }
+
+    fn run_pending(&mut self, force: bool) {
+        let Some(mut pending) = self.pending else {
+            return;
+        };
+        if !force && !Instant::reached(self.now, pending.retry_at) {
+            return;
+        }
+        if Instant::reached(self.now, pending.deadline) {
+            self.pending = None;
+            self.pending_timeout(pending.action);
+            return;
+        }
+        match self.execute_action(pending.action) {
+            Ok(()) => self.pending = None,
+            Err(error) if error.is_would_block() => {
+                pending.retry_at = self.now.wrapping_add(START_RETRY);
+                self.pending = Some(pending);
+            }
+            Err(error) => {
+                self.pending = None;
+                self.fail(error);
+            }
+        }
+    }
+
+    fn pending_timeout(&mut self, action: SinkAction) {
+        match action {
+            SinkAction::Suspend { .. }
+            | SinkAction::Reconfigure { .. }
+            | SinkAction::GetConfiguration { .. } => {
+                self.awaiting_configuration = false;
+                self.emit(A2dpEvent::Error(Error::Timeout));
+            }
+            _ => self.fail(Error::Timeout),
         }
     }
 
@@ -1739,14 +2208,11 @@ impl<'a> A2dpSink<'a> {
     }
 
     fn stop_stream(&mut self) {
+        self.pending = None;
         self.codec = None;
         self.decoder = None;
         self.remote_seid = None;
         self.tried_seps = 0;
-        self.connect_requested = false;
-        self.awaiting_security = false;
-        self.initiated = false;
-        self.pending_start = false;
         self.reset_reception();
         self.delay = None;
         self.delay_due = None;
@@ -1756,6 +2222,7 @@ impl<'a> A2dpSink<'a> {
         self.pending_open = false;
         self.capabilities_fallback = false;
         self.attempted_delay_reporting = false;
+        self.awaiting_configuration = false;
     }
 
     /// Clears connection-scoped state while leaving a queued SDP disconnect
@@ -1764,6 +2231,11 @@ impl<'a> A2dpSink<'a> {
         self.stop_stream();
         self.handle = None;
         self.addr = None;
+        self.connect_requested = false;
+        self.discover_for_connect = false;
+        self.awaiting_security = false;
+        self.initiated = false;
+        self.remote_record = None;
         self.state = self.resting_state();
     }
 
@@ -1801,10 +2273,14 @@ impl<'a> A2dpSink<'a> {
     /// Returns the sink to a state that can accept a new setup.
     fn recover(&mut self) {
         self.stop_stream();
-        self.pending_start = false;
+        self.pending = None;
         self.initiated = false;
         self.connect_requested = false;
+        self.discover_for_connect = false;
         self.awaiting_security = false;
+        if let Some(handle) = self.handle {
+            self.discovery.abort(handle);
+        }
         let _ = self.avdtp.disconnect();
         self.state = self.resting_state();
     }
@@ -2416,7 +2892,11 @@ mod tests {
     fn a_pending_start_retries_on_a_bounded_deadline() {
         let mut sink = sink_with::<64>(SinkConfig::default());
         sink.now = Instant::from_micros(1_000);
-        sink.pending_start = true;
+        sink.pending = Some(Deferred {
+            action: SinkAction::Start { seid: 1 },
+            retry_at: sink.now.wrapping_add(START_RETRY),
+            deadline: sink.now.wrapping_add(Duration::from_secs(30)),
+        });
         assert_eq!(
             sink.next_deadline(),
             Some(Instant::from_micros(1_000 + 5_000))
@@ -2579,7 +3059,7 @@ mod tests {
         )
         .unwrap();
         assert!(sink.avdtp.stream().is_some());
-        assert_eq!(sink.state(), SinkState::Listening);
+        assert_eq!(sink.state(), SinkState::Configured);
         assert!(sink.delay_unsupported);
         while let Some(event) = sink.poll_event() {
             assert!(
@@ -3002,6 +3482,348 @@ mod tests {
         assert!(matches!(
             sink.poll_event(),
             Some(A2dpEvent::SecurityRequired { handle: reported, .. }) if reported == handle
+        ));
+    }
+
+    fn drain_sink_actions(sink: &mut A2dpSink<'static>) {
+        loop {
+            let sent = match sink.poll_action() {
+                Some(L2capAction::Send { cid, .. }) => Some(cid),
+                Some(_) => None,
+                None => break,
+            };
+            if let Some(cid) = sent {
+                sink.handle_core_event(Instant::ZERO, &Event::L2capTxReady { cid })
+                    .unwrap();
+            }
+        }
+    }
+
+    fn command_packet(
+        transaction: u8,
+        signal: avdtp::SignalId,
+        body: avdtp::Body<'_>,
+        out: &mut [u8],
+    ) -> usize {
+        let header = avdtp::Header::new(
+            transaction,
+            avdtp::PacketType::Single,
+            avdtp::MessageType::Command,
+        )
+        .unwrap();
+        let mut body_buf = [0u8; 64];
+        let body_len = avdtp::signal::encode_body(&mut body_buf, body).unwrap();
+        avdtp::signal::encode_single(out, header, Some(signal), &body_buf[..body_len]).unwrap()
+    }
+
+    fn response_packet(
+        transaction: u8,
+        signal: avdtp::SignalId,
+        body: avdtp::Body<'_>,
+        out: &mut [u8],
+    ) -> usize {
+        let header = avdtp::Header::new(
+            transaction,
+            avdtp::PacketType::Single,
+            avdtp::MessageType::Accept,
+        )
+        .unwrap();
+        let mut body_buf = [0u8; 64];
+        let body_len = avdtp::signal::encode_body(&mut body_buf, body).unwrap();
+        avdtp::signal::encode_single(out, header, Some(signal), &body_buf[..body_len]).unwrap()
+    }
+
+    #[test]
+    fn sdp_failure_emits_error_and_returns_to_listening() {
+        let mut sink = sink_with::<16>(SinkConfig::default());
+        sink.listen(Instant::ZERO).unwrap();
+        let handle = ConnHandle::new(1).unwrap();
+        sink.handle_core_event(
+            Instant::ZERO,
+            &Event::Connected {
+                handle,
+                addr: BdAddr::new([1, 0, 0, 0, 0, 0]),
+                role: bt_core::Role::Peripheral,
+                encryption: Default::default(),
+            },
+        )
+        .unwrap();
+        while sink.poll_event().is_some() {}
+        assert_eq!(sink.state(), SinkState::Discovering);
+        assert!(matches!(
+            sink.poll_action(),
+            Some(L2capAction::SdpConnect { handle: target }) if target == handle
+        ));
+        sink.handle_core_event(
+            Instant::ZERO,
+            &Event::SdpError {
+                handle,
+                error: bt_classic_core::SdpError::Malformed,
+            },
+        )
+        .unwrap();
+        assert_eq!(sink.state(), SinkState::Listening);
+        assert!(matches!(
+            sink.poll_event(),
+            Some(A2dpEvent::Error(Error::Sdp(_)))
+        ));
+    }
+
+    #[test]
+    fn peer_initiated_stream_reports_configured_and_open() {
+        let mut sink = sink_with::<64>(SinkConfig::default());
+        let (handle, signaling) = inbound_signaling(&mut sink);
+        let config = sbc_config();
+        let mut caps = [0u8; MAX_SBC_CAPABILITIES_LEN];
+        let caps_len = encode_sbc_capabilities(
+            &bt_classic_sbc::Capabilities::from_config(config),
+            false,
+            &mut caps,
+        )
+        .unwrap();
+        let mut packet = [0u8; 128];
+        let len = command_packet(
+            1,
+            avdtp::SignalId::SetConfiguration,
+            avdtp::Body::Configuration {
+                acp_seid: sink.local_seid,
+                int_seid: Some(2),
+                capabilities: &caps[..caps_len],
+            },
+            &mut packet,
+        );
+        sink.handle_core_event(
+            Instant::ZERO,
+            &Event::L2capData {
+                handle,
+                cid: signaling,
+                data: &packet[..len],
+            },
+        )
+        .unwrap();
+        assert_eq!(sink.state(), SinkState::Configured);
+        assert_eq!(sink.codec().map(|codec| codec.sbc), Some(config));
+        drain_sink_actions(&mut sink);
+        while sink.poll_event().is_some() {}
+
+        let mut packet = [0u8; 32];
+        let len = command_packet(
+            2,
+            avdtp::SignalId::Open,
+            avdtp::Body::Seid(sink.local_seid),
+            &mut packet,
+        );
+        sink.handle_core_event(
+            Instant::ZERO,
+            &Event::L2capData {
+                handle,
+                cid: signaling,
+                data: &packet[..len],
+            },
+        )
+        .unwrap();
+        assert_eq!(sink.state(), SinkState::Open);
+        drain_sink_actions(&mut sink);
+
+        sink.start(Instant::ZERO).unwrap();
+        let media = ChannelId::new(0x41).unwrap();
+        sink.handle_core_event(
+            Instant::ZERO,
+            &Event::L2capChannelRequest {
+                handle,
+                cid: media,
+                psm: AVDTP_PSM,
+            },
+        )
+        .unwrap();
+        sink.handle_core_event(
+            Instant::ZERO,
+            &Event::L2capChannelOpened {
+                handle,
+                cid: media,
+                psm: AVDTP_PSM,
+                mtu: 672,
+                direction: bt_classic_core::ChannelDirection::Inbound,
+            },
+        )
+        .unwrap();
+        let start = loop {
+            match sink.poll_action() {
+                Some(L2capAction::Send { data, .. })
+                    if data[1] & 0x3f == avdtp::SignalId::Start.as_raw() =>
+                {
+                    break data.to_vec();
+                }
+                Some(_) => {}
+                None => panic!("the sink did not send Start"),
+            }
+        };
+        let label = start[0] >> 4;
+        let mut packet = [0u8; 16];
+        let len = response_packet(
+            label,
+            avdtp::SignalId::Start,
+            avdtp::Body::Empty,
+            &mut packet,
+        );
+        sink.handle_core_event(
+            Instant::ZERO,
+            &Event::L2capData {
+                handle,
+                cid: signaling,
+                data: &packet[..len],
+            },
+        )
+        .unwrap();
+        assert_eq!(sink.state(), SinkState::Streaming);
+    }
+
+    #[test]
+    fn close_waits_for_the_peer_and_emits_closed() {
+        let mut sink = sink_with::<64>(SinkConfig::default());
+        let (handle, signaling) = inbound_signaling(&mut sink);
+        let config = sbc_config();
+        let mut caps = [0u8; MAX_SBC_CAPABILITIES_LEN];
+        let caps_len = encode_sbc_capabilities(
+            &bt_classic_sbc::Capabilities::from_config(config),
+            false,
+            &mut caps,
+        )
+        .unwrap();
+        let mut packet = [0u8; 128];
+        let len = command_packet(
+            1,
+            avdtp::SignalId::SetConfiguration,
+            avdtp::Body::Configuration {
+                acp_seid: sink.local_seid,
+                int_seid: Some(2),
+                capabilities: &caps[..caps_len],
+            },
+            &mut packet,
+        );
+        sink.handle_core_event(
+            Instant::ZERO,
+            &Event::L2capData {
+                handle,
+                cid: signaling,
+                data: &packet[..len],
+            },
+        )
+        .unwrap();
+        drain_sink_actions(&mut sink);
+        while sink.poll_event().is_some() {}
+        let mut packet = [0u8; 32];
+        let len = command_packet(
+            2,
+            avdtp::SignalId::Open,
+            avdtp::Body::Seid(sink.local_seid),
+            &mut packet,
+        );
+        sink.handle_core_event(
+            Instant::ZERO,
+            &Event::L2capData {
+                handle,
+                cid: signaling,
+                data: &packet[..len],
+            },
+        )
+        .unwrap();
+        drain_sink_actions(&mut sink);
+        while sink.poll_event().is_some() {}
+
+        sink.close(Instant::ZERO).unwrap();
+        assert_eq!(sink.state(), SinkState::Closing);
+        let close = loop {
+            match sink.poll_action() {
+                Some(L2capAction::Send { data, .. })
+                    if data[1] & 0x3f == avdtp::SignalId::Close.as_raw() =>
+                {
+                    break data.to_vec();
+                }
+                Some(_) => {}
+                None => panic!("the sink did not send Close"),
+            }
+        };
+        let label = close[0] >> 4;
+        let mut packet = [0u8; 16];
+        let len = response_packet(
+            label,
+            avdtp::SignalId::Close,
+            avdtp::Body::Empty,
+            &mut packet,
+        );
+        sink.handle_core_event(
+            Instant::ZERO,
+            &Event::L2capData {
+                handle,
+                cid: signaling,
+                data: &packet[..len],
+            },
+        )
+        .unwrap();
+        assert_eq!(sink.state(), SinkState::Listening);
+        assert!(
+            sink.poll_event()
+                .is_some_and(|event| matches!(event, A2dpEvent::Closed { .. }))
+        );
+    }
+
+    #[test]
+    fn stream_loss_and_signaling_close_emit_events() {
+        let mut sink = sink_with::<16>(SinkConfig::default());
+        let handle = ConnHandle::new(1).unwrap();
+        sink.handle = Some(handle);
+        sink.codec = Some(CodecConfig::sbc(sbc_config()));
+        sink.state = SinkState::Streaming;
+        sink.handle_avdtp_event(avdtp::Event::Aborted {
+            local_seid: 1,
+            remote_seid: 2,
+        });
+        assert_eq!(sink.state(), SinkState::Idle);
+        assert!(matches!(
+            sink.poll_event(),
+            Some(A2dpEvent::Aborted { handle: reported }) if reported == handle
+        ));
+
+        sink.codec = Some(CodecConfig::sbc(sbc_config()));
+        sink.state = SinkState::Streaming;
+        sink.handle_avdtp_event(avdtp::Event::MediaClosed {
+            cid: ChannelId::new(0x40).unwrap(),
+            reason: bt_core::Status::SUCCESS,
+        });
+        assert_eq!(sink.state(), SinkState::Idle);
+        assert!(matches!(
+            sink.poll_event(),
+            Some(A2dpEvent::MediaClosed { handle: reported, .. }) if reported == handle
+        ));
+
+        sink.handle_avdtp_event(avdtp::Event::SignalingClosed {
+            handle,
+            reason: bt_core::Status::SUCCESS,
+        });
+        assert!(matches!(
+            sink.poll_event(),
+            Some(A2dpEvent::SignalingClosed { handle: reported, .. }) if reported == handle
+        ));
+    }
+
+    #[test]
+    fn deferred_command_times_out_and_recovers() {
+        let mut sink = sink_with::<16>(SinkConfig::default());
+        sink.listen(Instant::ZERO).unwrap();
+        let handle = ConnHandle::new(1).unwrap();
+        sink.handle = Some(handle);
+        sink.state = SinkState::Negotiating;
+        sink.pending = Some(Deferred {
+            action: SinkAction::Discover,
+            retry_at: Instant::ZERO,
+            deadline: Instant::from_micros(100),
+        });
+        sink.handle_timeout(Instant::from_micros(200));
+        assert_eq!(sink.state(), SinkState::Listening);
+        assert!(matches!(
+            sink.poll_event(),
+            Some(A2dpEvent::Error(Error::Timeout))
         ));
     }
 }

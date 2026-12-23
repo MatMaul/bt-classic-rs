@@ -1450,9 +1450,13 @@ impl<'a> InteropProfile for bt_classic_a2dp::A2dpSource<'a> {
             bt_classic_a2dp::SourceState::WaitingForSecurity => "WaitingForSecurity",
             bt_classic_a2dp::SourceState::FindingEndpoint => "FindingEndpoint",
             bt_classic_a2dp::SourceState::Negotiating => "Negotiating",
+            bt_classic_a2dp::SourceState::Configured => "Configured",
             bt_classic_a2dp::SourceState::Opening => "Opening",
+            bt_classic_a2dp::SourceState::Open => "Open",
             bt_classic_a2dp::SourceState::Streaming => "Streaming",
             bt_classic_a2dp::SourceState::Suspended => "Suspended",
+            bt_classic_a2dp::SourceState::Closing => "Closing",
+            bt_classic_a2dp::SourceState::Aborting => "Aborting",
         }
     }
 }
@@ -1484,9 +1488,13 @@ impl<'a> InteropProfile for bt_classic_a2dp::A2dpSink<'a> {
             bt_classic_a2dp::SinkState::WaitingForSecurity => "WaitingForSecurity",
             bt_classic_a2dp::SinkState::FindingEndpoint => "FindingEndpoint",
             bt_classic_a2dp::SinkState::Negotiating => "Negotiating",
+            bt_classic_a2dp::SinkState::Configured => "Configured",
             bt_classic_a2dp::SinkState::Opening => "Opening",
+            bt_classic_a2dp::SinkState::Open => "Open",
             bt_classic_a2dp::SinkState::Streaming => "Streaming",
             bt_classic_a2dp::SinkState::Suspended => "Suspended",
+            bt_classic_a2dp::SinkState::Closing => "Closing",
+            bt_classic_a2dp::SinkState::Aborting => "Aborting",
         }
     }
 }

@@ -84,7 +84,12 @@ impl Session {
             deadline: now.wrapping_add(self.config.response_timeout),
             context,
         });
-        self.schedule_tx()
+        if let Err(error) = self.schedule_tx() {
+            self.pending_transaction = None;
+            self.tx_queue.pop_back();
+            return Err(error);
+        }
+        Ok(())
     }
 
     /// Returns whether `context` addresses `seid`.

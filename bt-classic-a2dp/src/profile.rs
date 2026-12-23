@@ -8,7 +8,7 @@ use bt_classic_core::{
     ChannelId, Event, L2capAction, L2capEvent, OwnerId, SdpEvent, SecurityRequirements,
     sdp::Discovery as CoreDiscovery, sdp::DiscoveryAction, sdp::DiscoveryError,
 };
-use bt_core::{ConnHandle, Status, well_known};
+use bt_core::{ConnHandle, Instant, Status, well_known};
 
 use crate::avdtp::signal::{self, category};
 use crate::avdtp::{CapabilityRejection, ProtocolError};
@@ -17,6 +17,17 @@ use crate::sdp::{self, RecordInfo};
 
 /// Maximum number of queued application events.
 pub const MAX_EVENTS: usize = 16;
+
+/// A deferred operation retried after an initial busy result.
+///
+/// `retry_at` is the next wake-up instant and `deadline` bounds how long the
+/// operation may remain deferred before it fails.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Deferred<A: Copy> {
+    pub(crate) action: A,
+    pub(crate) retry_at: Instant,
+    pub(crate) deadline: Instant,
+}
 
 /// The audio codec used by a stream.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -141,6 +152,37 @@ pub enum A2dpEvent {
         /// ACL connection handle.
         handle: ConnHandle,
     },
+    /// A stream release completed, whether locally or peer initiated.
+    Closed {
+        /// ACL connection handle.
+        handle: ConnHandle,
+    },
+    /// A stream was aborted, whether locally or by the peer.
+    Aborted {
+        /// ACL connection handle.
+        handle: ConnHandle,
+    },
+    /// The AVDTP signaling channel closed.
+    SignalingClosed {
+        /// ACL connection handle.
+        handle: ConnHandle,
+        /// Closure reason.
+        reason: Status,
+    },
+    /// The media transport channel was lost.
+    MediaClosed {
+        /// ACL connection handle.
+        handle: ConnHandle,
+        /// Closure reason.
+        reason: Status,
+    },
+    /// A Get Configuration response arrived from the peer.
+    ConfigurationReceived {
+        /// ACL connection handle.
+        handle: ConnHandle,
+        /// Peer codec configuration.
+        codec: CodecConfig,
+    },
     /// The sink reported its audio delay to this source.
     DelayReported {
         /// ACL connection handle.
@@ -169,18 +211,18 @@ pub enum A2dpEvent {
         /// Missing requirements.
         requirements: SecurityRequirements,
     },
-    /// The source did not have enough PCM to produce a packet.
+    /// PCM ran short of the frames needed for a packet.
     PcmUnderrun {
         /// ACL connection handle.
         handle: ConnHandle,
-        /// Missing interleaved PCM frames.
+        /// Missing PCM frames (samples per channel).
         frames: usize,
     },
     /// PCM was dropped because a buffer was full.
     PcmOverrun {
         /// ACL connection handle.
         handle: ConnHandle,
-        /// Dropped interleaved PCM frames.
+        /// Dropped PCM frames (samples per channel).
         frames: usize,
     },
     /// One or more RTP packets or SBC frames were lost.
@@ -539,6 +581,24 @@ pub fn encode_sbc_capabilities(
     out[codec] = category::MEDIA_CODEC;
     out[codec + 1] = bt_classic_sbc::CAPABILITY_LEN as u8;
     capabilities.encode(&mut out[codec + 2..codec + 2 + bt_classic_sbc::CAPABILITY_LEN])?;
+    Ok(len)
+}
+
+/// Encodes an SBC capability list for a Reconfigure command.
+///
+/// AVDTP Reconfigure carries only Media Codec and Content Protection
+/// capabilities; Media Transport is not part of the request (§6.15).
+pub(crate) fn encode_reconfigure_sbc_capabilities(
+    capabilities: &bt_classic_sbc::Capabilities,
+    out: &mut [u8],
+) -> Result<usize, Error> {
+    let len = 2 + bt_classic_sbc::CAPABILITY_LEN;
+    if out.len() < len {
+        return Err(Error::InvalidParameter);
+    }
+    out[0] = category::MEDIA_CODEC;
+    out[1] = bt_classic_sbc::CAPABILITY_LEN as u8;
+    capabilities.encode(&mut out[2..len])?;
     Ok(len)
 }
 

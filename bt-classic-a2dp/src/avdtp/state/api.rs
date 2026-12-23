@@ -277,14 +277,19 @@ impl Session {
             });
             return Err(Error::InsufficientSecurity);
         }
-        self.signaling_connecting = true;
         self.pending_outbound
             .push_back(PendingChannel {
                 handle,
                 role: ChannelRole::Signaling,
             })
             .map_err(|_| Error::NoResources)?;
-        self.queue_connect(handle, L2capChannelParams::basic(self.config.signaling_mtu))?;
+        if let Err(error) =
+            self.queue_connect(handle, L2capChannelParams::basic(self.config.signaling_mtu))
+        {
+            self.pending_outbound.pop_back();
+            return Err(error);
+        }
+        self.signaling_connecting = true;
         Ok(true)
     }
 
@@ -615,9 +620,10 @@ impl Session {
             L2capEvent::Closed {
                 handle,
                 cid,
+                psm,
+                direction,
                 reason,
-                ..
-            } => self.handle_channel_closed(handle, cid, reason),
+            } => self.handle_channel_closed(handle, cid, psm, direction, reason),
             L2capEvent::TxReady { cid } => {
                 if Some(cid) == self.signaling {
                     self.tx_in_flight = false;

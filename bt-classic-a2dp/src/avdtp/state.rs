@@ -177,6 +177,8 @@ pub enum Event {
     SignalingClosed {
         /// ACL connection handle.
         handle: ConnHandle,
+        /// Closure reason.
+        reason: Status,
     },
     /// One remote stream endpoint was discovered.
     EndpointDiscovered {
@@ -852,7 +854,7 @@ mod tests {
         assert!(session.handle.is_none());
         assert!(matches!(
             session.poll_event(),
-            Some(Event::SignalingClosed { handle: closed }) if closed == handle
+            Some(Event::SignalingClosed { handle: closed, .. }) if closed == handle
         ));
     }
 }

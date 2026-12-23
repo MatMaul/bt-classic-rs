@@ -465,13 +465,23 @@ fn source_reports_pcm_underrun() {
     assert!(harness.source.poll_media().is_none());
     harness.collect_events();
 
+    let codec = harness.source.codec().unwrap();
+    let frames = harness
+        .source_events
+        .iter()
+        .find_map(|event| match event {
+            A2dpEvent::PcmUnderrun { frames, .. } => Some(*frames),
+            _ => None,
+        })
+        .unwrap_or_else(|| {
+            panic!(
+                "source did not report an underrun: {:?}",
+                harness.source_events
+            )
+        });
     assert!(
-        harness
-            .source_events
-            .iter()
-            .any(|event| matches!(event, A2dpEvent::PcmUnderrun { .. })),
-        "source did not report an underrun: {:?}",
-        harness.source_events
+        frames >= codec.sbc.pcm_frames() && frames % codec.sbc.pcm_frames() == 0,
+        "underrun must report missing PCM frames, not packet frames: {frames}"
     );
 }
 
@@ -1431,6 +1441,98 @@ fn media_channel_loss_stops_both_sides() {
     assert!(harness.sink.session().stream().is_none());
     assert!(harness.source.media_cid().is_none());
     assert!(harness.sink.media_cid().is_none());
+}
+
+#[test]
+fn reconfigure_after_suspend_preserves_state() {
+    let mut harness = Harness::new();
+    harness.setup();
+
+    harness.source.suspend(harness.pair.now).unwrap();
+    harness.drive();
+    assert_eq!(
+        harness.source.state(),
+        bt_classic_a2dp::SourceState::Suspended
+    );
+    assert_eq!(harness.sink.state(), bt_classic_a2dp::SinkState::Suspended);
+    harness.source_events.clear();
+    harness.sink_events.clear();
+
+    let reconfigured = bt_classic_sbc::Config {
+        frequency: bt_classic_sbc::SamplingFrequency::Hz44100,
+        channel_mode: bt_classic_sbc::ChannelMode::JointStereo,
+        blocks: bt_classic_sbc::Blocks::Sixteen,
+        subbands: bt_classic_sbc::Subbands::Eight,
+        allocation: bt_classic_sbc::AllocationMethod::Loudness,
+        bitpool: 35,
+    };
+    harness
+        .sink
+        .reconfigure(harness.pair.now, reconfigured)
+        .unwrap();
+    harness.drive();
+
+    assert_eq!(
+        harness.source.state(),
+        bt_classic_a2dp::SourceState::Suspended
+    );
+    assert_eq!(harness.sink.state(), bt_classic_a2dp::SinkState::Suspended);
+    assert_eq!(
+        harness.source.codec().map(|codec| codec.sbc),
+        Some(reconfigured)
+    );
+    assert_eq!(
+        harness.sink.codec().map(|codec| codec.sbc),
+        Some(reconfigured)
+    );
+    assert!(
+        harness
+            .source_events
+            .iter()
+            .all(|event| !matches!(event, A2dpEvent::Error(_)))
+    );
+    assert!(
+        harness
+            .sink_events
+            .iter()
+            .all(|event| !matches!(event, A2dpEvent::Error(_)))
+    );
+
+    harness.source.resume(harness.pair.now).unwrap();
+    harness.drive();
+    assert_eq!(
+        harness.source.state(),
+        bt_classic_a2dp::SourceState::Streaming
+    );
+    assert_eq!(harness.sink.state(), bt_classic_a2dp::SinkState::Streaming);
+}
+
+#[test]
+fn source_reconnects_over_the_existing_signaling_channel() {
+    let mut harness = Harness::new();
+    harness.setup();
+
+    harness.source.close(harness.pair.now).unwrap();
+    harness.drive();
+    assert_eq!(harness.source.state(), bt_classic_a2dp::SourceState::Idle);
+    assert_eq!(harness.sink.state(), bt_classic_a2dp::SinkState::Listening);
+    assert!(harness.source.session().signaling_cid().is_some());
+    assert!(harness.sink.session().signaling_cid().is_some());
+    assert!(harness.source.session().stream().is_none());
+    assert!(harness.sink.session().stream().is_none());
+
+    harness.source_events.clear();
+    harness.sink_events.clear();
+    harness
+        .source
+        .connect(harness.pair.now, support::stack::PEER_B)
+        .unwrap();
+    harness.wait_for_streaming();
+    assert_eq!(
+        harness.source.state(),
+        bt_classic_a2dp::SourceState::Streaming
+    );
+    assert_eq!(harness.sink.state(), bt_classic_a2dp::SinkState::Streaming);
 }
 
 #[test]

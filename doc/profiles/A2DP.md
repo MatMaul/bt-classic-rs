@@ -61,7 +61,22 @@ depends on the profile crate.
   count, and `discard_pcm` drops frames for clock-drift correction without
   reporting `PcmUnderrun`.
 - `A2dpSink::is_listening` mirrors the listen state that `listen` sets and
-  `disconnect` clears, so callers do not track it separately.
+  `disconnect` clears, so callers do not track it separately. Both facades
+  expose the stream lifecycle (`start`, `suspend`/`resume`, `close`, `abort`,
+  `reconfigure`, `get_configuration`) and report `Closed`, `Aborted`,
+  `MediaClosed`, `SignalingClosed`, and `ConfigurationReceived` events in
+  addition to the setup/streaming events. Stream states follow the AVDTP SEP
+  lifecycle (`Configured`, `Opening`, `Open`, `Streaming`, `Suspended`,
+  `Closing`, `Aborting`).
+- `close()` waits in `Closing` for the peer's release response before returning
+  to a resting state; a basic signaling command that hits a busy transaction is
+  deferred and retried within the session response timeout instead of stalling
+  or being dropped, and a media-channel wait is bounded. SDP discovery failures
+  emit `Error` and return the facade to its resting state. A listening sink
+  performs SDP discovery for an inbound source on ACL connection (or when
+  `listen` is called with a known handle) and keeps the discovered record in
+  `remote_record()`. `PcmUnderrun`/`PcmOverrun` count PCM frames (samples per
+  channel).
 
 Representative types are in the
 [`bt-classic-a2dp` rustdoc](https://docs.rs/bt-classic-a2dp/latest/bt_classic_a2dp/).
