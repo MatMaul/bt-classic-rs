@@ -274,7 +274,9 @@ SCO/eSCO support belongs to the core. Profiles use it as follows:
   for outbound use, and `AclHeader::to_raw`/`AclHeader::write` return
   `Error::InvalidParameter` for a header carrying one, while
   `ConnHandle::from_bits` and the HCI decoders preserve reserved wire values
-  so a value reported by a controller is tolerated rather than dropped.
+  so a value reported by a controller is tolerated rather than dropped; the
+  `bt-classic-embassy` adapter ingress also preserves reserved ACL and
+  synchronous handles this way rather than rejecting them.
   Check `ConnHandle::is_reserved()` before treating a decoded handle as valid.
 - **Reserved broadcast flags:** the ACL `Broadcast_Flag` values `0b10` and
   `0b11` are reserved for future use (Vol 4 Part E §5.4.2) and are not valid

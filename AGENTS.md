@@ -157,6 +157,11 @@ Test-only crates: `bt-classic-tests`,
   several variants.
 - Keep the core and profiles free of transport, executor, and application
   policy.
+- Be lenient on receive and strict on transmit/local configuration (D20):
+  tolerate harmless peer nonconformance within bounds (reserved/RFA bits,
+  malformed or truncated optional records, unknown/reserved values) and preserve
+  values for inspection; do not tighten peer parsing without checking the
+  reference stacks and conformance audit reports.
 - When a known pitfall is discovered, add it to the topical document where a
   future reader will look for it.
 - Run `python3 scripts/check-docs.py` after adding or moving documentation.

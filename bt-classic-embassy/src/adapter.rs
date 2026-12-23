@@ -4,10 +4,9 @@
 //! implement [`bt_hci::transport::PacketToController`] so the async and
 //! blocking runners can hand them to any `bt-hci` transport.
 //!
-//! The conversion deliberately validates the 12-bit connection handle before
-//! handing it to the core. `bt-hci`'s `AclPacket::handle` and
-//! `SyncPacket::handle` constructors assert on reserved handle values, so an
-//! untrusted controller could otherwise panic the adapter. For synchronous
+//! The conversion masks the 12-bit connection handle and preserves reserved
+//! values for pass-through instead of calling `bt-hci`'s asserting
+//! `AclPacket::handle`/`SyncPacket::handle` constructors. For synchronous
 //! packets, whose raw header has no public accessor, the header is serialized
 //! into a small scratch buffer to recover the handle and packet-status bits.
 
@@ -41,20 +40,21 @@ fn boundary(flag: AclPacketBoundary) -> PbFlag {
     }
 }
 
-/// Validates a raw 16-bit HCI handle field and returns the 12-bit handle.
+/// Decodes a raw 16-bit HCI handle field to the 12-bit connection handle.
 ///
-/// HCI reserves `0xF00` through `0xFFF`; `bt-hci` asserts when those values are
-/// converted, so reject them as malformed instead.
-fn checked_handle(raw: u16) -> Result<ConnHandle, CoreError> {
-    ConnHandle::new(raw & 0x0fff).ok_or(CoreError::Malformed)
+/// Reserved handles `0xF00` through `0xFFF` are preserved for inspection and
+/// pass-through, matching the core decoders; `bt-hci` asserts when those values
+/// are converted, so read the raw header field here instead.
+fn inbound_handle(raw: u16) -> ConnHandle {
+    ConnHandle::from_bits(raw & 0x0fff)
 }
 
 /// Delivers one parsed controller packet to the host.
 ///
 /// Events, ACL fragments, and synchronous packets are forwarded verbatim.
 /// Isochronous packets are ignored because the BR/EDR core does not consume
-/// them. A malformed handle is reported as [`CoreError::Malformed`] without
-/// touching host state.
+/// them. Reserved connection handles are preserved for inspection rather than
+/// rejected.
 pub fn ingest_controller_packet<S: HostAccess>(
     host: &mut S,
     now: Instant,
@@ -65,12 +65,11 @@ pub fn ingest_controller_packet<S: HostAccess>(
             host.handle_hci_event(now, event.kind.0, event.data)
         }
         ControllerToHostPacket::Acl(acl) => {
-            let handle = checked_handle(acl.header().handle)?;
+            let handle = inbound_handle(acl.header().handle);
             host.handle_acl_data(now, handle, boundary(acl.boundary_flag()), acl.data())
         }
         ControllerToHostPacket::Sync(sync) => {
             let header = ScoHeader::from_raw(sync_raw_handle(&sync))?;
-            checked_handle(header.handle.raw())?;
             host.handle_sco_data(now, header, sync.data())
         }
         ControllerToHostPacket::Iso(_) => Ok(()),
@@ -422,7 +421,7 @@ mod tests {
     }
 
     #[test]
-    fn reserved_sync_handle_is_rejected() {
+    fn reserved_sync_handle_is_preserved() {
         let mut host = Recording::default();
         // Raw handle 0x2f00 has the reserved 12-bit handle 0xf00.
         let (sync, _) = SyncPacket::from_hci_bytes(&[0x00, 0x2f, 0x01, 0x00]).expect("sync packet");
@@ -431,8 +430,8 @@ mod tests {
             Instant::from_micros(0),
             ControllerToHostPacket::Sync(sync),
         );
-        assert_eq!(result, Err(CoreError::Malformed));
-        assert!(host.sco.is_empty());
+        assert_eq!(result, Ok(()));
+        assert_eq!(host.sco, std::vec![(0x0f00, 2, std::vec![0x00])]);
     }
 
     #[test]
@@ -491,14 +490,25 @@ mod tests {
     }
 
     #[test]
-    fn rejects_reserved_acl_handle() {
+    fn reserved_acl_handle_is_preserved() {
         // HCI reserves handles 0xF00 through 0xFFF. `bt-hci` would assert in
-        // `AclPacket::handle`, so build the packet from wire bytes instead.
+        // `AclPacket::handle`, so decode the raw header field and preserve it.
         let bytes = [0x00, 0x2f, 0x01, 0x00, 0x00];
         let (packet, _) = AclPacket::from_hci_bytes(&bytes).expect("ACL packet should parse");
         let raw = packet.header().handle;
         assert_eq!(raw, 0x2f00);
-        assert!(checked_handle(raw).is_err());
+        let handle = inbound_handle(raw);
+        assert_eq!(handle.raw(), 0x0f00);
+        assert!(handle.is_reserved());
+
+        let mut host = Recording::default();
+        let result = ingest_controller_packet(
+            &mut host,
+            Instant::from_micros(0),
+            ControllerToHostPacket::Acl(packet),
+        );
+        assert_eq!(result, Ok(()));
+        assert_eq!(host.acl, std::vec![(0x0f00, 2, std::vec![0x00])]);
     }
 
     #[test]

@@ -130,6 +130,13 @@ milestones and remain candidates for M11 or later:
     the redaction of secret material next to the type. A manual impl remains
     only for computed or conditional output and for conversions that map one
     input onto several variants.
+12. **Lenient on receive, strict on transmit.** Within the fixed bounds,
+    tolerate harmless peer/controller nonconformance: ignore reserved/RFA bits
+    where the specification requires it, skip malformed or truncated optional
+    records, preserve reserved/unknown values for inspection, and tolerate
+    missing optional fields. Keep outbound encoders and local configuration
+    strict, and never let leniency bypass bounds checks or corrupt state. See
+    [Decisions](DECISIONS.md) D20.
 
 The rationale for each principle is in [Decisions](DECISIONS.md).
 
@@ -413,8 +420,9 @@ packet boundary.
   - `Event(EventPacket { kind, data })` → `stack.handle_hci_event(now, kind.0,
     data)`.
   - `Acl(AclPacket)` → `stack.handle_acl_data(now, handle, boundary_flag, data)`.
-    The adapter reads the raw header and rejects reserved handles
-    (`0xF00`–`0xFFF`) before calling `bt-hci`'s asserting accessor.
+    The adapter reads the raw header and masks the 12-bit handle through
+    `ConnHandle::from_bits`, preserving reserved handles (`0xF00`–`0xFFF`) for
+    pass-through instead of calling `bt-hci`'s asserting accessor.
   - `Sync(SyncPacket)` → `stack.handle_sco_data(now, header, data)`, where
     `header` is decoded with `ScoHeader::from_raw`. `SyncPacket` has no raw
     header accessor, so the adapter serializes the header into a small scratch
@@ -539,9 +547,10 @@ does not poll a second outbound packet until that one is delivered.
   has not been assigned yet.
 - **`bt-hci` adapter:** `ControllerToHostPacket::Sync` exposes no raw header
   accessor, and both `SyncPacket::handle()` and
-  `AclPacket::handle()` assert on reserved handles `0xF00`–`0xFFF`; validate
-  the ACL header and serialize the synchronous header before constructing a
-  core `ConnHandle`. `RawCommand`, `RawAcl`, and `RawSync` write packet bodies
+  `AclPacket::handle()` assert on reserved handles `0xF00`–`0xFFF`; read the
+  raw ACL header field and serialize the synchronous header before constructing
+  a core `ConnHandle` with `ConnHandle::from_bits`, preserving reserved values
+  for inspection/pass-through. `RawCommand`, `RawAcl`, and `RawSync` write packet bodies
   only: H4 transports such as `bt-hci-serial` add the packet indicator.
 - **Adapter buffers:** the receive buffer must be sized for
   `Host::MAX_CONTROLLER_PACKET`, which covers four ACL header octets plus the

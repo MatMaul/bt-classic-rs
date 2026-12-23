@@ -334,7 +334,7 @@ were removed once the work landed. In short:
   controller input, core/profile deadlines, and outbound writes; the blocking
   `BlockingRunner` provides the same loop for polled transports. Integration
   tests cover stack initialization over fake async and blocking transports,
-  A2DP SDP discovery through the runner, reserved-handle rejection, and busy
+  A2DP SDP discovery through the runner, reserved-handle preservation, and busy
   write backpressure. The separate `examples-embassy-linux` crate uses `bt-hci-linux`
   for A2DP source streaming and for HFP/HSP Audio Gateway sessions with a real
   headset.

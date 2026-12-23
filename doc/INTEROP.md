@@ -16,6 +16,24 @@ Rust harness; skip that peer's test and document the gap instead. Controller,
 transport, and media-fixture shims are allowed only to make the virtual link
 usable.
 
+## Leniency against buggy peers
+
+The stack deliberately tolerates harmless peer and controller nonconformance
+where the fixed-size parsers and state machines remain safe. Receivers ignore
+reserved/RFA bits where the specification requires it, skip malformed or
+truncated optional records, preserve reserved/unknown values for inspection, and
+tolerate missing optional fields; outbound encoders and local configuration stay
+strict. Examples include AVDTP ignoring RFA bits and tolerating duplicate/empty
+capability lists and empty Discover responses, EIR skipping truncated/unknown
+records and short manufacturer data, HCI preserving reserved handles/flags and
+status values for inspection while rejecting them on transmit, and SDP treating
+a missing/malformed A2DP profile version as unknown.
+
+This is not a license to accept unbounded input or corrupt state: real outgoing
+wire bugs, dropped data/events, missing responses, and unvalidated local
+configuration remain defects. See [Decisions](DECISIONS.md) D20 and the
+conformance audit reports for per-finding dispositions.
+
 ## Peer coverage
 
 | Peer | A2DP | RFCOMM | SPP | HFP | HSP | AVRCP | AVRCP browsing | Cover art | HID | PBAP | MAP | PAN |

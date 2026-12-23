@@ -9,6 +9,11 @@ the core and re-exports each profile crate and the composed stack behind
 features. See [`doc/ENTRY_POINTS.md`](doc/ENTRY_POINTS.md) to choose between a
 standalone profile crate and the composed stack.
 
+The stack is lenient on receive and strict on transmit/local configuration:
+harmless peer or controller nonconformance is tolerated within the fixed bounds,
+while outbound encoders and local configuration remain conformant. See
+[`doc/DECISIONS.md`](doc/DECISIONS.md) D20.
+
 The workspace contains the following crates, plus a standalone ESP32
 example workspace:
 

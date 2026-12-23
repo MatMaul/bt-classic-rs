@@ -238,7 +238,7 @@ Where the implementation lives. Paths are relative to the repository root.
   feature-gated profile modules, the feature-gated `stack` module, and the
   core-only `prelude`. No protocol or composition code.
 - `bt-classic-embassy/src/adapter.rs` — `ControllerToHostPacket` ingress
-  (including reserved-handle validation and the synchronous-header
+  (including reserved-handle preservation and the synchronous-header
   workaround) and `RawCommand`/`RawAcl`/`RawSync` egress.
 - `bt-classic-embassy/src/runner.rs` — `HostAccess`, `Application`, `Buffers`,
   and the async `select`-based `Runner`.

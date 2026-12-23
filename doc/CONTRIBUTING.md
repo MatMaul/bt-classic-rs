@@ -9,6 +9,11 @@ commands are in [Testing](TESTING.md).
 - Prefer small, focused changes that preserve the existing public API.
 - Keep error handling explicit; return `Error::Malformed`, `WouldBlock`,
   `NoResources`, or the relevant protocol error instead of panicking.
+- Prefer lenient receive parsing and strict transmit/local validation (D20):
+  ignore reserved/RFA bits where the specification allows it, skip malformed or
+  truncated optional records, preserve unknown/reserved values for inspection,
+  and keep bounds checks and the no-panic guarantee. Do not tighten peer parsing
+  without checking the reference stacks and the conformance audit reports.
 - Use `heapless` collections and const-generic capacities. Do not introduce
   `alloc` in a library crate without an explicit feature.
 - Derive formatting and conversion traits with `derive_more` instead of writing

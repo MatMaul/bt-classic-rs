@@ -131,8 +131,9 @@ ACL handle + PB flag + data, SCO handle + status + data, typed commands). The
 packet indicator; the adapter writes packet bodies only.
 
 **Consequences:** The stack owns command correlation and flow control. The
-adapter validates reserved handles and reconstructs the synchronous header.
-Do not make the core depend on `bt-hci` or move H4 framing into the adapter.
+adapter masks and preserves reserved handles via `ConnHandle::from_bits` and
+reconstructs the synchronous header. Do not make the core depend on `bt-hci`
+or move H4 framing into the adapter.
 
 **Alternatives rejected:** depending on `bt-hci` in the core would couple the
 protocol crates to a transport crate and its MSRV.
@@ -394,6 +395,36 @@ under `## Non-goals`.
 rare today, and the Extended Control Field doubles the sequence-space
 bookkeeping; both expand the bounded reliability state for no workspace interop
 benefit.
+
+## D20 — Lenient receive against buggy peers
+
+**Context:** Real controllers and BR/EDR peers sometimes set reserved/RFA bits,
+send malformed or truncated optional records, omit optional fields, or use
+reserved enum values. Rejecting the whole packet or tearing down a link for
+harmless nonconformance hurts interoperability, while blindly accepting
+unbounded or state-corrupting input is unsafe.
+
+**Decision:** Be lenient on receive and strict on transmit/local configuration.
+Within the fixed-size bounds, accept harmless peer nonconformance: ignore
+reserved/RFA bits where the specification says receivers shall ignore them, skip
+malformed or truncated optional records and continue parsing, preserve
+reserved/unknown values for inspection, and tolerate missing or unknown optional
+fields. Keep outbound encoders and locally configured values conformant (reject
+reserved handles/flags/reason codes, validate local EIR and configuration).
+Never let leniency bypass bounds checks or corrupt local state; malformed input
+must not panic.
+
+**Consequences:** Do not tighten peer parsing merely because the specification
+forbids the sender from producing a value; check the reference stacks and the
+conformance audit reports first. Preserve raw reserved values in decoded types
+instead of rejecting them, and keep validation at construction/encode
+boundaries. Real defects (outgoing wire bugs, state corruption, dropped
+data/events, missing responses, unvalidated local configuration) remain bugs.
+Tests should cover both accepted leniency and rejection of unsafe input.
+
+**Alternatives rejected:** strict spec-only parsing breaks real peers and
+controllers; unbounded permissive parsing risks memory/state corruption and
+hides real defects.
 
 ## Changing a decision
 
