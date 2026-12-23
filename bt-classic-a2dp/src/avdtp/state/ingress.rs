@@ -268,11 +268,10 @@ impl Session {
                     return self.protocol_failure(ProtocolError::BadHeaderFormat);
                 };
                 if self.rx_fragment.active {
-                    // §8.4.6: a Start while a fragmented message is in
-                    // progress is an unexpected packet type in the sequence.
-                    // Discard the incomplete message and the offending Start.
+                    // Some peers start a new message without finishing the
+                    // previous one. Replace the incomplete message instead of
+                    // dropping the new Start (matching ESP-IDF's tolerance).
                     self.rx_fragment.reset();
-                    return self.protocol_failure(ProtocolError::BadLength);
                 }
                 self.rx_fragment.active = true;
                 self.rx_fragment.transaction = packet.transaction;
@@ -280,7 +279,6 @@ impl Session {
                 self.rx_fragment.signal = signal;
                 self.rx_fragment.packets = packets;
                 self.rx_fragment.received = 1;
-                self.rx_fragment.packet_len = packet.payload_len;
                 self.rx_fragment.deadline = self.now.wrapping_add(self.config.response_timeout);
                 if self
                     .rx_fragment
@@ -297,30 +295,16 @@ impl Session {
                 if !self.rx_fragment.active
                     || self.rx_fragment.transaction != packet.transaction
                     || self.rx_fragment.message_type != packet.message_type
-                    || self.rx_fragment.received >= self.rx_fragment.packets
                 {
                     self.rx_fragment.reset();
                     return self.protocol_failure(ProtocolError::BadLength);
                 }
-                // §8.4.5: Start and Continue packets of one fragmented message
-                // have the same L2CAP payload length; End is not larger.
-                let size_ok = match packet.packet_type {
-                    PacketType::Continue => packet.payload_len == self.rx_fragment.packet_len,
-                    PacketType::End => packet.payload_len <= self.rx_fragment.packet_len,
-                    PacketType::Start | PacketType::Single => false,
-                };
-                if !size_ok {
-                    self.rx_fragment.reset();
-                    return self.protocol_failure(ProtocolError::BadLength);
-                }
+                // §8.4.5 specifies equal Start/Continue lengths and an End no
+                // larger than Start, but some reference stacks do not enforce
+                // this and buggy peers may vary fragment sizes. Accept any
+                // size as long as the bounded reassembly buffer fits; the
+                // NOSP count is advisory and End completes the message.
                 self.rx_fragment.received = self.rx_fragment.received.saturating_add(1);
-                if packet.packet_type == PacketType::Continue
-                    && self.rx_fragment.received >= self.rx_fragment.packets
-                {
-                    // The final packet of a fragmented message must be End.
-                    self.rx_fragment.reset();
-                    return self.protocol_failure(ProtocolError::BadLength);
-                }
                 if self
                     .rx_fragment
                     .data
@@ -331,10 +315,6 @@ impl Session {
                     return self.protocol_failure(ProtocolError::BadLength);
                 }
                 if packet.packet_type == PacketType::End {
-                    if self.rx_fragment.received != self.rx_fragment.packets {
-                        self.rx_fragment.reset();
-                        return self.protocol_failure(ProtocolError::BadLength);
-                    }
                     let mut buffer = [0u8; MAX_SIGNAL_MESSAGE];
                     let len = self.rx_fragment.data.len();
                     buffer[..len].copy_from_slice(&self.rx_fragment.data);

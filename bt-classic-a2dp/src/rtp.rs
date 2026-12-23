@@ -167,7 +167,8 @@ impl<'a> Packet<'a> {
 /// The A2DP media payload header and data.
 ///
 /// The header is one octet: bit 7 is `F` (fragmented), bit 6 is `S` (start),
-/// bit 5 is `L` (last), bit 4 is reserved, and bits 3..0 hold the frame count.
+/// bit 5 is `L` (last), bit 4 is reserved and ignored on receive, and bits
+/// 3..0 hold the frame count.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MediaPayload<'a> {
     /// The number of SBC frames or remaining fragments that follow.
@@ -183,9 +184,9 @@ impl<'a> MediaPayload<'a> {
         let header = reader.u8().map_err(|_| RtpError::Truncated)?;
         // Bit 7 is F (fragmented), bit 6 is S (start), bit 5 is L (last), and
         // bit 4 is reserved. This implementation does not reassemble
-        // fragmented SBC frames, so reject any of those bits before they can
-        // affect RTP ordering state.
-        if header & 0xF0 != 0 {
+        // fragmented SBC frames, so reject F/S/L before they can affect RTP
+        // ordering state. Reserved bit 4 is ignored for leniency (RFU rule).
+        if header & 0xE0 != 0 {
             return Err(RtpError::BadPayload);
         }
         let frame_count = header & 0x0F;
@@ -314,6 +315,9 @@ mod tests {
             MediaPayload::parse(&[0x80, 0x9c, 1, 2, 3]).unwrap_err(),
             RtpError::BadPayload
         );
+        // Reserved bit 4 is ignored when the frame count is valid.
+        let media = MediaPayload::parse(&[0x12, 0x9c, 1, 2, 3]).unwrap();
+        assert_eq!(media.frame_count, 2);
         assert_eq!(
             MediaPayload::parse(&[0x10, 0x9c, 1, 2, 3]).unwrap_err(),
             RtpError::BadPayload

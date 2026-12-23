@@ -4230,10 +4230,10 @@ fn avdtp_packet_well_formed(packet: &[u8]) -> bool {
             if message_type == 1 {
                 true
             } else {
-                packet.len() >= 2 && packet[1] & 0xc0 == 0
+                packet.len() >= 2
             }
         }
-        1 => message_type != 1 && packet.len() >= 3 && packet[1] != 0 && packet[2] & 0xc0 == 0,
+        1 => message_type != 1 && packet.len() >= 3 && packet[1] != 0,
         _ => true,
     }
 }
@@ -4270,9 +4270,6 @@ fn validate_avdtp_packet(
                 if packet.len() < 2 {
                     return Err(ctx.err("single packet is shorter than its header"));
                 }
-                if packet[1] & 0xc0 != 0 {
-                    return Err(ctx.err("reserved signal-identifier bits are set"));
-                }
                 let signal = packet[1] & 0x3f;
                 if expect.signal != Some(signal) {
                     return Err(ctx.err("packet signal does not match `signal`"));
@@ -4292,9 +4289,6 @@ fn validate_avdtp_packet(
             let count = packet[1];
             if count == 0 {
                 return Err(ctx.err("start packet must announce at least one packet"));
-            }
-            if packet[2] & 0xc0 != 0 {
-                return Err(ctx.err("reserved signal-identifier bits are set"));
             }
             let signal = packet[2] & 0x3f;
             if expect.signal != Some(signal) {

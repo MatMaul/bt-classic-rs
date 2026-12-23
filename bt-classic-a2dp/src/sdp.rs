@@ -299,10 +299,10 @@ pub struct RecordInfo {
 
 impl RecordInfo {
     /// Returns whether the advertised A2DP profile version is a compatible 1.x
-    /// version.
+    /// version (or `0` when a buggy peer omitted/malformed the version).
     #[must_use]
     pub const fn has_compatible_profile_version(&self) -> bool {
-        self.profile_version & 0xFF00 == 0x0100
+        self.profile_version == 0 || self.profile_version & 0xFF00 == 0x0100
     }
 
     /// Returns whether the record is usable for `is_source`.
@@ -321,8 +321,9 @@ impl RecordInfo {
 /// The function accepts records that contain the A2DP profile and returns the
 /// information needed to validate a peer. A missing A2DP profile descriptor or
 /// an A2DP PSM other than `0x0019` is rejected with [`Error::NotFound`]; a
-/// structurally malformed record, including a profile descriptor without a
-/// readable version, is rejected with [`Error::Malformed`].
+/// structurally malformed record is rejected with [`Error::Malformed`]. A
+/// missing or malformed A2DP version parameter is tolerated as version `0` for
+/// interoperability with buggy peers.
 pub fn parse_record(attributes: AttributeList<'_>) -> Result<RecordInfo, Error> {
     let view = RecordView::new(attributes);
     if view
@@ -347,15 +348,9 @@ pub fn parse_record(attributes: AttributeList<'_>) -> Result<RecordInfo, Error> 
     // The A2DP profile UUID normally appears in both the service class list and
     // the profile descriptor list, but some stacks (including Bumble) only put
     // it in the latter. The profile descriptor below is authoritative.
-    let Some(version) = view.profile_version(A2DP_PROFILE) else {
-        return Err(Error::NotFound);
-    };
-    if version == 0 {
-        return Err(Error::Malformed(
-            crate::avdtp::signal::ProtocolError::BadPayloadFormat,
-        ));
-    }
-    info.profile_version = version;
+    // Some buggy stacks omit the version or encode it malformed; tolerate it
+    // as unknown (0) instead of rejecting an otherwise usable record.
+    info.profile_version = view.profile_version(A2DP_PROFILE).unwrap_or(0);
 
     let Some(avdtp_psm) = view.l2cap_psm() else {
         return Err(Error::NotFound);
@@ -553,7 +548,7 @@ mod tests {
     }
 
     #[test]
-    fn peer_profile_version_is_required_and_validated() {
+    fn peer_profile_version_tolerates_missing_and_validates_major() {
         fn encode_source_record(profile_descriptor: &[Value<'_>]) -> ([u8; 256], usize) {
             let class_ids = [Value::Uuid(well_known::A2DP_SOURCE)];
             let l2cap = [Value::Uuid(well_known::L2CAP), Value::Uint16(AVDTP_PSM)];
@@ -595,15 +590,14 @@ mod tests {
         assert!(!info.has_compatible_profile_version());
         assert!(!info.usable_for(false));
 
-        // A profile descriptor without a readable version is malformed.
+        // A profile descriptor without a readable version is tolerated as
+        // unknown version 0 for leniency.
         let missing_version = [Value::Uuid(A2DP_PROFILE)];
         let (buffer, len) = encode_source_record(&missing_version);
-        assert_eq!(
-            parse_record(AttributeList::new(&buffer[..len])),
-            Err(Error::Malformed(
-                crate::avdtp::signal::ProtocolError::BadPayloadFormat
-            ))
-        );
+        let info = parse_record(AttributeList::new(&buffer[..len])).unwrap();
+        assert_eq!(info.profile_version, 0);
+        assert!(info.has_compatible_profile_version());
+        assert!(info.usable_for(false));
     }
 
     #[test]

@@ -390,10 +390,8 @@ pub fn decode(packet: &[u8]) -> Result<SignalPacket<'_>, ProtocolError> {
                     payload_len: packet.len(),
                 });
             }
+            // Bits 7..6 are RFA and ignored on receive (§4.16).
             let signal_octet = reader.u8().map_err(|_| ProtocolError::BadLength)?;
-            if signal_octet & 0xc0 != 0 {
-                return Err(ProtocolError::BadHeaderFormat);
-            }
             Ok(SignalPacket {
                 transaction: header.transaction,
                 packet_type: header.packet_type,
@@ -412,10 +410,8 @@ pub fn decode(packet: &[u8]) -> Result<SignalPacket<'_>, ProtocolError> {
             if num == 0 {
                 return Err(ProtocolError::BadLength);
             }
+            // Bits 7..6 are RFA and ignored on receive (§4.16).
             let signal_octet = reader.u8().map_err(|_| ProtocolError::BadLength)?;
-            if signal_octet & 0xc0 != 0 {
-                return Err(ProtocolError::BadHeaderFormat);
-            }
             Ok(SignalPacket {
                 transaction: header.transaction,
                 packet_type: header.packet_type,
@@ -636,9 +632,7 @@ impl SepInfo {
         if !reader.is_empty() {
             return Err(ProtocolError::BadLength);
         }
-        if first & 0x01 != 0 || second & 0x07 != 0 {
-            return Err(ProtocolError::BadHeaderFormat);
-        }
+        // RFA bits are ignored on receive (§4.16).
         let seid = first >> 2;
         if seid == 0 || seid > 62 {
             return Err(ProtocolError::BadAcpSeid);
@@ -717,9 +711,6 @@ impl<'a> Iterator for CapabilityIter<'a> {
         let Ok(data) = self.reader.take(usize::from(length)) else {
             return Some(self.fail(ProtocolError::BadLength));
         };
-        if category == 0 {
-            return Some(self.fail(ProtocolError::BadServiceCategory));
-        }
         Some(Ok(Capability { category, data }))
     }
 }
@@ -736,7 +727,10 @@ pub const fn capabilities(data: &[u8]) -> CapabilityIter<'_> {
 /// Validates that `data` is a structurally well-formed capability list.
 pub fn validate_capabilities(data: &[u8]) -> Result<(), ProtocolError> {
     for capability in capabilities(data) {
-        capability?;
+        let capability = capability?;
+        if capability.category == 0 {
+            return Err(ProtocolError::BadServiceCategory);
+        }
     }
     Ok(())
 }
@@ -770,42 +764,34 @@ impl CapabilityListError {
 
 /// Validates a capability list structurally and semantically.
 ///
-/// §8.21.1 allows at most one service capability element per category in a
-/// payload, except that a Get Capabilities response may repeat Content
-/// Protection. Each category's length and payload format is checked against
-/// §8.21.2-§8.21.9. In [`CapabilityContext::Advertised`] an unknown/RFD
-/// category is ignored as §4.17 requires; in
-/// [`CapabilityContext::Configuration`] it is rejected with
+/// §8.21.1 nominally allows at most one service capability element per
+/// category in a payload, except that a Get Capabilities response may repeat
+/// Content Protection. For leniency against buggy peers, repeated categories
+/// are accepted in both advertised and configuration lists (the first matching
+/// element wins in [`find_capability`]), and empty advertised lists are
+/// accepted. Each category's length and payload format is checked against
+/// §8.21.2-§8.21.9. In [`CapabilityContext::Advertised`] reserved category 0
+/// and unknown/RFD categories are ignored as §4.17 requires; in
+/// [`CapabilityContext::Configuration`] they are rejected with
 /// `BAD_SERV_CATEGORY`.
 pub fn validate_service_capabilities(
     data: &[u8],
     context: CapabilityContext,
 ) -> Result<(), CapabilityListError> {
-    if data.is_empty() {
-        return Err(CapabilityListError::new(0, ProtocolError::BadPayloadFormat));
-    }
-    let mut seen = [0u64; 4];
     for capability in capabilities(data) {
         let capability = capability.map_err(|error| CapabilityListError::new(0, error))?;
         let category = capability.category;
-        if context == CapabilityContext::Configuration && category > category::DELAY_REPORTING {
-            return Err(CapabilityListError::new(
-                category,
-                ProtocolError::BadServiceCategory,
-            ));
+        let reserved = category == 0 || category > category::DELAY_REPORTING;
+        if reserved {
+            if context == CapabilityContext::Configuration {
+                return Err(CapabilityListError::new(
+                    category,
+                    ProtocolError::BadServiceCategory,
+                ));
+            }
+            // Unknown/RFD/reserved categories are ignored in advertisements.
+            continue;
         }
-        let slot = usize::from(category >> 6);
-        let bit = 1u64 << (category & 63);
-        if seen[slot] & bit != 0
-            && !(context == CapabilityContext::Advertised
-                && category == category::CONTENT_PROTECTION)
-        {
-            return Err(CapabilityListError::new(
-                category,
-                ProtocolError::BadPayloadFormat,
-            ));
-        }
-        seen[slot] |= bit;
         validate_capability_payload(category, capability.data, context)
             .map_err(|error| CapabilityListError::new(category, error))?;
     }
@@ -1247,9 +1233,7 @@ fn encode_seid(seid: u8) -> Result<u8, ProtocolError> {
 }
 
 fn decode_seid(octet: u8) -> Result<u8, ProtocolError> {
-    if octet & 0x03 != 0 {
-        return Err(ProtocolError::BadHeaderFormat);
-    }
+    // Bits 1..0 are RFA and ignored on receive (§4.16).
     let seid = octet >> 2;
     if seid == 0 || seid > 62 {
         return Err(ProtocolError::BadAcpSeid);
@@ -1276,41 +1260,38 @@ pub fn decode_body(
         MessageType::Reject => match signal {
             SignalId::SetConfiguration | SignalId::Reconfigure => {
                 // Service Category (1) + Error Code (1). Some peers omit the
-                // leading service category and send the error code alone.
+                // leading service category and send the error code alone, or
+                // append trailing bytes; both are tolerated.
                 match data {
-                    [category, error] => Ok(Body::Reject(RejectBody::Category {
+                    [] => Err(ProtocolError::BadLength),
+                    [error] => Ok(Body::Reject(RejectBody::Error(*error))),
+                    [category, error, ..] => Ok(Body::Reject(RejectBody::Category {
                         category: *category,
                         error: *error,
                     })),
-                    [error] => Ok(Body::Reject(RejectBody::Error(*error))),
-                    _ => Err(ProtocolError::BadLength),
                 }
             }
             SignalId::Start | SignalId::Suspend => {
-                // ACP SEID (1) + Error Code (1). Some peers omit the ACP SEID.
+                // ACP SEID (1) + Error Code (1). Some peers omit the ACP SEID
+                // or append trailing bytes.
                 match data {
-                    [seid, error] => Ok(Body::Reject(RejectBody::Seid {
+                    [] => Err(ProtocolError::BadLength),
+                    [error] => Ok(Body::Reject(RejectBody::Error(*error))),
+                    [seid, error, ..] => Ok(Body::Reject(RejectBody::Seid {
                         seid: decode_reject_seid(*seid)?,
                         error: *error,
                     })),
-                    [error] => Ok(Body::Reject(RejectBody::Error(*error))),
-                    _ => Err(ProtocolError::BadLength),
                 }
             }
             _ => {
-                let mut reader = Reader::new(data);
-                let error = reader.u8().map_err(|_| ProtocolError::BadLength)?;
-                if !reader.is_empty() {
-                    return Err(ProtocolError::BadLength);
-                }
+                let error = *data.first().ok_or(ProtocolError::BadLength)?;
+                // Trailing bytes after the error code are ignored.
                 Ok(Body::Reject(RejectBody::Error(error)))
             }
         },
         MessageType::Command => match signal {
             SignalId::Discover => {
-                if !data.is_empty() {
-                    return Err(ProtocolError::BadLength);
-                }
+                // Some peers append trailing bytes; ignore them.
                 Ok(Body::Empty)
             }
             SignalId::Start | SignalId::Suspend => {
@@ -1331,11 +1312,8 @@ pub fn decode_body(
             | SignalId::Open
             | SignalId::Close
             | SignalId::Abort => {
-                let mut reader = Reader::new(data);
-                let seid = reader.u8().map_err(|_| ProtocolError::BadLength)?;
-                if !reader.is_empty() {
-                    return Err(ProtocolError::BadLength);
-                }
+                let seid = *data.first().ok_or(ProtocolError::BadLength)?;
+                // Trailing bytes after the SEID are ignored for leniency.
                 Ok(Body::Seid(decode_seid(seid)?))
             }
             SignalId::SetConfiguration => {
@@ -1369,9 +1347,7 @@ pub fn decode_body(
                 let mut reader = Reader::new(data);
                 let acp_seid = reader.u8().map_err(|_| ProtocolError::BadLength)?;
                 let delay = reader.be_u16().map_err(|_| ProtocolError::BadLength)?;
-                if !reader.is_empty() {
-                    return Err(ProtocolError::BadLength);
-                }
+                // Trailing bytes after the delay are ignored for leniency.
                 Ok(Body::Delay {
                     acp_seid: decode_seid(acp_seid)?,
                     delay,
@@ -1381,9 +1357,9 @@ pub fn decode_body(
         },
         MessageType::Accept => match signal {
             SignalId::Discover => {
-                // §8.6.2: there shall be at least one 2-octet SEP Information
-                // entry in an AVDTP_DISCOVER_RSP.
-                if data.is_empty() || !data.len().is_multiple_of(SEP_INFO_LEN) {
+                // §8.6.2 requires at least one 2-octet SEP Information entry,
+                // but some peers send an empty response; accept it leniently.
+                if !data.len().is_multiple_of(SEP_INFO_LEN) {
                     return Err(ProtocolError::BadLength);
                 }
                 Ok(Body::Discover(data))
@@ -1391,12 +1367,7 @@ pub fn decode_body(
             SignalId::GetCapabilities | SignalId::GetAllCapabilities => {
                 Ok(Body::Capabilities(data))
             }
-            SignalId::GetConfiguration => {
-                if data.is_empty() {
-                    return Err(ProtocolError::BadLength);
-                }
-                Ok(Body::Capabilities(data))
-            }
+            SignalId::GetConfiguration => Ok(Body::Capabilities(data)),
             SignalId::SecurityControl => Ok(Body::SecurityResponse(data)),
             SignalId::SetConfiguration
             | SignalId::Reconfigure
@@ -1456,6 +1427,30 @@ mod tests {
         assert_eq!(decoded.transaction, 3);
         assert_eq!(decoded.signal, Some(SignalId::Open));
         assert_eq!(decoded.data, &[0x21]);
+    }
+
+    #[test]
+    fn rfa_bits_are_ignored_on_receive() {
+        // RFA bits in the signal identifier octet are ignored (§4.16).
+        assert_eq!(
+            decode(&[0x00, 0xc1]).unwrap().signal,
+            Some(SignalId::Discover)
+        );
+        assert_eq!(
+            decode(&[0x34, 0x01, 0x4b, 0x04]).unwrap().signal,
+            Some(SignalId::SecurityControl)
+        );
+        // RFA bits in a SEP Information entry are ignored.
+        let info = SepInfo::decode(&[0x07, 0x09]).unwrap();
+        assert_eq!(info.seid, 1);
+        assert!(info.in_use);
+        assert_eq!(info.media_type, MediaType::Audio);
+        assert_eq!(info.tsep, SepType::Sink);
+        // RFA bits in an encoded SEID octet are ignored.
+        assert_eq!(
+            decode_body(SignalId::Open, MessageType::Command, &[0x07]),
+            Ok(Body::Seid(1))
+        );
     }
 
     #[test]
@@ -1781,7 +1776,7 @@ mod tests {
             );
             assert_eq!(
                 decode_body(signal, MessageType::Command, &[0x01]),
-                Err(ProtocolError::BadHeaderFormat)
+                Err(ProtocolError::BadAcpSeid)
             );
         }
 
@@ -1868,23 +1863,12 @@ mod tests {
     }
 
     #[test]
-    fn capability_validation_checks_uniqueness_and_formats() {
+    fn capability_validation_checks_formats_and_is_lenient_about_duplicates() {
         use CapabilityContext::{Advertised, Configuration};
-        // Duplicate categories are rejected except repeated Content Protection
-        // in an advertisement.
+        // Duplicate categories are tolerated in both contexts for leniency.
         let duplicate = [category::MEDIA_TRANSPORT, 0, category::MEDIA_TRANSPORT, 0];
-        assert_eq!(
-            validate_service_capabilities(&duplicate, Advertised)
-                .unwrap_err()
-                .error,
-            ProtocolError::BadPayloadFormat
-        );
-        assert_eq!(
-            validate_service_capabilities(&duplicate, Configuration)
-                .unwrap_err()
-                .category,
-            category::MEDIA_TRANSPORT
-        );
+        assert!(validate_service_capabilities(&duplicate, Advertised).is_ok());
+        assert!(validate_service_capabilities(&duplicate, Configuration).is_ok());
         let cp = [
             category::CONTENT_PROTECTION,
             2,
@@ -1896,19 +1880,18 @@ mod tests {
             2,
         ];
         assert!(validate_service_capabilities(&cp, Advertised).is_ok());
-        assert_eq!(
-            validate_service_capabilities(&cp, Configuration)
-                .unwrap_err()
-                .error,
-            ProtocolError::BadPayloadFormat
-        );
+        assert!(validate_service_capabilities(&cp, Configuration).is_ok());
 
-        // Empty lists are rejected semantically.
+        // Empty advertised lists are accepted; reserved category 0 is ignored
+        // in an advertisement but rejected in a configuration.
+        assert!(validate_service_capabilities(&[], Advertised).is_ok());
+        let reserved = [0, 0, category::MEDIA_TRANSPORT, 0];
+        assert!(validate_service_capabilities(&reserved, Advertised).is_ok());
         assert_eq!(
-            validate_service_capabilities(&[], Advertised)
+            validate_service_capabilities(&reserved, Configuration)
                 .unwrap_err()
                 .error,
-            ProtocolError::BadPayloadFormat
+            ProtocolError::BadServiceCategory
         );
 
         // Category-specific lengths.
@@ -1977,10 +1960,10 @@ mod tests {
     }
 
     #[test]
-    fn discover_response_requires_at_least_one_sep_entry() {
+    fn discover_response_accepts_empty_and_rejects_odd_lengths() {
         assert_eq!(
             decode_body(SignalId::Discover, MessageType::Accept, &[]),
-            Err(ProtocolError::BadLength)
+            Ok(Body::Discover(&[]))
         );
         assert_eq!(
             decode_body(SignalId::Discover, MessageType::Accept, &[0x04]),

@@ -748,14 +748,17 @@ fn long_capability_list_is_reassembled_across_fragments() {
 }
 
 #[test]
-fn fragmented_message_size_violations_are_discarded() {
+fn fragmented_message_size_variations_and_restarts_are_tolerated() {
     let (mut pair, mut a, mut b) = setup();
     connect(&mut pair, &mut a, &mut b);
     let signaling = b.signaling_cid().unwrap();
+    let _ = drain_events(&mut b);
 
-    // Continue with a different L2CAP payload length than Start (§8.4.5).
+    // Varying fragment sizes and an over-announced NOSP are accepted: include
+    // the SEID in Start, an extra ignorable byte in Continue, and End early.
     let start = [0x14, 0x03, 0x02, 0x04];
-    let continue_bad = [0x18, 0x00, 0x00];
+    let continue_len = [0x18, 0x00];
+    let end = [0x1c];
     b.handle_core_event(
         pair.now,
         &CoreEvent::L2capData {
@@ -765,47 +768,73 @@ fn fragmented_message_size_violations_are_discarded() {
         },
     )
     .unwrap();
-    let malformed = b.counters().malformed_packets;
     b.handle_core_event(
         pair.now,
         &CoreEvent::L2capData {
             handle: pair.handle,
             cid: signaling,
-            data: &continue_bad,
+            data: &continue_len,
         },
     )
     .unwrap();
-    assert_eq!(b.counters().malformed_packets, malformed + 1);
+    b.handle_core_event(
+        pair.now,
+        &CoreEvent::L2capData {
+            handle: pair.handle,
+            cid: signaling,
+            data: &end,
+        },
+    )
+    .unwrap();
+    match b.poll_action().expect("get capabilities accept") {
+        L2capAction::Send { data, .. } => {
+            assert_eq!(data[0] & 0x03, 0x02);
+            assert_eq!(data[1], SignalId::GetCapabilities.as_raw());
+        }
+        other => panic!("unexpected action {other:?}"),
+    }
+    b.handle_core_event(pair.now, &CoreEvent::L2capTxReady { cid: signaling })
+        .unwrap();
     assert!(
-        drain_events(&mut b)
+        !drain_events(&mut b)
             .iter()
             .any(|event| matches!(event, Event::ProtocolError { .. }))
     );
-    assert!(b.poll_action().is_none());
 
-    // A new Start while a fragment is active is an unexpected packet type.
+    // A new Start while a fragment is active replaces the incomplete message.
+    let incomplete = [0x14, 0x03, 0x02, 0x04];
+    let complete_start = [0x14, 0x01, 0x02, 0x04];
+    let complete_end = [0x1c];
     b.handle_core_event(
         pair.now,
         &CoreEvent::L2capData {
             handle: pair.handle,
             cid: signaling,
-            data: &start,
+            data: &incomplete,
         },
     )
     .unwrap();
-    let malformed = b.counters().malformed_packets;
     b.handle_core_event(
         pair.now,
         &CoreEvent::L2capData {
             handle: pair.handle,
             cid: signaling,
-            data: &start,
+            data: &complete_start,
         },
     )
     .unwrap();
-    assert_eq!(b.counters().malformed_packets, malformed + 1);
+    b.handle_core_event(
+        pair.now,
+        &CoreEvent::L2capData {
+            handle: pair.handle,
+            cid: signaling,
+            data: &complete_end,
+        },
+    )
+    .unwrap();
+    assert!(matches!(b.poll_action(), Some(L2capAction::Send { .. })));
     assert!(
-        drain_events(&mut b)
+        !drain_events(&mut b)
             .iter()
             .any(|event| matches!(event, Event::ProtocolError { .. }))
     );
@@ -878,40 +907,70 @@ fn discover_without_local_seps_is_rejected() {
 }
 
 #[test]
-fn discover_response_requires_seps_and_rejects_duplicates() {
+fn discover_response_accepts_empty_and_tolerates_duplicates() {
     let (mut pair, mut a, mut b) = setup();
     connect(&mut pair, &mut a, &mut b);
     let signaling = a.signaling_cid().unwrap();
+    let _ = drain_events(&mut a);
 
-    for (label, data) in [("empty", &[][..]), ("odd", &[0x04][..])] {
-        a.discover(pair.now).unwrap();
-        let transaction = match a.poll_action().expect("discover command") {
-            L2capAction::Send { data, .. } => data[0] >> 4,
-            other => panic!("unexpected action {other:?}"),
-        };
-        a.handle_core_event(pair.now, &CoreEvent::L2capTxReady { cid: signaling })
-            .unwrap();
-        let mut packet = Vec::from(&[(transaction << 4) | 0x02, SignalId::Discover.as_raw()][..]);
-        packet.extend_from_slice(data);
-        a.handle_core_event(
-            pair.now,
-            &CoreEvent::L2capData {
-                handle: pair.handle,
-                cid: signaling,
-                data: &packet,
-            },
-        )
+    // An empty Discover response (non-conforming sender) is tolerated as a
+    // successful discovery with zero endpoints.
+    a.discover(pair.now).unwrap();
+    let transaction = match a.poll_action().expect("discover command") {
+        L2capAction::Send { data, .. } => data[0] >> 4,
+        other => panic!("unexpected action {other:?}"),
+    };
+    a.handle_core_event(pair.now, &CoreEvent::L2capTxReady { cid: signaling })
         .unwrap();
-        assert!(
-            drain_events(&mut a)
-                .iter()
-                .any(|event| matches!(event, Event::ProtocolError { .. })),
-            "{label} discover response"
-        );
-    }
-    let _ = &mut b;
+    let packet = [(transaction << 4) | 0x02, SignalId::Discover.as_raw()];
+    a.handle_core_event(
+        pair.now,
+        &CoreEvent::L2capData {
+            handle: pair.handle,
+            cid: signaling,
+            data: &packet,
+        },
+    )
+    .unwrap();
+    let events = drain_events(&mut a);
+    assert!(events.iter().any(|event| matches!(
+        event,
+        Event::DiscoveryComplete {
+            count: 0,
+            truncated: false
+        }
+    )));
+    assert!(
+        !events
+            .iter()
+            .any(|event| matches!(event, Event::ProtocolError { .. }))
+    );
 
-    // Duplicate SEIDs are rejected.
+    // An odd-length response is still malformed.
+    a.discover(pair.now).unwrap();
+    let transaction = match a.poll_action().expect("discover command") {
+        L2capAction::Send { data, .. } => data[0] >> 4,
+        other => panic!("unexpected action {other:?}"),
+    };
+    a.handle_core_event(pair.now, &CoreEvent::L2capTxReady { cid: signaling })
+        .unwrap();
+    let odd = [(transaction << 4) | 0x02, SignalId::Discover.as_raw(), 0x04];
+    a.handle_core_event(
+        pair.now,
+        &CoreEvent::L2capData {
+            handle: pair.handle,
+            cid: signaling,
+            data: &odd,
+        },
+    )
+    .unwrap();
+    assert!(
+        drain_events(&mut a)
+            .iter()
+            .any(|event| matches!(event, Event::ProtocolError { .. }))
+    );
+
+    // Duplicate SEIDs are tolerated, keeping the first entry.
     a.discover(pair.now).unwrap();
     let transaction = match a.poll_action().expect("discover command") {
         L2capAction::Send { data, .. } => data[0] >> 4,
@@ -929,12 +988,21 @@ fn discover_response_requires_seps_and_rejects_duplicates() {
         },
     )
     .unwrap();
-    assert!(a.remote_seps().is_empty());
+    assert_eq!(a.remote_seps().len(), 1);
+    let events = drain_events(&mut a);
+    assert!(events.iter().any(|event| matches!(
+        event,
+        Event::DiscoveryComplete {
+            count: 1,
+            truncated: false
+        }
+    )));
     assert!(
-        drain_events(&mut a)
+        !events
             .iter()
             .any(|event| matches!(event, Event::ProtocolError { .. }))
     );
+    let _ = &mut b;
 }
 
 #[test]
@@ -1288,8 +1356,8 @@ fn malformed_signal_is_discarded() {
     let (mut pair, mut a, mut b) = setup();
     connect(&mut pair, &mut a, &mut b);
     let signaling = b.signaling_cid().unwrap();
-    // Reserved bits are set in the signal-identifier octet.
-    let packet = [0x00, 0xc1];
+    // A Single packet with no signal-identifier octet is truncated.
+    let packet = [0x00];
     b.handle_core_event(
         pair.now,
         &CoreEvent::L2capData {
@@ -1394,7 +1462,7 @@ fn delay_reporting_is_accepted_by_the_source() {
 }
 
 #[test]
-fn delay_reporting_is_rejected_at_a_sink() {
+fn delay_reporting_is_accepted_leniently_at_a_sink() {
     let (mut pair, mut a, mut b) = setup();
     connect(&mut pair, &mut a, &mut b);
     a.discover(pair.now).unwrap();
@@ -1416,24 +1484,22 @@ fn delay_reporting_is_rejected_at_a_sink() {
         },
     )
     .unwrap();
-    match b.poll_action().expect("delay reporting reject") {
+    // A confused peer gets an Accept instead of tearing down the stream; the
+    // sink facade still never surfaces DelayReported to the application.
+    match b.poll_action().expect("delay reporting accept") {
         L2capAction::Send { cid, data } => {
             assert_eq!(cid, signaling);
-            assert_eq!(data, &[0x03, 0x0d, ProtocolError::BadAcpSeid.as_raw()]);
+            assert_eq!(data, &[0x02, 0x0d]);
         }
         other => panic!("unexpected action {other:?}"),
     }
-    assert_eq!(b.last_delay(), 0);
-    assert!(
-        !drain_events(&mut b)
-            .iter()
-            .any(|event| matches!(event, Event::DelayReported { .. }))
-    );
+    assert_eq!(b.last_delay(), 200);
+    let _ = drain_events(&mut b);
     let _ = &mut a;
 }
 
 #[test]
-fn delay_reporting_is_rejected_when_not_negotiated() {
+fn delay_reporting_is_accepted_leniently_when_not_negotiated() {
     let (mut pair, mut a, mut b) = setup();
     connect(&mut pair, &mut a, &mut b);
     a.discover(pair.now).unwrap();
@@ -1454,16 +1520,16 @@ fn delay_reporting_is_rejected_when_not_negotiated() {
         },
     )
     .unwrap();
-    match a.poll_action().expect("delay reporting reject") {
-        L2capAction::Send { data, .. } => {
-            assert_eq!(
-                data,
-                &[0x03, 0x0d, ProtocolError::InvalidCapabilities.as_raw()]
-            );
-        }
+    match a.poll_action().expect("delay reporting accept") {
+        L2capAction::Send { data, .. } => assert_eq!(data, &[0x02, 0x0d]),
         other => panic!("unexpected action {other:?}"),
     }
-    assert_eq!(a.last_delay(), 0);
+    assert_eq!(a.last_delay(), 200);
+    assert!(
+        drain_events(&mut a)
+            .iter()
+            .any(|event| matches!(event, Event::DelayReported { delay: 200 }))
+    );
     let _ = &mut b;
 }
 

@@ -692,26 +692,6 @@ impl Session {
                 ProtocolError::BadAcpSeid,
             );
         }
-        // Delay Reports are sent from SNK (INT) to SRC (ACP), so the receiving
-        // local endpoint must be a source (§8.19.1, A2DP §5.1.1.2).
-        let Some(local) = self
-            .local_seps
-            .iter()
-            .find(|sep| sep.seid == stream.local_seid)
-        else {
-            return self.send_reject(
-                transaction,
-                SignalId::DelayReporting,
-                ProtocolError::BadAcpSeid,
-            );
-        };
-        if local.tsep != SepType::Source {
-            return self.send_reject(
-                transaction,
-                SignalId::DelayReporting,
-                ProtocolError::BadAcpSeid,
-            );
-        }
         if !matches!(
             stream.state,
             StreamState::Configured | StreamState::Open | StreamState::Streaming
@@ -722,16 +702,12 @@ impl Session {
                 ProtocolError::BadState,
             );
         }
-        if !stream
-            .capabilities
-            .contains_category(category::DELAY_REPORTING)
-        {
-            return self.send_reject(
-                transaction,
-                SignalId::DelayReporting,
-                ProtocolError::InvalidCapabilities,
-            );
-        }
+        // The SNK should be the INT for Delay Reporting and the capability
+        // should have been negotiated, but BlueZ accepts an inbound report for
+        // any active stream regardless of SEP role/capability. Be lenient and
+        // accept it; a sink facade ignores the event because it is not the
+        // intended recipient (`A2dpSink`). Outbound reports still enforce the
+        // sink role and negotiated capability in `report_delay`.
         self.last_delay = delay;
         self.send_accept(transaction, SignalId::DelayReporting, Body::Empty)?;
         self.emit(Event::DelayReported { delay });
@@ -949,11 +925,10 @@ impl Session {
     }
 
     pub(super) fn handle_discover_response(&mut self, bytes: &[u8]) -> Result<(), Error> {
-        if bytes.is_empty() || !bytes.len().is_multiple_of(signal::SEP_INFO_LEN) {
+        if !bytes.len().is_multiple_of(signal::SEP_INFO_LEN) {
             return self.protocol_failure(ProtocolError::BadLength);
         }
         self.remote_seps.clear();
-        let mut seen_seids = 0u64;
         let mut truncated = false;
         for chunk in bytes.as_chunks::<{ signal::SEP_INFO_LEN }>().0 {
             let info = match SepInfo::decode(chunk) {
@@ -963,12 +938,11 @@ impl Session {
                     return self.protocol_failure(error);
                 }
             };
-            let bit = 1u64 << info.seid;
-            if seen_seids & bit != 0 {
-                self.remote_seps.clear();
-                return self.protocol_failure(ProtocolError::BadPayloadFormat);
+            // Tolerate a peer that repeats a SEID: keep the first entry
+            // instead of failing discovery.
+            if self.remote_seps.iter().any(|sep| sep.seid == info.seid) {
+                continue;
             }
-            seen_seids |= bit;
             if self.remote_seps.push(RemoteSep::new(info)).is_err() {
                 // A peer may advertise more SEPs than this bounded cache
                 // holds. Keep the endpoints that fit and flag the truncation

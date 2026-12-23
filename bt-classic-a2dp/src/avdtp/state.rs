@@ -475,8 +475,6 @@ struct RxFragment {
     packets: u8,
     /// Number of signal packets received so far.
     received: u8,
-    /// L2CAP payload length of the Start packet (§8.4.5).
-    packet_len: usize,
     data: Vec<u8, MAX_SIGNAL_MESSAGE>,
     deadline: Instant,
 }
@@ -490,7 +488,6 @@ impl RxFragment {
             signal: SignalId::Unknown(0),
             packets: 0,
             received: 0,
-            packet_len: 0,
             data: Vec::new(),
             deadline: Instant::ZERO,
         }
@@ -500,7 +497,6 @@ impl RxFragment {
         self.active = false;
         self.packets = 0;
         self.received = 0;
-        self.packet_len = 0;
         self.data.clear();
     }
 }
