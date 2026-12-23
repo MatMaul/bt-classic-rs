@@ -56,7 +56,7 @@ pub fn sink_connects_to_source<B: Backend>() {
     {
         assert_eq!(
             version,
-            "1.3",
+            "1.4",
             "{} did not resolve our Audio Sink record through SDP",
             B::NAME
         );

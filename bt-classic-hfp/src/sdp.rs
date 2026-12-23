@@ -274,6 +274,15 @@ pub(crate) fn handle_input(
     let Some(sdp) = event.sdp() else {
         return Ok(None);
     };
+    let handle = match sdp {
+        SdpEvent::ServiceRecord { handle, .. }
+        | SdpEvent::Complete { handle, .. }
+        | SdpEvent::More { handle }
+        | SdpEvent::Error { handle, .. } => handle,
+    };
+    if !discovery.owns_transaction(handle) {
+        return Ok(None);
+    }
     match sdp {
         SdpEvent::ServiceRecord { attributes, .. } => {
             let usable = match role {
@@ -288,21 +297,13 @@ pub(crate) fn handle_input(
             Ok(None)
         }
         SdpEvent::Complete { handle, .. } => {
-            if !discovery.is_active() {
-                return Ok(None);
-            }
             discovery.on_complete(handle).map(Some).map_err(Error::from)
         }
         SdpEvent::More { handle } => {
             discovery.on_more(handle);
             Ok(None)
         }
-        SdpEvent::Error { handle, error } => {
-            if !discovery.is_active() {
-                return Ok(None);
-            }
-            Err(Error::from(discovery.on_error(handle, error)))
-        }
+        SdpEvent::Error { handle, error } => Err(Error::from(discovery.on_error(handle, error))),
     }
 }
 

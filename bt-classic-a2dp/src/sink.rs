@@ -3556,6 +3556,21 @@ mod tests {
         ));
         sink.handle_core_event(
             Instant::ZERO,
+            &Event::L2capChannelOpened {
+                handle,
+                cid: ChannelId::new(0x40).unwrap(),
+                psm: bt_classic_core::sdp::SDP_PSM,
+                mtu: 672,
+                direction: bt_classic_core::ChannelDirection::Outbound,
+            },
+        )
+        .unwrap();
+        assert!(matches!(
+            sink.poll_action(),
+            Some(L2capAction::SdpSearch { .. })
+        ));
+        sink.handle_core_event(
+            Instant::ZERO,
             &Event::SdpError {
                 handle,
                 error: bt_classic_core::SdpError::Malformed,

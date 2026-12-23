@@ -35,7 +35,7 @@ pub fn source_streams_to_sink<B: Backend>() {
     if B::REPORTS.sdp_version {
         assert_eq!(
             outcome.text("sdp_version"),
-            Some("1.3"),
+            Some("1.4"),
             "{} did not resolve our Audio Source record: {:?}",
             B::NAME,
             outcome.text("sdp_error")

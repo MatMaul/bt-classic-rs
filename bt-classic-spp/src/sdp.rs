@@ -167,7 +167,13 @@ pub(crate) fn handle_input(
     let Some(sdp) = event.sdp() else {
         return Ok(None);
     };
-    if !discovery.is_active() {
+    let handle = match sdp {
+        SdpEvent::ServiceRecord { handle, .. }
+        | SdpEvent::Complete { handle, .. }
+        | SdpEvent::More { handle }
+        | SdpEvent::Error { handle, .. } => handle,
+    };
+    if !discovery.owns_transaction(handle) {
         return Ok(None);
     }
     match sdp {

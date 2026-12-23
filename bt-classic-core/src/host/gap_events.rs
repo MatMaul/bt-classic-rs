@@ -446,7 +446,7 @@ impl<
             role,
             encryption,
         });
-        if role_uncertain {
+        if role_uncertain && self.controller_supports_role_discovery() {
             if self
                 .enqueue_command(
                     CommandContext::GapRoleDiscovery(handle),
@@ -459,6 +459,8 @@ impl<
                 self.finish_connection_setup(handle);
             }
         } else {
+            // A controller that does not advertise `Role Discovery` cannot
+            // resolve the assumed role; keep it and proceed with setup.
             self.finish_connection_setup(handle);
         }
         Ok(())
@@ -1702,6 +1704,41 @@ mod tests {
 
         assert_eq!(host.gap.connection(handle).unwrap().role, Role::Central);
         assert!(host.poll_event().is_none());
+        assert_eq!(
+            host.poll_command().map(|command| command.opcode()),
+            Some(bt_core::hci::codes::op::WRITE_LINK_SUPERVISION_TIMEOUT)
+        );
+    }
+
+    #[test]
+    fn controller_without_role_discovery_keeps_assumed_role_and_finishes_setup() {
+        let mut host = test_host();
+        // `Supported_Commands` with the `Role Discovery` bit (39) clear.
+        host.hci.local_supported_commands = Some([0u8; 64]);
+        host.config.link_supervision_timeout = Some(0x2000);
+        let handle = handle();
+
+        host.connect(Instant::ZERO, peer()).unwrap();
+        let create = host.poll_command().expect("create connection");
+        host.handle_command_status(Status::SUCCESS, 1, create.opcode())
+            .unwrap();
+        host.handle_connection_complete(
+            Status::SUCCESS,
+            handle,
+            peer(),
+            ACL_LINK_TYPE,
+            EncryptionEnabled::Off,
+        )
+        .unwrap();
+
+        assert!(matches!(
+            host.poll_event(),
+            Some(Event::Connected {
+                role: Role::Central,
+                ..
+            })
+        ));
+        assert_eq!(host.gap.connection(handle).unwrap().role, Role::Central);
         assert_eq!(
             host.poll_command().map(|command| command.opcode()),
             Some(bt_core::hci::codes::op::WRITE_LINK_SUPERVISION_TIMEOUT)

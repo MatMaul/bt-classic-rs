@@ -13,7 +13,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-#define MAX_EVENTS 16
+#define MAX_EVENTS 32
 #define EVENT_NAME_MAX 32
 
 /* Appends an event name to the comma-separated `events=` list. */

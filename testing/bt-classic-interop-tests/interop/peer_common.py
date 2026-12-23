@@ -123,6 +123,13 @@ def classic_controller_class(
         # Delay before answering an LMP Name Request, in milliseconds.
         remote_name_delay_ms = name_delay_ms
 
+        def __init__(self, *args, **kwargs) -> None:
+            super().__init__(*args, **kwargs)
+            # Remote name requests the host cancelled, keyed by peer address
+            # bytes. A late LMP Name Response is still reported, but with
+            # Unknown Connection Identifier (Vol 4 Part E §7.1.20).
+            self.cancelled_remote_names: set[bytes] = set()
+
         def on_hci_write_page_timeout_command(
             self, command: hci.HCI_Write_Page_Timeout_Command
         ) -> hci.HCI_StatusReturnParameters:
@@ -221,7 +228,9 @@ def classic_controller_class(
                 # Bumble has no packet class for this opcode, so the base
                 # dispatch cannot complete it. A real controller acknowledges
                 # the cancel; without the reply the host keeps the command slot
-                # occupied until its own timeout.
+                # occupied until its own timeout. Remember the cancelled peer
+                # so a racing LMP Name Response is reported as cancelled.
+                self.cancelled_remote_names.add(bytes(command.parameters[:6]))
                 parameters = hci.HCI_StatusReturnParameters(
                     status=hci.HCI_ErrorCode.SUCCESS
                 )
@@ -236,6 +245,27 @@ def classic_controller_class(
                 )
             )
             return None
+
+        def on_classic_remote_name_response(
+            self,
+            peer_address: hci.Address,
+            name_offset: int,
+            name_length: int,
+            name_fregment: bytes,
+        ) -> None:
+            if peer_address.address_bytes in self.cancelled_remote_names:
+                self.cancelled_remote_names.discard(peer_address.address_bytes)
+                self.send_hci_packet(
+                    hci.HCI_Remote_Name_Request_Complete_Event(
+                        status=hci.HCI_ErrorCode.UNKNOWN_CONNECTION_IDENTIFIER_ERROR,
+                        bd_addr=peer_address,
+                        remote_name=b"",
+                    )
+                )
+                return
+            super().on_classic_remote_name_response(
+                peer_address, name_offset, name_length, name_fregment
+            )
 
         def on_classic_remote_name_request(
             self, peer_address: hci.Address, name_offset: int

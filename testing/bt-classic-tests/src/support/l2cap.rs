@@ -19,7 +19,10 @@ pub fn apply_action(
 ) -> Result<(), String> {
     match action {
         L2capAction::SdpConnect { handle } => {
-            let _ = stack.sdp_connect(now, handle);
+            pending
+                .sdp
+                .connect(stack, now, handle)
+                .map_err(|error| format!("SDP connect failed: {error:?}"))?;
         }
         L2capAction::SdpSearch {
             handle,
@@ -27,13 +30,22 @@ pub fn apply_action(
             attributes,
             max_bytes,
         } => {
-            let _ = stack.sdp_search_attributes(handle, pattern, attributes, max_bytes);
+            pending
+                .sdp
+                .search_attributes(stack, now, handle, pattern, attributes, max_bytes)
+                .map_err(|error| format!("SDP search failed: {error:?}"))?;
         }
         L2capAction::SdpContinue { handle } => {
-            let _ = stack.sdp_continue(handle);
+            pending
+                .sdp
+                .continue_transaction(stack, now, handle)
+                .map_err(|error| format!("SDP continue failed: {error:?}"))?;
         }
         L2capAction::SdpDisconnect { handle } => {
-            let _ = stack.sdp_disconnect(handle);
+            pending
+                .sdp
+                .disconnect(stack, handle)
+                .map_err(|error| format!("SDP disconnect failed: {error:?}"))?;
         }
         L2capAction::Connect {
             handle,

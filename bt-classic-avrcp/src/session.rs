@@ -469,6 +469,22 @@ mod tests {
             engine.poll_action(),
             Some(L2capAction::SdpConnect { .. })
         ));
+        engine
+            .handle_core_event(
+                now,
+                &Event::L2capChannelOpened {
+                    handle,
+                    cid: ChannelId::new(0x40).unwrap(),
+                    psm: SDP_PSM,
+                    mtu: 672,
+                    direction: ChannelDirection::Outbound,
+                },
+            )
+            .unwrap();
+        assert!(matches!(
+            engine.poll_action(),
+            Some(L2capAction::SdpSearch { .. })
+        ));
 
         engine
             .handle_core_event(

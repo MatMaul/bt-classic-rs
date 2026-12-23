@@ -377,6 +377,13 @@ impl<T: Copy> ObexDiscovery<T> {
         self.inner.is_active()
     }
 
+    /// Returns whether this discovery owns the active SDP transaction on
+    /// `handle`.
+    #[must_use]
+    pub fn owns_transaction(&self, handle: ConnHandle) -> bool {
+        self.inner.owns_transaction(handle)
+    }
+
     /// Abandons an active discovery and queues a channel close.
     pub fn abort(&mut self, handle: ConnHandle) {
         self.inner.abort(handle);

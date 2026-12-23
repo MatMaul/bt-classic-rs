@@ -319,6 +319,15 @@ impl SdpDiscovery {
         let Some(sdp) = event.sdp() else {
             return Ok(None);
         };
+        let handle = match sdp {
+            SdpEvent::ServiceRecord { handle, .. }
+            | SdpEvent::Complete { handle, .. }
+            | SdpEvent::More { handle }
+            | SdpEvent::Error { handle, .. } => handle,
+        };
+        if !self.inner.owns_transaction(handle) {
+            return Ok(None);
+        }
         match sdp {
             SdpEvent::ServiceRecord { attributes, .. } => {
                 let expects_sink = self.expects_sink;
@@ -333,23 +342,16 @@ impl SdpDiscovery {
                 );
                 Ok(None)
             }
-            SdpEvent::Complete { handle, .. } => {
-                if !self.is_active() {
-                    return Ok(None);
-                }
-                self.inner
-                    .on_complete(handle)
-                    .map(Some)
-                    .map_err(Error::from)
-            }
+            SdpEvent::Complete { handle, .. } => self
+                .inner
+                .on_complete(handle)
+                .map(Some)
+                .map_err(Error::from),
             SdpEvent::More { handle } => {
                 self.inner.on_more(handle);
                 Ok(None)
             }
             SdpEvent::Error { handle, error } => {
-                if !self.is_active() {
-                    return Ok(None);
-                }
                 Err(Error::from(self.inner.on_error(handle, error)))
             }
         }
@@ -657,6 +659,19 @@ mod tests {
         assert!(matches!(
             discovery.pop_action(),
             Some(L2capAction::SdpConnect { .. })
+        ));
+        discovery
+            .handle_input(&Event::L2capChannelOpened {
+                handle: HANDLE,
+                cid: bt_classic_core::ChannelId::new(0x40).unwrap(),
+                psm: bt_classic_core::sdp::SDP_PSM,
+                mtu: 672,
+                direction: bt_classic_core::ChannelDirection::Outbound,
+            })
+            .unwrap();
+        assert!(matches!(
+            discovery.pop_action(),
+            Some(L2capAction::SdpSearch { .. })
         ));
 
         let error = discovery

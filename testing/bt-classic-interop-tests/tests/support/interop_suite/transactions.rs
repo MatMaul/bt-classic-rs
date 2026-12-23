@@ -137,7 +137,7 @@ pub fn session_exercises_get_configuration_reconfigure_and_abort<B: Backend>() {
         "GetAllCapabilities did not return Delay Reporting"
     );
 
-    configure_and_open(&mut interop, &mut session, local_seid, seid);
+    let configuration = configure_and_open(&mut interop, &mut session, local_seid, seid);
 
     let media_cid = match wait_avdtp_event(
         &mut interop.link,
@@ -183,9 +183,22 @@ pub fn session_exercises_get_configuration_reconfigure_and_abort<B: Backend>() {
         |event| matches!(event, avdtp::Event::Configured { .. }),
     )
     .expect("Reconfigure should be accepted");
+    // Reconfigure only carries application capabilities; transport capabilities
+    // from the original configuration (Media Transport, Delay Reporting) stay.
+    let mut expected = Vec::new();
+    let mut offset = 0;
+    while offset + 2 <= configuration.len() {
+        let category = configuration[offset];
+        let length = usize::from(configuration[offset + 1]);
+        if category != 0x07 {
+            expected.extend_from_slice(&configuration[offset..offset + 2 + length]);
+        }
+        offset += 2 + length;
+    }
+    expected.extend_from_slice(&reconfigured);
     assert_eq!(
         session.stream().expect("active stream").capabilities,
-        reconfigured.as_slice()
+        expected.as_slice()
     );
 
     session

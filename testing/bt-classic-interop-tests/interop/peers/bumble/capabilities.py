@@ -82,8 +82,9 @@ def aac_sink_capabilities():
 
 
 # A large unknown service capability used to force fragmented AVDTP responses.
-# Category 0x06 (Multiplexing) is unused by A2DP, so the Rust side ignores it.
-FRAGMENTATION_FILLER = avdtp.ServiceCapabilities(0x06, bytes(40))
+# Category 0x0F is an RFD category, which AVDTP §4.17 says to ignore in an
+# advertisement, so the Rust side skips it without rejecting the response.
+FRAGMENTATION_FILLER = avdtp.ServiceCapabilities(0x0F, bytes(40))
 
 
 def configured_codec(endpoint) -> str:

@@ -2244,6 +2244,22 @@ mod tests {
         source
             .handle_core_event(
                 Instant::ZERO,
+                &Event::L2capChannelOpened {
+                    handle,
+                    cid: bt_classic_core::ChannelId::new(0x40).unwrap(),
+                    psm: SDP_PSM,
+                    mtu: 672,
+                    direction: bt_classic_core::ChannelDirection::Outbound,
+                },
+            )
+            .unwrap();
+        assert!(matches!(
+            source.poll_action(),
+            Some(L2capAction::SdpSearch { .. })
+        ));
+        source
+            .handle_core_event(
+                Instant::ZERO,
                 &Event::SdpError {
                     handle,
                     error: bt_classic_core::SdpError::Malformed,

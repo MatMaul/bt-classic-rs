@@ -6,7 +6,7 @@
 
 use std::collections::VecDeque;
 
-use bt_classic_core::{ChannelId, DefaultHost, L2capChannelParams, Psm};
+use bt_classic_core::{ChannelId, DefaultHost, L2capChannelParams, PendingSdp, Psm};
 use bt_core::{ConnHandle, Error, Instant};
 
 /// Deferred L2CAP connections, sends, and disconnects.
@@ -18,12 +18,17 @@ pub struct PendingL2cap {
     pub sends: VecDeque<(ChannelId, Vec<u8>)>,
     /// Disconnects that returned `WouldBlock`.
     pub disconnects: Vec<ChannelId>,
+    /// SDP operations that returned `WouldBlock`.
+    pub sdp: PendingSdp,
 }
 
 impl PendingL2cap {
     /// Returns whether any operation is still deferred.
     pub fn is_empty(&self) -> bool {
-        self.connects.is_empty() && self.sends.is_empty() && self.disconnects.is_empty()
+        self.connects.is_empty()
+            && self.sends.is_empty()
+            && self.disconnects.is_empty()
+            && self.sdp.is_empty()
     }
 
     /// Opens a channel or queues the request for a later retry.
@@ -81,6 +86,10 @@ impl PendingL2cap {
 
     /// Retries every deferred operation that can make progress.
     pub fn retry(&mut self, stack: &mut DefaultHost, now: Instant) -> Result<(), String> {
+        self.sdp
+            .retry(stack, now)
+            .map_err(|error| format!("deferred SDP operation failed: {error:?}"))?;
+
         let connects = std::mem::take(&mut self.connects);
         for (handle, psm, params) in connects {
             match stack.l2cap_connect_with_params(now, handle, psm, params) {

@@ -229,7 +229,7 @@ impl<
     /// When the controller did not provide the supported-command mask, every
     /// command is assumed supported so initialization keeps its tolerance
     /// fallback.
-    fn supported_command_bit_set(&self, bit: u16) -> bool {
+    pub(super) fn supported_command_bit_set(&self, bit: u16) -> bool {
         let Some(commands) = self.hci.local_supported_commands else {
             return true;
         };
@@ -237,6 +237,16 @@ impl<
             return false;
         };
         byte & (1u8 << (bit % 8)) != 0
+    }
+
+    /// Returns whether the controller advertises `Role Discovery` in its
+    /// `Supported_Commands` mask (Vol 4 Part E §6.27, bit 39).
+    ///
+    /// A controller that does not advertise the command must not be sent it:
+    /// the query would never complete and the host would fault the command
+    /// channel waiting for a response.
+    pub(super) fn controller_supports_role_discovery(&self) -> bool {
+        self.supported_command_bit_set(39)
     }
 
     /// Returns whether an optional initialization stage's command is advertised

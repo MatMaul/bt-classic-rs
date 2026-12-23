@@ -454,6 +454,9 @@ impl<
                 let Some(index) = self.link_index(handle) else {
                     return Ok(());
                 };
+                if !self.links[index].discovery.owns_transaction(handle) {
+                    return Ok(());
+                }
                 self.links[index].discovery.on_more(handle);
                 self.drain_sdp(index)
             }
@@ -462,6 +465,9 @@ impl<
                 let Some(index) = self.link_index(handle) else {
                     return Ok(());
                 };
+                if !self.links[index].discovery.owns_transaction(handle) {
+                    return Ok(());
+                }
                 let _ = self.links[index].discovery.on_error(handle, error);
                 self.drain_sdp(index)?;
                 self.links[index].state = PanState::Idle;
@@ -890,6 +896,9 @@ impl<
         let Some(index) = self.link_index(handle) else {
             return Ok(());
         };
+        if !self.links[index].discovery.owns_transaction(handle) {
+            return Ok(());
+        }
         match pan_sdp::parse_record(attributes) {
             Ok(info) => {
                 self.links[index].info = Some(info);
@@ -908,6 +917,9 @@ impl<
         let Some(index) = self.link_index(handle) else {
             return Ok(());
         };
+        if !self.links[index].discovery.owns_transaction(handle) {
+            return Ok(());
+        }
         let result = self.links[index]
             .discovery
             .on_complete(handle)

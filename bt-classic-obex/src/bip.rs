@@ -641,6 +641,15 @@ impl<
     }
 
     fn handle_sdp(&mut self, event: SdpEvent<'_>) -> Result<(), Error> {
+        let handle = match event {
+            SdpEvent::ServiceRecord { handle, .. }
+            | SdpEvent::Complete { handle, .. }
+            | SdpEvent::More { handle }
+            | SdpEvent::Error { handle, .. } => handle,
+        };
+        if !self.discovery.owns_transaction(handle) {
+            return Ok(());
+        }
         match event {
             SdpEvent::ServiceRecord { attributes, .. } => {
                 self.discovery.on_record(
@@ -655,9 +664,6 @@ impl<
                 Ok(())
             }
             SdpEvent::Complete { handle, .. } => {
-                if !self.discovery.is_active() {
-                    return Ok(());
-                }
                 let result = self.discovery.on_complete(handle).map_err(Error::from);
                 match result {
                     Ok(info) => {
@@ -673,10 +679,8 @@ impl<
                 }
             }
             SdpEvent::Error { handle, error } => {
-                if self.discovery.is_active() {
-                    let _ = self.discovery.on_error(handle, error);
-                    self.error = Some(Error::Sdp(error));
-                }
+                let _ = self.discovery.on_error(handle, error);
+                self.error = Some(Error::Sdp(error));
                 Ok(())
             }
         }

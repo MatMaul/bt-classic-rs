@@ -164,6 +164,17 @@ impl<T: Copy> Discovery<T> {
         self.cid
     }
 
+    /// Returns whether this discovery owns the active SDP transaction on
+    /// `handle`.
+    ///
+    /// Discovery owns the core SDP client only once its outbound channel is
+    /// open. A discovery still connecting, or following another link, must
+    /// ignore SDP client events that belong to another profile's transaction.
+    #[must_use]
+    pub fn owns_transaction(&self, handle: ConnHandle) -> bool {
+        self.phase == Phase::Searching && self.handle == Some(handle)
+    }
+
     /// Abandons an active discovery and queues a channel close.
     pub fn abort(&mut self, handle: ConnHandle) {
         if self.is_active() {
@@ -264,7 +275,7 @@ impl<T: Copy> Discovery<T> {
     /// A [`DiscoveryError::NotFound`] is treated the same way; other errors are
     /// remembered and reported when the transaction completes.
     pub fn on_record(&mut self, result: Result<Option<T>, DiscoveryError>) {
-        if !self.is_active() {
+        if self.phase != Phase::Searching {
             return;
         }
         match result {
@@ -275,7 +286,13 @@ impl<T: Copy> Discovery<T> {
     }
 
     /// Completes discovery, queues the channel close, and returns the record.
+    ///
+    /// Returns [`DiscoveryError::UnexpectedState`] when this discovery does
+    /// not own the active transaction on `handle`.
     pub fn on_complete(&mut self, handle: ConnHandle) -> Result<T, DiscoveryError> {
+        if !self.owns_transaction(handle) {
+            return Err(DiscoveryError::UnexpectedState);
+        }
         self.phase = Phase::Idle;
         self.handle = None;
         self.cid = None;
@@ -288,7 +305,7 @@ impl<T: Copy> Discovery<T> {
 
     /// Queues a continuation after a partial response.
     pub fn on_more(&mut self, handle: ConnHandle) {
-        if self.is_active() {
+        if self.owns_transaction(handle) {
             let _ = self.pending.push_back(DiscoveryAction::Continue(handle));
         }
     }
@@ -296,6 +313,9 @@ impl<T: Copy> Discovery<T> {
     /// Abandons discovery after an SDP transaction error.
     #[must_use]
     pub fn on_error(&mut self, handle: ConnHandle, error: SdpError) -> DiscoveryError {
+        if !self.owns_transaction(handle) {
+            return DiscoveryError::UnexpectedState;
+        }
         self.abort(handle);
         DiscoveryError::Sdp(error)
     }
@@ -397,6 +417,11 @@ mod tests {
             Some(DiscoveryAction::Connect(handle))
         );
 
+        discovery.on_channel_opened(handle, cid(), SDP_PSM, ChannelDirection::Outbound);
+        assert_eq!(
+            discovery.pop_action(),
+            Some(DiscoveryAction::Search(handle))
+        );
         discovery.on_record(Ok(None));
         assert_eq!(discovery.on_complete(handle), Err(DiscoveryError::NotFound));
         assert_eq!(
@@ -528,6 +553,8 @@ mod tests {
         let mut failed = Discovery::<u16>::new(Uuid::Uuid16(0x1101), &ATTRIBUTES);
         failed.start(handle).unwrap();
         let _ = failed.pop_action();
+        failed.on_channel_opened(handle, cid(), SDP_PSM, ChannelDirection::Outbound);
+        let _ = failed.pop_action();
         assert_eq!(
             failed.on_error(handle, SdpError::Malformed),
             DiscoveryError::Sdp(SdpError::Malformed)
@@ -537,5 +564,40 @@ mod tests {
             failed.pop_action(),
             Some(DiscoveryAction::Disconnect(handle))
         );
+    }
+
+    #[test]
+    fn events_outside_an_owned_transaction_are_ignored() {
+        let handle = handle();
+        let other_handle = ConnHandle::new(2).unwrap();
+        let mut discovery = Discovery::<u16>::new(Uuid::Uuid16(0x1101), &ATTRIBUTES);
+        discovery.start(handle).unwrap();
+        let _ = discovery.pop_action();
+        assert!(!discovery.owns_transaction(handle));
+
+        // A profile that is still connecting must not consume another
+        // profile's SDP transaction on the same link.
+        discovery.on_record(Ok(Some(7)));
+        discovery.on_more(handle);
+        assert_eq!(discovery.pop_action(), None);
+        assert_eq!(
+            discovery.on_complete(handle),
+            Err(DiscoveryError::UnexpectedState)
+        );
+        assert!(discovery.is_active());
+
+        discovery.on_channel_opened(handle, cid(), SDP_PSM, ChannelDirection::Outbound);
+        let _ = discovery.pop_action();
+        assert!(discovery.owns_transaction(handle));
+        assert!(!discovery.owns_transaction(other_handle));
+
+        // Once it owns the transaction, another link's completion is ignored.
+        assert_eq!(
+            discovery.on_complete(other_handle),
+            Err(DiscoveryError::UnexpectedState)
+        );
+        assert!(discovery.is_active());
+        discovery.on_record(Ok(Some(7)));
+        assert_eq!(discovery.on_complete(handle), Ok(7));
     }
 }

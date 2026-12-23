@@ -546,6 +546,9 @@ impl<
                 let Some(index) = self.link_index(handle) else {
                     return Ok(());
                 };
+                if !self.links[index].discovery.owns_transaction(handle) {
+                    return Ok(());
+                }
                 self.links[index].discovery.on_more(handle);
                 self.drain_sdp(index)
             }
@@ -554,6 +557,9 @@ impl<
                 let Some(index) = self.link_index(handle) else {
                     return Ok(());
                 };
+                if !self.links[index].discovery.owns_transaction(handle) {
+                    return Ok(());
+                }
                 let _ = self.links[index].discovery.on_error(handle, error);
                 self.drain_sdp(index)?;
                 self.links[index].state = HidState::Idle;
@@ -1126,6 +1132,9 @@ impl<
         let Some(index) = self.link_index(handle) else {
             return Ok(());
         };
+        if !self.links[index].discovery.owns_transaction(handle) {
+            return Ok(());
+        }
         let parsed = hid_sdp::parse_record(attributes);
         if let Ok(info) = parsed {
             if info.usable_for_client() {
@@ -1174,6 +1183,9 @@ impl<
         let Some(index) = self.link_index(handle) else {
             return Ok(());
         };
+        if !self.links[index].discovery.owns_transaction(handle) {
+            return Ok(());
+        }
         let result = self.links[index]
             .discovery
             .on_complete(handle)
@@ -1683,6 +1695,21 @@ mod tests {
         assert!(matches!(
             host.poll_action(),
             Some(L2capAction::SdpConnect { .. })
+        ));
+        host.handle_core_event(
+            now,
+            &Event::L2capChannelOpened {
+                handle,
+                cid: bt_classic_core::ChannelId::new(0x40).unwrap(),
+                psm: bt_classic_core::sdp::SDP_PSM,
+                mtu: 672,
+                direction: ChannelDirection::Outbound,
+            },
+        )
+        .unwrap();
+        assert!(matches!(
+            host.poll_action(),
+            Some(L2capAction::SdpSearch { .. })
         ));
 
         // A reconnect-initiate device may open both channels before the host
