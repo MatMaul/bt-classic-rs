@@ -708,25 +708,34 @@ pub const fn carries_secret(code: u8) -> bool {
     )
 }
 
+/// Remaining parameter length after `Status` in a full `Connection Complete`
+/// event: `Connection_Handle`, `BD_ADDR`, `Link_Type`, `Encryption_Enabled`.
+const CONNECTION_COMPLETE_AFTER_STATUS_LEN: usize = 2 + 6 + 1 + 1;
+
+/// Remaining parameter length after `Status` in a full `Synchronous Connection
+/// Complete` event: the `Connection Complete` fields plus the eSCO parameters.
+const SYNCHRONOUS_CONNECTION_COMPLETE_AFTER_STATUS_LEN: usize = 2 + 6 + 1 + 1 + 1 + 2 + 2 + 1;
+
 /// Reads the `Connection_Handle` and `BD_ADDR` of a failed connection
 /// completion event.
 ///
-/// Table 4.1 of Vol 4 Part E §4.5.1 allows only `BD_ADDR` after `Status`, so
-/// the shortest valid form is `Status + BD_ADDR`. Some controllers also keep
-/// the `Connection_Handle` that precedes the address in the full event, so both
-/// layouts are accepted. One implementation-specific trailing octet after
-/// `Status + BD_ADDR` is tolerated; for two or more octets the address after a
-/// leading handle is ambiguous with trailing data and the handle layout is
-/// kept for compatibility with full-length controller events.
-fn short_connection_params(reader: &mut Reader<'_>) -> Result<(ConnHandle, BdAddr), Error> {
-    match reader.remaining() {
-        // `Status + BD_ADDR`, optionally followed by one extra implementation
-        // specific octet.
-        6 | 7 => Ok((ConnHandle::from_bits(0), reader.addr()?)),
-        // `Status + Connection_Handle + BD_ADDR`, optionally followed by the
-        // remaining full-event fields.
-        remaining if remaining >= 8 => Ok((reader.handle()?, reader.addr()?)),
-        _ => Err(Error::Malformed),
+/// Table 4.1 of Vol 4 Part E §4.5.1 allows only `BD_ADDR` after `Status`, and
+/// §4.5.1 leaves any further parameters implementation specific. `reader` is
+/// positioned just after `Status`. Some controllers keep the complete event's
+/// full parameter body, including the leading `Connection_Handle`, even on
+/// failure; accept that layout only when the remaining body has exactly
+/// `full_after_status` octets. Shorter bodies always decode `BD_ADDR` directly
+/// after `Status` and ignore trailing octets, so the address is never shifted.
+fn short_connection_params(
+    reader: &mut Reader<'_>,
+    full_after_status: usize,
+) -> Result<(ConnHandle, BdAddr), Error> {
+    if reader.remaining() == full_after_status {
+        Ok((reader.handle()?, reader.addr()?))
+    } else if reader.remaining() >= 6 {
+        Ok((ConnHandle::from_bits(0), reader.addr()?))
+    } else {
+        Err(Error::Malformed)
     }
 }
 
@@ -798,10 +807,11 @@ pub fn parse(code: u8, params: &[u8]) -> Result<Option<HciEvent<'_>>, Error> {
                     encryption: EncryptionEnabled::from_connection_complete(reader.u8()?),
                 }
             } else {
-                let (handle, addr) = short_connection_params(&mut reader)?;
+                let (handle, addr) =
+                    short_connection_params(&mut reader, CONNECTION_COMPLETE_AFTER_STATUS_LEN)?;
                 // Extra trailing fields are implementation specific. Keep them
-                // when sent so a full-length failure still carries the link
-                // type used for synchronous routing.
+                // when sent so a failure still carries the link type used for
+                // synchronous routing.
                 HciEvent::ConnectionComplete {
                     status,
                     handle,
@@ -834,7 +844,10 @@ pub fn parse(code: u8, params: &[u8]) -> Result<Option<HciEvent<'_>>, Error> {
                     air_mode: reader.u8()?,
                 }
             } else {
-                let (handle, addr) = short_connection_params(&mut reader)?;
+                let (handle, addr) = short_connection_params(
+                    &mut reader,
+                    SYNCHRONOUS_CONNECTION_COMPLETE_AFTER_STATUS_LEN,
+                )?;
                 HciEvent::SynchronousConnectionComplete {
                     status,
                     handle,
@@ -1798,9 +1811,52 @@ mod tests {
     }
 
     #[test]
-    fn connection_complete_short_error_form_keeps_handle() {
-        // Some controllers keep the handle that precedes the address.
+    fn connection_complete_short_error_form_tolerates_two_trailing_octets() {
+        // Implementation-specific trailing octets after the Table 4.1
+        // `Status + BD_ADDR` layout must not shift the address.
+        let params = [0x04, 0x99, 0x88, 0x77, 0x66, 0x55, 0x44, 0x01, 0x01];
+        let event = parse(codes::event_code::CONNECTION_COMPLETE, &params)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            event,
+            HciEvent::ConnectionComplete {
+                status: Status::PAGE_TIMEOUT,
+                handle: ConnHandle::from_bits(0),
+                addr: BdAddr::new([0x99, 0x88, 0x77, 0x66, 0x55, 0x44]),
+                link_type: 0x01,
+                encryption: EncryptionEnabled::On,
+            }
+        );
+    }
+
+    #[test]
+    fn connection_complete_short_error_form_does_not_shift_handle_like_bytes() {
+        // A body shorter than the full event keeps the Table 4.1 layout even
+        // when its first two octets look like a handle.
         let params = [0x04, 0x23, 0x01, 0x99, 0x88, 0x77, 0x66, 0x55, 0x44];
+        let event = parse(codes::event_code::CONNECTION_COMPLETE, &params)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            event,
+            HciEvent::ConnectionComplete {
+                status: Status::PAGE_TIMEOUT,
+                handle: ConnHandle::from_bits(0),
+                addr: BdAddr::new([0x23, 0x01, 0x99, 0x88, 0x77, 0x66]),
+                link_type: 0x55,
+                encryption: EncryptionEnabled::Unknown(0x44),
+            }
+        );
+    }
+
+    #[test]
+    fn connection_complete_failed_full_layout_keeps_handle() {
+        // Controllers that keep the complete event layout on failure send the
+        // full parameter body; the handle precedes the address.
+        let params = [
+            0x04, 0x23, 0x01, 0x99, 0x88, 0x77, 0x66, 0x55, 0x44, 0x01, 0x00,
+        ];
         let event = parse(codes::event_code::CONNECTION_COMPLETE, &params)
             .unwrap()
             .unwrap();
@@ -1810,7 +1866,7 @@ mod tests {
                 status: Status::PAGE_TIMEOUT,
                 handle: ConnHandle::new(0x0123).unwrap(),
                 addr: BdAddr::new([0x99, 0x88, 0x77, 0x66, 0x55, 0x44]),
-                link_type: 0,
+                link_type: 0x01,
                 encryption: EncryptionEnabled::Off,
             }
         );
@@ -1847,6 +1903,53 @@ mod tests {
             HciEvent::SynchronousConnectionComplete {
                 status: Status::PAGE_TIMEOUT,
                 handle: ConnHandle::from_bits(0),
+                addr: BdAddr::new([0x99, 0x88, 0x77, 0x66, 0x55, 0x44]),
+                link_type: 0,
+                transmission_interval: 0,
+                retransmission_window: 0,
+                rx_packet_length: 0,
+                tx_packet_length: 0,
+                air_mode: 0,
+            }
+        );
+    }
+
+    #[test]
+    fn synchronous_connection_complete_short_error_form_tolerates_trailing_octets() {
+        let params = [0x04, 0x99, 0x88, 0x77, 0x66, 0x55, 0x44, 0xaa, 0xbb];
+        let event = parse(codes::event_code::SYNCHRONOUS_CONNECTION_COMPLETE, &params)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            event,
+            HciEvent::SynchronousConnectionComplete {
+                status: Status::PAGE_TIMEOUT,
+                handle: ConnHandle::from_bits(0),
+                addr: BdAddr::new([0x99, 0x88, 0x77, 0x66, 0x55, 0x44]),
+                link_type: 0,
+                transmission_interval: 0,
+                retransmission_window: 0,
+                rx_packet_length: 0,
+                tx_packet_length: 0,
+                air_mode: 0,
+            }
+        );
+    }
+
+    #[test]
+    fn synchronous_connection_complete_failed_full_layout_keeps_handle() {
+        let params = [
+            0x04, 0x23, 0x01, 0x99, 0x88, 0x77, 0x66, 0x55, 0x44, 0x02, 0x0c, 0x04, 0x3c, 0x00,
+            0x3c, 0x00, 0x01,
+        ];
+        let event = parse(codes::event_code::SYNCHRONOUS_CONNECTION_COMPLETE, &params)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            event,
+            HciEvent::SynchronousConnectionComplete {
+                status: Status::PAGE_TIMEOUT,
+                handle: ConnHandle::new(0x0123).unwrap(),
                 addr: BdAddr::new([0x99, 0x88, 0x77, 0x66, 0x55, 0x44]),
                 link_type: 0,
                 transmission_interval: 0,

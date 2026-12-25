@@ -98,11 +98,13 @@ Parse rules:
   bytes return a parse error.
 - A completion event reporting a failure may be shorter (Vol 4 Part E §4.5.1,
   Table 4.1). `Connection Complete` and `Synchronous Connection Complete`
-  accept `Status + BD_ADDR` (with or without the handle), and tolerate one
-  implementation-specific trailing octet after `Status + BD_ADDR` without
-  shifting the address (two or more trailing octets remain ambiguous with the
-  handle layout). `Disconnection Complete`, `Encryption Change`, and the remote
-  feature/version reads accept
+  decode `Status + BD_ADDR` directly after the status and tolerate
+  implementation-specific trailing octets without shifting the address; only a
+  body with exactly the full event length is decoded with the preceding
+  `Connection_Handle` (the layout Linux, BlueZ, and BTstack assume). A
+  `Connection Complete` failure still exposes the first trailing octets through
+  its optional `link_type`/`encryption` fields. `Disconnection Complete`,
+  `Encryption Change`, and the remote feature/version reads accept
   `Status + Handle`, and `Role Change` accepts `Status + BD_ADDR`. Omitted
   fields are neutral (`0x000` handle, encryption off, zeroed features/version)
   and the failure event is still delivered. A success status still requires the
