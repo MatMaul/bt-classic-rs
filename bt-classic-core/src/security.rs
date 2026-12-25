@@ -14,10 +14,14 @@
 //! answer a repeated `Link Key Request` for any bonded peer (Vol 4 Part E
 //! §7.7.23/§7.7.24, Vol 3 Part C §6.5). Key persistence remains
 //! application-owned: generated keys are reported through [`SecurityNotice`]
-//! and the store can be iterated with [`SecurityManager::link_keys`]. A
-//! `Link Key Request` is answered positively only when the stored key's type
-//! proves the active [`SecurityLevel`]; otherwise the manager replies
-//! negatively so the controller falls back to pairing.
+//! and the store can be iterated with [`SecurityManager::link_keys`]. An
+//! all-zero key is never stored (Vol 2 Part H §3.2.4). A `Link Key Request` is
+//! answered positively only when the stored key's type proves the active
+//! [`SecurityLevel`] for that peer; otherwise the manager replies negatively so
+//! the controller falls back to pairing. Failed authentication is handled by
+//! [`SecurityPolicy::authentication_failure`]: the manager reports it and
+//! leaves the policy choice to the application, or re-initiates pairing for a
+//! non-bonded link, and disconnects after three consecutive failures.
 //!
 //! The store retains at most [`MAX_STORED_LINK_KEYS`] peers. When it is full, a
 //! key for a new peer evicts the least-recently used entry rather than
@@ -73,6 +77,10 @@ pub const MAX_STORED_LINK_KEYS: usize = 8;
 
 /// Maximum number of peers whose authentication failures are being tracked.
 const MAX_AUTH_FAILURE_PEERS: usize = MAX_STORED_LINK_KEYS;
+
+/// Consecutive authentication failures after which the link is disconnected
+/// with `Authentication Failure` (Vol 3 Part C §5.2.2.1.1, §5.2.2.2.1).
+const MAX_AUTH_FAILURE_ATTEMPTS: u8 = 3;
 
 /// Waiting interval after the first authentication failure.
 ///
@@ -335,12 +343,13 @@ pub enum SecurityNotice {
         /// link.
         ready: bool,
     },
-    /// The controller rejected a security reply, so the prompt is still
-    /// outstanding.
+    /// A security reply could not be delivered to the controller.
     ///
-    /// The stack keeps the pending request; an application that wants to retry
-    /// can call the corresponding `Host::reply_*` method again (or queue the
-    /// action with [`SecurityManager::requeue`]).
+    /// When `prompt_available` is true the stack kept the pending request, so
+    /// an application that wants to retry can call the corresponding
+    /// `Host::reply_*` method again (or queue the action with
+    /// [`SecurityManager::requeue`]). When it is false the prompt expired or
+    /// was cleared, and no late answer can be delivered.
     ReplyFailed {
         /// Remote address.
         addr: BdAddr,
@@ -348,6 +357,20 @@ pub enum SecurityNotice {
         kind: SecurityRequestKind,
         /// Failure status reported by the controller (or `HOST_TIMEOUT`).
         status: Status,
+        /// Whether the controller prompt is still outstanding.
+        prompt_available: bool,
+    },
+    /// An action queued by the manager could not be applied to the stack.
+    ///
+    /// Non-retryable failures (for example a stale reply whose prompt is gone
+    /// or an invalid key) are reported instead of being dropped silently.
+    ActionFailed {
+        /// Remote address the action targeted, when it is address-scoped.
+        addr: Option<BdAddr>,
+        /// Action that failed.
+        action: SecurityAction,
+        /// Stack error that rejected the action.
+        error: Error,
     },
 }
 
@@ -389,6 +412,29 @@ pub enum PasskeyPolicy {
     Reject,
 }
 
+/// How [`SecurityManager`] reacts to a failed authentication or pairing
+/// attempt.
+///
+/// Vol 3 Part C §5.2.2.3 Table 5.2 requires a security policy decision after an
+/// authentication failure: automatically re-initiate pairing or notify the
+/// user and ask whether to retry. For bonded devices Table 5.2 requires only
+/// notifying the user of the security failure, so bonded failures are never
+/// retried automatically regardless of this policy. After three consecutive
+/// failures the manager disconnects the link with `Authentication Failure`
+/// (Vol 3 Part C §5.2.2.1.1, §5.2.2.2.1).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub enum AuthenticationFailurePolicy {
+    /// Leave the link in [`SecurityStage::Failed`] and let the application
+    /// decide whether to call [`SecurityManager::retry_authentication`] or
+    /// disconnect. This is the "notify user and ask" option.
+    #[default]
+    Notify,
+    /// Automatically re-initiate authentication for a non-bonded link, subject
+    /// to the authentication-failure backoff and the three-failure limit.
+    Reinitiate,
+}
+
 /// The local policy applied to incoming security requests.
 ///
 /// The IO capability is deliberately not part of this policy: the manager
@@ -403,6 +449,8 @@ pub struct SecurityPolicy {
     pub passkey: PasskeyPolicy,
     /// Legacy PIN used for `PIN Code Request`.
     pub pin: PinCode,
+    /// How a failed authentication or pairing attempt is handled.
+    pub authentication_failure: AuthenticationFailurePolicy,
 }
 
 #[cfg(feature = "defmt")]
@@ -458,10 +506,11 @@ impl defmt::Format for SecurityPolicy {
     fn format(&self, f: defmt::Formatter<'_>) {
         defmt::write!(
             f,
-            "SecurityPolicy(user_confirmation={}, passkey={}, pin={})",
+            "SecurityPolicy(user_confirmation={}, passkey={}, pin={}, authentication_failure={})",
             self.user_confirmation,
             self.passkey,
-            self.pin
+            self.pin,
+            self.authentication_failure
         )
     }
 }
@@ -475,6 +524,7 @@ impl SecurityPolicy {
             user_confirmation: UserConfirmationPolicy::Accept,
             passkey: PasskeyPolicy::Reject,
             pin,
+            authentication_failure: AuthenticationFailurePolicy::Notify,
         }
     }
 }
@@ -579,8 +629,18 @@ pub struct SecurityManager {
     security: SecurityState,
     level: SecurityLevel,
     /// Most recent per-service requirements reported by
-    /// `Event::SecurityRequired`; cleared when the link state is reset.
+    /// `Event::SecurityRequired`; cleared when the link state is reset. It
+    /// applies only to [`Self::addr`], never to another peer's request.
     requirements: SecurityRequirements,
+    /// A failed authentication attempt has already been counted, so the second
+    /// completion event of the same SSP attempt (`Simple Pairing Complete`
+    /// followed by `Authentication Complete`) is not counted twice.
+    failure_recorded_for_attempt: bool,
+    /// Whether the manager should retry authentication once the link is free.
+    reinitiate_authentication: bool,
+    /// Whether the encryption key-size query for the current encrypted link
+    /// failed, so a zero key size must fail closed instead of waiting forever.
+    key_size_query_failed: bool,
     actions: Deque<SecurityAction, MAX_SECURITY_ACTIONS>,
     notices: Deque<SecurityNotice, MAX_SECURITY_NOTICES>,
     policy: SecurityPolicy,
@@ -613,6 +673,9 @@ impl SecurityManager {
             // out explicitly with [`Self::with_level`] or [`Self::set_level`].
             level: SecurityLevel::Level2,
             requirements: SecurityRequirements::NONE,
+            failure_recorded_for_attempt: false,
+            reinitiate_authentication: false,
+            key_size_query_failed: false,
             actions: Deque::new(),
             notices: Deque::new(),
             policy,
@@ -734,14 +797,19 @@ impl SecurityManager {
 
     /// Stores or replaces the link key for `entry.addr`.
     ///
-    /// An entry with a reported type can satisfy the matching link-key
+    /// Returns [`Error::InvalidParameter`] for an all-zero key without changing
+    /// the store. An entry with a reported type can satisfy the matching link-key
     /// strength requirement; an entry without one cannot prove a Table 5.8
     /// requirement and is only offered when the active level does not
     /// constrain the key type. Storing again for an existing peer refreshes its
     /// recency. When the store is full, the least-recently used non-bonded
     /// entry is evicted first, so a transient pairing cannot evict a persisted
     /// bond; if every entry is bonded, the least-recently used bond is evicted.
-    pub fn store_link_key(&mut self, entry: StoredLinkKey) {
+    pub fn store_link_key(&mut self, entry: StoredLinkKey) -> Result<(), Error> {
+        // Vol 2 Part H §3.2.4: an all-zero link key is discarded, never used.
+        if entry.key.is_zero() {
+            return Err(Error::InvalidParameter);
+        }
         if let Some(index) = self.find_link_key(entry.addr) {
             // Re-pairing or re-seeding refreshes the entry's recency.
             let _ = self.link_keys.remove(index);
@@ -754,6 +822,7 @@ impl SecurityManager {
             let _ = self.link_keys.remove(index);
         }
         let _ = self.link_keys.push(entry);
+        Ok(())
     }
 
     /// Clears every stored link key.
@@ -827,6 +896,9 @@ impl SecurityManager {
         self.encryption_requested = false;
         self.security = SecurityState::NONE;
         self.requirements = SecurityRequirements::NONE;
+        self.failure_recorded_for_attempt = false;
+        self.reinitiate_authentication = false;
+        self.key_size_query_failed = false;
     }
 
     /// Handles a link-security core event and queues the configured reply.
@@ -857,7 +929,8 @@ impl SecurityManager {
                 addr,
                 remote_supports_ssp,
             } => {
-                let required = self.link_key_level();
+                self.failure_recorded_for_attempt = false;
+                let required = self.link_key_level(*addr);
                 // Asking for MITM protection only makes sense for a pairing
                 // that uses Secure Simple Pairing; a known legacy peer uses the
                 // non-SSP column of Table 5.8.
@@ -889,11 +962,19 @@ impl SecurityManager {
                 self.notify(SecurityNotice::LinkKeyRequest { addr: *addr });
             }
             Event::LinkKeyNotification {
+                handle,
                 addr,
                 key,
                 key_type,
                 bonded,
+                security,
             } => {
+                // Vol 2 Part H §3.2.4: an all-zero key is discarded. The host
+                // rejects it before emitting the event; ignore a synthetic one
+                // here too so it can never enter the store or be reported.
+                if key.is_zero() {
+                    return;
+                }
                 // A changed combination key preserves the strength of the key
                 // it replaces, so it keeps a previously reported type for the
                 // same peer. Any other type is recorded as reported.
@@ -903,7 +984,7 @@ impl SecurityManager {
                     (LinkKeyType::ChangedCombination, None) => None,
                     (reported, _) => Some(reported),
                 };
-                self.store_link_key(StoredLinkKey {
+                let _ = self.store_link_key(StoredLinkKey {
                     addr: *addr,
                     key: *key,
                     key_type: stored_type,
@@ -914,8 +995,22 @@ impl SecurityManager {
                     addr: *addr,
                     key_type: *key_type,
                 });
+                let belongs = match handle {
+                    Some(handle) => self.tracks_link(Some(*handle)),
+                    None => self.addr == Some(*addr),
+                };
+                if belongs {
+                    if self.addr.is_none() {
+                        self.addr = Some(*addr);
+                    }
+                    self.record_security(Some(*addr), *security);
+                    self.failure_recorded_for_attempt = false;
+                    self.reinitiate_authentication = false;
+                    self.advance();
+                }
             }
             Event::IoCapabilityRequest { addr } => {
+                self.failure_recorded_for_attempt = false;
                 self.queue(SecurityAction::ReplyIoCapability { addr: *addr });
                 self.notify(SecurityNotice::IoCapabilityRequest { addr: *addr });
             }
@@ -923,6 +1018,7 @@ impl SecurityManager {
                 addr,
                 numeric_value,
             } => {
+                self.failure_recorded_for_attempt = false;
                 match self.policy.user_confirmation {
                     UserConfirmationPolicy::Accept => {
                         self.queue(SecurityAction::ReplyUserConfirmation {
@@ -946,6 +1042,7 @@ impl SecurityManager {
                 });
             }
             Event::UserPasskeyRequest { addr } => {
+                self.failure_recorded_for_attempt = false;
                 match self.policy.passkey {
                     PasskeyPolicy::Fixed(passkey) => self.queue(SecurityAction::ReplyPasskey {
                         addr: *addr,
@@ -968,6 +1065,7 @@ impl SecurityManager {
                 });
             }
             Event::PinCodeRequest { addr } => {
+                self.failure_recorded_for_attempt = false;
                 self.queue(SecurityAction::ReplyPin {
                     addr: *addr,
                     pin: self.policy.pin,
@@ -1019,30 +1117,68 @@ impl SecurityManager {
                 self.record_security(self.addr, *security);
                 self.encryption_requested = false;
                 if encryption.is_enabled() {
-                    // Only judge the link once authentication has completed: a
-                    // peer-triggered encryption can arrive while the
-                    // authentication procedure is still running.
-                    self.settle_if_ready_to_decide();
-                } else if self.security.authenticated || !self.authentication_required() {
-                    // The peer accepted an unencrypted link or the controller
-                    // rejected encryption. Never report this as ready unless
-                    // the configured level and requirements permit a plaintext
-                    // link; otherwise wait for a retried `SecurityRequired`.
-                    if self.encryption_required() {
-                        self.stage = SecurityStage::Authenticated;
-                    } else if self.satisfied() {
-                        self.stage = SecurityStage::Ready;
+                    if !status.is_success() && self.security.key_size == 0 {
+                        // The encryption key-size query failed or returned an
+                        // unusable value. The key size cannot be checked, so
+                        // fail closed instead of waiting forever for a second
+                        // event that will not arrive.
+                        self.key_size_query_failed = true;
+                        if self.security.authenticated || !self.authentication_required() {
+                            self.settle();
+                        }
                     } else {
-                        self.stage = SecurityStage::Failed;
+                        // Only judge the link once authentication has completed:
+                        // a peer-triggered encryption can arrive while the
+                        // authentication procedure is still running.
+                        if status.is_success() {
+                            self.key_size_query_failed = false;
+                        }
+                        self.settle_if_ready_to_decide();
                     }
-                    self.notify_unencrypted();
+                } else {
+                    self.key_size_query_failed = false;
+                    if self.security.authenticated || !self.authentication_required() {
+                        // The peer accepted an unencrypted link or the controller
+                        // rejected encryption. Never report this as ready unless
+                        // the configured level and requirements permit a plaintext
+                        // link; otherwise wait for a retried `SecurityRequired`.
+                        if self.encryption_required() {
+                            self.stage = SecurityStage::Authenticated;
+                        } else if self.satisfied() {
+                            self.stage = SecurityStage::Ready;
+                        } else {
+                            self.stage = SecurityStage::Failed;
+                        }
+                        self.notify_unencrypted();
+                    }
                 }
             }
-            Event::SecurityReplyFailed { addr, kind, status } => {
+            Event::SecurityReplyFailed {
+                addr,
+                kind,
+                status,
+                prompt_available,
+            } => {
+                if !prompt_available {
+                    match (kind, self.pending) {
+                        (
+                            SecurityRequestKind::UserConfirmation,
+                            Some(PendingInteraction::Confirmation { addr: pending_addr }),
+                        )
+                        | (
+                            SecurityRequestKind::UserPasskey,
+                            Some(PendingInteraction::Passkey { addr: pending_addr }),
+                        ) if pending_addr == *addr => {
+                            self.pending = None;
+                        }
+                        _ => {}
+                    }
+                }
                 self.notify(SecurityNotice::ReplyFailed {
                     addr: *addr,
                     kind: *kind,
                     status: *status,
+                    prompt_available: *prompt_available,
                 });
             }
             Event::Disconnected { handle, .. } => {
@@ -1055,6 +1191,7 @@ impl SecurityManager {
             }
             Event::SecurityRequired {
                 handle,
+                addr,
                 psm,
                 requirements,
             } => {
@@ -1068,10 +1205,12 @@ impl SecurityManager {
                     self.notify(SecurityNotice::LinkAbandoned { handle: previous });
                 }
                 self.handle = Some(*handle);
+                self.addr = Some(*addr);
                 self.requirements = *requirements;
                 if requirements.requires_authentication() && !self.security.authenticated {
                     self.stage = SecurityStage::Authenticating;
                     self.authentication_requested = false;
+                    self.failure_recorded_for_attempt = false;
                 } else if requirements.requires_encryption() && !self.security.encrypted() {
                     self.stage = SecurityStage::Encrypting;
                     self.encryption_requested = false;
@@ -1217,8 +1356,14 @@ impl SecurityManager {
     /// per-service requirement. A requirement for MITM protection raises it to
     /// Level 3 because Table 5.8 lets only an authenticated key provide MITM
     /// protection.
-    const fn link_key_level(&self) -> SecurityLevel {
-        let requirements = self.requirements;
+    fn link_key_level(&self, addr: BdAddr) -> SecurityLevel {
+        // Per-service requirements belong to the tracked link's peer only; a
+        // request for another peer must not inherit them.
+        let requirements = if self.addr == Some(addr) {
+            self.requirements
+        } else {
+            SecurityRequirements::NONE
+        };
         let level = if requirements.level.as_u8() > self.level.as_u8() {
             requirements.level
         } else {
@@ -1271,19 +1416,81 @@ impl SecurityManager {
         if status.is_success() {
             self.clear_authentication_failure(addr);
             self.authentication_requested = false;
+            self.failure_recorded_for_attempt = false;
+            self.reinitiate_authentication = false;
             self.advance();
-        } else {
-            if !matches!(self.stage, SecurityStage::Failed) {
-                self.record_authentication_failure(addr);
-            }
-            self.stage = SecurityStage::Failed;
+            return;
+        }
+        self.stage = SecurityStage::Failed;
+        if self.failure_recorded_for_attempt {
+            // The second completion event for the same failed attempt (for
+            // example `Simple Pairing Complete` then `Authentication Complete`)
+            // must not count as another failure.
+            return;
+        }
+        self.failure_recorded_for_attempt = true;
+        self.record_authentication_failure(addr);
+        let failures = self.authentication_failure_count(addr);
+        if failures >= MAX_AUTH_FAILURE_ATTEMPTS {
+            // Vol 3 Part C §5.2.2.1.1/§5.2.2.2.1: after three consecutive
+            // pairing failures disconnect with Authentication Failure.
             if let Some(handle) = self.handle {
                 self.queue(SecurityAction::Disconnect {
                     handle,
                     reason: DisconnectReason::AUTHENTICATION_FAILURE,
                 });
             }
+            return;
         }
+        // Table 5.2: non-bonded failures may automatically re-initiate pairing
+        // when the policy selects it; bonded failures only notify the user.
+        if matches!(
+            self.policy.authentication_failure,
+            AuthenticationFailurePolicy::Reinitiate
+        ) && !self.authentication_failure_is_bonded(addr)
+        {
+            self.reinitiate_authentication = true;
+        }
+    }
+
+    /// Returns the number of consecutive failures recorded for `addr`.
+    fn authentication_failure_count(&self, addr: BdAddr) -> u8 {
+        self.auth_failures
+            .iter()
+            .find(|record| record.addr == addr)
+            .map_or(0, |record| record.failures)
+    }
+
+    /// Returns whether the failed link for `addr` was bonded.
+    ///
+    /// A stored bond is authoritative when present; otherwise the link's
+    /// reported bond flag is used.
+    fn authentication_failure_is_bonded(&self, addr: BdAddr) -> bool {
+        match self.link_key_entry(addr) {
+            Some(entry) => entry.bonded,
+            None => self.security.bonded,
+        }
+    }
+
+    /// Clears a failed authentication stage so [`Self::service`] retries
+    /// authentication.
+    ///
+    /// This is the application-driven option for
+    /// [`AuthenticationFailurePolicy::Notify`] after the user accepted a
+    /// pairing retry (Vol 3 Part C §5.2.2.3 Table 5.2). The authentication
+    /// failure backoff and three-failure limit still apply.
+    pub fn retry_authentication(&mut self) -> Result<(), Error> {
+        let Some(_handle) = self.handle else {
+            return Err(Error::NotFound);
+        };
+        if !matches!(self.stage, SecurityStage::Failed) {
+            return Err(Error::UnexpectedEvent);
+        }
+        self.stage = SecurityStage::Authenticating;
+        self.authentication_requested = false;
+        self.reinitiate_authentication = false;
+        self.failure_recorded_for_attempt = false;
+        Ok(())
     }
 
     /// Records a failed authentication attempt for `addr`.
@@ -1432,10 +1639,15 @@ impl SecurityManager {
         self.encryption_requested = false;
         if self.satisfied() {
             self.stage = SecurityStage::Ready;
-        } else if self.security.encrypted() && self.security.key_size == 0 {
+        } else if self.security.encrypted()
+            && self.security.key_size == 0
+            && !self.key_size_query_failed
+        {
             // The key size is reported as zero until `Read Encryption Key
             // Size` completes, and a follow-up `Encryption Change` carries it.
-            // Do not declare failure on that transient unknown value.
+            // Do not declare failure while that query is still outstanding. A
+            // query that failed sets `key_size_query_failed` so this fails
+            // closed instead of waiting forever.
         } else {
             self.stage = SecurityStage::Failed;
         }
@@ -1521,9 +1733,16 @@ impl SecurityManager {
                     let _ = self.actions.push_front(action);
                     break;
                 }
-                // The request is no longer valid (it was already answered, the
-                // link is gone, and so on). Drop it and continue.
-                Err(_) => {}
+                Err(error) => {
+                    // The action could not be applied (the prompt already
+                    // expired, the link is gone, or the value is invalid).
+                    // Report it instead of dropping it silently.
+                    self.notify(SecurityNotice::ActionFailed {
+                        addr: action_addr(&action),
+                        action,
+                        error,
+                    });
+                }
             }
         }
     }
@@ -1554,6 +1773,24 @@ impl SecurityManager {
         };
 
         match self.stage {
+            SecurityStage::Failed if self.reinitiate_authentication => {
+                if self
+                    .addr
+                    .is_some_and(|addr| !self.auth_retry_allowed(now, addr))
+                {
+                    return;
+                }
+                match stack.authenticate(now, handle) {
+                    Ok(()) => {
+                        self.stage = SecurityStage::Authenticating;
+                        self.authentication_requested = true;
+                        self.reinitiate_authentication = false;
+                        self.failure_recorded_for_attempt = false;
+                    }
+                    Err(error) if retryable(error) => {}
+                    Err(_) => self.reinitiate_authentication = false,
+                }
+            }
             SecurityStage::Authenticating if !self.authentication_requested => {
                 if self
                     .addr
@@ -1690,6 +1927,7 @@ mod tests {
             addr: PEER,
             kind: SecurityRequestKind::LinkKey,
             status: Status::COMMAND_DISALLOWED,
+            prompt_available: true,
         });
         assert_eq!(
             security.poll_notice(),
@@ -1697,6 +1935,7 @@ mod tests {
                 addr: PEER,
                 kind: SecurityRequestKind::LinkKey,
                 status: Status::COMMAND_DISALLOWED,
+                prompt_available: true,
             })
         );
     }
@@ -1931,10 +2170,12 @@ mod tests {
 
         let key = LinkKey::new([0x5a; 16]);
         security.handle_event(&Event::LinkKeyNotification {
+            handle: None,
             addr: PEER,
             key,
             key_type: LinkKeyType::AuthenticatedCombination,
             bonded: true,
+            security: SecurityState::NONE,
         });
         assert_eq!(
             security.link_key(PEER),
@@ -1963,7 +2204,9 @@ mod tests {
     fn clearing_stored_keys_forces_a_new_pairing() {
         let mut security = manager();
         let key = LinkKey::new([0x5a; 16]);
-        security.store_link_key(StoredLinkKey::new(PEER, key));
+        security
+            .store_link_key(StoredLinkKey::new(PEER, key))
+            .unwrap();
         security.clear_link_key();
         assert_eq!(security.link_key(PEER), None);
 
@@ -1985,10 +2228,12 @@ mod tests {
         let mut security = manager().with_level(SecurityLevel::Level3);
         let key = LinkKey::new([0x5a; 16]);
         security.handle_event(&Event::LinkKeyNotification {
+            handle: None,
             addr: PEER,
             key,
             key_type: LinkKeyType::AuthenticatedCombination,
             bonded: true,
+            security: SecurityState::NONE,
         });
         assert_eq!(
             security.link_key(PEER).and_then(|entry| entry.key_type),
@@ -2014,10 +2259,12 @@ mod tests {
         let key = LinkKey::new([0x6b; 16]);
         let mut strict = manager().with_level(SecurityLevel::Level3);
         strict.handle_event(&Event::LinkKeyNotification {
+            handle: None,
             addr: PEER,
             key,
             key_type: LinkKeyType::UnauthenticatedCombination,
             bonded: true,
+            security: SecurityState::NONE,
         });
         strict.handle_event(&Event::LinkKeyRequest {
             addr: PEER,
@@ -2033,10 +2280,12 @@ mod tests {
 
         let mut relaxed = manager().with_level(SecurityLevel::Level2);
         relaxed.handle_event(&Event::LinkKeyNotification {
+            handle: None,
             addr: PEER,
             key,
             key_type: LinkKeyType::UnauthenticatedCombination,
             bonded: true,
+            security: SecurityState::NONE,
         });
         relaxed.handle_event(&Event::LinkKeyRequest {
             addr: PEER,
@@ -2056,10 +2305,12 @@ mod tests {
     fn legacy_combination_link_key_fails_level_two_for_ssp_peers() {
         let mut security = manager().with_level(SecurityLevel::Level2);
         security.handle_event(&Event::LinkKeyNotification {
+            handle: None,
             addr: PEER,
             key: LinkKey::new([0x7c; 16]),
             key_type: LinkKeyType::Combination,
             bonded: true,
+            security: SecurityState::NONE,
         });
 
         for remote_supports_ssp in [None, Some(true)] {
@@ -2085,10 +2336,12 @@ mod tests {
             let mut security = manager().with_level(level);
             let key = LinkKey::new([0x7d; 16]);
             security.handle_event(&Event::LinkKeyNotification {
+                handle: None,
                 addr: PEER,
                 key,
                 key_type: LinkKeyType::Combination,
                 bonded: true,
+                security: SecurityState::NONE,
             });
 
             security.handle_event(&Event::LinkKeyRequest {
@@ -2110,7 +2363,9 @@ mod tests {
     fn unknown_link_key_type_fails_a_requirement_it_cannot_prove() {
         let key = LinkKey::new([0x8d; 16]);
         let mut strict = manager().with_level(SecurityLevel::Level2);
-        strict.store_link_key(StoredLinkKey::new(PEER, key));
+        strict
+            .store_link_key(StoredLinkKey::new(PEER, key))
+            .unwrap();
         assert_eq!(strict.link_key(PEER).and_then(|entry| entry.key_type), None);
         strict.handle_event(&Event::LinkKeyRequest {
             addr: PEER,
@@ -2126,7 +2381,9 @@ mod tests {
 
         // Level 1 does not constrain the key type, so an unranked key is used.
         let mut relaxed = manager().with_level(SecurityLevel::Level1);
-        relaxed.store_link_key(StoredLinkKey::new(PEER, key));
+        relaxed
+            .store_link_key(StoredLinkKey::new(PEER, key))
+            .unwrap();
         relaxed.handle_event(&Event::LinkKeyRequest {
             addr: PEER,
             remote_supports_ssp: None,
@@ -2146,13 +2403,16 @@ mod tests {
         let mut security = manager();
         let key = LinkKey::new([0x9e; 16]);
         security.handle_event(&Event::LinkKeyNotification {
+            handle: None,
             addr: PEER,
             key,
             key_type: LinkKeyType::UnauthenticatedCombination,
             bonded: true,
+            security: SecurityState::NONE,
         });
         security.handle_event(&Event::SecurityRequired {
             handle: handle(),
+            addr: PEER,
             psm: 0x0019,
             requirements: SecurityRequirements::at_level(SecurityLevel::Level3),
         });
@@ -2175,7 +2435,9 @@ mod tests {
         const OTHER: BdAddr = BdAddr::new([0x01, 0x02, 0x03, 0x04, 0x05, 0x06]);
         let mut security = manager();
         let key = LinkKey::new([0x5a; 16]);
-        security.store_link_key(StoredLinkKey::new(PEER, key));
+        security
+            .store_link_key(StoredLinkKey::new(PEER, key))
+            .unwrap();
 
         security.forget(OTHER);
         assert_eq!(security.link_key(PEER), Some(StoredLinkKey::new(PEER, key)));
@@ -2193,10 +2455,12 @@ mod tests {
 
         for (addr, key) in [(PEER, first), (OTHER, second)] {
             security.handle_event(&Event::LinkKeyNotification {
+                handle: None,
                 addr,
                 key,
                 key_type: LinkKeyType::AuthenticatedCombination,
                 bonded: true,
+                security: SecurityState::NONE,
             });
         }
 
@@ -2251,22 +2515,28 @@ mod tests {
         let first = LinkKey::new([0x41; 16]);
         let other = LinkKey::new([0x42; 16]);
         let replacement = LinkKey::new([0x43; 16]);
-        security.store_link_key(StoredLinkKey::with_type(
-            PEER,
-            first,
-            LinkKeyType::Combination,
-        ));
-        security.store_link_key(StoredLinkKey::with_type(
-            OTHER,
-            other,
-            LinkKeyType::AuthenticatedCombination,
-        ));
+        security
+            .store_link_key(StoredLinkKey::with_type(
+                PEER,
+                first,
+                LinkKeyType::Combination,
+            ))
+            .unwrap();
+        security
+            .store_link_key(StoredLinkKey::with_type(
+                OTHER,
+                other,
+                LinkKeyType::AuthenticatedCombination,
+            ))
+            .unwrap();
 
         security.handle_event(&Event::LinkKeyNotification {
+            handle: None,
             addr: PEER,
             key: replacement,
             key_type: LinkKeyType::AuthenticatedCombination,
             bonded: true,
+            security: SecurityState::NONE,
         });
 
         assert_eq!(security.link_keys().count(), 2);
@@ -2298,17 +2568,21 @@ mod tests {
         let first = LinkKey::new([0x51; 16]);
         let changed = LinkKey::new([0x52; 16]);
         security.handle_event(&Event::LinkKeyNotification {
+            handle: None,
             addr: PEER,
             key: first,
             key_type: LinkKeyType::AuthenticatedCombination,
             bonded: true,
+            security: SecurityState::NONE,
         });
 
         security.handle_event(&Event::LinkKeyNotification {
+            handle: None,
             addr: PEER,
             key: changed,
             key_type: LinkKeyType::ChangedCombination,
             bonded: true,
+            security: SecurityState::NONE,
         });
 
         assert_eq!(
@@ -2329,8 +2603,12 @@ mod tests {
     fn clearing_removes_every_peer_key() {
         const OTHER: BdAddr = BdAddr::new([0x11, 0x12, 0x13, 0x14, 0x15, 0x16]);
         let mut security = manager();
-        security.store_link_key(StoredLinkKey::new(PEER, LinkKey::new([0x61; 16])));
-        security.store_link_key(StoredLinkKey::new(OTHER, LinkKey::new([0x62; 16])));
+        security
+            .store_link_key(StoredLinkKey::new(PEER, LinkKey::new([0x61; 16])))
+            .unwrap();
+        security
+            .store_link_key(StoredLinkKey::new(OTHER, LinkKey::new([0x62; 16])))
+            .unwrap();
         assert_eq!(security.link_keys().count(), 2);
 
         security.clear_link_key();
@@ -2346,22 +2624,31 @@ mod tests {
             core::array::from_fn(|index| BdAddr::new([index as u8, 0xa0, 0, 0, 0, 0]));
         let mut security = manager();
         for (index, addr) in addrs.iter().enumerate() {
-            security.store_link_key(StoredLinkKey::new(*addr, LinkKey::new([index as u8; 16])));
+            security
+                .store_link_key(StoredLinkKey::new(
+                    *addr,
+                    LinkKey::new([index as u8 + 1; 16]),
+                ))
+                .unwrap();
         }
         assert_eq!(security.link_keys().count(), MAX_STORED_LINK_KEYS);
 
         // Refreshing an entry moves it to the most-recently used end, so the
         // next eviction falls on the entry that is now the oldest.
         let refreshed = LinkKey::new([0xee; 16]);
-        security.store_link_key(StoredLinkKey::with_type(
-            addrs[0],
-            refreshed,
-            LinkKeyType::AuthenticatedCombination,
-        ));
+        security
+            .store_link_key(StoredLinkKey::with_type(
+                addrs[0],
+                refreshed,
+                LinkKeyType::AuthenticatedCombination,
+            ))
+            .unwrap();
 
         const NEW: BdAddr = BdAddr::new([0xff, 0, 0, 0, 0, 0]);
         let new_key = LinkKey::new([0xdd; 16]);
-        security.store_link_key(StoredLinkKey::new(NEW, new_key));
+        security
+            .store_link_key(StoredLinkKey::new(NEW, new_key))
+            .unwrap();
 
         assert_eq!(security.link_keys().count(), MAX_STORED_LINK_KEYS);
         assert_eq!(
@@ -2387,22 +2674,28 @@ mod tests {
     fn a_non_bonded_key_is_evicted_before_a_bonded_one() {
         let mut security = manager();
         for index in 0..(MAX_STORED_LINK_KEYS as u8 - 1) {
-            security.store_link_key(StoredLinkKey::with_type(
-                BdAddr::new([index; 6]),
-                LinkKey::new([index; 16]),
-                LinkKeyType::AuthenticatedCombination,
-            ));
+            security
+                .store_link_key(StoredLinkKey::with_type(
+                    BdAddr::new([index; 6]),
+                    LinkKey::new([index + 1; 16]),
+                    LinkKeyType::AuthenticatedCombination,
+                ))
+                .unwrap();
         }
         let transient_addr = BdAddr::new([0xee; 6]);
-        security.store_link_key(
-            StoredLinkKey::new(transient_addr, LinkKey::new([0xee; 16])).with_bonded(false),
-        );
+        security
+            .store_link_key(
+                StoredLinkKey::new(transient_addr, LinkKey::new([0xee; 16])).with_bonded(false),
+            )
+            .unwrap();
         let newcomer = BdAddr::new([0xff; 6]);
-        security.store_link_key(StoredLinkKey::with_type(
-            newcomer,
-            LinkKey::new([0xff; 16]),
-            LinkKeyType::AuthenticatedCombination,
-        ));
+        security
+            .store_link_key(StoredLinkKey::with_type(
+                newcomer,
+                LinkKey::new([0xff; 16]),
+                LinkKeyType::AuthenticatedCombination,
+            ))
+            .unwrap();
 
         assert_eq!(security.link_key(transient_addr), None);
         assert!(security.link_key(BdAddr::new([0; 6])).is_some());
@@ -2414,10 +2707,12 @@ mod tests {
         let mut security = manager();
         let key = LinkKey::new([0x11; 16]);
         security.handle_event(&Event::LinkKeyNotification {
+            handle: None,
             addr: PEER,
             key,
             key_type: LinkKeyType::AuthenticatedCombination,
             bonded: true,
+            security: SecurityState::NONE,
         });
 
         security.on_connected(handle());
@@ -2510,45 +2805,27 @@ mod tests {
     }
 
     #[test]
-    fn authentication_failure_moves_to_failed_and_queues_a_disconnect() {
+    fn authentication_failure_notifies_and_disconnects_after_three_attempts() {
         let handle = handle();
         let mut security = manager();
         security.on_connected(handle);
         assert_eq!(security.stage(), SecurityStage::Authenticating);
 
-        security.handle_event(&Event::AuthenticationComplete {
-            handle: Some(handle),
-            addr: PEER,
-            status: Status::SUCCESS,
-            security: level_two_state(),
-        });
-        assert_eq!(
-            security.poll_notice(),
-            Some(SecurityNotice::AuthenticationComplete {
+        for attempt in 0..MAX_AUTH_FAILURE_ATTEMPTS {
+            if attempt > 0 {
+                security.retry_authentication().unwrap();
+            }
+            security.handle_event(&Event::AuthenticationComplete {
                 handle: Some(handle),
                 addr: PEER,
-                status: Status::SUCCESS,
-            })
-        );
-        assert_eq!(security.stage(), SecurityStage::Encrypting);
-
-        security.handle_event(&Event::EncryptionChanged {
-            handle,
-            status: Status::SUCCESS,
-            encryption: EncryptionEnabled::OnAesCcm,
-            key_size: Some(16),
-            security: level_two_encrypted_state(16),
-        });
-        assert!(security.is_ready());
-
-        security.on_connected(handle);
-        security.handle_event(&Event::AuthenticationComplete {
-            handle: Some(handle),
-            addr: PEER,
-            status: Status::AUTHENTICATION_FAILURE,
-            security: SecurityState::NONE,
-        });
-        assert!(security.failed());
+                status: Status::AUTHENTICATION_FAILURE,
+                security: SecurityState::NONE,
+            });
+            assert!(security.failed());
+            if attempt + 1 < MAX_AUTH_FAILURE_ATTEMPTS {
+                assert_eq!(security.pop_action(), None);
+            }
+        }
         assert_eq!(
             security.pop_action(),
             Some(SecurityAction::Disconnect {
@@ -2559,15 +2836,319 @@ mod tests {
     }
 
     #[test]
+    fn duplicate_failure_completions_count_as_one_attempt() {
+        let handle = handle();
+        let mut security = manager();
+        security.on_connected(handle);
+
+        // `Simple Pairing Complete` and `Authentication Complete` can both
+        // report the same failed attempt.
+        security.handle_event(&Event::SimplePairingComplete {
+            handle: Some(handle),
+            addr: PEER,
+            status: Status::AUTHENTICATION_FAILURE,
+            security: SecurityState::NONE,
+        });
+        security.handle_event(&Event::AuthenticationComplete {
+            handle: Some(handle),
+            addr: PEER,
+            status: Status::AUTHENTICATION_FAILURE,
+            security: SecurityState::NONE,
+        });
+        assert_eq!(security.authentication_failure_count(PEER), 1);
+    }
+
+    #[test]
+    fn reinitiate_policy_retries_only_non_bonded_failures() {
+        let handle = handle();
+        let policy = SecurityPolicy {
+            authentication_failure: AuthenticationFailurePolicy::Reinitiate,
+            ..SecurityPolicy::default()
+        };
+
+        let mut security = SecurityManager::with_policy(policy);
+        security.on_connected(handle);
+        security.handle_event(&Event::AuthenticationComplete {
+            handle: Some(handle),
+            addr: PEER,
+            status: Status::AUTHENTICATION_FAILURE,
+            security: SecurityState::NONE,
+        });
+        assert!(security.failed());
+        assert!(security.reinitiate_authentication);
+        assert_eq!(security.pop_action(), None);
+
+        // A bonded peer is only reported, never retried automatically.
+        let mut bonded = SecurityManager::with_policy(policy);
+        bonded
+            .store_link_key(StoredLinkKey::with_type(
+                PEER,
+                LinkKey::new([0x5a; 16]),
+                LinkKeyType::AuthenticatedCombination,
+            ))
+            .unwrap();
+        bonded.on_connected(handle);
+        bonded.handle_event(&Event::AuthenticationComplete {
+            handle: Some(handle),
+            addr: PEER,
+            status: Status::AUTHENTICATION_FAILURE,
+            security: SecurityState::NONE,
+        });
+        assert!(bonded.failed());
+        assert!(!bonded.reinitiate_authentication);
+    }
+
+    #[test]
+    fn zero_link_keys_are_rejected_by_the_store_and_notification() {
+        let mut security = manager();
+        let zero = LinkKey::new([0; 16]);
+        assert_eq!(
+            security.store_link_key(StoredLinkKey::new(PEER, zero)),
+            Err(Error::InvalidParameter)
+        );
+        assert!(security.link_key(PEER).is_none());
+
+        security.handle_event(&Event::LinkKeyNotification {
+            handle: Some(handle()),
+            addr: PEER,
+            key: zero,
+            key_type: LinkKeyType::AuthenticatedCombination,
+            bonded: true,
+            security: SecurityState::NONE,
+        });
+        assert!(security.link_key(PEER).is_none());
+        assert_eq!(security.poll_notice(), None);
+    }
+
+    #[test]
+    fn non_retryable_action_failures_are_reported_as_notices() {
+        let now = Instant::ZERO;
+        let handle = handle();
+        let mut security = manager();
+        let mut stack = crate::DefaultHost::new(crate::HostConfig::default());
+        security.on_connected(handle);
+        security.handle_event(&Event::LinkKeyRequest {
+            addr: PEER,
+            remote_supports_ssp: None,
+        });
+        assert_eq!(
+            security.poll_notice(),
+            Some(SecurityNotice::LinkKeyRequest { addr: PEER })
+        );
+        // The uninitialized host rejects the reply with `NotInitialized`.
+        security.service(now, &mut stack);
+        assert!(matches!(
+            security.poll_notice(),
+            Some(SecurityNotice::ActionFailed {
+                addr: Some(addr),
+                action: SecurityAction::RejectLinkKey { .. },
+                error: Error::NotInitialized,
+            }) if addr == PEER
+        ));
+    }
+
+    #[test]
+    fn prompt_expiry_clears_a_deferred_interaction() {
+        let policy = SecurityPolicy {
+            user_confirmation: UserConfirmationPolicy::Deferred,
+            passkey: PasskeyPolicy::Deferred,
+            ..SecurityPolicy::default()
+        };
+        let mut security = SecurityManager::with_policy(policy);
+
+        security.handle_event(&Event::UserConfirmationRequest {
+            addr: PEER,
+            numeric_value: 123_456,
+        });
+        security.handle_event(&Event::SecurityReplyFailed {
+            addr: PEER,
+            kind: SecurityRequestKind::UserConfirmation,
+            status: Status::HOST_TIMEOUT,
+            prompt_available: false,
+        });
+        assert_eq!(
+            security.confirm_user_confirmation(PEER, true),
+            Err(Error::NotFound)
+        );
+        assert!(matches!(
+            security.poll_notice(),
+            Some(SecurityNotice::UserConfirmation { .. })
+        ));
+        assert!(matches!(
+            security.poll_notice(),
+            Some(SecurityNotice::ReplyFailed {
+                prompt_available: false,
+                ..
+            })
+        ));
+
+        security.handle_event(&Event::UserPasskeyRequest { addr: PEER });
+        security.handle_event(&Event::SecurityReplyFailed {
+            addr: PEER,
+            kind: SecurityRequestKind::UserPasskey,
+            status: Status::HOST_TIMEOUT,
+            prompt_available: false,
+        });
+        assert_eq!(
+            security.enter_passkey(PEER, Passkey::new(42).unwrap()),
+            Err(Error::NotFound)
+        );
+    }
+
+    #[test]
+    fn failed_key_size_query_fails_closed_instead_of_waiting_in_encrypting() {
+        let handle = handle();
+        let mut security = manager();
+        security.on_connected(handle);
+        security.handle_event(&Event::AuthenticationComplete {
+            handle: Some(handle),
+            addr: PEER,
+            status: Status::SUCCESS,
+            security: level_two_state(),
+        });
+        assert_eq!(security.stage(), SecurityStage::Encrypting);
+
+        security.handle_event(&Event::EncryptionChanged {
+            handle,
+            status: Status::INSUFFICIENT_SECURITY,
+            encryption: EncryptionEnabled::OnAesCcm,
+            key_size: None,
+            security: level_two_encrypted_state(0),
+        });
+        assert_eq!(security.stage(), SecurityStage::Failed);
+        assert!(!security.is_ready());
+
+        // A later successful size report lets the link become ready again.
+        security.handle_event(&Event::EncryptionChanged {
+            handle,
+            status: Status::SUCCESS,
+            encryption: EncryptionEnabled::OnAesCcm,
+            key_size: Some(16),
+            security: level_two_encrypted_state(16),
+        });
+        assert_eq!(security.stage(), SecurityStage::Ready);
+        assert!(security.is_ready());
+    }
+
+    #[test]
+    fn per_peer_requirements_do_not_leak_to_other_addresses() {
+        use bt_core::addr::Role;
+        const OTHER: BdAddr = BdAddr::new([0x01, 0x02, 0x03, 0x04, 0x05, 0x06]);
+        let handle = handle();
+        let mut security = manager().with_level(SecurityLevel::Level2);
+        security.handle_event(&Event::Connected {
+            handle,
+            addr: PEER,
+            role: Role::Central,
+            encryption: EncryptionEnabled::Off,
+        });
+        security.handle_event(&Event::SecurityRequired {
+            handle,
+            addr: PEER,
+            psm: 0x0019,
+            requirements: SecurityRequirements::at_level(SecurityLevel::Level3),
+        });
+        let key = LinkKey::new([0x44; 16]);
+        for addr in [PEER, OTHER] {
+            security
+                .store_link_key(StoredLinkKey::with_type(
+                    addr,
+                    key,
+                    LinkKeyType::UnauthenticatedCombination,
+                ))
+                .unwrap();
+        }
+
+        // The tracked peer's Level 3 requirement rejects its weak key.
+        security.handle_event(&Event::LinkKeyRequest {
+            addr: PEER,
+            remote_supports_ssp: None,
+        });
+        assert_eq!(
+            security.pop_action(),
+            Some(SecurityAction::RejectLinkKey {
+                addr: PEER,
+                require_mitm: true,
+            })
+        );
+        // Another peer keeps the configured Level 2 policy and is accepted.
+        security.handle_event(&Event::LinkKeyRequest {
+            addr: OTHER,
+            remote_supports_ssp: None,
+        });
+        assert_eq!(
+            security.pop_action(),
+            Some(SecurityAction::ReplyLinkKey {
+                addr: OTHER,
+                key,
+                key_type: Some(LinkKeyType::UnauthenticatedCombination),
+            })
+        );
+    }
+
+    #[test]
+    fn link_key_notification_refreshes_tracked_security_state() {
+        let handle = handle();
+        let mut security = manager().with_level(SecurityLevel::Level3);
+        security.on_connected(handle);
+        let strong = SecurityState {
+            authenticated: true,
+            encryption: EncryptionEnabled::OnAesCcm,
+            mitm_protected: true,
+            key_size: 16,
+            bonded: true,
+            key_type: Some(LinkKeyType::AuthenticatedCombination),
+            remote_supports_ssp: None,
+        };
+        security.handle_event(&Event::AuthenticationComplete {
+            handle: Some(handle),
+            addr: PEER,
+            status: Status::SUCCESS,
+            security: strong,
+        });
+        assert!(security.is_ready());
+
+        // A controller-initiated changed key downgrades the link.
+        let weak = SecurityState {
+            mitm_protected: false,
+            key_type: Some(LinkKeyType::UnauthenticatedCombination),
+            ..strong
+        };
+        security.handle_event(&Event::LinkKeyNotification {
+            handle: Some(handle),
+            addr: PEER,
+            key: LinkKey::new([0x22; 16]),
+            key_type: LinkKeyType::ChangedCombination,
+            bonded: true,
+            security: weak,
+        });
+        assert!(security.failed());
+        assert!(!security.is_ready());
+
+        // A later authenticated key upgrades it again.
+        security.handle_event(&Event::LinkKeyNotification {
+            handle: Some(handle),
+            addr: PEER,
+            key: LinkKey::new([0x33; 16]),
+            key_type: LinkKeyType::AuthenticatedCombination,
+            bonded: true,
+            security: strong,
+        });
+        assert!(security.is_ready());
+    }
+
+    #[test]
     fn disconnect_clears_the_link_state_and_keeps_stored_keys() {
         let handle = handle();
         let mut security = manager();
         let key = LinkKey::new([0x11; 16]);
         security.handle_event(&Event::LinkKeyNotification {
+            handle: None,
             addr: PEER,
             key,
             key_type: LinkKeyType::AuthenticatedCombination,
             bonded: true,
+            security: SecurityState::NONE,
         });
         security.on_connected(handle);
         security.handle_event(&Event::AuthenticationComplete {
@@ -2843,6 +3424,7 @@ mod tests {
         security.on_connected(handle());
         security.handle_event(&Event::SecurityRequired {
             handle: other,
+            addr: PEER,
             psm: 1,
             requirements: SecurityRequirements::authenticated(),
         });
@@ -2881,6 +3463,7 @@ mod tests {
         let requirements = SecurityRequirements::encrypted();
         security.handle_event(&Event::SecurityRequired {
             handle,
+            addr: PEER,
             psm: 0x0019,
             requirements,
         });
@@ -3074,11 +3657,13 @@ mod tests {
         let handle = handle();
         let key = LinkKey::new([0xa1; 16]);
         let mut security = manager().with_level(SecurityLevel::Level3);
-        security.store_link_key(StoredLinkKey::with_type(
-            PEER,
-            key,
-            LinkKeyType::AuthenticatedCombination,
-        ));
+        security
+            .store_link_key(StoredLinkKey::with_type(
+                PEER,
+                key,
+                LinkKeyType::AuthenticatedCombination,
+            ))
+            .unwrap();
         security.on_connected(handle);
 
         // Reusing a bond reports neither the key type nor MITM protection; the
@@ -3117,6 +3702,7 @@ mod tests {
         // A service asks for Level 3 while the link only proved Level 2.
         security.handle_event(&Event::SecurityRequired {
             handle,
+            addr: PEER,
             psm: 0x0019,
             requirements: SecurityRequirements::at_level(SecurityLevel::Level3),
         });

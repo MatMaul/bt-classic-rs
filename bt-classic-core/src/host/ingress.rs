@@ -723,6 +723,7 @@ impl<
                 addr: request.addr,
                 kind: request.kind,
                 status: Status::HOST_TIMEOUT,
+                prompt_available: false,
             });
         }
 

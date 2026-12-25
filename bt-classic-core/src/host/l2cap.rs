@@ -91,8 +91,14 @@ impl<
             .ok_or(Error::NotFound)?;
         if !requirements.is_satisfied_by(security) {
             let owner = self.l2cap.psm_owner(psm.get());
+            let addr = self
+                .gap
+                .connection(handle)
+                .map(|connection| connection.addr)
+                .unwrap_or(BdAddr::NULL);
             self.push_event(EventMeta::SecurityRequired {
                 handle,
+                addr,
                 psm: psm.get(),
                 requirements,
                 owner,

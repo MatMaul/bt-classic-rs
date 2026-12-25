@@ -105,15 +105,20 @@ impl<
 
     /// Continues [`SecurityConfig::auto_security`] after authentication
     /// completes by enabling encryption when the policy requires it.
+    ///
+    /// Called from every completion that establishes authentication:
+    /// `Authentication Complete`, `Simple Pairing Complete`, and
+    /// `Link Key Notification`. An outstanding security procedure (for
+    /// example an initiator still waiting for `Authentication Complete`)
+    /// keeps encryption from starting early.
     pub(super) fn continue_auto_security(&mut self, handle: ConnHandle, status: Status) {
         if !status.is_success() || !self.config.security.auto_security.requires_encryption() {
             return;
         }
-        if self
-            .gap
-            .connection(handle)
-            .is_some_and(|connection| connection.security.encrypted())
-        {
+        let Some(connection) = self.gap.connection(handle) else {
+            return;
+        };
+        if connection.security.encrypted() || connection.security_procedure.is_some() {
             return;
         }
         let now = self.now;
@@ -1070,11 +1075,18 @@ impl<
             text("addr"),
             hex(&addr.octets())
         );
+        let security = self
+            .gap
+            .connection_by_addr(addr)
+            .map(|connection| connection.security)
+            .unwrap_or_default();
         self.push_event(EventMeta::LinkKeyNotification {
+            handle,
             addr,
             key,
             key_type,
             bonded,
+            security,
         });
         if mismatch {
             self.push_event(EventMeta::SecurityMismatch {
@@ -1087,11 +1099,26 @@ impl<
 
         // The pairing attempt is complete. Drop the SSP parameters now that
         // both `Simple Pairing Complete` and `Link Key Notification` have been
-        // consumed, regardless of their order.
+        // consumed, regardless of their order. A peer-initiated authentication
+        // has no following `Authentication Complete`, so a successful key
+        // notification also ends that wait.
         if let Some(connection) = self.gap.connection_mut_by_addr(addr) {
+            if matches!(
+                connection.security_procedure,
+                Some(SecurityProcedure::AwaitPeerAuthentication { .. })
+            ) {
+                connection.security_procedure = None;
+            }
+            connection.oob_reinitiate = false;
             connection.clear_pairing_attempt();
         }
         self.consume_pairing_authentication_requirements(addr);
+        if let Some(handle) = handle {
+            // Responder-side pairing can complete with no `Authentication
+            // Complete` event (Vol 4 Part E §7.7.6), so continue the automatic
+            // encryption policy from the key notification as well.
+            self.continue_auto_security(handle, Status::SUCCESS);
+        }
     }
 
     /// Discards the per-peer OOB authentication data after a failed pairing
@@ -1130,6 +1157,23 @@ impl<
             .gap
             .connection_by_addr(addr)
             .map(|connection| connection.handle);
+        let (oob_in_use, local_initiated) = self
+            .gap
+            .connection_by_addr(addr)
+            .map(|connection| {
+                (
+                    connection
+                        .local_oob_data_present
+                        .is_some_and(|present| present != OobDataPresent::NONE)
+                        || connection.remote_oob_data_present
+                        || self.reported_oob_data_present_for(addr) != OobDataPresent::NONE,
+                    matches!(
+                        connection.security_procedure,
+                        Some(SecurityProcedure::Authenticate { .. })
+                    ),
+                )
+            })
+            .unwrap_or((false, false));
         if !status.is_success() {
             // Vol 3 Part C §5.2.2.7: a failed Secure Simple Pairing attempt
             // discards the OOB data that was in use, so a retry uses the
@@ -1150,11 +1194,19 @@ impl<
             connection.security.authenticated = status.is_success();
             if !status.is_success() {
                 connection.security.mitm_protected = false;
+                // Vol 3 Part C §5.2.2.7: when OOB data was in use, the device
+                // that initiated authentication shall re-initiate it so the
+                // next attempt falls back to the in-band association model.
+                // Defer the new `Authentication Requested` until the failed
+                // authentication procedure completes.
+                connection.oob_reinitiate = oob_in_use && local_initiated;
                 // The pairing attempt failed, so no `Link Key Notification`
                 // will consume its SSP parameters. Clear them now so a retry
                 // is never judged against the failed attempt's capabilities or
                 // requirements.
                 connection.clear_pairing_attempt();
+            } else {
+                connection.oob_reinitiate = false;
             }
             // On success the SSP parameters are retained until the following
             // `Link Key Notification` consumes them: Vol 4 Part E §7.7.24 and
@@ -1225,6 +1277,13 @@ impl<
             status,
             security,
         });
+        if let Some(handle) = handle {
+            // A responder never receives `Authentication Complete` (Vol 4 Part
+            // E §7.7.6), so the successful pairing phase itself must advance
+            // the automatic encryption policy. `continue_auto_security` waits
+            // while an initiator's authentication procedure is still pending.
+            self.continue_auto_security(handle, status);
+        }
     }
 
     pub(super) fn handle_authentication_complete(&mut self, status: Status, handle: ConnHandle) {
@@ -1236,10 +1295,24 @@ impl<
         // An IO capability exchange was recorded for this link only when Secure
         // Simple Pairing was attempted, so a failure here may end an OOB
         // pairing attempt. Legacy authentication leaves these at their defaults.
-        let ssp_attempted = self
+        let (ssp_attempted, oob_in_use, local_initiated) = self
             .gap
             .connection(handle)
-            .is_some_and(Connection::ssp_attempted);
+            .map(|connection| {
+                (
+                    connection.ssp_attempted(),
+                    connection
+                        .local_oob_data_present
+                        .is_some_and(|present| present != OobDataPresent::NONE)
+                        || connection.remote_oob_data_present
+                        || connection.oob_reinitiate,
+                    matches!(
+                        connection.security_procedure,
+                        Some(SecurityProcedure::Authenticate { .. })
+                    ),
+                )
+            })
+            .unwrap_or((false, false, false));
         if let Some(connection) = self.gap.connection_mut(handle) {
             connection.security.authenticated = status.is_success();
             // Derive MITM protection from the effective key type. Reusing an
@@ -1280,6 +1353,8 @@ impl<
                 self.discard_oob_data_after_pairing_failure(addr);
             }
             if let Some(connection) = self.gap.connection_mut(handle) {
+                connection.oob_reinitiate =
+                    connection.oob_reinitiate || (local_initiated && oob_in_use);
                 connection.clear_pairing_attempt();
             }
             if addr != BdAddr::NULL {
@@ -1291,6 +1366,8 @@ impl<
                 .l2cap
                 .security_failed(handle, ConnectionResult::SecurityBlock);
             self.push_l2cap_effects(effects);
+        } else if let Some(connection) = self.gap.connection_mut(handle) {
+            connection.oob_reinitiate = false;
         }
         if status.is_success() {
             info!(
@@ -1317,6 +1394,37 @@ impl<
             status,
             security,
         });
+        if !status.is_success() {
+            self.maybe_reinitiate_oob_authentication(handle);
+        }
+    }
+
+    /// Starts the mandatory in-band retry after a failed OOB pairing.
+    ///
+    /// Vol 3 Part C §5.2.2.7: the device that originally initiated
+    /// authentication re-initiates it after discarding the OOB data. The
+    /// pairing attempt has already been failed and its parameters cleared, so
+    /// the next attempt advertises OOB not present and uses the in-band
+    /// association model.
+    fn maybe_reinitiate_oob_authentication(&mut self, handle: ConnHandle) {
+        let Some(connection) = self.gap.connection_mut(handle) else {
+            return;
+        };
+        if !connection.oob_reinitiate {
+            return;
+        }
+        connection.oob_reinitiate = false;
+        if connection.disconnecting {
+            return;
+        }
+        let now = self.now;
+        if self.authenticate(now, handle).is_err() {
+            debug!(
+                "security",
+                "oob fallback authentication not started",
+                u16("handle", handle.raw())
+            );
+        }
     }
 
     pub(super) fn handle_encryption_change(
@@ -1381,9 +1489,49 @@ impl<
         });
         if query_key_size {
             // Append to the command queue; the scheduler keeps the single
-            // in-flight slot and any security-sensitive command ahead of it.
-            let _ = self.enqueue_encryption_key_size_query(handle);
+            // in-flight slot and any security-sensitive command ahead of it. A
+            // query that cannot be queued at all is reported as failed so a
+            // security manager does not wait forever for a size that will
+            // never arrive.
+            match self.enqueue_encryption_key_size_query(handle) {
+                Ok(()) | Err(Error::WouldBlock) => {}
+                Err(_) => {
+                    self.report_key_size_query_failure(handle, Status::MEMORY_CAPACITY_EXCEEDED)
+                }
+            }
         }
+    }
+
+    /// Reports a failed or unusable `Read Encryption Key Size` result.
+    ///
+    /// Vol 3 Part C §5.2.2.8 requires checking the key size once encryption is
+    /// enabled. When the query fails or returns an unusable value the link
+    /// stays encrypted with an unknown size; the failure is surfaced through
+    /// `Event::EncryptionChanged` so a security manager can fail closed instead
+    /// of waiting for a size that will never be reported. A query for a link
+    /// whose size is already known (for example an on-demand refresh) does not
+    /// discard that known value.
+    pub(super) fn report_key_size_query_failure(&mut self, handle: ConnHandle, status: Status) {
+        let Some(connection) = self.gap.connection(handle) else {
+            return;
+        };
+        if !connection.security.encrypted() || connection.security.key_size != 0 {
+            return;
+        }
+        let security = connection.security;
+        warn!(
+            "security",
+            "encryption key size unavailable",
+            u16("handle", handle.raw()),
+            u8("status", status.raw())
+        );
+        self.push_event(EventMeta::EncryptionChanged {
+            handle,
+            status,
+            encryption: security.encryption,
+            key_size: None,
+            security,
+        });
     }
 
     /// Applies a `Read Encryption Key Size` command completion.
@@ -1392,7 +1540,13 @@ impl<
         expected: ConnHandle,
         params: &[u8],
     ) -> Result<(), Error> {
-        let complete = event::ReadEncryptionKeySizeComplete::parse(params)?;
+        let complete = match event::ReadEncryptionKeySizeComplete::parse(params) {
+            Ok(complete) => complete,
+            Err(_) => {
+                self.report_key_size_query_failure(expected, Status::HOST_PROTOCOL_ERROR);
+                return Ok(());
+            }
+        };
         if !complete.status.is_success() {
             debug!(
                 "security",
@@ -1400,6 +1554,7 @@ impl<
                 u16("handle", expected.raw()),
                 u8("status", complete.status.raw())
             );
+            self.report_key_size_query_failure(expected, complete.status);
             return Ok(());
         }
         if complete.handle != expected {
@@ -1409,6 +1564,7 @@ impl<
                 u16("expected", expected.raw()),
                 u16("returned", complete.handle.raw())
             );
+            self.report_key_size_query_failure(expected, Status::HOST_PROTOCOL_ERROR);
             return Ok(());
         }
         let Some(key_size) = complete.key_size else {
@@ -1417,6 +1573,7 @@ impl<
                 "read encryption key size out of range",
                 u16("handle", expected.raw())
             );
+            self.report_key_size_query_failure(expected, Status::HOST_PROTOCOL_ERROR);
             return Ok(());
         };
         let Some(connection) = self.gap.connection_mut(expected) else {
@@ -1512,10 +1669,18 @@ impl<
     /// same failure itself only when no reply command is outstanding, so the
     /// outcome is reported exactly once.
     pub(super) fn fail_security_reply(&mut self, reply: SecurityReply, status: Status) {
-        let (addr, kind) = match reply {
-            SecurityReply::Request { addr, kind } | SecurityReply::Pairing { addr, kind } => {
-                (addr, kind)
+        let (addr, kind, prompt_available) = match reply {
+            SecurityReply::Request { addr, kind } => {
+                (addr, kind, self.gap.security_request(addr, kind).is_some())
             }
+            SecurityReply::Pairing { addr, kind } => (
+                addr,
+                kind,
+                self.gap
+                    .pending_pairing
+                    .iter()
+                    .any(|pending| pending.addr == addr),
+            ),
             SecurityReply::Untracked => {
                 warn!(
                     "security",
@@ -1533,7 +1698,12 @@ impl<
             u8("kind", security_request_kind_code(kind)),
             u8("status", status.raw())
         );
-        self.push_event(EventMeta::SecurityReplyFailed { addr, kind, status });
+        self.push_event(EventMeta::SecurityReplyFailed {
+            addr,
+            kind,
+            status,
+            prompt_available,
+        });
     }
 
     pub(super) fn emit_authentication_result(&mut self, handle: ConnHandle, status: Status) {
@@ -1547,9 +1717,13 @@ impl<
         {
             connection.security.authenticated = false;
             connection.security.mitm_protected = false;
+            connection.clear_pairing_attempt();
         }
         self.sync_l2cap_security(handle);
         if !status.is_success() {
+            if addr != BdAddr::NULL {
+                self.consume_pairing_authentication_requirements(addr);
+            }
             // The security procedure timed out; refuse any request that was
             // held pending on it instead of leaving the peer waiting.
             let effects = self
@@ -1568,6 +1742,9 @@ impl<
             status,
             security,
         });
+        if !status.is_success() {
+            self.maybe_reinitiate_oob_authentication(handle);
+        }
     }
 
     pub(super) fn emit_encryption_state(&mut self, handle: ConnHandle, status: Status) {
@@ -1678,6 +1855,7 @@ mod tests {
                     remote_io_capability: None,
                     remote_oob_data_present: false,
                     remote_authentication_requirements: AuthenticationRequirements::NONE,
+                    oob_reinitiate: false,
                     features: None,
                     extended_features: [None; MAX_FEATURE_PAGE as usize + 1],
                     max_feature_page: 0,
@@ -1751,6 +1929,7 @@ mod tests {
                 addr: link_addr(),
                 kind: SecurityRequestKind::LinkKey,
                 status: Status::COMMAND_DISALLOWED,
+                prompt_available: true,
             })
         );
         // The controller rejected the command, so the prompt is still around
@@ -1804,6 +1983,7 @@ mod tests {
                 addr: link_addr(),
                 kind: SecurityRequestKind::LinkKey,
                 status: Status::HOST_TIMEOUT,
+                prompt_available: true,
             })
         );
         assert!(
@@ -1840,6 +2020,7 @@ mod tests {
                 addr: link_addr(),
                 kind: SecurityRequestKind::LinkKey,
                 status: Status::HOST_TIMEOUT,
+                prompt_available: false,
             })
         );
         assert_eq!(host.next_deadline(), None);
@@ -3618,5 +3799,165 @@ mod tests {
             } => assert_eq!(oob_data_present, OobDataPresent::P192),
             other => panic!("unexpected command: {other:?}"),
         }
+    }
+
+    #[test]
+    fn responder_simple_pairing_complete_continues_auto_security() {
+        let mut host = ready_host_with(auto_security_config(SecurityRequirements::at_level(
+            SecurityLevel::Level2,
+        )));
+
+        host.handle_simple_pairing_complete(Status::SUCCESS, link_addr());
+
+        assert!(matches!(
+            host.poll_event(),
+            Some(Event::SimplePairingComplete {
+                handle: Some(handle),
+                status: Status::SUCCESS,
+                ..
+            }) if handle == link_handle()
+        ));
+        assert!(matches!(
+            host.poll_command(),
+            Some(Command::SetConnectionEncryption {
+                handle,
+                enable: true,
+            }) if handle == link_handle()
+        ));
+    }
+
+    #[test]
+    fn responder_link_key_notification_continues_auto_security() {
+        let mut host = ready_host_with(auto_security_config(SecurityRequirements::at_level(
+            SecurityLevel::Level2,
+        )));
+        host.gap
+            .connection_mut(link_handle())
+            .expect("connection")
+            .security_procedure = Some(SecurityProcedure::AwaitPeerAuthentication {
+            deadline: Instant::from_micros(1),
+        });
+
+        let key = LinkKey::new([0x44; 16]);
+        host.handle_link_key_notification(
+            link_addr(),
+            key,
+            LinkKeyType::UnauthenticatedCombination,
+        );
+
+        assert!(matches!(
+            host.poll_event(),
+            Some(Event::LinkKeyNotification {
+                handle: Some(handle),
+                security: SecurityState {
+                    authenticated: true,
+                    key_type: Some(LinkKeyType::UnauthenticatedCombination),
+                    ..
+                },
+                ..
+            }) if handle == link_handle()
+        ));
+        assert!(matches!(
+            host.poll_command(),
+            Some(Command::SetConnectionEncryption {
+                handle,
+                enable: true,
+            }) if handle == link_handle()
+        ));
+    }
+
+    #[test]
+    fn failed_key_size_query_reports_a_failure_event() {
+        let mut host = ready_host_with(HostConfig::default());
+
+        host.handle_encryption_change(
+            Status::SUCCESS,
+            link_handle(),
+            EncryptionEnabled::OnE0,
+            None,
+        );
+        assert!(matches!(
+            host.poll_event(),
+            Some(Event::EncryptionChanged { key_size: None, .. })
+        ));
+        let command = host.poll_command().expect("key size query");
+        assert!(matches!(command, Command::ReadEncryptionKeySize(_)));
+
+        host.handle_command_complete(1, command.opcode(), &[Status::INSUFFICIENT_SECURITY.raw()])
+            .unwrap();
+        assert!(matches!(
+            host.poll_event(),
+            Some(Event::EncryptionChanged {
+                handle,
+                status: Status::INSUFFICIENT_SECURITY,
+                encryption: EncryptionEnabled::OnE0,
+                key_size: None,
+                ..
+            }) if handle == link_handle()
+        ));
+        assert_eq!(host.security(link_handle()).unwrap().key_size, 0);
+    }
+
+    #[test]
+    fn failed_oob_pairing_reinitiates_local_authentication_in_band() {
+        let mut host = ready_host_with(config_with_oob());
+        assert!(!host.hci.secure_connections_host_support);
+
+        host.authenticate(Instant::ZERO, link_handle()).unwrap();
+        let command = host.poll_command().expect("authentication requested");
+        assert!(matches!(command, Command::AuthenticationRequested(_)));
+        host.handle_command_status(Status::SUCCESS, 1, command.opcode())
+            .unwrap();
+
+        host.handle_io_capability_request(link_addr());
+        assert_eq!(
+            host.poll_event(),
+            Some(Event::IoCapabilityRequest { addr: link_addr() })
+        );
+        host.reply_io_capability(link_addr(), IoCapabilities::DisplayOnly)
+            .unwrap();
+        let command = host.poll_command().expect("io capability reply");
+        host.handle_command_complete(1, command.opcode(), &[Status::SUCCESS.raw()])
+            .unwrap();
+        assert_eq!(
+            host.gap
+                .connection_by_addr(link_addr())
+                .unwrap()
+                .local_oob_data_present,
+            Some(OobDataPresent::P192)
+        );
+
+        host.handle_simple_pairing_complete(Status::AUTHENTICATION_FAILURE, link_addr());
+        assert!(matches!(
+            host.poll_event(),
+            Some(Event::SimplePairingComplete {
+                status: Status::AUTHENTICATION_FAILURE,
+                ..
+            })
+        ));
+        assert_eq!(
+            host.reported_oob_data_present_for(link_addr()),
+            OobDataPresent::NONE
+        );
+
+        host.handle_authentication_complete(Status::AUTHENTICATION_FAILURE, link_handle());
+        assert!(matches!(
+            host.poll_event(),
+            Some(Event::AuthenticationComplete {
+                status: Status::AUTHENTICATION_FAILURE,
+                ..
+            })
+        ));
+        assert!(matches!(
+            host.poll_command(),
+            Some(Command::AuthenticationRequested(handle)) if handle == link_handle()
+        ));
+        assert!(matches!(
+            host.gap
+                .connection(link_handle())
+                .expect("connection")
+                .security_procedure,
+            Some(SecurityProcedure::Authenticate { .. })
+        ));
     }
 }

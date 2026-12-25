@@ -2092,6 +2092,7 @@ mod tests {
                 Instant::ZERO,
                 &Event::SecurityRequired {
                     handle,
+                    addr: bt_core::addr::BdAddr::NULL,
                     psm: AVDTP_PSM,
                     requirements: SecurityRequirements::authenticated(),
                 },

@@ -47,7 +47,7 @@ impl HidHostApp {
     fn new(target: Option<BdAddr>, link_key: Option<LinkKey>) -> Result<Self, Error> {
         let mut security = security_manager("BT_HID_PIN");
         if let (Some(addr), Some(key)) = (target, link_key) {
-            security.store_link_key(StoredLinkKey::new(addr, key));
+            let _ = security.store_link_key(StoredLinkKey::new(addr, key));
         }
 
         Ok(Self {

@@ -295,6 +295,9 @@ pub(crate) struct Connection {
     /// not present.
     pub remote_oob_data_present: bool,
     pub remote_authentication_requirements: AuthenticationRequirements,
+    /// Whether a failed pairing with OOB data in use still owes the mandatory
+    /// in-band re-initiation (Vol 3 Part C §5.2.2.7).
+    pub oob_reinitiate: bool,
     pub features: Option<[u8; 8]>,
     /// Feature pages 0-2 from `Read Remote Extended Features`, indexed by
     /// page number. Page 0 duplicates [`Self::features`].
@@ -1053,6 +1056,7 @@ mod tests {
             remote_io_capability: None,
             remote_oob_data_present: false,
             remote_authentication_requirements: AuthenticationRequirements::NONE,
+            oob_reinitiate: false,
             features: None,
             extended_features: [None; MAX_FEATURE_PAGE as usize + 1],
             max_feature_page: 0,

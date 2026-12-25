@@ -369,6 +369,8 @@ pub enum Event<'a> {
     /// The application owns key persistence. The event never stores the key in
     /// the stack, and its `Debug` representation is redacted.
     LinkKeyNotification {
+        /// Connection handle when the link is known.
+        handle: Option<ConnHandle>,
         /// Remote address.
         addr: BdAddr,
         /// Generated link key.
@@ -381,6 +383,14 @@ pub enum Event<'a> {
         /// §5.2.2.3 Table 5.2); a bonded key should be retained by the
         /// application.
         bonded: bool,
+        /// The link's security state after recording the key and its type.
+        ///
+        /// A `Link Key Notification` can arrive without a following
+        /// `Authentication Complete` or `Encryption Change` (for example on
+        /// the responder or during a controller-initiated link-key change),
+        /// so carrying the snapshot lets `SecurityManager` refresh readiness
+        /// from the new key.
+        security: SecurityState,
     },
     /// The controller reported an unusable link key that the host rejected.
     ///
@@ -500,6 +510,10 @@ pub enum Event<'a> {
         /// size here.
         key_size: Option<u8>,
         /// The link's security state after the change.
+        ///
+        /// A failed `Read Encryption Key Size` query also reports its failure
+        /// through this event with the status that failed the query and the
+        /// key size left unknown (`None`).
         security: SecurityState,
     },
     /// An L2CAP service is waiting for link security.
@@ -514,6 +528,8 @@ pub enum Event<'a> {
     SecurityRequired {
         /// Connection handle.
         handle: ConnHandle,
+        /// Remote address of the link.
+        addr: BdAddr,
         /// Requested service PSM.
         psm: u16,
         /// Requirements that were not satisfied.
@@ -558,6 +574,13 @@ pub enum Event<'a> {
         /// Failure status reported by the controller (or a host-synthesized
         /// status such as `HOST_TIMEOUT`).
         status: Status,
+        /// Whether the controller prompt is still outstanding and can be
+        /// answered again.
+        ///
+        /// `false` when the prompt expired or was cleared (for example on
+        /// disconnect); `true` when only the reply command failed and the
+        /// prompt remains available for a retry.
+        prompt_available: bool,
     },
     /// A service record returned by an SDP client transaction.
     ///
@@ -1090,6 +1113,7 @@ mod tests {
         assert!(matches!(
             Event::SecurityRequired {
                 handle: HANDLE,
+                addr: BdAddr::NULL,
                 psm: 0x19,
                 requirements: SecurityRequirements::NONE,
             }

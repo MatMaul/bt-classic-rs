@@ -154,6 +154,7 @@ impl CoreRecord {
                 requirements,
             } => CoreEvent::SecurityRequired {
                 handle: *handle,
+                addr: BdAddr::NULL,
                 psm: 0,
                 requirements: *requirements,
             },

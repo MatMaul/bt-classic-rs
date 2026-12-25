@@ -406,8 +406,14 @@ impl<
                     requirements,
                     owner,
                 } => {
+                    let addr = self
+                        .gap
+                        .connection(handle)
+                        .map(|connection| connection.addr)
+                        .unwrap_or(BdAddr::NULL);
                     let _ = self.push_event(EventMeta::SecurityRequired {
                         handle,
+                        addr,
                         psm,
                         requirements,
                         owner,
@@ -688,10 +694,12 @@ pub(super) enum EventMeta {
         remote_supports_ssp: Option<bool>,
     },
     LinkKeyNotification {
+        handle: Option<ConnHandle>,
         addr: BdAddr,
         key: LinkKey,
         key_type: LinkKeyType,
         bonded: bool,
+        security: SecurityState,
     },
     LinkKeyRejected {
         handle: Option<ConnHandle>,
@@ -742,6 +750,7 @@ pub(super) enum EventMeta {
     },
     SecurityRequired {
         handle: ConnHandle,
+        addr: BdAddr,
         psm: u16,
         requirements: SecurityRequirements,
         owner: OwnerId,
@@ -756,6 +765,7 @@ pub(super) enum EventMeta {
         addr: BdAddr,
         kind: SecurityRequestKind,
         status: Status,
+        prompt_available: bool,
     },
     SdpServiceRecord {
         handle: ConnHandle,
@@ -1020,15 +1030,19 @@ impl EventMeta {
                 remote_supports_ssp,
             }),
             Self::LinkKeyNotification {
+                handle,
                 addr,
                 key,
                 key_type,
                 bonded,
+                security,
             } => Some(Event::LinkKeyNotification {
+                handle,
                 addr,
                 key,
                 key_type,
                 bonded,
+                security,
             }),
             Self::LinkKeyRejected {
                 handle,
@@ -1091,11 +1105,13 @@ impl EventMeta {
             }),
             Self::SecurityRequired {
                 handle,
+                addr,
                 psm,
                 requirements,
                 owner: _,
             } => Some(Event::SecurityRequired {
                 handle,
+                addr,
                 psm,
                 requirements,
             }),
@@ -1110,9 +1126,17 @@ impl EventMeta {
                 expected,
                 key_type,
             }),
-            Self::SecurityReplyFailed { addr, kind, status } => {
-                Some(Event::SecurityReplyFailed { addr, kind, status })
-            }
+            Self::SecurityReplyFailed {
+                addr,
+                kind,
+                status,
+                prompt_available,
+            } => Some(Event::SecurityReplyFailed {
+                addr,
+                kind,
+                status,
+                prompt_available,
+            }),
             Self::SdpComplete {
                 handle,
                 owner: _,
@@ -1219,6 +1243,7 @@ mod tests {
             },
             EventMeta::SecurityRequired {
                 handle: handle(),
+                addr: BdAddr::NULL,
                 psm: 0x1001,
                 requirements: SecurityRequirements::NONE,
                 owner,

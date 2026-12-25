@@ -91,7 +91,7 @@ impl ComposedApp {
     fn new(target: Option<BdAddr>, link_key: Option<LinkKey>) -> Self {
         let mut security = security_manager("BT_AUDIO_PIN");
         if let (Some(addr), Some(key)) = (target, link_key) {
-            security.store_link_key(StoredLinkKey::new(addr, key));
+            let _ = security.store_link_key(StoredLinkKey::new(addr, key));
         }
 
         let mut config = Config::default();

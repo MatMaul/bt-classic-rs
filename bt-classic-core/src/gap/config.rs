@@ -102,10 +102,13 @@ pub struct SecurityConfig {
     /// Part C §5.1.4's "initiate authentication after link establishment". It
     /// authenticates when [`SecurityRequirements::requires_authentication`] is
     /// true and, once authentication succeeds, enables encryption when
-    /// [`SecurityRequirements::requires_encryption`] is true. A requirement
-    /// that only needs encryption (for example [`SecurityRequirements::encrypted`])
-    /// requests encryption directly. The policy never retries and never
-    /// disconnects: failures surface through the usual
+    /// [`SecurityRequirements::requires_encryption`] is true. Authentication
+    /// is also recognized from a responder-side `Simple Pairing Complete` or
+    /// `Link Key Notification`, since a responder never receives
+    /// `Authentication Complete`. A requirement that only needs encryption (for
+    /// example [`SecurityRequirements::encrypted`]) requests encryption
+    /// directly. The policy never retries and never disconnects: failures
+    /// surface through the usual
     /// [`crate::Event::AuthenticationComplete`] and
     /// [`crate::Event::EncryptionChanged`] events for the application to act on,
     /// and the L2CAP PSM policy still blocks profiles from an unsecured link.

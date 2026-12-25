@@ -395,6 +395,7 @@ impl<
             remote_io_capability: None,
             remote_oob_data_present: false,
             remote_authentication_requirements: AuthenticationRequirements::NONE,
+            oob_reinitiate: false,
             features: None,
             extended_features: [None; MAX_FEATURE_PAGE as usize + 1],
             max_feature_page: 0,
@@ -444,12 +445,18 @@ impl<
         // the link already came up encrypted, ask for the mandatory key size so
         // the stored security state can satisfy key-size policies without
         // application action (Vol 3 Part C §5.2.2.8, Vol 4 Part E §7.5.7).
-        if security.encrypted() && self.enqueue_encryption_key_size_query(handle).is_err() {
-            debug!(
-                "security",
-                "automatic encryption key size query not queued",
-                u16("handle", handle.raw())
-            );
+        if security.encrypted() {
+            match self.enqueue_encryption_key_size_query(handle) {
+                Ok(()) | Err(Error::WouldBlock) => {}
+                Err(_) => {
+                    debug!(
+                        "security",
+                        "automatic encryption key size query not queued",
+                        u16("handle", handle.raw())
+                    );
+                    self.report_key_size_query_failure(handle, Status::MEMORY_CAPACITY_EXCEEDED);
+                }
+            }
         }
         info!(
             "gap",

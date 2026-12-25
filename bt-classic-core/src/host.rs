@@ -1930,6 +1930,7 @@ mod tests {
                 addr,
                 kind: crate::gap::SecurityRequestKind::LinkKey,
                 status: Status::HOST_TIMEOUT,
+                prompt_available: false,
             })
         );
     }
@@ -2103,6 +2104,7 @@ mod tests {
                 remote_io_capability: None,
                 remote_oob_data_present: false,
                 remote_authentication_requirements: AuthenticationRequirements::NONE,
+                oob_reinitiate: false,
                 features: None,
                 extended_features: [None; MAX_FEATURE_PAGE as usize + 1],
                 max_feature_page: 0,

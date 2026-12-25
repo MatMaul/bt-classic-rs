@@ -285,11 +285,29 @@ pub fn print_security_notice(notice: &SecurityNotice) {
         } => {
             println!("security required on {handle:?} for PSM {psm:#06x}: {requirements:?}");
         }
-        SecurityNotice::ReplyFailed { addr, kind, status } => {
-            println!(
-                "security reply failed for {addr} ({kind:?}): {status:?}; the prompt is still \
-                 outstanding and can be answered again"
-            );
+        SecurityNotice::ReplyFailed {
+            addr,
+            kind,
+            status,
+            prompt_available,
+        } => {
+            if *prompt_available {
+                println!(
+                    "security reply failed for {addr} ({kind:?}): {status:?}; the prompt is still \
+                     outstanding and can be answered again"
+                );
+            } else {
+                println!(
+                    "security prompt for {addr} ({kind:?}) is no longer available: {status:?}"
+                );
+            }
+        }
+        SecurityNotice::ActionFailed {
+            addr,
+            action,
+            error,
+        } => {
+            println!("security action {action:?} for {addr:?} failed: {error:?}");
         }
         SecurityNotice::AuthenticatedUnencrypted { handle, ready } => {
             println!(

@@ -156,6 +156,7 @@ pub use sdp::{
     Service, ServiceRecord, ServiceSet, Value,
 };
 pub use security::{
-    MAX_STORED_LINK_KEYS, PasskeyPolicy, SecurityAction, SecurityManager, SecurityNotice,
-    SecurityPolicy, SecurityStage, StoredLinkKey, UserConfirmationPolicy,
+    AuthenticationFailurePolicy, MAX_STORED_LINK_KEYS, PasskeyPolicy, SecurityAction,
+    SecurityManager, SecurityNotice, SecurityPolicy, SecurityStage, StoredLinkKey,
+    UserConfirmationPolicy,
 };

@@ -334,6 +334,8 @@ pub enum OwnedEvent {
     },
     /// The controller generated a link key.
     LinkKeyNotification {
+        /// Connection handle when the link is known.
+        handle: Option<ConnHandle>,
         /// Remote address.
         addr: BdAddr,
         /// Generated link key.
@@ -342,6 +344,8 @@ pub enum OwnedEvent {
         key_type: LinkKeyType,
         /// Whether either side requested bonding for this pairing.
         bonded: bool,
+        /// The link's security state after recording the key and its type.
+        security: SecurityState,
     },
     /// The controller reported an unusable link key that the host rejected.
     LinkKeyRejected {
@@ -432,6 +436,8 @@ pub enum OwnedEvent {
     SecurityRequired {
         /// Connection handle.
         handle: ConnHandle,
+        /// Remote address of the link.
+        addr: BdAddr,
         /// Requested service PSM.
         psm: u16,
         /// Requirements that were not satisfied.
@@ -458,6 +464,8 @@ pub enum OwnedEvent {
         kind: SecurityRequestKind,
         /// Failure status reported by the controller (or `HOST_TIMEOUT`).
         status: Status,
+        /// Whether the controller prompt is still outstanding.
+        prompt_available: bool,
     },
     /// A service record returned by an SDP client transaction.
     SdpServiceRecord {
@@ -681,15 +689,19 @@ impl Event<'_> {
                 remote_supports_ssp,
             },
             Self::LinkKeyNotification {
+                handle,
                 addr,
                 key,
                 key_type,
                 bonded,
+                security,
             } => OwnedEvent::LinkKeyNotification {
+                handle,
                 addr,
                 key,
                 key_type,
                 bonded,
+                security,
             },
             Self::LinkKeyRejected {
                 handle,
@@ -752,10 +764,12 @@ impl Event<'_> {
             },
             Self::SecurityRequired {
                 handle,
+                addr,
                 psm,
                 requirements,
             } => OwnedEvent::SecurityRequired {
                 handle,
+                addr,
                 psm,
                 requirements,
             },
@@ -770,9 +784,17 @@ impl Event<'_> {
                 expected,
                 key_type,
             },
-            Self::SecurityReplyFailed { addr, kind, status } => {
-                OwnedEvent::SecurityReplyFailed { addr, kind, status }
-            }
+            Self::SecurityReplyFailed {
+                addr,
+                kind,
+                status,
+                prompt_available,
+            } => OwnedEvent::SecurityReplyFailed {
+                addr,
+                kind,
+                status,
+                prompt_available,
+            },
             Self::SdpServiceRecord {
                 handle,
                 record_handle,

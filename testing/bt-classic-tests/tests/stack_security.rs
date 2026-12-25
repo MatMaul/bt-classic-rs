@@ -1,9 +1,10 @@
 mod support;
 
 use bt_classic_core::{
-    AssociationModel, ChannelState, DefaultHost, EncryptionEnabled, Event, HostConfig, OobData,
-    PsmPolicy, SecurityLevel, SecurityManager, SecurityNotice, SecurityRequestKind,
-    SecurityRequirements, SecurityStage, SecurityState, StoredLinkKey,
+    AssociationModel, AuthenticationFailurePolicy, ChannelState, DefaultHost, EncryptionEnabled,
+    Event, HostConfig, OobData, PsmPolicy, SecurityLevel, SecurityManager, SecurityNotice,
+    SecurityPolicy, SecurityRequestKind, SecurityRequirements, SecurityStage, SecurityState,
+    StoredLinkKey,
 };
 use bt_core::{
     AuthenticationRequirements, BdAddr, ClassOfDevice, ConnHandle, Duration, Error, Instant,
@@ -87,6 +88,7 @@ fn link_key_request_before_connection_is_answered_and_notified() {
             key: reported,
             key_type,
             bonded,
+            ..
         } => {
             assert_eq!(addr, PEER);
             assert_eq!(reported.as_bytes(), key.as_bytes());
@@ -95,10 +97,12 @@ fn link_key_request_before_connection_is_answered_and_notified() {
             let text = std::format!(
                 "{:?}",
                 Event::LinkKeyNotification {
+                    handle: None,
                     addr,
                     key: reported,
                     key_type,
                     bonded,
+                    security: SecurityState::NONE,
                 }
             );
             assert!(!text.contains("5a"), "{text}");
@@ -173,6 +177,7 @@ fn rejected_security_reply_is_reported_and_can_be_retried() {
             addr: PEER,
             kind: SecurityRequestKind::LinkKey,
             status: Status::COMMAND_DISALLOWED,
+            prompt_available: true,
         })
     );
 
@@ -1005,7 +1010,18 @@ fn failed_key_size_query_keeps_the_size_unknown() {
         op::READ_ENCRYPTION_KEY_SIZE,
         &[Status::INSUFFICIENT_SECURITY.raw()],
     );
-    assert_eq!(stack.poll_event(), None, "a failed query emits no update");
+    // The failed query is reported as an `EncryptionChanged` failure with the
+    // key size still unknown, so a security manager can fail closed.
+    assert!(matches!(
+        stack.poll_event(),
+        Some(Event::EncryptionChanged {
+            handle: event_handle,
+            status: Status::INSUFFICIENT_SECURITY,
+            encryption: EncryptionEnabled::OnAesCcm,
+            key_size: None,
+            ..
+        }) if event_handle == handle
+    ));
     assert_eq!(stack.security(handle).unwrap().key_size, 0);
     assert_eq!(stack.poll_command(), None, "the command slot is free again");
 }
@@ -1116,6 +1132,7 @@ fn encryption_requirement_blocks_until_link_is_encrypted() {
         stack.poll_event(),
         Some(Event::SecurityRequired {
             handle,
+            addr: PEER,
             psm: PSM,
             requirements,
         })
@@ -1138,6 +1155,7 @@ fn encryption_requirement_blocks_until_link_is_encrypted() {
         stack.poll_event(),
         Some(Event::SecurityRequired {
             handle,
+            addr: PEER,
             psm: PSM,
             requirements,
         })
@@ -1284,6 +1302,7 @@ fn security_prompt_expires_with_the_security_timeout() {
             addr: PEER,
             kind: SecurityRequestKind::LinkKey,
             status: Status::HOST_TIMEOUT,
+            prompt_available: false,
         })
     );
     assert_eq!(stack.next_deadline(), None);
@@ -1474,6 +1493,7 @@ fn psm_security_requirement_blocks_and_reports() {
         stack.poll_event(),
         Some(Event::SecurityRequired {
             handle,
+            addr: PEER,
             psm: PSM,
             requirements,
         })
@@ -1495,6 +1515,7 @@ fn psm_security_requirement_blocks_and_reports() {
         stack.poll_event(),
         Some(Event::SecurityRequired {
             handle,
+            addr: PEER,
             psm: PSM,
             requirements,
         })
@@ -1543,6 +1564,7 @@ fn inbound_security_request_is_blocked_after_authentication_failure() {
         stack.poll_event(),
         Some(Event::SecurityRequired {
             handle,
+            addr: PEER,
             psm: PSM,
             requirements,
         })
@@ -1930,7 +1952,7 @@ fn security_manager_waits_for_authentication_before_encrypting_after_pairing() {
 }
 
 #[test]
-fn security_manager_disconnects_after_authentication_failure() {
+fn security_manager_notifies_on_authentication_failure_without_disconnecting() {
     let now = Instant::from_micros(0);
     let controller = FakeController::default();
     let mut stack = initialized_with(&controller, HostConfig::default(), now);
@@ -1953,8 +1975,10 @@ fn security_manager_disconnects_after_authentication_failure() {
     security.handle_event(&event);
     assert!(security.failed());
 
+    // The default policy notifies the application and leaves the link up so
+    // it can decide whether to retry pairing or disconnect (GAP Table 5.2).
     security.service(now, &mut stack);
-    assert_eq!(poll_one(&mut stack).opcode(), op::DISCONNECT);
+    assert_eq!(stack.poll_command(), None);
 }
 
 #[test]
@@ -2009,6 +2033,7 @@ fn level_four_requirement_rejects_legacy_56_bit_and_accepts_p256_128_bit() {
         stack.poll_event(),
         Some(Event::SecurityRequired {
             handle,
+            addr: PEER,
             psm: PSM,
             requirements,
         })
@@ -2454,4 +2479,164 @@ fn auto_security_is_opt_in() {
     controller.command_status(&mut stack, now, command.opcode(), Status::SUCCESS);
     // With the default configuration no security command follows.
     assert!(stack.poll_command().is_none());
+}
+
+#[test]
+fn security_manager_rejects_a_late_answer_after_prompt_expiry() {
+    let now = Instant::from_micros(0);
+    let controller = FakeController::default();
+    let config = HostConfig {
+        security_timeout: Duration::from_millis(1_000),
+        ..HostConfig::default()
+    };
+    let mut stack = initialized_with(&controller, config, now);
+    let handle = ConnHandle::new(23).unwrap();
+    establish_link(&mut stack, &controller, now, handle, PEER);
+
+    let policy = SecurityPolicy {
+        user_confirmation: bt_classic_core::UserConfirmationPolicy::Deferred,
+        ..SecurityPolicy::default()
+    };
+    let mut security = SecurityManager::with_policy(policy);
+    security.on_connected(handle);
+
+    controller.user_confirmation_request(&mut stack, now, PEER, 123_456);
+    let event = stack.poll_event().expect("confirmation request");
+    security.handle_event(&event);
+    assert_eq!(
+        security.poll_notice(),
+        Some(SecurityNotice::UserConfirmation {
+            addr: PEER,
+            numeric_value: 123_456,
+        })
+    );
+
+    let expired = now.wrapping_add(Duration::from_millis(1_001));
+    stack.handle_timeout(expired);
+    let event = stack.poll_event().expect("prompt expiry");
+    assert!(matches!(
+        event,
+        Event::SecurityReplyFailed {
+            addr,
+            kind: SecurityRequestKind::UserConfirmation,
+            status: Status::HOST_TIMEOUT,
+            prompt_available: false,
+        } if addr == PEER
+    ));
+    security.handle_event(&event);
+
+    // The expired prompt is no longer answerable.
+    assert_eq!(
+        security.confirm_user_confirmation(PEER, true),
+        Err(Error::NotFound)
+    );
+    assert!(matches!(
+        security.poll_notice(),
+        Some(SecurityNotice::ReplyFailed {
+            prompt_available: false,
+            ..
+        })
+    ));
+}
+
+#[test]
+fn security_manager_fails_closed_when_the_key_size_query_fails() {
+    let now = Instant::from_micros(0);
+    let controller = FakeController::default();
+    let mut stack = initialized_with(&controller, HostConfig::default(), now);
+    let handle = ConnHandle::new(24).unwrap();
+    establish_link(&mut stack, &controller, now, handle, PEER);
+
+    let mut security = SecurityManager::new(PinCode::new(b"1234").unwrap());
+    security.on_connected(handle);
+    security.service(now, &mut stack);
+    assert_eq!(poll_one(&mut stack).opcode(), op::AUTHENTICATION_REQUESTED);
+    controller.command_status(
+        &mut stack,
+        now,
+        op::AUTHENTICATION_REQUESTED,
+        Status::SUCCESS,
+    );
+    controller.authentication_complete(&mut stack, now, Status::SUCCESS, handle);
+    let event = stack.poll_event().expect("authentication event");
+    security.handle_event(&event);
+
+    security.service(now, &mut stack);
+    assert_eq!(poll_one(&mut stack).opcode(), op::SET_CONNECTION_ENCRYPTION);
+    controller.command_status(
+        &mut stack,
+        now,
+        op::SET_CONNECTION_ENCRYPTION,
+        Status::SUCCESS,
+    );
+    controller.encryption_change(
+        &mut stack,
+        now,
+        Status::SUCCESS,
+        handle,
+        EncryptionEnabled::OnAesCcm,
+    );
+    let event = stack.poll_event().expect("encryption event");
+    security.handle_event(&event);
+    assert_eq!(security.stage(), SecurityStage::Encrypting);
+
+    let command = poll_one(&mut stack);
+    assert_eq!(command.opcode(), op::READ_ENCRYPTION_KEY_SIZE);
+    controller.command_complete(
+        &mut stack,
+        now,
+        command.opcode(),
+        &[Status::INSUFFICIENT_SECURITY.raw()],
+    );
+    let event = stack.poll_event().expect("key size query failure");
+    assert!(matches!(
+        event,
+        Event::EncryptionChanged {
+            handle: event_handle,
+            status: Status::INSUFFICIENT_SECURITY,
+            key_size: None,
+            ..
+        } if event_handle == handle
+    ));
+    security.handle_event(&event);
+
+    assert_eq!(security.stage(), SecurityStage::Failed);
+    assert!(!security.is_ready());
+}
+
+#[test]
+fn security_manager_reinitiates_authentication_after_a_non_bonded_failure() {
+    let now = Instant::from_micros(0);
+    let controller = FakeController::default();
+    let mut stack = initialized_with(&controller, HostConfig::default(), now);
+    let handle = ConnHandle::new(25).unwrap();
+    establish_link(&mut stack, &controller, now, handle, PEER);
+
+    let policy = SecurityPolicy {
+        authentication_failure: AuthenticationFailurePolicy::Reinitiate,
+        ..SecurityPolicy::default()
+    };
+    let mut security = SecurityManager::with_policy(policy);
+    security.on_connected(handle);
+    security.service(now, &mut stack);
+    assert_eq!(poll_one(&mut stack).opcode(), op::AUTHENTICATION_REQUESTED);
+    controller.command_status(
+        &mut stack,
+        now,
+        op::AUTHENTICATION_REQUESTED,
+        Status::SUCCESS,
+    );
+
+    controller.authentication_complete(&mut stack, now, Status::AUTHENTICATION_FAILURE, handle);
+    let event = stack.poll_event().expect("authentication failure");
+    security.handle_event(&event);
+    assert!(security.failed());
+
+    // Re-initiation is held by the authentication-failure backoff.
+    security.service(now, &mut stack);
+    assert_eq!(stack.poll_command(), None);
+    let later = now.wrapping_add(Duration::from_millis(1_000));
+    security.service(later, &mut stack);
+    assert_eq!(poll_one(&mut stack).opcode(), op::AUTHENTICATION_REQUESTED);
+    assert_eq!(security.stage(), SecurityStage::Authenticating);
 }

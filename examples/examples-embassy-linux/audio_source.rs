@@ -436,7 +436,7 @@ impl AudioSourceApp {
         if let (Some(addr), Some(key)) = (target, link_key) {
             // A key from a previous run lets the controller answer the
             // `LinkKey Request` without going through pairing again.
-            security.store_link_key(StoredLinkKey::new(addr, key));
+            let _ = security.store_link_key(StoredLinkKey::new(addr, key));
         }
         let mut hfp_config =
             HfpConfig::audio_gateway(bt_classic_hfp::ServerChannel::new(HFP_CHANNEL).unwrap())

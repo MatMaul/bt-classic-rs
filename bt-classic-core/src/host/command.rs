@@ -297,7 +297,9 @@ impl<
             }
             CommandContext::GapSecurity(reply) => self.fail_security_reply(reply, status),
             CommandContext::GapRoleDiscovery(_) => {}
-            CommandContext::GapReadEncryptionKeySize(_) => {}
+            CommandContext::GapReadEncryptionKeySize(handle) => {
+                self.report_key_size_query_failure(handle, status);
+            }
             CommandContext::ScoSetup { acl_handle } => {
                 if let Some(index) = self.sco.pending_setup_for_acl(acl_handle) {
                     let pending = self.sco.pending_setups.swap_remove(index);
@@ -474,6 +476,13 @@ impl<
                     // the assumed role usable.
                     self.finish_role_discovery(handle, None, status);
                 }
+                CommandContext::GapReadEncryptionKeySize(handle) => {
+                    // `Read Encryption Key Size` uses `Command Complete`.
+                    // A `Command Status` success leaves the key size unknown,
+                    // so report the query as failed rather than waiting for a
+                    // completion that will not arrive.
+                    self.report_key_size_query_failure(handle, Status::HOST_PROTOCOL_ERROR);
+                }
                 // `Disconnect` carries no return parameters in `Command Status`;
                 // the link is gone only once the separate completion event
                 // arrives. Start its deadline now so a lost completion cannot
@@ -596,7 +605,9 @@ impl<
             CommandContext::GapRoleDiscovery(handle) => {
                 self.finish_role_discovery(handle, None, status)
             }
-            CommandContext::GapReadEncryptionKeySize(_) => {}
+            CommandContext::GapReadEncryptionKeySize(handle) => {
+                self.report_key_size_query_failure(handle, status);
+            }
             CommandContext::ScoSetup { acl_handle } => {
                 if let Some(index) = self.sco.pending_setup_for_acl(acl_handle) {
                     let pending = self.sco.pending_setups.swap_remove(index);

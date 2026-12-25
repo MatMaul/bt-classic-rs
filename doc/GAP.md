@@ -254,15 +254,27 @@ stored-key check can select the correct Table 5.8 column.
 - The requirements advertised in `IO Capability Request Reply` are retained on
   the link, so the MITM Protection Required verification still runs after a
   one-shot `request_mitm_protection` override has been consumed.
-- `Link Key Notification` is emitted so the application can persist the key.
-  An all-zero (NULL) link key is never reported: the host emits
-  `Event::LinkKeyRejected`, records no bond, and disconnects the link with
-  `Authentication Failure` (the BR/EDR PIN-pairing downgrade of
-  CVE-2020-26555, matching Linux's `hci_link_key_notify_evt`).
+- `Link Key Notification` is emitted with the generated key, its type, the
+  bonding flag, the connection handle when the link is known, and the updated
+  `SecurityState` snapshot, so the application can persist the key and a
+  `SecurityManager` can refresh readiness even when no later `Authentication
+  Complete` or `Encryption Change` follows (for example on the responder or a
+  controller-initiated key change). An all-zero (NULL) link key is never
+  reported: the host emits `Event::LinkKeyRejected`, records no bond, and
+  disconnects the link with `Authentication Failure` (the BR/EDR PIN-pairing
+  downgrade of CVE-2020-26555, matching Linux's
+  `hci_link_key_notify_evt`).
 - Simple Pairing completion updates state and emits `Event::SimplePairingComplete`;
   the HCI `Authentication Complete` event emits `Event::AuthenticationComplete`,
   so one pairing yields at most one `AuthenticationComplete`. `SecurityManager`
-  maps them to distinct notices and advances the link from either event.
+  maps them to distinct notices and advances the link from either event, and
+  also from a `Link Key Notification` carrying a fresh security snapshot.
+- `SecurityConfig::auto_security` advances from whichever completion establishes
+  authentication. A responder receives no `Authentication Complete` (Vol 4 Part
+  E §7.7.6), so a successful `Simple Pairing Complete` or `Link Key
+  Notification` also starts the configured encryption once no authentication
+  procedure is still outstanding; an initiator keeps waiting for its own
+  completion so it never sends `Set Connection Encryption` too early.
 - The host core does not persist link keys. `SecurityManager` keeps a bounded
   per-peer cache of the keys it has seen (see below); persistence remains
   application-owned.
@@ -299,8 +311,11 @@ SSP and legacy pairing:
   `SecurityConfig::remove_oob_data` perform the same discard explicitly: they
   remove any per-peer entry and suppress the global fallback for that peer only.
   Fresh per-peer data installed with `set_oob_data` clears the discard. The
-  application can observe the removal through `Host::security_config`.
-  Re-initiating authentication after the discard is left to the application.
+  application can observe the removal through `Host::security_config`. When the
+  local host originally initiated the failed authentication, it also queues a
+  new `Authentication Requested` after the failure completion so the same
+  section's mandatory in-band re-initiation happens; a peer-initiated failure
+  is left to the peer as the section specifies.
 - `SecurityConfig::reported_oob_data_present_for` is the effective
   advertisement for a peer: it applies the Secure Connections P-192/P-256
   filter and per-peer discard state. The `has_configured_oob_data` and
@@ -376,9 +391,12 @@ Encryption:
   same way. The query is appended to the command queue, so it never
   displaces an in-flight or already-queued security command. The completion
   updates `SecurityState.key_size` and emits a second `Event::EncryptionChanged`
-  with the resolved size; a failed or out-of-range completion leaves the size
-  unknown (`0`). `Host::read_encryption_key_size(handle)` issues the same query
-  on demand.
+  with the resolved size. A failed, timed-out, mismatched, or out-of-range
+  query leaves the size unknown (`0`) and emits `Event::EncryptionChanged` with
+  the query failure status and `key_size: None`, so a `SecurityManager` fails
+  closed instead of waiting in `Encrypting` forever. An on-demand query for a
+  link whose size is already known does not discard that value.
+  `Host::read_encryption_key_size(handle)` issues the same query on demand.
 
 Security replies:
 
@@ -389,12 +407,14 @@ Security replies:
   The pending request is kept until then, so a rejected or timed-out reply
   does not silently lose the prompt.
 - On a failed reply the host emits
-  `Event::SecurityReplyFailed { addr, kind, status }` and leaves the request
-  pending; the application can call the corresponding `reply_*` /
-  `reject_pairing` method again. When an unanswered prompt reaches its
-  `security_timeout`, the host drops it and emits the same event with
-  `HOST_TIMEOUT` so the expiry is observable to the application.
-  `SecurityManager` maps the event to `SecurityNotice::ReplyFailed`. A
+  `Event::SecurityReplyFailed { addr, kind, status, prompt_available }` and
+  leaves the request pending (`prompt_available: true`) so the application can
+  call the corresponding `reply_*` / `reject_pairing` method again. When an
+  unanswered prompt reaches its `security_timeout`, the host drops it and emits
+  the same event with `HOST_TIMEOUT` and `prompt_available: false` so the expiry
+  is observable to the application. `SecurityManager` maps the event to
+  `SecurityNotice::ReplyFailed` with the same availability flag and clears any
+  matching deferred prompt so a late answer returns `Error::NotFound`. A
   successful completion clears the request.
 - A second reply for the same prompt is refused (`WouldBlock`) while the first
   command is queued or in flight. A disconnect clears the pending request and
@@ -406,11 +426,11 @@ Security requirements:
   path and the outbound `l2cap_connect` API.
 - An inbound request that does not satisfy the policy is answered with a
   `Pending` L2CAP Connection Response and held while the link is secured, per
-  Vol 3 Part C §5.2.2.2. `Event::SecurityRequired` asks the application to
-  authenticate/encrypt; once the link satisfies the policy the stack sends the
-  final response and reports the channel (or auto-accepts it). Failure of the
-  authentication/pairing procedure sends `Security Block` and releases the
-  request.
+  Vol 3 Part C §5.2.2.2. `Event::SecurityRequired` carries the link handle and
+  remote address and asks the application to authenticate/encrypt; once the
+  link satisfies the policy the stack sends the final response and reports the
+  channel (or auto-accepts it). Failure of the authentication/pairing procedure
+  sends `Security Block` and releases the request.
 - Outbound `l2cap_connect` still returns `Error::InsufficientSecurity` and
   reports `Event::SecurityRequired`; the caller secures the link and retries.
 - Requirements combine the legacy booleans (`authentication`, `encryption`,
@@ -476,7 +496,9 @@ prompt outstanding; the manager reports
 `PasskeyPolicy::Fixed`/`Reject` answer immediately, which is appropriate for a
 `NoInputNoOutput` device. A `Deferred` answer returns `Error::NotFound` once the
 prompt is no longer outstanding (answered, expired, or replaced), so a late UI
-decision cannot answer a different prompt.
+decision cannot answer a different prompt; prompt expiry clears the manager's
+deferred state through `Event::SecurityReplyFailed` with
+`prompt_available: false`.
 
 Readiness follows Security Mode 4 (§5.2.2): `SecurityManager::is_ready()` means
 the link is authenticated **and** encrypted. An authenticated but unencrypted
@@ -508,32 +530,47 @@ recency. The
 key is offered only when `link_key_meets_level` accepts its type for the active
 level and the peer's `remote_supports_ssp` column. The active level is the
 configured `SecurityLevel`, raised by the most recent `Event::SecurityRequired`
-requirements (a MITM requirement implies Level 3). When the stored key is too
+requirements (a MITM requirement implies Level 3) only when that request's
+address matches the tracked link; requirements learned for one peer never
+change the stored-key decision for another peer. When the stored key is too
 weak, or no key is stored for the peer, the manager sends `Link Key Request
 Negative Reply` so the controller falls back to pairing and, if the active
 requirement needs an authenticated key and the peer supports SSP, calls
 `Host::request_mitm_protection` so the next IO capability reply reports a
-`MITM Protection Required` authentication requirement.
+`MITM Protection Required` authentication requirement. Actions the stack
+refuses with a non-retryable error are reported through
+`SecurityNotice::ActionFailed` rather than dropped silently.
 
-On a failed `AuthenticationComplete`, `SecurityManager` moves the link to
-`SecurityStage::Failed` and queues `Disconnect(AUTHENTICATION_FAILURE)` (the
-application decides whether to notify the user or re-pair per GAP Table 5.2).
-Per-peer authentication failures are rate-limited as Vol 2 Part H §5.1 requires:
-the manager waits 1 s after the first failure and doubles the interval for each
+On a failed authentication or pairing, `SecurityManager` moves the link to
+`SecurityStage::Failed` and applies `SecurityPolicy::authentication_failure`.
+The default `AuthenticationFailurePolicy::Notify` leaves the link up for the
+application to decide whether to call `SecurityManager::retry_authentication`
+or disconnect (GAP Table 5.2's notify-and-ask option).
+`AuthenticationFailurePolicy::Reinitiate` automatically retries a non-bonded
+link after the backoff; bonded links are only notified, matching Table 5.2.
+After three consecutive failures the manager disconnects with
+`Authentication Failure` (Vol 3 Part C §5.2.2.1.1/§5.2.2.2.1). Per-peer
+authentication failures are rate-limited as Vol 2 Part H §5.1 requires: the
+manager waits 1 s after the first failure and doubles the interval for each
 consecutive failure up to 64 s before replying to security prompts or initiating
 a new authentication for that peer, and clears the record on a successful
 authentication/link key or after 5 minutes without another failure. The manager
-learns the peer address from `Event::Connected` (for a tracked handle) and
-`AuthenticationComplete`/`LinkKeyNotification`, so forward those events to it
-for the backoff to apply across reconnections.
+learns the peer address from `Event::Connected` (for a tracked handle),
+`Event::SecurityRequired`, and `AuthenticationComplete`/`LinkKeyNotification`,
+so forward those events to it for the backoff to apply across reconnections.
 
 `SecurityManager::store_link_key(StoredLinkKey::new(addr, key))` seeds a key
 with an unknown type, so it only satisfies Level 0/1 (the levels that do not
 constrain the key type). Use `StoredLinkKey::with_type(addr, key, key_type)`
-when a persisted bond's reported type is known. `SecurityManager::link_key(addr)`
+when a persisted bond's reported type is known. An all-zero key is refused with
+`Error::InvalidParameter` and never enters the store; a synthetic all-zero
+`Link Key Notification` is ignored the same way. `SecurityManager::link_key(addr)`
 returns the stored `StoredLinkKey`, and `SecurityManager::link_keys()` iterates
 every stored peer for persistence. A `Changed Combination` notification keeps
-the type it replaces, matching `SecurityState`.
+the type it replaces, matching `SecurityState`, and refreshes the manager's
+snapshot and stage through the event's `SecurityState` so a downgraded key can
+move a ready link to `Failed` and an upgraded key can recover
+`Failure`/unready states.
 
 Vol 4 Part E §7.7.24 states that the host is responsible for remembering the
 key type before a link-key change. A reused stored bond does not produce a new

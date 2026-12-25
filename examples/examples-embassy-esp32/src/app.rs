@@ -310,7 +310,7 @@ impl App {
                 bond.addr,
                 defmt::Display2Format(&bond.addr)
             );
-            security.store_link_key(StoredLinkKey::new(bond.addr, bond.key));
+            let _ = security.store_link_key(StoredLinkKey::new(bond.addr, bond.key));
         } else if bonds.is_some() && !IGNORE_STORED_BOND {
             info!("bond: none stored; the first pairing will be saved");
         }
@@ -836,6 +836,7 @@ impl Application for App {
                 addr,
                 key,
                 key_type,
+                ..
             } => {
                 // The key is secret material, so it is not printed; it is
                 // persisted once the link is quiet.
