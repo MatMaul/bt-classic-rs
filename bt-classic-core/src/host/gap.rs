@@ -401,63 +401,38 @@ impl<
     /// discarded a stale entry following a failed pairing attempt (Vol 3 Part C
     /// §5.2.2.7) and the application obtained fresh values over the OOB channel.
     /// An existing entry for the same peer is replaced, and any OOB discard
-    /// recorded for the peer after a failed pairing is cleared so the fresh
-    /// values are advertised again.
+    /// recorded for the peer is cleared so the fresh values are advertised
+    /// again.
     ///
     /// Returns [`Error::WouldBlock`] when the bounded table is full and the peer
     /// has no existing entry to replace.
     pub fn set_oob_data(&mut self, entry: PeerOobData) -> Result<(), Error> {
-        let addr = entry.addr();
-        self.config.security.set_oob_data(entry)?;
-        self.oob_data_discarded.retain(|peer| *peer != addr);
-        Ok(())
+        self.config.security.set_oob_data(entry)
     }
 
-    /// Removes the out-of-band authentication data configured for `addr`.
+    /// Discards the out-of-band authentication data configured for `addr`.
     ///
-    /// Returns whether an entry was present. Removing the peer's data also
-    /// suppresses advertisement for that peer, so a configured global
-    /// [`SecurityConfig::oob_data_present`] flag does not keep advertising OOB
-    /// data the host no longer holds.
+    /// Returns whether OOB data was configured for the peer. Discarding removes
+    /// any per-peer entry and suppresses advertisement for that peer, so a
+    /// configured global [`SecurityConfig::oob_data_present`] flag does not
+    /// keep advertising OOB data the host no longer holds. Fresh values
+    /// provisioned with [`Self::set_oob_data`] clear the discard.
+    ///
+    /// Vol 3 Part C §5.2.2.7 requires both devices to discard the OOB
+    /// authentication data when Secure Simple Pairing fails with OOB data
+    /// present.
     pub fn remove_oob_data(&mut self, addr: BdAddr) -> bool {
-        let removed = self.config.security.remove_oob_data(addr);
-        if removed {
-            self.suppress_oob_data(addr);
-        }
-        removed
+        self.config.security.remove_oob_data(addr)
     }
 
     /// Returns the `OOB_Data_Present` value to report for `addr`.
     ///
-    /// This applies the Secure Connections P-192/P-256 filtering of
-    /// [`SecurityConfig::reported_oob_data_present_for`] and the per-peer
-    /// discard recorded after a failed OOB pairing attempt (Vol 3 Part C
-    /// §5.2.2.7).
+    /// This applies the Secure Connections P-192/P-256 filtering and per-peer
+    /// discard state of [`SecurityConfig::reported_oob_data_present_for`].
     pub(super) fn reported_oob_data_present_for(&self, addr: BdAddr) -> OobDataPresent {
-        if self.oob_data_discarded_for(addr) {
-            OobDataPresent::NONE
-        } else {
-            self.config
-                .security
-                .reported_oob_data_present_for(addr, self.hci.secure_connections_host_support)
-        }
-    }
-
-    /// Returns whether OOB data was discarded for `addr` after a failed pairing.
-    pub(super) fn oob_data_discarded_for(&self, addr: BdAddr) -> bool {
-        self.oob_data_discarded.iter().any(|peer| *peer == addr)
-    }
-
-    /// Records that OOB data must not be advertised for `addr` until fresh
-    /// values are provisioned.
-    pub(super) fn suppress_oob_data(&mut self, addr: BdAddr) {
-        if self.oob_data_discarded_for(addr) {
-            return;
-        }
-        if self.oob_data_discarded.is_full() {
-            let _ = self.oob_data_discarded.remove(0);
-        }
-        let _ = self.oob_data_discarded.push(addr);
+        self.config
+            .security
+            .reported_oob_data_present_for(addr, self.hci.secure_connections_host_support)
     }
 
     /// Updates the local Extended Inquiry Response and queues

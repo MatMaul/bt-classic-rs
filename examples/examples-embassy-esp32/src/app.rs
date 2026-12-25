@@ -212,13 +212,11 @@ pub fn host_config() -> HostConfig {
         // local IO capability is NoInputNoOutput and the controller pairs with
         // a numeric-confirmation (or legacy PIN) exchange. Answering the
         // prompts is the [`SecurityManager`]'s job.
-        security: SecurityConfig {
-            io_capability: IoCapabilities::NoInputNoOutput,
-            auto_reply_io_capability: true,
-            pairing_authorization: PairingAuthorization::Always,
-            authentication_requirements: AuthenticationRequirements::GENERAL_BONDING,
-            ..SecurityConfig::default()
-        },
+        security: SecurityConfig::new()
+            .with_io_capability(IoCapabilities::NoInputNoOutput)
+            .with_auto_reply_io_capability(true)
+            .with_pairing_authorization(PairingAuthorization::Always)
+            .with_authentication_requirements(AuthenticationRequirements::GENERAL_BONDING),
         auto_accept_connections: false,
         // A source owns the piconet, like the phone it emulates.
         accept_role: Role::Central,

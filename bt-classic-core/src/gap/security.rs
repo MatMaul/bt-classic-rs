@@ -75,7 +75,9 @@ impl AssociationModel {
 /// sides' IO capabilities, OOB data, and authentication requirements.
 ///
 /// Returns `None` when the model cannot be determined from the recorded values,
-/// for example when the peer's IO capability is unknown.
+/// for example when MITM protection is required and the peer's IO capability
+/// is unknown. When neither side requires MITM protection, §5.2.2.6 fixes the
+/// result to Just Works without consulting the IO capabilities.
 #[must_use]
 pub fn association_model(
     local_io_capability: IoCapabilities,
@@ -89,13 +91,14 @@ pub fn association_model(
     if local_oob_data || remote_oob_data {
         return Some(AssociationModel::OutOfBand);
     }
-    let remote_io_capability = remote_io_capability?;
 
     // Table 5.7 step 2: when neither side requires MITM protection the Link
-    // Managers use Numeric Comparison with automatic confirmation (Just Works).
+    // Managers use Numeric Comparison with automatic confirmation (Just Works),
+    // regardless of the IO capabilities (Vol 3 Part C §5.2.2.6).
     if !local_requirements.require_mitm() && !remote_requirements.require_mitm() {
         return Some(AssociationModel::JustWorks);
     }
+    let remote_io_capability = remote_io_capability?;
 
     use IoCapabilities::{DisplayOnly, DisplayYesNo, KeyboardOnly, NoInputNoOutput};
 
@@ -731,6 +734,19 @@ mod tests {
             ),
             Some(AssociationModel::JustWorks)
         );
+        // The spec fixes that outcome regardless of the IO capabilities, so a
+        // missing peer IO capability does not make it indeterminate.
+        assert_eq!(
+            association_model(
+                KeyboardOnly,
+                false,
+                AuthenticationRequirements::NONE,
+                None,
+                false,
+                AuthenticationRequirements::GENERAL_BONDING
+            ),
+            Some(AssociationModel::JustWorks)
+        );
 
         // One side requires MITM protection: Table 5.7 decides.
         for (local, remote, expected) in [
@@ -783,7 +799,8 @@ mod tests {
             );
         }
 
-        // An unknown remote IO capability prevents mapping.
+        // An unknown remote IO capability prevents mapping when MITM
+        // protection is required.
         assert_eq!(
             association_model(
                 DisplayOnly,

@@ -13,8 +13,8 @@ use crate::hci::ScanEnable;
 use crate::{event::Event, event::RoutedEvent};
 use crate::{
     gap::AssociationModel, gap::ConnectionInfo, gap::DeviceInfo, gap::InquiryParams,
-    gap::MAX_OOB_DATA, gap::PairingAuthorization, gap::RemoteVersion, gap::SecurityConfig,
-    gap::SecurityLevel, gap::SecurityRequirements, gap::SecurityState, gap::association_model,
+    gap::PairingAuthorization, gap::RemoteVersion, gap::SecurityConfig, gap::SecurityLevel,
+    gap::SecurityRequirements, gap::SecurityState, gap::association_model,
     gap::link_key_meets_level, gap::link_key_type_is_authenticated, gap::state::Connection,
     gap::state::DEFAULT_MAX_DEVICES, gap::state::GapState, gap::state::InquiryState,
     gap::state::LinkInfoStage, gap::state::MAX_FEATURE_PAGE, gap::state::NameOrigin,
@@ -670,14 +670,6 @@ pub struct Host<
     /// rejected as too weak (Vol 4 Part E §7.7.23) and consumed by the next
     /// `IO Capability Request Reply`, automatic or explicit.
     pairing_authentication_requirements: Option<(BdAddr, AuthenticationRequirements)>,
-    /// Peers whose OOB authentication data was discarded after a failed
-    /// pairing attempt (Vol 3 Part C §5.2.2.7).
-    ///
-    /// Advertisement for these peers is forced to "OOB data not present" until
-    /// fresh data is provisioned with [`Host::set_oob_data`], so a retry falls
-    /// back to the in-band association model even when the global
-    /// [`SecurityConfig::oob_data_present`] flag is set.
-    oob_data_discarded: Vec<BdAddr, MAX_OOB_DATA>,
     commands: Deque<QueuedCommand, MAX_PENDING_COMMANDS>,
     in_flight: Option<InFlight>,
     #[cfg(feature = "raw-acl")]
@@ -904,7 +896,6 @@ impl<
             events_dropped: 0,
             state_events_dropped: 0,
             pairing_authentication_requirements: None,
-            oob_data_discarded: Vec::new(),
             commands: Deque::new(),
             in_flight: None,
             #[cfg(feature = "raw-acl")]

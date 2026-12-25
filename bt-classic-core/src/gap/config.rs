@@ -41,7 +41,11 @@ pub struct SecurityConfig {
     pub authentication: bool,
     /// Local Secure Simple Pairing IO capability.
     pub io_capability: IoCapabilities,
-    /// OOB data present flags reported to the peer.
+    /// Global OOB data present flags advertised when no per-peer entry exists.
+    ///
+    /// [`Self::reported_oob_data_present_for`] applies the Secure Connections
+    /// curve filter to this value and suppresses it for peers discarded with
+    /// [`Self::remove_oob_data`].
     pub oob_data_present: OobDataPresent,
     /// Authentication requirements reported to the peer.
     pub authentication_requirements: AuthenticationRequirements,
@@ -79,6 +83,13 @@ pub struct SecurityConfig {
     /// values with [`crate::Host::reply_oob_data`]. A request is rejected with
     /// the HCI OOB-not-available status when the host advertised no OOB data.
     pub oob_data: [Option<PeerOobData>; MAX_OOB_DATA],
+    /// Per-peer OOB data discarded by [`Self::remove_oob_data`].
+    ///
+    /// Advertisement for these peers is forced to "OOB data not present" until
+    /// fresh per-peer data is installed with [`Self::set_oob_data`], so a retry
+    /// falls back to the in-band association model even when
+    /// [`Self::oob_data_present`] advertises a global default.
+    oob_data_discarded: [Option<BdAddr>; MAX_OOB_DATA],
     /// Start link security automatically after each ACL connection completes.
     ///
     /// [`SecurityRequirements::NONE`] (the default) leaves security driven by
@@ -118,6 +129,7 @@ impl SecurityConfig {
             auto_reply_io_capability: false,
             pairing_authorization: PairingAuthorization::Always,
             oob_data: [None; MAX_OOB_DATA],
+            oob_data_discarded: [None; MAX_OOB_DATA],
             auto_security: SecurityRequirements::NONE,
         }
     }
@@ -136,6 +148,14 @@ impl SecurityConfig {
     #[must_use]
     pub const fn with_io_capability(mut self, io_capability: IoCapabilities) -> Self {
         self.io_capability = io_capability;
+        self
+    }
+
+    /// Sets the global OOB data present flags advertised when no per-peer entry
+    /// exists.
+    #[must_use]
+    pub const fn with_oob_data_present(mut self, present: OobDataPresent) -> Self {
+        self.oob_data_present = present;
         self
     }
 
@@ -175,48 +195,100 @@ impl SecurityConfig {
 
     /// Stores the OOB data for its peer, replacing any existing entry.
     ///
+    /// Fresh per-peer data also clears any discard recorded for the peer by
+    /// [`Self::remove_oob_data`], so the peer's OOB data is advertised again.
+    ///
     /// Returns [`Error::WouldBlock`] when the table is full and the peer has no
     /// existing entry to replace.
     pub fn set_oob_data(&mut self, entry: PeerOobData) -> Result<(), Error> {
-        for slot in &mut self.oob_data {
-            if slot
-                .as_ref()
-                .is_some_and(|item| item.addr() == entry.addr())
-            {
-                *slot = Some(entry);
-                return Ok(());
-            }
+        let addr = entry.addr();
+        if let Some(index) = self
+            .oob_data
+            .iter()
+            .position(|slot| slot.as_ref().is_some_and(|item| item.addr() == addr))
+        {
+            self.oob_data[index] = Some(entry);
+            self.clear_oob_data_discard(addr);
+            return Ok(());
         }
-        for slot in &mut self.oob_data {
-            if slot.is_none() {
-                *slot = Some(entry);
-                return Ok(());
-            }
+        if let Some(index) = self.oob_data.iter().position(Option::is_none) {
+            self.oob_data[index] = Some(entry);
+            self.clear_oob_data_discard(addr);
+            return Ok(());
         }
         Err(Error::WouldBlock)
     }
 
-    /// Removes the OOB data configured for `addr`.
+    /// Discards the out-of-band authentication data configured for `addr`.
     ///
-    /// Returns whether an entry was present. GAP recommends discarding OOB
-    /// data after a failed pairing attempt.
+    /// Removes any per-peer table entry and records that `addr` has no OOB
+    /// data, so [`Self::reported_oob_data_present_for`] returns
+    /// [`OobDataPresent::NONE`] even when [`Self::oob_data_present`] holds a
+    /// global default. Fresh per-peer data installed with [`Self::set_oob_data`]
+    /// clears the discard.
+    ///
+    /// Vol 3 Part C §5.2.2.7: when Secure Simple Pairing fails with OOB
+    /// authentication data present, both devices shall discard the OOB
+    /// authentication data so the next attempt falls back to the in-band
+    /// association model instead of reusing stale values.
+    ///
+    /// Returns whether a per-peer entry was removed or a previously undiscarded
+    /// global [`Self::oob_data_present`] configuration was suppressed for
+    /// `addr`.
     pub fn remove_oob_data(&mut self, addr: BdAddr) -> bool {
+        let mut removed_entry = false;
         for slot in &mut self.oob_data {
             if slot.as_ref().is_some_and(|item| item.addr() == addr) {
                 *slot = None;
-                return true;
+                removed_entry = true;
+                break;
             }
         }
-        false
+        let advertised_global =
+            self.oob_data_present != OobDataPresent::NONE && !self.oob_data_discarded_for(addr);
+        self.discard_oob_data(addr);
+        removed_entry || advertised_global
     }
 
-    /// Returns the `OOB_Data_Present` value to report for `addr`.
+    fn oob_data_discarded_for(&self, addr: BdAddr) -> bool {
+        self.oob_data_discarded
+            .iter()
+            .flatten()
+            .any(|peer| *peer == addr)
+    }
+
+    fn discard_oob_data(&mut self, addr: BdAddr) {
+        if self.oob_data_discarded_for(addr) {
+            return;
+        }
+        if let Some(slot) = self
+            .oob_data_discarded
+            .iter_mut()
+            .find(|slot| slot.is_none())
+        {
+            *slot = Some(addr);
+            return;
+        }
+        self.oob_data_discarded.rotate_left(1);
+        self.oob_data_discarded[MAX_OOB_DATA - 1] = Some(addr);
+    }
+
+    fn clear_oob_data_discard(&mut self, addr: BdAddr) {
+        for slot in &mut self.oob_data_discarded {
+            if slot.is_some_and(|peer| peer == addr) {
+                *slot = None;
+            }
+        }
+    }
+
+    /// Returns the `OOB_Data_Present` value to advertise for `addr`.
     ///
-    /// When a matching entry exists, the flags describe the P-192 and P-256
-    /// values it actually carries; with no matching entry the configured
-    /// [`Self::oob_data_present`] value is used, so an application that manages
-    /// OOB data dynamically can still advertise it and receive
-    /// [`crate::Event::RemoteOobDataRequest`].
+    /// This is the effective value for the link: it includes the per-peer
+    /// discard recorded by [`Self::remove_oob_data`]. When a matching entry
+    /// exists, the flags describe the P-192 and P-256 values it actually
+    /// carries; with no matching entry the configured [`Self::oob_data_present`]
+    /// value is used, so an application that manages OOB data dynamically can
+    /// still advertise it and receive [`crate::Event::RemoteOobDataRequest`].
     ///
     /// Vol 2 Part C §4.2.7.1 Table 4.24: when Secure Connections is enabled,
     /// only P-256 OOB data is usable, so P-192 is never advertised (a P-192-only
@@ -228,6 +300,9 @@ impl SecurityConfig {
         addr: BdAddr,
         secure_connections: bool,
     ) -> OobDataPresent {
+        if self.oob_data_discarded_for(addr) {
+            return OobDataPresent::NONE;
+        }
         let flags = match self.oob_data_for(addr) {
             Some(entry) => OobDataPresent::NONE
                 .with_p192(entry.p192().is_some())
@@ -241,15 +316,29 @@ impl SecurityConfig {
         }
     }
 
-    /// Returns whether local OOB authentication data is configured.
+    /// Returns whether any local OOB authentication data is configured.
+    ///
+    /// This is a raw configuration check: it returns `true` whenever
+    /// [`Self::oob_data_present`] is not [`OobDataPresent::NONE`] or the OOB
+    /// table holds an entry, without applying the Secure Connections curve
+    /// filter or per-peer discard state. Use
+    /// [`Self::reported_oob_data_present_for`] for the effective value
+    /// advertised to a peer.
     #[must_use]
-    pub fn has_oob_data(&self) -> bool {
+    pub fn has_configured_oob_data(&self) -> bool {
         self.oob_data_present != OobDataPresent::NONE || self.oob_data.iter().any(Option::is_some)
     }
 
     /// Returns whether local OOB authentication data is configured for `addr`.
+    ///
+    /// Like [`Self::has_configured_oob_data`], this is a raw configuration
+    /// check: [`Self::oob_data_present`] counts as configured for every peer
+    /// even when no per-peer entry exists, and the Secure Connections curve
+    /// filter and per-peer discard state are not applied. Use
+    /// [`Self::reported_oob_data_present_for`] for the effective value
+    /// advertised to `addr`.
     #[must_use]
-    pub fn has_oob_data_for(&self, addr: BdAddr) -> bool {
+    pub fn has_configured_oob_data_for(&self, addr: BdAddr) -> bool {
         self.oob_data_present != OobDataPresent::NONE || self.oob_data_for(addr).is_some()
     }
 
@@ -347,20 +436,85 @@ mod tests {
     }
 
     #[test]
-    fn structured_oob_data_counts_as_present() {
+    fn structured_oob_data_counts_as_configured() {
         let peer = BdAddr::new([1, 2, 3, 4, 5, 6]);
-        assert!(!SecurityConfig::new().has_oob_data());
+        assert!(!SecurityConfig::new().has_configured_oob_data());
         assert!(
             SecurityConfig::new()
                 .with_oob_data(peer, OobData::new([0x11; 16], [0x22; 16]))
                 .unwrap()
-                .has_oob_data()
+                .has_configured_oob_data()
         );
         let config = SecurityConfig {
             oob_data_present: OobDataPresent::P192,
             ..SecurityConfig::new()
         };
-        assert!(config.has_oob_data());
+        assert!(config.has_configured_oob_data());
+        assert!(config.has_configured_oob_data_for(peer));
+    }
+
+    #[test]
+    fn configured_oob_helpers_do_not_filter_secure_connections_curves() {
+        let peer = BdAddr::new([1, 2, 3, 4, 5, 6]);
+        let p192_only = SecurityConfig::new()
+            .with_oob_data(peer, OobData::new([0x11; 16], [0x22; 16]))
+            .unwrap();
+        assert!(p192_only.has_configured_oob_data());
+        assert!(p192_only.has_configured_oob_data_for(peer));
+        // Table 4.24 makes P-192 unusable under Secure Connections; the raw
+        // configuration helper still reports it as configured.
+        assert_eq!(
+            p192_only.reported_oob_data_present_for(peer, true),
+            OobDataPresent::NONE
+        );
+
+        let p256_only = SecurityConfig::new()
+            .with_p256_oob_data(peer, OobData::new([0x33; 16], [0x44; 16]))
+            .unwrap();
+        assert!(p256_only.has_configured_oob_data_for(peer));
+        assert_eq!(
+            p256_only.reported_oob_data_present_for(peer, false),
+            OobDataPresent::NONE
+        );
+    }
+
+    #[test]
+    fn removing_oob_data_discards_per_peer_and_global_advertisement() {
+        let peer = BdAddr::new([1, 2, 3, 4, 5, 6]);
+        let other = BdAddr::new([6, 5, 4, 3, 2, 1]);
+        let p192 = OobData::new([0x11; 16], [0x22; 16]);
+        let mut config = SecurityConfig {
+            oob_data_present: OobDataPresent::P192,
+            ..SecurityConfig::new()
+        };
+
+        // The dynamic path has no per-peer entry, but discarding must still
+        // suppress the global fallback for this peer only.
+        assert!(config.remove_oob_data(peer));
+        assert_eq!(
+            config.reported_oob_data_present_for(peer, false),
+            OobDataPresent::NONE
+        );
+        assert_eq!(
+            config.reported_oob_data_present_for(other, false),
+            OobDataPresent::P192
+        );
+        assert!(!config.remove_oob_data(peer));
+
+        // Fresh per-peer data clears the discard and advertises again.
+        config.set_oob_data(PeerOobData::new(peer, p192)).unwrap();
+        assert_eq!(
+            config.reported_oob_data_present_for(peer, false),
+            OobDataPresent::P192
+        );
+
+        // Removing a static entry also suppresses the remaining global
+        // fallback for that peer.
+        assert!(config.remove_oob_data(peer));
+        assert_eq!(
+            config.reported_oob_data_present_for(peer, false),
+            OobDataPresent::NONE
+        );
     }
 
     #[test]

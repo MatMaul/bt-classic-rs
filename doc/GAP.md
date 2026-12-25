@@ -270,9 +270,17 @@ SSP and legacy pairing:
   Pairing Complete` and by a failed `Authentication Complete` that follows an
   SSP attempt. Discarding also suppresses advertisement for that peer until
   fresh values are provisioned, even when `SecurityConfig::oob_data_present`
-  is set globally. The application can observe the removal through
-  `Host::security_config` and provision fresh values with `Host::set_oob_data`.
+  is set globally. `Host::remove_oob_data` and
+  `SecurityConfig::remove_oob_data` perform the same discard explicitly: they
+  remove any per-peer entry and suppress the global fallback for that peer only.
+  Fresh per-peer data installed with `set_oob_data` clears the discard. The
+  application can observe the removal through `Host::security_config`.
   Re-initiating authentication after the discard is left to the application.
+- `SecurityConfig::reported_oob_data_present_for` is the effective
+  advertisement for a peer: it applies the Secure Connections P-192/P-256
+  filter and per-peer discard state. The `has_configured_oob_data` and
+  `has_configured_oob_data_for` helpers are raw configuration checks that do
+  not apply either filter.
 - The host does not issue `Read Local OOB Data` or `Read Local OOB Extended
   Data`; generating local C/R values for an out-of-band exchange remains an
   application/controller-side gap.
@@ -304,10 +312,13 @@ Part E §7.1.29):
   `0x01` means OOB data present for BR/EDR (Vol 4 Part E §7.7.41); reserved
   `OOB_Data_Present` values are treated as not present. The local OOB flag used
   for the model calculation is the same Secure-Connections-filtered value that
-  is advertised on the wire (Vol 2 Part C §4.2.7.1 Table 4.24). When either
-  side requires MITM protection and the mapping yields an unauthenticated
-  model, the IO capability request is declined with `Insufficient Security`
-  instead of pairing a key that cannot satisfy the requirement.
+  is advertised on the wire (Vol 2 Part C §4.2.7.1 Table 4.24). When neither
+  side requires MITM protection, §5.2.2.6 fixes the model to Just Works without
+  consulting the IO capabilities, so a missing peer `IO Capability Response`
+  still yields a determinate model. When either side requires MITM protection
+  and the mapping yields an unauthenticated model, the IO capability request is
+  declined with `Insufficient Security` instead of pairing a key that cannot
+  satisfy the requirement.
 - On `Link Key Notification` the effective key type (honouring `Changed
   Combination`) is ranked with `link_key_meets_level` against the level implied
   by the model (Level 3 for authenticated, Level 2 for unauthenticated) or

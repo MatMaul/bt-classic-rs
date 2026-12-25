@@ -1115,7 +1115,6 @@ impl<
         let advertised = self.reported_oob_data_present_for(addr) != OobDataPresent::NONE;
         let removed = self.remove_oob_data(addr);
         if advertised || connection_local_oob || removed {
-            self.suppress_oob_data(addr);
             warn!(
                 "security",
                 "oob data discarded after failed pairing",
@@ -2063,6 +2062,34 @@ mod tests {
         assert!(host.remove_oob_data(link_addr()));
         assert!(!host.remove_oob_data(link_addr()));
         assert!(host.security_config().oob_data_for(link_addr()).is_none());
+    }
+
+    #[test]
+    fn removing_dynamic_oob_data_suppresses_advertisement() {
+        let config = HostConfig {
+            security: SecurityConfig::new().with_oob_data_present(OobDataPresent::P192),
+            ..HostConfig::default()
+        };
+        let mut host = ready_host_with(config);
+        host.hci.secure_connections_host_support = false;
+        assert_eq!(
+            host.reported_oob_data_present_for(link_addr()),
+            OobDataPresent::P192
+        );
+
+        assert!(host.remove_oob_data(link_addr()));
+        assert!(!host.remove_oob_data(link_addr()));
+        assert_eq!(
+            host.reported_oob_data_present_for(link_addr()),
+            OobDataPresent::NONE
+        );
+
+        host.set_oob_data(crate::gap::PeerOobData::new(link_addr(), p192()))
+            .unwrap();
+        assert_eq!(
+            host.reported_oob_data_present_for(link_addr()),
+            OobDataPresent::P192
+        );
     }
 
     #[test]
@@ -3109,10 +3136,8 @@ mod tests {
     #[test]
     fn remote_oob_request_is_surfaced_when_advertised_without_static_data() {
         let config = HostConfig {
-            security: SecurityConfig {
-                oob_data_present: bt_core::addr::OobDataPresent::P256,
-                ..SecurityConfig::new()
-            },
+            security: SecurityConfig::new()
+                .with_oob_data_present(bt_core::addr::OobDataPresent::P256),
             ..HostConfig::default()
         };
         let mut host = ready_host_with(config);
@@ -3150,10 +3175,8 @@ mod tests {
     #[test]
     fn reply_oob_data_uses_the_legacy_command_without_secure_connections() {
         let config = HostConfig {
-            security: SecurityConfig {
-                oob_data_present: bt_core::addr::OobDataPresent::P192,
-                ..SecurityConfig::new()
-            },
+            security: SecurityConfig::new()
+                .with_oob_data_present(bt_core::addr::OobDataPresent::P192),
             ..HostConfig::default()
         };
         let mut host = ready_host_with(config);
@@ -3178,10 +3201,8 @@ mod tests {
     #[test]
     fn reply_oob_data_rejects_values_the_controller_cannot_carry() {
         let config = HostConfig {
-            security: SecurityConfig {
-                oob_data_present: bt_core::addr::OobDataPresent::P192,
-                ..SecurityConfig::new()
-            },
+            security: SecurityConfig::new()
+                .with_oob_data_present(bt_core::addr::OobDataPresent::P192),
             ..HostConfig::default()
         };
         let mut host = ready_host_with(config);
@@ -3565,11 +3586,9 @@ mod tests {
     #[test]
     fn failed_oob_pairing_suppresses_advertisement_until_fresh_data() {
         let config = HostConfig {
-            security: SecurityConfig {
-                oob_data_present: OobDataPresent::P192,
-                auto_reply_io_capability: true,
-                ..SecurityConfig::new()
-            },
+            security: SecurityConfig::new()
+                .with_oob_data_present(OobDataPresent::P192)
+                .with_auto_reply_io_capability(true),
             ..HostConfig::default()
         };
         let mut host = ready_host_with(config);
