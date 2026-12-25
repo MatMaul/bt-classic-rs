@@ -217,6 +217,10 @@ fn command_from(vector: &bt_classic_test_vectors::HciCommandVector) -> Command {
             reason: HostRejectReason::new(vector.arg_u8("reason"))
                 .expect("permitted reject reason"),
         },
+        "ChangeConnectionPacketType" => Command::ChangeConnectionPacketType {
+            handle: handle(),
+            packet_type: vector.arg_u16("packet_type"),
+        },
         "SetupSynchronousConnection" => Command::SetupSynchronousConnection {
             handle: handle(),
             transmit_bandwidth: vector.arg_u32("transmit_bandwidth"),
@@ -744,6 +748,33 @@ fn assert_event(vector: &HciEventVector, expected: &EventExpect) {
             assert_eq!(
                 tx_packet_length,
                 required(vector, "tx_packet_length", expected.tx_packet_length),
+                "{}",
+                vector.id
+            );
+        }
+        (
+            "ConnectionPacketTypeChanged",
+            HciEvent::ConnectionPacketTypeChanged {
+                status,
+                handle,
+                packet_type,
+            },
+        ) => {
+            assert_eq!(
+                status.raw(),
+                required(vector, "status", expected.status),
+                "{}",
+                vector.id
+            );
+            assert_eq!(
+                handle.raw(),
+                required(vector, "handle", expected.handle),
+                "{}",
+                vector.id
+            );
+            assert_eq!(
+                packet_type,
+                required(vector, "packet_type", expected.packet_type),
                 "{}",
                 vector.id
             );

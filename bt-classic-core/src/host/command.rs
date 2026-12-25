@@ -146,6 +146,8 @@ impl<
             }),
             CommandContext::GapInquiryCancel => matches!(self.gap.inquiry, InquiryState::Idle),
             CommandContext::ScoSetup { acl_handle } => self.gap.connection(acl_handle).is_none(),
+            CommandContext::ScoModify { handle }
+            | CommandContext::ScoChangePacketType { handle } => self.sco.link(handle).is_none(),
             CommandContext::ScoAccept { addr } => {
                 self.sco.pending_incoming_for_addr(addr).is_none()
             }
@@ -314,6 +316,34 @@ impl<
                     let _ = self.sco.pending_incoming.swap_remove(index);
                     self.push_event(EventMeta::ScoConnectionFailed { addr, status });
                 }
+            }
+            CommandContext::ScoModify { handle } => {
+                if let Some(link) = self.sco.link_mut(handle)
+                    && matches!(
+                        link.pending_change,
+                        Some(PendingScoChange {
+                            kind: ScoChangeKind::Setup(_),
+                            ..
+                        })
+                    )
+                {
+                    link.pending_change = None;
+                }
+                self.push_sco_changed_snapshot(handle, status);
+            }
+            CommandContext::ScoChangePacketType { handle } => {
+                if let Some(link) = self.sco.link_mut(handle)
+                    && matches!(
+                        link.pending_change,
+                        Some(PendingScoChange {
+                            kind: ScoChangeKind::PacketType,
+                            ..
+                        })
+                    )
+                {
+                    link.pending_change = None;
+                }
+                self.push_packet_type_changed_snapshot(handle, status);
             }
             CommandContext::ScoReject { .. } | CommandContext::ScoDisconnectRaw(_) => {}
             CommandContext::ScoDisconnect { handle } => {
@@ -493,6 +523,22 @@ impl<
                             Some(self.now.wrapping_add(self.config.disconnect_timeout));
                     }
                 }
+                CommandContext::ScoModify { handle } => {
+                    if let Some(link) = self.sco.link_mut(handle)
+                        && let Some(change) = link.pending_change.as_mut()
+                        && matches!(change.kind, ScoChangeKind::Setup(_))
+                    {
+                        change.deadline = Some(self.now.wrapping_add(self.config.connect_timeout));
+                    }
+                }
+                CommandContext::ScoChangePacketType { handle } => {
+                    if let Some(link) = self.sco.link_mut(handle)
+                        && let Some(change) = link.pending_change.as_mut()
+                        && matches!(change.kind, ScoChangeKind::PacketType)
+                    {
+                        change.deadline = Some(self.now.wrapping_add(self.config.connect_timeout));
+                    }
+                }
                 CommandContext::ScoDisconnect { handle } => {
                     if let Some(link) = self.sco.link_mut(handle) {
                         link.disconnect_deadline =
@@ -622,6 +668,34 @@ impl<
                     let _ = self.sco.pending_incoming.swap_remove(index);
                     self.push_event(EventMeta::ScoConnectionFailed { addr, status });
                 }
+            }
+            CommandContext::ScoModify { handle } => {
+                if let Some(link) = self.sco.link_mut(handle)
+                    && matches!(
+                        link.pending_change,
+                        Some(PendingScoChange {
+                            kind: ScoChangeKind::Setup(_),
+                            ..
+                        })
+                    )
+                {
+                    link.pending_change = None;
+                }
+                self.push_sco_changed_snapshot(handle, status);
+            }
+            CommandContext::ScoChangePacketType { handle } => {
+                if let Some(link) = self.sco.link_mut(handle)
+                    && matches!(
+                        link.pending_change,
+                        Some(PendingScoChange {
+                            kind: ScoChangeKind::PacketType,
+                            ..
+                        })
+                    )
+                {
+                    link.pending_change = None;
+                }
+                self.push_packet_type_changed_snapshot(handle, status);
             }
             CommandContext::ScoReject { .. } | CommandContext::ScoDisconnectRaw(_) => {}
             CommandContext::ScoDisconnect { handle } => {
@@ -789,6 +863,12 @@ pub(super) enum CommandContext {
     GapReadEncryptionKeySize(ConnHandle),
     ScoSetup {
         acl_handle: ConnHandle,
+    },
+    ScoModify {
+        handle: ConnHandle,
+    },
+    ScoChangePacketType {
+        handle: ConnHandle,
     },
     ScoAccept {
         addr: BdAddr,

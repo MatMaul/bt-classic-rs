@@ -128,6 +128,9 @@ pub mod op {
     pub const CREATE_CONNECTION: u16 = opcode(ogf::LINK_CONTROL, 0x0005);
     /// The `Disconnect` command opcode.
     pub const DISCONNECT: u16 = opcode(ogf::LINK_CONTROL, 0x0006);
+    /// The `Change Connection Packet Type` command opcode (OCF `0x000F`, Vol 4
+    /// Part E §7.1.14).
+    pub const CHANGE_CONNECTION_PACKET_TYPE: u16 = opcode(ogf::LINK_CONTROL, 0x000f);
     /// The `Create Connection Cancel` command opcode.
     pub const CREATE_CONNECTION_CANCEL: u16 = opcode(ogf::LINK_CONTROL, 0x0008);
     /// The `Accept Connection Request` command opcode.
@@ -245,6 +248,8 @@ pub mod event_code {
     pub const LINK_KEY_NOTIFICATION: u8 = 0x18;
     /// The `Data Buffer Overflow` event code.
     pub const DATA_BUFFER_OVERFLOW: u8 = 0x1a;
+    /// The `Connection Packet Type Changed` event code (Vol 4 Part E §7.7.29).
+    pub const CONNECTION_PACKET_TYPE_CHANGED: u8 = 0x1d;
     /// The `Page Scan Repetition Mode Change` event code.
     pub const PAGE_SCAN_REPETITION_MODE_CHANGE: u8 = 0x20;
     /// The `Inquiry Result with RSSI` event code.
@@ -303,6 +308,7 @@ pub const EVENT_MASK_DEFAULT: u64 = event_bit(event_code::INQUIRY_COMPLETE)
     | event_bit(event_code::LINK_KEY_REQUEST)
     | event_bit(event_code::LINK_KEY_NOTIFICATION)
     | event_bit(event_code::DATA_BUFFER_OVERFLOW)
+    | event_bit(event_code::CONNECTION_PACKET_TYPE_CHANGED)
     | event_bit(event_code::PAGE_SCAN_REPETITION_MODE_CHANGE)
     | event_bit(event_code::INQUIRY_RESULT_WITH_RSSI)
     | event_bit(event_code::READ_REMOTE_EXTENDED_FEATURES_COMPLETE)
@@ -854,6 +860,7 @@ mod tests {
         assert!(has(event_code::SIMPLE_PAIRING_COMPLETE));
         assert!(has(event_code::SYNCHRONOUS_CONNECTION_COMPLETE));
         assert!(has(event_code::SYNCHRONOUS_CONNECTION_CHANGED));
+        assert!(has(event_code::CONNECTION_PACKET_TYPE_CHANGED));
         // Page Scan Mode Change (0x1F, bit 30) was removed from the spec.
         assert_eq!(EVENT_MASK_DEFAULT & (1u64 << 30), 0);
         assert!(!has(0x3e));

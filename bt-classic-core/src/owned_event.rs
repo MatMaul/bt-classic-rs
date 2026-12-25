@@ -219,6 +219,15 @@ pub enum OwnedEvent {
         /// Transmit packet length in octets.
         tx_packet_length: u16,
     },
+    /// The controller changed the permitted packet types for a connection.
+    ConnectionPacketTypeChanged {
+        /// Connection handle.
+        handle: ConnHandle,
+        /// Completion status of the packet-type change.
+        status: Status,
+        /// Packet-type bitmask permitted on the connection.
+        packet_type: u16,
+    },
     /// Controller hardware error.
     HardwareError {
         /// Hardware error code.
@@ -624,6 +633,15 @@ impl Event<'_> {
                 retransmission_window,
                 rx_packet_length,
                 tx_packet_length,
+            },
+            Self::ConnectionPacketTypeChanged {
+                handle,
+                status,
+                packet_type,
+            } => OwnedEvent::ConnectionPacketTypeChanged {
+                handle,
+                status,
+                packet_type,
             },
             Self::HardwareError { code } => OwnedEvent::HardwareError { code },
             Self::DataBufferOverflow { link_type } => OwnedEvent::DataBufferOverflow { link_type },

@@ -321,6 +321,8 @@ pub struct EventExpect {
     pub tx_packet_length: Option<u16>,
     /// Synchronous air mode.
     pub air_mode: Option<u8>,
+    /// Connection packet-type bitmask.
+    pub packet_type: Option<u16>,
     /// Whether encryption is enabled.
     pub encryption_enabled: Option<bool>,
     /// Disconnect reason.
@@ -4566,6 +4568,7 @@ impl EventExpect {
                     expect.tx_packet_length = Some(u16_value(ctx, value, key)?);
                 }
                 "air_mode" => expect.air_mode = Some(u8_value(ctx, value, key)?),
+                "packet_type" => expect.packet_type = Some(u16_value(ctx, value, key)?),
                 "encryption_enabled" => {
                     expect.encryption_enabled = Some(bool_value(ctx, value, key)?);
                 }
@@ -4927,6 +4930,10 @@ fn event_expect_schema(event: &str) -> Option<EventSchema> {
                 "tx_packet_length",
             ],
         },
+        "ConnectionPacketTypeChanged" => EventSchema {
+            required: &["status", "handle", "packet_type"],
+            allowed: &["status", "handle", "packet_type"],
+        },
         "DisconnectionComplete" => EventSchema {
             required: &["status", "handle", "reason"],
             allowed: &["status", "handle", "reason"],
@@ -5075,6 +5082,7 @@ fn command_argument_keys(command: &str) -> Option<&'static [&'static str]> {
             "sync_mode",
             "clock_mode",
         ],
+        "ChangeConnectionPacketType" => &["handle", "packet_type"],
         "SetupSynchronousConnection" => &[
             "handle",
             "transmit_bandwidth",

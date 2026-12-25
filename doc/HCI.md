@@ -27,11 +27,14 @@ security commands are listed by `hci::Command` in
 
 The core implements the synchronous-audio commands:
 
-- `Setup Synchronous Connection`
+- `Setup Synchronous Connection` (also modifies an existing eSCO link when
+  addressed with its synchronous handle)
 - `Accept Synchronous Connection Request`
 - `Reject Synchronous Connection Request`
-- `Enhanced Setup Synchronous Connection` (eSCO)
+- `Enhanced Setup Synchronous Connection` (eSCO; also modifies an existing
+  eSCO link)
 - `Enhanced Accept Synchronous Connection Request` (eSCO)
+- `Change Connection Packet Type` (SCO link reconfiguration; `Host::change_sco_packet_type`)
 - `Read Voice Setting`
 - `Write Voice Setting`
 
@@ -71,12 +74,14 @@ The core implements the synchronous-audio events:
 
 - `Synchronous Connection Complete` (code `0x2C`)
 - `Synchronous Connection Changed` (code `0x2D`)
+- `Connection Packet Type Changed` (code `0x1D`)
 - `Connection Request` with `link_type == 0x00` (SCO)
 - `Disconnection Complete` for SCO handles
 - `Number Of Completed Packets` for SCO handles
 
-The default `Set Event Mask` value enables event codes `0x2C` and `0x2D`, so
-controllers deliver synchronous-link events without application configuration.
+The default `Set Event Mask` value enables event codes `0x1D`, `0x2C`, and
+`0x2D`, so controllers deliver synchronous-link events without application
+configuration.
 
 Parse rules:
 
@@ -245,7 +250,18 @@ exposes the supported-command mask when it was read.
 SCO/eSCO support belongs to the core. Profiles use it as follows:
 
 - The application sets up or accepts an SCO/eSCO link with `ScoParams` (link
-  type, packet type, voice setting, optional eSCO parameters).
+  type, packet type, voice setting, optional eSCO parameters). Calling
+  `Host::setup_sco` with an established eSCO handle reconfigures that link
+  through the same setup commands (`Packet_Type`, `Retransmission_Effort`, and
+  `Max_Latency` may change) and reports `Synchronous Connection Changed`; a
+  SCO link is reconfigured with `Host::change_sco_packet_type` and reported
+  through `Connection Packet Type Changed`.
+- An incoming request's `Connection_Accept_Timeout` deadline only bounds the
+  accept/reject decision. Once `Host::accept_sco` queues the accept command the
+  request can no longer be rejected; setup completion is bounded by
+  `HostConfig::connect_timeout` and a timeout reports `ScoConnectionFailed`
+  with `HOST_TIMEOUT`. An outgoing setup and an incoming request cannot coexist
+  for one ACL connection/address; the second is refused or rejected.
 - `Host::accept_sco` checks the parameters against the pending request. The
   link type must match and the packet-type mask must select at least one type
   for the requested transport: HV1/HV2/HV3 for an SCO request, EV3/EV4/EV5 for
@@ -391,10 +407,12 @@ SCO/eSCO support belongs to the core. Profiles use it as follows:
   that `handle_acl_data` rejects with `BufferTooSmall`; advertising more than the
   controller's length is rejected by some controllers. A zero
   `host_acl_mtu`/`host_sco_mtu` means "use the const capacity", and a zero ACL
-  packet count is repaired to the spec minimum of one. The synchronous packet
-  count is always one: the core stores one inbound synchronous packet per link
-  (`ScoLink::rx`) and drops a second with `ScoRxOverrun`, so advertising more
-  would promise buffering the host does not have. The clamp is an upper bound
+  packet count is repaired to the spec minimum of one. Vol 4 Part E §7.3.39
+  defines `Host_Total_Num_Synchronous_Data_Packets` as a total across all
+  handles: the core advertises the synchronous link-table capacity
+  (`MAX_CONNECTIONS`), because each link owns one inbound packet buffer
+  (`ScoLink::rx`) and drops a second pending packet with `ScoRxOverrun`. The
+  clamp is an upper bound
   only: some controllers reject a host ACL length *smaller* than their own ACL
   MTU. The ESP32 in dual mode, for example, returns `Unsupported Feature or
   Parameter Value` (0x11) below 1021 bytes, so configure `host_acl_mtu` at least
@@ -446,7 +464,20 @@ SCO/eSCO support belongs to the core. Profiles use it as follows:
   (`0x0008`, `0x0010`, `0x0020`). `ScoParams::cvsd()` asks for HV3 and must use
   `0x0004`. Sending `0x0020` (EV5) in the legacy `Setup Synchronous Connection`
   makes the controller attempt an eSCO link, which peers commonly reject with
-  `Connection Failed to be Established` (`0x3E`).
+  `Connection Failed to be Established` (`0x3E`). `Change Connection Packet
+  Type` uses a different table for SCO links: HV1/HV2/HV3 are bits 5-7
+  (`0x0020`, `0x0040`, `0x0080`, `ScoParams::SCO_CHANGE_PACKET_TYPE_MASK`),
+  and bit 0 is reserved in every link-type table. Do not pass setup masks to
+  `change_sco_packet_type`.
+- **SCO payload length:** the HCI Synchronous Data `Data_Total_Length` field
+  is one octet (Vol 4 Part E §5.4.3), so payloads are capped at 255 octets even
+  when `SCO_MTU` is configured larger. `Host::SCO_PAYLOAD_CAPACITY` and
+  `Host::MAX_SCO_PACKET` expose the effective cap, and both TX and RX reject
+  payloads above it.
+- **Coding format equality:** Vol 4 Part E §7.1.45/§7.1.46 require octets 1-4
+  (Company ID and vendor codec ID) to be ignored unless octet 0 is `0xFF`, so
+  validation compares only the format octet for non-vendor formats. CVSD
+  input/output coded data sizes shall be 8 bits.
 - **Transparent eSCO parameters:** `EscoParams::transparent` must describe a
   host-side codec, not linear PCM. The Linux kernel's controller-validated
   block uses transparent input/output coding formats (`0x03`), PCM data format

@@ -29,6 +29,7 @@ pub fn event_name(event: &Event<'_>) -> &'static str {
         Event::ScoTxReady { .. } => "ScoTxReady",
         Event::ScoRxOverrun { .. } => "ScoRxOverrun",
         Event::ScoConnectionChanged { .. } => "ScoConnectionChanged",
+        Event::ConnectionPacketTypeChanged { .. } => "ConnectionPacketTypeChanged",
         Event::HardwareError { .. } => "HardwareError",
         Event::DataBufferOverflow { .. } => "DataBufferOverflow",
         Event::FlushOccurred { .. } => "FlushOccurred",

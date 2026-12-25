@@ -563,17 +563,18 @@ impl<
 
     /// Returns the `Host_Total_Num_Synchronous_Data_Packets` to advertise.
     ///
-    /// The host holds one inbound synchronous packet per link (`ScoLink::rx`);
-    /// a second packet that arrives before the first is consumed is dropped
-    /// with [`Event::ScoRxOverrun`]. The advertised count matches that capacity,
-    /// because promising more would let the controller queue packets the host
-    /// drops under scheduling jitter.
+    /// Vol 4 Part E §7.3.39 defines this as the *total* number of HCI
+    /// Synchronous Data packets the host can store across all handles, not a
+    /// per-link count. Each synchronous link slot owns one inbound packet
+    /// buffer (`ScoLink::rx`, moved to `delivered` while its event is being
+    /// consumed), so the host advertises the `MAX_CONNECTIONS` link capacity.
     fn host_sco_packet_count(&self) -> u16 {
         if self.hci.sco_host_flow_control {
             // The combined flow-control value was accepted, so the host reports
-            // synchronous completions. §7.3.39 reserves zero for "no SCO over
-            // HCI", so advertise the one RX slot each link actually owns.
-            1
+            // synchronous completions. Each link slot has one inbound packet
+            // buffer and the table holds `MAX_CONNECTIONS` links; §7.3.39
+            // reserves zero for "no SCO over HCI", so clamp to at least one.
+            MAX_CONNECTIONS.clamp(1, usize::from(u16::MAX)) as u16
         } else if self.sco_over_hci_active() && !self.hci.host_flow_control {
             // SCO is routed over HCI but controller-to-host flow control is
             // off entirely: no completion will be returned, so the count is
@@ -1120,8 +1121,8 @@ mod tests {
 
         assert_eq!(
             host_buffer_size_params(&stack),
-            [0x00, 0x02, 32, 0x08, 0x00, 0x01, 0x00],
-            "ACL length is ACL_MTU (512) and SCO length is SCO_MTU (32)"
+            [0x00, 0x02, 32, 0x08, 0x00, 0x04, 0x00],
+            "ACL length is ACL_MTU (512) and SCO length is SCO_MTU (32); total SCO slots = MAX_CONNECTIONS (4)"
         );
     }
 
@@ -1139,16 +1140,16 @@ mod tests {
 
         assert_eq!(
             host_buffer_size_params(&stack),
-            [0x80, 0x00, 20, 0x08, 0x00, 0x01, 0x00]
+            [0x80, 0x00, 20, 0x08, 0x00, 0x04, 0x00]
         );
     }
 
     #[test]
-    fn host_buffer_size_advertises_the_single_sco_rx_slot() {
-        // `ScoLink::rx` holds one inbound synchronous packet, so the advertised
-        // `Host_Total_Num_Synchronous_Data_Packets` must be one. Advertising
-        // more would let the controller queue packets the host drops as
-        // overruns.
+    fn host_buffer_size_advertises_total_sco_rx_capacity() {
+        // Vol 4 Part E §7.3.39 defines the synchronous packet count as the
+        // total across all handles. Each of the `MAX_CONNECTIONS` link slots
+        // owns one inbound `ScoLink::rx` buffer, so a four-connection host
+        // advertises four.
         let config = HostConfig {
             controller_to_host_flow_control: true,
             sco_over_hci: true,
@@ -1159,7 +1160,7 @@ mod tests {
         stack.hci.sco_host_flow_control = true;
 
         let params = host_buffer_size_params(&stack);
-        assert_eq!(u16::from_le_bytes([params[5], params[6]]), 1);
+        assert_eq!(u16::from_le_bytes([params[5], params[6]]), 4);
     }
 
     #[test]
@@ -1179,10 +1180,10 @@ mod tests {
 
         // Zero lengths fall back to the host capacities and a zero ACL count is
         // repaired to the spec's minimum of one (Vol 4 Part E §7.3.39). The SCO
-        // count is always the single RX slot.
+        // count is the total inbound slot capacity across the link table.
         assert_eq!(
             host_buffer_size_params(&stack),
-            [0x00, 0x04, 60, 0x01, 0x00, 0x01, 0x00]
+            [0x00, 0x04, 60, 0x01, 0x00, 0x04, 0x00]
         );
     }
 

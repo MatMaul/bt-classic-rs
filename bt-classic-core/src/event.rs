@@ -213,6 +213,20 @@ pub enum Event<'a> {
         /// Transmit packet length in octets.
         tx_packet_length: u16,
     },
+    /// The controller changed the permitted packet types for a connection.
+    ///
+    /// Reports `HCI_Connection_Packet_Type_Changed` (Vol 4 Part E §7.7.29):
+    /// completion or failure of [`crate::Host::change_sco_packet_type`] or an
+    /// unsolicited controller change. On failure, `packet_type` preserves the
+    /// controller-reported mask while the link state is left unchanged.
+    ConnectionPacketTypeChanged {
+        /// Connection handle.
+        handle: ConnHandle,
+        /// Completion status of the packet-type change.
+        status: Status,
+        /// Packet-type bitmask permitted on the connection.
+        packet_type: u16,
+    },
     /// Controller hardware error.
     HardwareError {
         /// Hardware error code.

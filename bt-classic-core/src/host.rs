@@ -34,9 +34,9 @@ use crate::{
     l2cap::ReliabilityCounters,
 };
 use crate::{
-    sco::ESCO_LINK_TYPE, sco::PendingScoIncoming, sco::PendingScoSetup, sco::SCO_LINK_TYPE,
-    sco::ScoInfo, sco::ScoLink, sco::ScoLinkType, sco::ScoParams, sco::ScoState, sco::ScoTx,
-    sco::VoiceSetting,
+    sco::ESCO_LINK_TYPE, sco::PendingScoChange, sco::PendingScoIncoming, sco::PendingScoSetup,
+    sco::SCO_LINK_TYPE, sco::ScoChangeKind, sco::ScoInfo, sco::ScoLink, sco::ScoLinkType,
+    sco::ScoParams, sco::ScoState, sco::ScoTx, sco::VoiceSetting,
 };
 use crate::{
     sdp::AttributeList, sdp::AttributeRange, sdp::ClientEvent, sdp::SDP_EFFECTS, sdp::SDP_PSM,
@@ -236,9 +236,9 @@ pub struct HostConfig {
     ///
     /// The stack advertises the [`Self::host_acl_packets`] buffers and, when
     /// [`Self::sco_over_hci`] is set and the controller supports SCO/eSCO over
-    /// HCI, the single synchronous RX slot each link can hold, then returns
-    /// them to the controller with `Host Number Of Completed Packets` as
-    /// inbound data is consumed.
+    /// HCI, the total synchronous RX capacity of the link table (one inbound
+    /// packet slot per synchronous link), then returns them to the controller
+    /// with `Host Number Of Completed Packets` as inbound data is consumed.
     ///
     /// `Host Buffer Size` is sent even when this is `false`: the host buffers
     /// are bounded by the `ACL_MTU`/`SCO_MTU` const generics regardless, and
@@ -817,8 +817,16 @@ impl<
         0
     };
 
-    /// Maximum synchronous payload buffered per link (`SCO_MTU`).
-    pub const SCO_PAYLOAD_CAPACITY: usize = SCO_MTU;
+    /// Maximum synchronous payload buffered per link, in octets.
+    ///
+    /// `SCO_MTU` bounds each link buffer, but the HCI Synchronous Data
+    /// `Data_Total_Length` field is one octet (Vol 4 Part E §5.4.3), so the
+    /// usable payload is capped at 255 octets even when `SCO_MTU` is larger.
+    pub const SCO_PAYLOAD_CAPACITY: usize = if SCO_MTU > u8::MAX as usize {
+        u8::MAX as usize
+    } else {
+        SCO_MTU
+    };
 
     /// Maximum number of cached inquiry/name devices (`MAX_DEVICES`).
     pub const DEVICE_CAPACITY: usize = MAX_DEVICES;
@@ -838,8 +846,9 @@ impl<
     /// Maximum outbound synchronous packet payload, in octets.
     ///
     /// This is the buffer [`Self::poll_sco`] needs. The stack never emits a
-    /// packet larger than [`Self::max_sco_packet`].
-    pub const MAX_SCO_PACKET: usize = SCO_MTU;
+    /// packet larger than [`Self::max_sco_packet`], and the one-octet
+    /// `Data_Total_Length` caps both at 255 octets.
+    pub const MAX_SCO_PACKET: usize = Self::SCO_PAYLOAD_CAPACITY;
 
     /// Maximum inbound controller packet, in octets, including the type octet.
     ///
@@ -859,8 +868,7 @@ impl<
     pub const MAX_CONTROLLER_PACKET: usize = {
         let acl = ACL_MTU + 5;
         let event = 258;
-        let sync_payload = if SCO_MTU > 255 { 255 } else { SCO_MTU };
-        let sync = 4 + sync_payload;
+        let sync = 4 + Self::SCO_PAYLOAD_CAPACITY;
         let largest = if acl > event { acl } else { event };
         if largest > sync { largest } else { sync }
     };

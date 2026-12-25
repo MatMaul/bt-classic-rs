@@ -233,7 +233,7 @@ impl<
         if !self.hci.controller_supports_sco_over_hci() {
             return 0;
         }
-        usize::from(self.hci.sco_mtu).min(SCO_MTU)
+        usize::from(self.hci.sco_mtu).min(Self::SCO_PAYLOAD_CAPACITY)
     }
 
     /// Returns the number of synchronous packets awaiting a completion event.
@@ -301,11 +301,20 @@ impl<
         )
     }
 
-    /// Sets up a synchronous link on an established ACL connection.
+    /// Sets up a synchronous link on an established ACL connection, or
+    /// reconfigures an existing eSCO link.
     ///
-    /// The outcome is reported through [`Event::ScoConnected`] or
-    /// [`Event::ScoConnectionFailed`]. Only one synchronous link per ACL
-    /// connection is supported.
+    /// When `handle` is an established eSCO link handle, the command modifies
+    /// that link instead of creating one (Vol 4 Part E §7.1.26/§7.1.45); the
+    /// outcome is reported through [`Event::ScoConnectionChanged`]. Only
+    /// `Packet_Type`, `Retransmission_Effort`, and `Max_Latency` may be
+    /// modified. A SCO link cannot be reconfigured with this command: use
+    /// [`Self::change_sco_packet_type`].
+    ///
+    /// For a new link, the outcome is reported through [`Event::ScoConnected`]
+    /// or [`Event::ScoConnectionFailed`]. Only one synchronous link per ACL
+    /// connection is supported. Returns [`Error::WouldBlock`] while another
+    /// synchronous setup or incoming request owns the ACL connection.
     ///
     /// Parameters that violate the synchronous setup constraints are refused
     /// with [`Error::InvalidParameter`] (see [`ScoParams::validate`]).
@@ -330,6 +339,30 @@ impl<
         if !self.hci.controller_supports_sco_over_hci() {
             return Err(Error::Unsupported);
         }
+
+        // An established synchronous handle addresses a link modification
+        // (eSCO only, Vol 4 Part E §7.1.26/§7.1.45).
+        if let Some(link) = self.sco.link(handle) {
+            if link.link_type != ScoLinkType::Esco || params.link_type != ScoLinkType::Esco {
+                return Err(Error::InvalidParameter);
+            }
+            params.validate()?;
+            if link.disconnecting || link.pending_change.is_some() {
+                return Err(Error::WouldBlock);
+            }
+            self.enqueue_command(
+                CommandContext::ScoModify { handle },
+                Self::sco_setup_command(handle, params),
+            )?;
+            if let Some(link) = self.sco.link_mut(handle) {
+                link.pending_change = Some(PendingScoChange {
+                    kind: ScoChangeKind::Setup(params),
+                    deadline: None,
+                });
+            }
+            return Ok(());
+        }
+
         let Some(addr) = self
             .gap
             .connection(handle)
@@ -346,8 +379,14 @@ impl<
         {
             return Err(Error::InsufficientSecurity);
         }
+        // A single pending setup or incoming request owns the ACL/address
+        // until it resolves; never let both coexist so the completion event
+        // cannot be attributed to the wrong procedure.
         if self.sco.link_for_acl(handle).is_some()
             || self.sco.pending_setup_for_acl(handle).is_some()
+            || self.sco.pending_setup_for_addr(addr).is_some()
+            || self.sco.pending_incoming_for_acl(handle).is_some()
+            || self.sco.pending_incoming_for_addr(addr).is_some()
         {
             return Err(Error::WouldBlock);
         }
@@ -383,6 +422,13 @@ impl<
     /// remain allowed. The pending request is left in place so the caller can
     /// reject it with `Status::REJECTED_DUE_TO_SECURITY_REASONS`.
     ///
+    /// The accept decision must be made before `Connection_Accept_Timeout`;
+    /// once queued, the request can no longer be rejected and waits for
+    /// `Synchronous Connection Complete` under `connect_timeout`.
+    ///
+    /// Returns [`Error::WouldBlock`] when the request was already accepted or
+    /// an outgoing setup is pending for the same ACL connection.
+    ///
     /// Returns [`Error::Unsupported`] when the controller reported that it does
     /// not support SCO or eSCO over HCI (Vol 4 Part E §7.4.5).
     pub fn accept_sco(
@@ -399,7 +445,15 @@ impl<
         let Some(index) = self.sco.pending_incoming_for_acl(handle) else {
             return Err(Error::NotFound);
         };
-        let requested = self.sco.pending_incoming[index].link_type;
+        let pending = self.sco.pending_incoming[index];
+        if pending.params.is_some()
+            || self.sco.pending_setup_for_acl(handle).is_some()
+            || self.sco.pending_setup_for_addr(pending.addr).is_some()
+            || self.sco.link_for_acl(handle).is_some()
+        {
+            return Err(Error::WouldBlock);
+        }
+        let requested = pending.link_type;
         if params.link_type != requested {
             return Err(Error::InvalidParameter);
         }
@@ -410,15 +464,17 @@ impl<
             return Err(Error::InsufficientSecurity);
         }
 
-        let addr = self.sco.pending_incoming[index].addr;
+        let addr = pending.addr;
         self.enqueue_command(
             CommandContext::ScoAccept { addr },
             Self::sco_accept_command(addr, params),
         )?;
 
-        let deadline = self
-            .now
-            .wrapping_add(self.timeout_from_slots(self.config.connection_accept_timeout));
+        // The accept decision has been made and queued. `Connection_Accept_
+        // Timeout` only bounds that decision, so completion is now bounded by
+        // the host setup safety timeout instead (Vol 4 Part E §7.1.27/
+        // §7.1.46).
+        let deadline = self.now.wrapping_add(self.config.connect_timeout);
         let pending = &mut self.sco.pending_incoming[index];
         pending.params = Some(params);
         pending.deadline = deadline;
@@ -426,6 +482,9 @@ impl<
     }
 
     /// Rejects an incoming synchronous connection request for an ACL link.
+    ///
+    /// Once [`Self::accept_sco`] has queued the accept command the request can
+    /// no longer be rejected; returns [`Error::WouldBlock`] instead.
     pub fn reject_sco(
         &mut self,
         handle: ConnHandle,
@@ -435,6 +494,9 @@ impl<
         let Some(index) = self.sco.pending_incoming_for_acl(handle) else {
             return Err(Error::NotFound);
         };
+        if self.sco.pending_incoming[index].params.is_some() {
+            return Err(Error::WouldBlock);
+        }
         let addr = self.sco.pending_incoming[index].addr;
         self.reject_sco_request(addr, reason)?;
         let _ = self.sco.pending_incoming.swap_remove(index);
@@ -538,6 +600,8 @@ impl<
             || !self.hci.controller_supports_sco_over_hci()
             || self.sco.link_for_acl(acl_handle).is_some()
             || self.sco.pending_setup_for_acl(acl_handle).is_some()
+            || self.sco.pending_setup_for_addr(addr).is_some()
+            || self.sco.pending_incoming_for_acl(acl_handle).is_some()
             || self.sco.pending_incoming_for_addr(addr).is_some()
             || !self.sco.has_free_slot()
             || self.sco.pending_incoming.is_full();
@@ -658,6 +722,7 @@ impl<
             tx_packet_length,
             air_mode,
             outstanding: 0,
+            pending_change: None,
             credits_reported: false,
             host_completions: 0,
             disconnecting: false,
@@ -693,6 +758,90 @@ impl<
         self.push_event(EventMeta::ScoTxReady { handle });
     }
 
+    /// Changes the packet-type mask of an established SCO link.
+    ///
+    /// Sends `HCI_Change_Connection_Packet_Type` (Vol 4 Part E §7.1.14). The
+    /// command uses the SCO `Link_Type` packet-type table, where bits 5-7
+    /// select HV1/HV2/HV3 ([`ScoParams::SCO_CHANGE_PACKET_TYPE_MASK`]); every
+    /// other bit is reserved and at least one SCO packet type is required.
+    /// The outcome is reported through
+    /// [`Event::ConnectionPacketTypeChanged`].
+    ///
+    /// eSCO links are reconfigured with [`Self::setup_sco`] and the
+    /// `Synchronous Connection Changed` event instead.
+    pub fn change_sco_packet_type(
+        &mut self,
+        handle: ConnHandle,
+        packet_type: u16,
+    ) -> Result<(), Error> {
+        self.require_ready()?;
+        if !self.hci.controller_supports_sco_over_hci() {
+            return Err(Error::Unsupported);
+        }
+        let Some(link) = self.sco.link(handle) else {
+            return Err(Error::NotFound);
+        };
+        if link.link_type != ScoLinkType::Sco {
+            return Err(Error::InvalidParameter);
+        }
+        if link.disconnecting || link.pending_change.is_some() {
+            return Err(Error::WouldBlock);
+        }
+        if !ScoParams::sco_change_packet_type_valid(packet_type) {
+            return Err(Error::InvalidParameter);
+        }
+        self.enqueue_command(
+            CommandContext::ScoChangePacketType { handle },
+            Command::ChangeConnectionPacketType {
+                handle,
+                packet_type,
+            },
+        )?;
+        if let Some(link) = self.sco.link_mut(handle) {
+            link.pending_change = Some(PendingScoChange {
+                kind: ScoChangeKind::PacketType,
+                deadline: None,
+            });
+        }
+        Ok(())
+    }
+
+    /// Emits `ScoConnectionChanged` with the link's current parameters.
+    ///
+    /// Used when a reconfiguration fails before the controller reports new
+    /// timing values; the link state is left unchanged.
+    pub(super) fn push_sco_changed_snapshot(&mut self, handle: ConnHandle, status: Status) {
+        let Some(link) = self.sco.link(handle) else {
+            return;
+        };
+        let transmission_interval = link.transmission_interval;
+        let retransmission_window = link.retransmission_window;
+        let rx_packet_length = link.rx_packet_length;
+        let tx_packet_length = link.tx_packet_length;
+        self.push_event(EventMeta::ScoConnectionChanged {
+            handle,
+            status,
+            transmission_interval,
+            retransmission_window,
+            rx_packet_length,
+            tx_packet_length,
+        });
+    }
+
+    /// Emits `ConnectionPacketTypeChanged` with the link's current requested
+    /// packet-type mask.
+    pub(super) fn push_packet_type_changed_snapshot(&mut self, handle: ConnHandle, status: Status) {
+        let Some(link) = self.sco.link(handle) else {
+            return;
+        };
+        let packet_type = link.requested.map_or(0, |params| params.packet_type);
+        self.push_event(EventMeta::ConnectionPacketTypeChanged {
+            handle,
+            status,
+            packet_type,
+        });
+    }
+
     pub(super) fn handle_synchronous_connection_changed(
         &mut self,
         status: Status,
@@ -702,15 +851,31 @@ impl<
         rx_packet_length: u16,
         tx_packet_length: u16,
     ) {
+        let setup_change = self
+            .sco
+            .link(handle)
+            .and_then(|link| match link.pending_change {
+                Some(PendingScoChange {
+                    kind: ScoChangeKind::Setup(params),
+                    ..
+                }) => Some(params),
+                _ => None,
+            });
         let Some(link) = self.sco.link_mut(handle) else {
             self.sco.protocol_errors = self.sco.protocol_errors.saturating_add(1);
             return;
         };
+        if setup_change.is_some() {
+            link.pending_change = None;
+        }
         if status.is_success() {
             link.transmission_interval = transmission_interval;
             link.retransmission_window = retransmission_window;
             link.rx_packet_length = rx_packet_length;
             link.tx_packet_length = tx_packet_length;
+            if let Some(params) = setup_change {
+                link.requested = Some(params);
+            }
             self.push_event(EventMeta::ScoConnectionChanged {
                 handle,
                 status,
@@ -740,6 +905,51 @@ impl<
             retransmission_window,
             rx_packet_length,
             tx_packet_length,
+        });
+    }
+
+    pub(super) fn handle_connection_packet_type_changed(
+        &mut self,
+        status: Status,
+        handle: ConnHandle,
+        packet_type: u16,
+    ) {
+        if let Some(link) = self.sco.link_mut(handle) {
+            if matches!(
+                link.pending_change,
+                Some(PendingScoChange {
+                    kind: ScoChangeKind::PacketType,
+                    ..
+                })
+            ) {
+                link.pending_change = None;
+            }
+            if status.is_success()
+                && let Some(requested) = &mut link.requested
+            {
+                requested.packet_type = packet_type;
+            }
+        } else if self.gap.connection(handle).is_none() {
+            self.sco.protocol_errors = self.sco.protocol_errors.saturating_add(1);
+            warn!(
+                "sco",
+                "packet type change for unknown handle",
+                u16("handle", handle.raw())
+            );
+            return;
+        }
+        if !status.is_success() {
+            warn!(
+                "sco",
+                "packet type change failed",
+                u16("handle", handle.raw()),
+                u8("status", status.raw())
+            );
+        }
+        self.push_event(EventMeta::ConnectionPacketTypeChanged {
+            handle,
+            status,
+            packet_type,
         });
     }
 
@@ -780,7 +990,7 @@ mod tests {
 
     type TestHost = Host<4, 8, 1024, 672, 16, 64>;
 
-    fn link(handle: ConnHandle, packets: &[&[u8]]) -> ScoLink<64> {
+    fn link<const MTU: usize>(handle: ConnHandle, packets: &[&[u8]]) -> ScoLink<MTU> {
         let mut tx = Deque::new();
         for bytes in packets {
             let mut packet = Vec::new();
@@ -799,6 +1009,7 @@ mod tests {
             tx_packet_length: 60,
             air_mode: 2,
             outstanding: 0,
+            pending_change: None,
             credits_reported: false,
             host_completions: 0,
             disconnecting: false,
@@ -1422,6 +1633,317 @@ mod tests {
             stack.poll_command(),
             Some(Command::EnhancedAcceptSynchronousConnectionRequest { params: sent, .. })
                 if sent.packet_type == params.packet_type
+        ));
+    }
+
+    #[test]
+    fn accepted_incoming_timeout_does_not_send_reject() {
+        let now = Instant::from_micros(0);
+        let config = HostConfig {
+            connection_accept_timeout: 1,
+            connect_timeout: Duration::from_secs(2),
+            accept_incoming_sco: true,
+            ..HostConfig::default()
+        };
+        let mut stack = TestHost::new(config);
+        stack.init = InitState::Complete;
+        stack.hci.command_credits = 1;
+        stack.hci.sco_mtu = 60;
+        stack.hci.sco_total_packets = 4;
+        let acl_handle = acl_link(&mut stack, EncryptionEnabled::Off);
+        let addr = BdAddr::new([1, 2, 3, 4, 5, 6]);
+
+        stack
+            .handle_sco_connection_request(addr, SCO_LINK_TYPE)
+            .unwrap();
+        assert!(stack.poll_event().is_some());
+        assert_eq!(stack.accept_sco(now, acl_handle, ScoParams::cvsd()), Ok(()));
+        let command = stack.poll_command().expect("accept command");
+        stack
+            .handle_command_status(Status::SUCCESS, 1, command.opcode())
+            .unwrap();
+
+        // The accept decision deadline was replaced by the setup safety
+        // timeout once the accept command was issued.
+        assert_eq!(
+            stack.next_deadline(),
+            Some(now.wrapping_add(Duration::from_secs(2)))
+        );
+        stack.handle_timeout(Instant::from_micros(1_500_000));
+        assert!(
+            stack.sco.pending_incoming_for_acl(acl_handle).is_some(),
+            "the setup deadline has not expired yet"
+        );
+        assert!(stack.commands.is_empty(), "must not reject after accept");
+        assert!(stack.poll_event().is_none());
+
+        stack.handle_timeout(Instant::from_micros(2_500_000));
+        assert!(stack.sco.pending_incoming_for_acl(acl_handle).is_none());
+        assert!(stack.commands.is_empty(), "timeout must not send a reject");
+        assert!(matches!(
+            stack.poll_event(),
+            Some(Event::ScoConnectionFailed {
+                addr: failed,
+                status: Status::HOST_TIMEOUT,
+            }) if failed == addr
+        ));
+    }
+
+    #[test]
+    fn incoming_and_outgoing_sco_setup_are_mutually_exclusive() {
+        let now = Instant::from_micros(0);
+
+        // A pending incoming request blocks an outgoing setup for the ACL.
+        let mut stack = ready_host();
+        stack.set_sco_acceptance(true);
+        let acl_handle = acl_link(&mut stack, EncryptionEnabled::Off);
+        stack
+            .handle_sco_connection_request(BdAddr::new([1, 2, 3, 4, 5, 6]), SCO_LINK_TYPE)
+            .unwrap();
+        while stack.poll_event().is_some() {}
+        assert_eq!(
+            stack.setup_sco(now, acl_handle, ScoParams::default()),
+            Err(Error::WouldBlock)
+        );
+        assert!(stack.commands.is_empty());
+
+        // A pending outgoing setup blocks an incoming request: the controller
+        // receives a rejection instead of leaving both procedures pending.
+        let mut stack = ready_host();
+        let acl_handle = acl_link(&mut stack, EncryptionEnabled::Off);
+        stack
+            .setup_sco(now, acl_handle, ScoParams::default())
+            .unwrap();
+        let setup = stack.poll_command().expect("setup command");
+        stack
+            .handle_command_status(Status::SUCCESS, 1, setup.opcode())
+            .unwrap();
+        stack
+            .handle_sco_connection_request(BdAddr::new([1, 2, 3, 4, 5, 6]), SCO_LINK_TYPE)
+            .unwrap();
+        assert!(stack.sco.pending_incoming_for_acl(acl_handle).is_none());
+        assert!(matches!(
+            stack.poll_command(),
+            Some(Command::RejectSynchronousConnectionRequest { .. })
+        ));
+
+        // Two pending outgoing procedures for the same address are also
+        // refused rather than colliding on completion attribution.
+        let mut stack = ready_host();
+        let acl_handle = acl_link(&mut stack, EncryptionEnabled::Off);
+        stack
+            .setup_sco(now, acl_handle, ScoParams::default())
+            .unwrap();
+        assert_eq!(
+            stack.setup_sco(now, acl_handle, ScoParams::default()),
+            Err(Error::WouldBlock)
+        );
+    }
+
+    #[test]
+    fn accept_and_reject_cannot_follow_each_other() {
+        let now = Instant::from_micros(0);
+        let mut stack = ready_host();
+        let acl_handle = pending_request(&mut stack, ScoLinkType::Sco);
+
+        assert_eq!(stack.accept_sco(now, acl_handle, ScoParams::cvsd()), Ok(()));
+        assert_eq!(
+            stack.accept_sco(now, acl_handle, ScoParams::cvsd()),
+            Err(Error::WouldBlock)
+        );
+        assert_eq!(
+            stack.reject_sco(
+                acl_handle,
+                HostRejectReason::REJECTED_DUE_TO_LIMITED_RESOURCES
+            ),
+            Err(Error::WouldBlock)
+        );
+    }
+
+    #[test]
+    fn setup_sco_reconfigures_an_existing_esco_link() {
+        let now = Instant::from_micros(0);
+        let handle = ConnHandle::new(2).unwrap();
+        let mut stack = ready_host();
+        let original =
+            EscoParams::transparent(8_000, 60, 8, RetransmissionEffort::OptimizeLinkQuality);
+        let mut sco = link::<64>(handle, &[]);
+        sco.link_type = ScoLinkType::Esco;
+        sco.requested = Some(ScoParams::transparent_esco(original));
+        stack.sco.insert(sco).expect("free SCO slot");
+
+        let mut modified = original;
+        modified.max_latency = 13;
+        let params = ScoParams::transparent_esco(modified);
+        assert_eq!(stack.setup_sco(now, handle, params), Ok(()));
+        assert_eq!(
+            stack.setup_sco(now, handle, params),
+            Err(Error::WouldBlock),
+            "a reconfiguration is already pending"
+        );
+        let command = stack.poll_command().expect("enhanced setup command");
+        assert_eq!(
+            command.opcode(),
+            bt_core::hci::codes::op::ENHANCED_SETUP_SYNCHRONOUS_CONNECTION
+        );
+        assert!(matches!(
+            command,
+            Command::EnhancedSetupSynchronousConnection {
+                handle: sent_handle,
+                params: sent_params,
+            } if sent_handle == handle && sent_params == params
+        ));
+        stack
+            .handle_command_status(Status::SUCCESS, 1, command.opcode())
+            .unwrap();
+        stack.handle_synchronous_connection_changed(Status::SUCCESS, handle, 0x0c, 4, 72, 72);
+        let info = stack.sco_connection(handle).unwrap();
+        assert_eq!(info.tx_packet_length, 72);
+        assert_eq!(info.rx_packet_length, 72);
+        assert_eq!(info.requested_packet_type, Some(params.packet_type));
+        assert!(matches!(
+            stack.poll_event(),
+            Some(Event::ScoConnectionChanged {
+                handle: changed,
+                status: Status::SUCCESS,
+                tx_packet_length: 72,
+                ..
+            }) if changed == handle
+        ));
+
+        // The setup command cannot modify a SCO link.
+        let mut stack = ready_host();
+        stack
+            .sco
+            .insert(link::<64>(handle, &[]))
+            .expect("free SCO slot");
+        assert_eq!(
+            stack.setup_sco(now, handle, params),
+            Err(Error::InvalidParameter)
+        );
+    }
+
+    #[test]
+    fn change_sco_packet_type_validates_and_reports() {
+        let handle = ConnHandle::new(2).unwrap();
+        let mut stack = ready_host();
+        stack
+            .sco
+            .insert(link::<64>(handle, &[]))
+            .expect("free SCO slot");
+
+        // The Change Connection Packet Type SCO table uses bits 5-7, not the
+        // Setup Synchronous Connection bits 0-2.
+        assert_eq!(
+            stack.change_sco_packet_type(handle, ScoParams::SCO_PACKET_HV3),
+            Err(Error::InvalidParameter)
+        );
+        assert_eq!(
+            stack.change_sco_packet_type(handle, 0x0021),
+            Err(Error::InvalidParameter)
+        );
+        assert_eq!(stack.change_sco_packet_type(handle, 0x0020), Ok(()));
+        assert_eq!(
+            stack.change_sco_packet_type(handle, 0x0040),
+            Err(Error::WouldBlock)
+        );
+        let command = stack.poll_command().expect("change packet type command");
+        assert_eq!(command.opcode(), 0x040f);
+        assert!(matches!(
+            command,
+            Command::ChangeConnectionPacketType {
+                handle: sent,
+                packet_type: 0x0020,
+            } if sent == handle
+        ));
+        stack
+            .handle_command_status(Status::SUCCESS, 1, command.opcode())
+            .unwrap();
+        stack.handle_connection_packet_type_changed(Status::SUCCESS, handle, 0x0060);
+        assert_eq!(
+            stack.sco_connection(handle).unwrap().requested_packet_type,
+            Some(0x0060)
+        );
+        assert!(matches!(
+            stack.poll_event(),
+            Some(Event::ConnectionPacketTypeChanged {
+                handle: reported,
+                status: Status::SUCCESS,
+                packet_type: 0x0060,
+            }) if reported == handle
+        ));
+
+        // A failed command status reports the failure with the current mask.
+        assert_eq!(stack.change_sco_packet_type(handle, 0x0040), Ok(()));
+        let command = stack.poll_command().expect("second change command");
+        stack
+            .handle_command_status(Status::COMMAND_DISALLOWED, 1, command.opcode())
+            .unwrap();
+        assert!(matches!(
+            stack.poll_event(),
+            Some(Event::ConnectionPacketTypeChanged {
+                handle: reported,
+                status: Status::COMMAND_DISALLOWED,
+                packet_type: 0x0060,
+            }) if reported == handle
+        ));
+
+        let mut esco_stack = ready_host();
+        let mut esco = link::<64>(handle, &[]);
+        esco.link_type = ScoLinkType::Esco;
+        esco_stack.sco.insert(esco).expect("free SCO slot");
+        assert_eq!(
+            esco_stack.change_sco_packet_type(handle, 0x0020),
+            Err(Error::InvalidParameter)
+        );
+    }
+
+    #[test]
+    fn large_sco_mtu_is_capped_at_the_one_octet_hci_length() {
+        type LargeHost = Host<4, 8, 64, 672, 16, 300>;
+        assert_eq!(LargeHost::SCO_PAYLOAD_CAPACITY, 255);
+        assert_eq!(LargeHost::MAX_SCO_PACKET, 255);
+        assert_eq!(LargeHost::MAX_CONTROLLER_PACKET, 4 + 255);
+
+        let now = Instant::from_micros(0);
+        let handle = ConnHandle::new(2).unwrap();
+        let mut stack = LargeHost::new(HostConfig::default());
+        stack.init = InitState::Complete;
+        stack.hci.command_credits = 1;
+        stack.hci.sco_mtu = 255;
+        stack.hci.sco_total_packets = 4;
+        assert_eq!(stack.max_sco_packet(), 255);
+
+        let mut sco = link::<300>(handle, &[]);
+        sco.rx_packet_length = 0;
+        sco.tx_packet_length = 0;
+        stack.sco.insert(sco).expect("free SCO slot");
+        assert_eq!(
+            stack.sco_send(handle, &[0; 256]),
+            Err(Error::BufferTooSmall)
+        );
+        assert_eq!(
+            stack.handle_sco_data(
+                now,
+                ScoHeader::new(handle, PacketStatusFlag::CorrectlyReceived),
+                &[0; 256],
+            ),
+            Ok(())
+        );
+        assert_eq!(stack.sco_protocol_errors(), 1);
+        assert!(stack.poll_event().is_none());
+
+        stack
+            .handle_sco_data(
+                now,
+                ScoHeader::new(handle, PacketStatusFlag::CorrectlyReceived),
+                &[0; 255],
+            )
+            .unwrap();
+        assert_eq!(stack.sco_protocol_errors(), 1);
+        assert!(matches!(
+            stack.poll_event(),
+            Some(Event::ScoData { data, .. }) if data.len() == 255
         ));
     }
 }

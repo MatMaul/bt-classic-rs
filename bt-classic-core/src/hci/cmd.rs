@@ -419,6 +419,16 @@ pub enum Command {
         /// Rejection reason.
         reason: HostRejectReason,
     },
+    /// Change the packet types allowed on an established connection.
+    ///
+    /// Vol 4 Part E §7.1.14. For an SCO `Link_Type` handle the packet-type
+    /// table uses bits 5-7 for HV1/HV2/HV3; all other bits are reserved.
+    ChangeConnectionPacketType {
+        /// Connection handle (ACL or SCO link).
+        handle: ConnHandle,
+        /// Packet-type bitmask.
+        packet_type: u16,
+    },
     /// Set up a synchronous connection to an established ACL link.
     SetupSynchronousConnection {
         /// ACL connection handle.
@@ -654,6 +664,7 @@ impl Command {
             Self::CreateConnectionCancel(_) => codes::op::CREATE_CONNECTION_CANCEL,
             Self::AcceptConnectionRequest { .. } => codes::op::ACCEPT_CONNECTION_REQUEST,
             Self::RejectConnectionRequest { .. } => codes::op::REJECT_CONNECTION_REQUEST,
+            Self::ChangeConnectionPacketType { .. } => codes::op::CHANGE_CONNECTION_PACKET_TYPE,
             Self::SetupSynchronousConnection { .. } => codes::op::SETUP_SYNCHRONOUS_CONNECTION,
             Self::AcceptSynchronousConnectionRequest { .. } => {
                 codes::op::ACCEPT_SYNCHRONOUS_CONNECTION_REQUEST
@@ -741,6 +752,7 @@ impl Command {
             Self::WriteInquiryScanActivity(_) | Self::WritePageScanActivity(_) => 4,
             Self::WritePageTimeout(_) | Self::WriteConnectionAcceptTimeout(_) => 2,
             Self::WriteLinkSupervisionTimeout { .. } => 4,
+            Self::ChangeConnectionPacketType { .. } => 4,
             Self::SetupSynchronousConnection { .. } => 17,
             Self::AcceptSynchronousConnectionRequest { .. } => 21,
             Self::RejectSynchronousConnectionRequest { .. } => 7,
@@ -929,6 +941,16 @@ impl Command {
             Self::RejectConnectionRequest { addr, reason } => {
                 out.addr(*addr)?;
                 out.u8(reason.raw())?;
+            }
+            Self::ChangeConnectionPacketType {
+                handle,
+                packet_type,
+            } => {
+                if packet_type & !ScoParams::CHANGE_PACKET_TYPE_DEFINED_MASK != 0 {
+                    return Err(Error::InvalidParameter);
+                }
+                out.le_u16(handle.raw())?;
+                out.le_u16(*packet_type)?;
             }
             Self::SetupSynchronousConnection {
                 handle,
@@ -1523,6 +1545,27 @@ mod tests {
             Command::Reset.encode(&mut buffer),
             Err(Error::BufferTooSmall)
         );
+    }
+
+    #[test]
+    fn change_connection_packet_type_encoding() {
+        let handle = ConnHandle::new(0x0002).unwrap();
+        let command = Command::ChangeConnectionPacketType {
+            handle,
+            packet_type: 0x0060,
+        };
+        let mut packet = [0u8; 16];
+        let len = command.encode(&mut packet).unwrap();
+        assert_eq!(command.opcode(), 0x040f);
+        assert_eq!(len, 7);
+        assert_eq!(&packet[..len], &[0x0f, 0x04, 0x04, 0x02, 0x00, 0x60, 0x00]);
+
+        // Bit 0 is reserved in every Link_Type table of §7.1.14.
+        let invalid = Command::ChangeConnectionPacketType {
+            handle,
+            packet_type: 0x0021,
+        };
+        assert_eq!(invalid.encode(&mut packet), Err(Error::InvalidParameter));
     }
 
     #[test]

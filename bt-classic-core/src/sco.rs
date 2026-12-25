@@ -203,8 +203,14 @@ pub struct CodingFormat {
     /// Coding format identifier.
     pub coding_format: u8,
     /// Company identifier for vendor-specific formats.
+    ///
+    /// Ignored when `coding_format` is not [`CodingFormat::VENDOR_SPECIFIC`]
+    /// (Vol 4 Part E §7.1.45/§7.1.46).
     pub company_id: u16,
     /// Vendor-specific codec identifier.
+    ///
+    /// Ignored when `coding_format` is not [`CodingFormat::VENDOR_SPECIFIC`]
+    /// (Vol 4 Part E §7.1.45/§7.1.46).
     pub vendor_specific_codec_id: u16,
 }
 
@@ -221,6 +227,12 @@ impl CodingFormat {
     pub const LINEAR_PCM: Self = Self::new(0x04);
     /// mSBC.
     pub const MSBC: Self = Self::new(0x05);
+    /// Vendor-specific coding format code (`0xFF`).
+    ///
+    /// Octets 1-4 (company and vendor codec identifiers) are meaningful only
+    /// for this format; Vol 4 Part E §7.1.45/§7.1.46 require the receiver to
+    /// ignore them for every other format.
+    pub const VENDOR_SPECIFIC: Self = Self::new(0xff);
 
     /// Creates a format with a zero company and vendor codec identifier.
     #[must_use]
@@ -252,10 +264,24 @@ impl CodingFormat {
         self.coding_format == Self::TRANSPARENT.coding_format
     }
 
+    /// Returns whether this is the CVSD coding format (`0x02`).
+    #[must_use]
+    pub const fn is_cvsd(self) -> bool {
+        self.coding_format == Self::CVSD.coding_format
+    }
+
+    /// Returns whether two coding formats are equal per Vol 4 Part E
+    /// §7.1.45/§7.1.46.
+    ///
+    /// Octets 1-4 carrying the company and vendor codec identifiers "shall be
+    /// ignored" when octet 0 is not `0xFF`, so only the coding-format octet is
+    /// compared for non-vendor formats. The full five-octet value is compared
+    /// for [`Self::VENDOR_SPECIFIC`].
     const fn same(self, other: Self) -> bool {
         self.coding_format == other.coding_format
-            && self.company_id == other.company_id
-            && self.vendor_specific_codec_id == other.vendor_specific_codec_id
+            && (self.coding_format != Self::VENDOR_SPECIFIC.coding_format
+                || (self.company_id == other.company_id
+                    && self.vendor_specific_codec_id == other.vendor_specific_codec_id))
     }
 }
 
@@ -321,9 +347,13 @@ pub struct EscoParams {
     pub input_coding_format: CodingFormat,
     /// Output coding format.
     pub output_coding_format: CodingFormat,
-    /// Input coded data size in octets.
+    /// Input coded data size in bits (sample or frame size).
+    ///
+    /// For CVSD input coding this shall be `8` (Vol 4 Part E §7.1.45/§7.1.46).
     pub input_coded_data_size: u16,
-    /// Output coded data size in octets.
+    /// Output coded data size in bits (sample or frame size).
+    ///
+    /// For CVSD output coding this shall be `8` (Vol 4 Part E §7.1.45/§7.1.46).
     pub output_coded_data_size: u16,
     /// Input PCM data format.
     pub input_pcm_data_format: u8,
@@ -454,10 +484,12 @@ impl EscoParams {
     /// Rejects enhanced-parameter combinations the controller must refuse.
     ///
     /// Enforces the Vol 4 Part E §7.1.45/§7.1.46 constraints: transport unit
-    /// sizes, non-zero codec frame sizes, equal-or-one-zero bandwidth pairs,
-    /// matching coding formats, matching transparency of the transmit/input
-    /// and receive/output pairs (with equal bandwidths when transparent), and
-    /// a non-reserved `max_latency`. Callers that build an [`EscoParams`] by
+    /// sizes, non-zero codec frame sizes, 8-bit coded data sizes when the
+    /// input or output coding format is CVSD, equal-or-one-zero bandwidth
+    /// pairs, matching coding formats, matching transparency of the
+    /// transmit/input and receive/output pairs (with equal bandwidths when
+    /// transparent), and a non-reserved `max_latency`. Callers that build an
+    /// [`EscoParams`] by
     /// hand use this before queuing an enhanced setup, accept, or `Command`
     /// encoding; the HCI encoder and the host setup/accept paths enforce the
     /// same rules.
@@ -465,6 +497,8 @@ impl EscoParams {
         if !self.transport_unit_sizes_valid()
             || self.transmit_codec_frame_size == 0
             || self.receive_codec_frame_size == 0
+            || (self.input_coding_format.is_cvsd() && self.input_coded_data_size != 8)
+            || (self.output_coding_format.is_cvsd() && self.output_coded_data_size != 8)
             || !bandwidth_pair_valid(self.transmit_bandwidth, self.receive_bandwidth)
             || !bandwidth_pair_valid(self.input_bandwidth, self.output_bandwidth)
             || !self.transmit_coding_format.same(self.receive_coding_format)
@@ -577,7 +611,8 @@ impl ScoParams {
         packet_type & !Self::PACKET_TYPE_DEFINED_MASK == 0
     }
 
-    /// The packet-type bits that select an SCO packet type (HV1, HV2, HV3).
+    /// The packet-type bits that select an SCO packet type (HV1, HV2, HV3)
+    /// for `Setup Synchronous Connection` and the accept commands.
     ///
     /// Vol 4 Part E §7.1.26/§7.1.27 define bits 0–2 as the SCO packet types
     /// that "may be used"; a link of the other transport ignores them.
@@ -601,6 +636,35 @@ impl ScoParams {
             ScoLinkType::Sco => Self::SCO_PACKET_VALID_MASK,
             ScoLinkType::Esco => Self::ESCO_PACKET_VALID_MASK,
         }
+    }
+
+    /// Packet-type bits defined for `Change Connection Packet Type` on an SCO
+    /// link (Vol 4 Part E §7.1.14).
+    ///
+    /// That command uses the connection's `Link_Type` table rather than the
+    /// `Setup Synchronous Connection` layout: for SCO links bits 5–7 select
+    /// HV1/HV2/HV3 (`0x0020`, `0x0040`, `0x0080`). All other bits are
+    /// reserved for future use. Do not confuse this mask with
+    /// [`Self::SCO_PACKET_VALID_MASK`], whose SCO bits are 0–2.
+    pub const SCO_CHANGE_PACKET_TYPE_MASK: u16 = 0x00e0;
+
+    /// Packet-type bits defined for `Change Connection Packet Type` across
+    /// the ACL and SCO link-type tables (Vol 4 Part E §7.1.14).
+    ///
+    /// Bit 0 is reserved for future use in every link-type table.
+    pub const CHANGE_PACKET_TYPE_DEFINED_MASK: u16 = 0xfffe;
+
+    /// Returns whether `packet_type` is a valid `Change Connection Packet
+    /// Type` mask for an SCO link.
+    ///
+    /// The command is only valid for SCO links; eSCO links are reconfigured
+    /// with [`Self`]'s setup command and `Synchronous Connection Changed`
+    /// (Vol 4 Part E §7.1.14 note). At least one SCO packet type and no
+    /// reserved bits must be selected.
+    #[must_use]
+    pub const fn sco_change_packet_type_valid(packet_type: u16) -> bool {
+        packet_type & !Self::SCO_CHANGE_PACKET_TYPE_MASK == 0
+            && packet_type & Self::SCO_CHANGE_PACKET_TYPE_MASK != 0
     }
 
     /// Creates SCO parameters for a narrowband CVSD link.
@@ -796,9 +860,34 @@ pub(crate) struct PendingScoIncoming {
     /// Requested link type.
     pub link_type: ScoLinkType,
     /// Parameters supplied by `accept_sco`, if any.
+    ///
+    /// `Some` means the accept command was already queued; the request can no
+    /// longer be rejected and the deadline is a host setup safety timeout
+    /// rather than the `Connection_Accept_Timeout` decision timer.
     pub params: Option<ScoParams>,
-    /// Connection accept timeout deadline.
+    /// Decision or setup-completion deadline.
     pub deadline: Instant,
+}
+
+/// What kind of reconfiguration is outstanding on an established link.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum ScoChangeKind {
+    /// `Setup Synchronous Connection` on an existing eSCO handle.
+    Setup(ScoParams),
+    /// `Change Connection Packet Type` on an established SCO link.
+    PacketType,
+}
+
+/// A synchronous-link reconfiguration awaiting its completion event.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct PendingScoChange {
+    /// Reconfiguration that was submitted.
+    pub kind: ScoChangeKind,
+    /// Host safety deadline after the controller accepted the command.
+    ///
+    /// `None` while the command is still queued or in flight; the command
+    /// scheduler's own deadline covers that phase.
+    pub deadline: Option<Instant>,
 }
 
 /// An established synchronous link and its bounded buffers.
@@ -818,6 +907,8 @@ pub(crate) struct ScoLink<const SCO_MTU: usize> {
     pub tx_packet_length: u16,
     pub air_mode: u8,
     pub outstanding: u16,
+    /// Reconfiguration command awaiting its completion event.
+    pub pending_change: Option<PendingScoChange>,
     /// Set once the controller reports a completion for this link.
     ///
     /// Some controllers accept the synchronous flow-control bit in
@@ -962,6 +1053,12 @@ impl<const MAX_LINKS: usize, const SCO_MTU: usize> ScoState<MAX_LINKS, SCO_MTU> 
         self.pending_setups
             .iter()
             .position(|pending| pending.acl_handle == acl_handle)
+    }
+
+    pub fn pending_setup_for_addr(&self, addr: BdAddr) -> Option<usize> {
+        self.pending_setups
+            .iter()
+            .position(|pending| pending.addr == addr)
     }
 
     pub fn pending_incoming_for_acl(&self, acl_handle: ConnHandle) -> Option<usize> {
@@ -1378,6 +1475,80 @@ mod tests {
     }
 
     #[test]
+    fn coding_format_equality_ignores_octets_for_non_vendor_formats() {
+        // Vol 4 Part E §7.1.45/§7.1.46: octets 1-4 are ignored unless octet 0
+        // is 0xFF, so the same non-vendor coding format compares equal even
+        // with stray Company/Codec values.
+        let mut first = CodingFormat::CVSD;
+        let mut second = CodingFormat::CVSD;
+        second.company_id = 0x1234;
+        second.vendor_specific_codec_id = 0xabcd;
+        assert!(first.same(second));
+        first.coding_format = CodingFormat::LINEAR_PCM.coding_format;
+        assert!(!first.same(second));
+
+        let vendor = CodingFormat {
+            coding_format: 0xff,
+            company_id: 0x0001,
+            vendor_specific_codec_id: 0x0002,
+        };
+        let vendor_same = CodingFormat {
+            coding_format: 0xff,
+            company_id: 0x0001,
+            vendor_specific_codec_id: 0x0002,
+        };
+        let vendor_other = CodingFormat {
+            coding_format: 0xff,
+            company_id: 0x0001,
+            vendor_specific_codec_id: 0x0003,
+        };
+        assert!(vendor.same(vendor_same));
+        assert!(!vendor.same(vendor_other));
+    }
+
+    #[test]
+    fn esco_validation_ignores_non_vendor_company_and_codec_octets() {
+        let mut esco =
+            EscoParams::transparent(8_000, 60, 8, RetransmissionEffort::OptimizeLinkQuality);
+        esco.receive_coding_format.company_id = 0x1234;
+        esco.receive_coding_format.vendor_specific_codec_id = 0xabcd;
+        esco.input_coding_format.company_id = 0x5678;
+        esco.output_coding_format.vendor_specific_codec_id = 0x9abc;
+        assert_eq!(esco.validate(), Ok(()));
+    }
+
+    #[test]
+    fn esco_validation_requires_eight_bit_cvsd_coded_data() {
+        let mut esco = EscoParams::cvsd(8_000, 60, 0xffff, RetransmissionEffort::None);
+        esco.input_coding_format = CodingFormat::CVSD;
+        esco.output_coding_format = CodingFormat::CVSD;
+        esco.input_coded_data_size = 8;
+        esco.output_coded_data_size = 8;
+        assert_eq!(esco.validate(), Ok(()));
+
+        esco.input_coded_data_size = 16;
+        assert_eq!(esco.validate(), Err(Error::InvalidParameter));
+        esco.input_coded_data_size = 8;
+        esco.output_coded_data_size = 16;
+        assert_eq!(esco.validate(), Err(Error::InvalidParameter));
+    }
+
+    #[test]
+    fn change_connection_packet_type_sco_mask_uses_bits_five_to_seven() {
+        // Vol 4 Part E §7.1.14 uses the connection's Link_Type table: SCO
+        // links carry HV1/HV2/HV3 in bits 5-7, not in the setup bits 0-2.
+        assert_eq!(ScoParams::SCO_CHANGE_PACKET_TYPE_MASK, 0x00e0);
+        assert!(ScoParams::sco_change_packet_type_valid(0x0020));
+        assert!(ScoParams::sco_change_packet_type_valid(0x0060));
+        assert!(!ScoParams::sco_change_packet_type_valid(0));
+        assert!(!ScoParams::sco_change_packet_type_valid(
+            ScoParams::SCO_PACKET_HV3
+        ));
+        assert!(!ScoParams::sco_change_packet_type_valid(0x0021));
+        assert!(!ScoParams::sco_change_packet_type_valid(0x0120));
+    }
+
+    #[test]
     fn sco_table_is_bounded() {
         let mut state = ScoState::<1, 8>::new(true);
         let link = ScoLink {
@@ -1392,6 +1563,7 @@ mod tests {
             tx_packet_length: 0,
             air_mode: 0,
             outstanding: 0,
+            pending_change: None,
             credits_reported: false,
             host_completions: 0,
             disconnecting: false,
@@ -1417,6 +1589,7 @@ mod tests {
             tx_packet_length: 0,
             air_mode: 0,
             outstanding: 0,
+            pending_change: None,
             credits_reported: false,
             host_completions: 0,
             disconnecting: false,

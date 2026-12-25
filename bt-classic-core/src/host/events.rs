@@ -625,6 +625,11 @@ pub(super) enum EventMeta {
         rx_packet_length: u16,
         tx_packet_length: u16,
     },
+    ConnectionPacketTypeChanged {
+        handle: ConnHandle,
+        status: Status,
+        packet_type: u16,
+    },
     HardwareError {
         code: u8,
     },
@@ -823,6 +828,7 @@ impl EventMeta {
             | Self::ScoConnectionFailed { .. }
             | Self::ScoDisconnected { .. }
             | Self::ScoConnectionChanged { .. }
+            | Self::ConnectionPacketTypeChanged { .. }
             | Self::HardwareError { .. }
             | Self::DataBufferOverflow { .. }
             | Self::FlushOccurred { .. }
@@ -954,6 +960,15 @@ impl EventMeta {
                 retransmission_window,
                 rx_packet_length,
                 tx_packet_length,
+            }),
+            Self::ConnectionPacketTypeChanged {
+                handle,
+                status,
+                packet_type,
+            } => Some(Event::ConnectionPacketTypeChanged {
+                handle,
+                status,
+                packet_type,
             }),
             Self::HardwareError { code } => Some(Event::HardwareError { code }),
             Self::DataBufferOverflow { link_type } => Some(Event::DataBufferOverflow { link_type }),

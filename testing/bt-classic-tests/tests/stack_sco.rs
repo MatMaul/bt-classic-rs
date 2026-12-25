@@ -7,7 +7,8 @@ use bt_classic_core::{
     ScoLinkType, ScoParams, VoiceSetting, hci::EncryptionEnabled,
 };
 use bt_core::{
-    BdAddr, ConnHandle, Duration, Error, HostRejectReason, Instant, Status, hci::codes::op,
+    BdAddr, ConnHandle, Duration, Error, HostRejectReason, Instant, Status, hci::codes::event_code,
+    hci::codes::op,
 };
 use support::fake_controller::FakeController;
 use support::stack::{
@@ -1465,4 +1466,106 @@ fn voice_setting_is_written_during_initialization_when_configured() {
         command.packet[3..5],
         VoiceSetting::TRANSPARENT.raw().to_le_bytes()
     );
+}
+
+#[test]
+fn setup_reconfigures_an_existing_esco_link() {
+    let now = Instant::from_micros(0);
+    let controller = FakeController::default();
+    let mut stack = connected(&controller, now);
+    let original = EscoParams::transparent(8_000, 60, 8, RetransmissionEffort::OptimizeLinkQuality);
+    establish_sco(
+        &mut stack,
+        &controller,
+        now,
+        ScoParams::transparent_esco(original),
+    );
+    while stack.poll_event().is_some() {}
+
+    let mut changed = original;
+    changed.max_latency = 13;
+    let modified = ScoParams::transparent_esco(changed);
+    assert_eq!(stack.setup_sco(now, sco_handle(), modified), Ok(()));
+    let commands = controller.poll_commands(&mut stack);
+    assert_eq!(commands.len(), 1);
+    assert_eq!(
+        commands[0].opcode,
+        op::ENHANCED_SETUP_SYNCHRONOUS_CONNECTION
+    );
+    assert_eq!(
+        &commands[0].packet[3..5],
+        &sco_handle().raw().to_le_bytes(),
+        "the existing synchronous handle addresses the modification"
+    );
+    controller.command_status(&mut stack, now, commands[0].opcode, Status::SUCCESS);
+    controller.synchronous_connection_changed(
+        &mut stack,
+        now,
+        Status::SUCCESS,
+        sco_handle(),
+        0x0c,
+        2,
+        72,
+        72,
+    );
+    let info = stack.sco_connection(sco_handle()).unwrap();
+    assert_eq!(info.tx_packet_length, 72);
+    assert_eq!(info.requested_packet_type, Some(modified.packet_type));
+    assert!(matches!(
+        stack.poll_event(),
+        Some(Event::ScoConnectionChanged {
+            handle,
+            status: Status::SUCCESS,
+            tx_packet_length: 72,
+            ..
+        }) if handle == sco_handle()
+    ));
+}
+
+#[test]
+fn change_sco_packet_type_uses_the_sco_link_type_table() {
+    let now = Instant::from_micros(0);
+    let controller = FakeController::default();
+    let mut stack = connected(&controller, now);
+    establish_sco(&mut stack, &controller, now, ScoParams::default());
+    while stack.poll_event().is_some() {}
+
+    assert_eq!(
+        stack.change_sco_packet_type(sco_handle(), ScoParams::SCO_PACKET_HV3),
+        Err(Error::InvalidParameter),
+        "setup HV3 bits 0-2 are not the Change Connection Packet Type table"
+    );
+    assert_eq!(stack.change_sco_packet_type(sco_handle(), 0x0020), Ok(()));
+    let commands = controller.poll_commands(&mut stack);
+    assert_eq!(commands.len(), 1);
+    assert_eq!(commands[0].opcode, op::CHANGE_CONNECTION_PACKET_TYPE);
+    assert_eq!(&commands[0].packet[3..5], &sco_handle().raw().to_le_bytes());
+    assert_eq!(&commands[0].packet[5..7], &0x0020u16.to_le_bytes());
+    controller.command_status(&mut stack, now, commands[0].opcode, Status::SUCCESS);
+
+    let mut params = Vec::new();
+    params.push(Status::SUCCESS.raw());
+    params.extend_from_slice(&sco_handle().raw().to_le_bytes());
+    params.extend_from_slice(&0x0060u16.to_le_bytes());
+    controller.event(
+        &mut stack,
+        now,
+        event_code::CONNECTION_PACKET_TYPE_CHANGED,
+        &params,
+    );
+    assert_eq!(
+        stack
+            .sco_connection(sco_handle())
+            .unwrap()
+            .requested_packet_type,
+        Some(0x0060)
+    );
+    assert!(matches!(
+        stack.poll_event(),
+        Some(Event::ConnectionPacketTypeChanged {
+            handle,
+            status: Status::SUCCESS,
+            packet_type: 0x0060,
+        }) if handle == sco_handle()
+    ));
 }

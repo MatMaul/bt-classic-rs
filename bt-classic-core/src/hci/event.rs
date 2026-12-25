@@ -320,6 +320,18 @@ pub enum HciEvent<'a> {
         /// Transmit packet length in octets.
         tx_packet_length: u16,
     },
+    /// The connection packet types changed.
+    ///
+    /// Vol 4 Part E §7.7.29. Reports completion (or failure) of
+    /// `HCI_Change_Connection_Packet_Type`.
+    ConnectionPacketTypeChanged {
+        /// Completion status.
+        status: Status,
+        /// Connection handle.
+        handle: ConnHandle,
+        /// Packet-type bitmask now permitted on the connection.
+        packet_type: u16,
+    },
     /// Incoming connection request.
     ConnectionRequest {
         /// Remote address.
@@ -859,6 +871,22 @@ pub fn parse(code: u8, params: &[u8]) -> Result<Option<HciEvent<'_>>, Error> {
                     tx_packet_length: 0,
                     air_mode: 0,
                 }
+            }
+        }
+        ev::CONNECTION_PACKET_TYPE_CHANGED => {
+            let status = reader.status()?;
+            let handle = reader.handle()?;
+            let packet_type = if status.is_success() {
+                reader.le_u16()?
+            } else {
+                // A failed event may stop after the handle; preserve the
+                // reported mask when present and zero otherwise.
+                reader.le_u16().unwrap_or(0)
+            };
+            HciEvent::ConnectionPacketTypeChanged {
+                status,
+                handle,
+                packet_type,
             }
         }
         ev::SYNCHRONOUS_CONNECTION_CHANGED => {
@@ -1704,6 +1732,40 @@ mod tests {
                 "raw=0x{raw:02x}"
             );
         }
+    }
+
+    #[test]
+    fn connection_packet_type_changed_parses() {
+        let params = [0x00, 0x23, 0x01, 0x60, 0x00];
+        let event = parse(codes::event_code::CONNECTION_PACKET_TYPE_CHANGED, &params)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            event,
+            HciEvent::ConnectionPacketTypeChanged {
+                status: Status::SUCCESS,
+                handle: ConnHandle::new(0x0123).unwrap(),
+                packet_type: 0x0060,
+            }
+        );
+
+        // A failed event may stop after the status and handle.
+        let params = [0x04, 0x23, 0x01];
+        assert_eq!(
+            parse(codes::event_code::CONNECTION_PACKET_TYPE_CHANGED, &params)
+                .unwrap()
+                .unwrap(),
+            HciEvent::ConnectionPacketTypeChanged {
+                status: Status::PAGE_TIMEOUT,
+                handle: ConnHandle::new(0x0123).unwrap(),
+                packet_type: 0,
+            }
+        );
+        let params = [0x04, 0x23];
+        assert_eq!(
+            parse(codes::event_code::CONNECTION_PACKET_TYPE_CHANGED, &params),
+            Err(Error::Malformed)
+        );
     }
 
     #[test]

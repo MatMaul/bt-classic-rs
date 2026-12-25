@@ -211,6 +211,14 @@ impl<
                 );
                 Ok(())
             }
+            HciEvent::ConnectionPacketTypeChanged {
+                status,
+                handle,
+                packet_type,
+            } => {
+                self.handle_connection_packet_type_changed(status, handle, packet_type);
+                Ok(())
+            }
             HciEvent::ConnectionRequest {
                 addr,
                 class_of_device,
@@ -447,7 +455,9 @@ impl<
     /// spec, Vol 4, Part E, section 5.4.3); the decoded value is surfaced in
     /// [`Event::ScoData`]. Unknown handles are ignored and counted
     /// in [`Self::sco_protocol_errors`]. A payload larger than the host's
-    /// `SCO_MTU` is dropped, and one larger than the link's negotiated RX
+    /// effective synchronous payload limit (`SCO_MTU`, capped at the 255-octet
+    /// one-octet HCI length maximum) is dropped, and one larger than the
+    /// link's negotiated RX
     /// packet length (`rx_packet_length`, when non-zero) is dropped; both are
     /// counted in [`Self::sco_protocol_errors`] and return `Ok(())`. If the link's previous RX
     /// packet has not been consumed yet, the new packet is dropped and reported
@@ -485,7 +495,7 @@ impl<
                 self.record_unknown_host_completion(handle);
             }
         }
-        if data.len() > SCO_MTU {
+        if data.len() > Self::SCO_PAYLOAD_CAPACITY {
             warn!(
                 "hci",
                 "sco packet too large",
@@ -744,16 +754,61 @@ impl<
         while index < self.sco.pending_incoming.len() {
             if Instant::reached(now, self.sco.pending_incoming[index].deadline) {
                 let pending = self.sco.pending_incoming.swap_remove(index);
-                let _ = self.enqueue_command(
-                    CommandContext::ScoReject { addr: pending.addr },
-                    Command::RejectSynchronousConnectionRequest {
+                if pending.params.is_some() {
+                    // The accept command was already queued, so a Reject after
+                    // Accept is forbidden (Vol 4 Part E §7.1.27/§7.1.46).
+                    // Report the setup timeout locally and let the controller
+                    // resolve any late completion.
+                    self.push_event(EventMeta::ScoConnectionFailed {
                         addr: pending.addr,
-                        reason: HostRejectReason::REJECTED_DUE_TO_LIMITED_RESOURCES,
-                    },
-                );
+                        status: Status::HOST_TIMEOUT,
+                    });
+                } else {
+                    // The application never decided before the accept
+                    // timeout; reject with a permitted Host Reject code.
+                    let _ = self.enqueue_command(
+                        CommandContext::ScoReject { addr: pending.addr },
+                        Command::RejectSynchronousConnectionRequest {
+                            addr: pending.addr,
+                            reason: HostRejectReason::REJECTED_DUE_TO_LIMITED_RESOURCES,
+                        },
+                    );
+                }
             } else {
                 index += 1;
             }
+        }
+
+        let mut index = 0;
+        while index < self.sco.links.len() {
+            let expired = self.sco.links[index]
+                .as_ref()
+                .and_then(|link| link.pending_change.as_ref())
+                .and_then(|change| change.deadline)
+                .is_some_and(|deadline| Instant::reached(now, deadline));
+            if expired {
+                let Some(handle) = self.sco.links[index].as_ref().map(|link| link.handle) else {
+                    index += 1;
+                    continue;
+                };
+                let Some(change) = self
+                    .sco
+                    .link_mut(handle)
+                    .and_then(|link| link.pending_change.take())
+                else {
+                    index += 1;
+                    continue;
+                };
+                match change.kind {
+                    ScoChangeKind::Setup(_) => {
+                        self.push_sco_changed_snapshot(handle, Status::HOST_TIMEOUT);
+                    }
+                    ScoChangeKind::PacketType => {
+                        self.push_packet_type_changed_snapshot(handle, Status::HOST_TIMEOUT);
+                    }
+                }
+            }
+            index += 1;
         }
 
         let effects = self.l2cap.handle_timeout(now);
@@ -799,6 +854,13 @@ impl<
         for link in self.sco.links.iter().flatten() {
             if let Some(disconnect_deadline) = link.disconnect_deadline {
                 deadline = Self::earlier(deadline, disconnect_deadline);
+            }
+            if let Some(change_deadline) = link
+                .pending_change
+                .as_ref()
+                .and_then(|change| change.deadline)
+            {
+                deadline = Self::earlier(deadline, change_deadline);
             }
         }
         for pending in &self.sco.pending_incoming {
