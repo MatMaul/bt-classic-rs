@@ -270,10 +270,7 @@ fn parse(buffer: &[u8]) -> io::Result<Option<(H4Packet, usize)>> {
                 return Ok(None);
             }
             let packet = ScoPacket::parse(&buffer[1..total]).map_err(|_| {
-                io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "synchronous packet has reserved header bits set",
-                )
+                io::Error::new(io::ErrorKind::InvalidData, "malformed synchronous packet")
             })?;
             Ok(Some((
                 H4Packet::Sco {
@@ -420,12 +417,18 @@ mod tests {
     }
 
     #[test]
-    fn sco_reserved_header_bits_are_rejected() {
+    fn sco_reserved_header_bits_are_ignored() {
         let bytes = [HCI_SYNC_DATA_PACKET, 0x42, 0x40, 0x00];
         let mut reader = H4Reader::new(io::Cursor::new(bytes));
         assert_eq!(
-            reader.next_packet().unwrap_err().kind(),
-            io::ErrorKind::InvalidData
+            reader.next_packet().unwrap(),
+            H4Packet::Sco {
+                header: ScoHeader::new(
+                    ConnHandle::new(0x0042).unwrap(),
+                    PacketStatusFlag::CorrectlyReceived,
+                ),
+                data: vec![],
+            }
         );
     }
 
