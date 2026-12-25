@@ -714,11 +714,15 @@ pub const fn carries_secret(code: u8) -> bool {
 /// Table 4.1 of Vol 4 Part E §4.5.1 allows only `BD_ADDR` after `Status`, so
 /// the shortest valid form is `Status + BD_ADDR`. Some controllers also keep
 /// the `Connection_Handle` that precedes the address in the full event, so both
-/// layouts are accepted. Any further trailing fields are ignored.
+/// layouts are accepted. One implementation-specific trailing octet after
+/// `Status + BD_ADDR` is tolerated; for two or more octets the address after a
+/// leading handle is ambiguous with trailing data and the handle layout is
+/// kept for compatibility with full-length controller events.
 fn short_connection_params(reader: &mut Reader<'_>) -> Result<(ConnHandle, BdAddr), Error> {
     match reader.remaining() {
-        // `Status + BD_ADDR`.
-        6 => Ok((ConnHandle::from_bits(0), reader.addr()?)),
+        // `Status + BD_ADDR`, optionally followed by one extra implementation
+        // specific octet.
+        6 | 7 => Ok((ConnHandle::from_bits(0), reader.addr()?)),
         // `Status + Connection_Handle + BD_ADDR`, optionally followed by the
         // remaining full-event fields.
         remaining if remaining >= 8 => Ok((reader.handle()?, reader.addr()?)),
@@ -1767,6 +1771,27 @@ mod tests {
                 handle: ConnHandle::from_bits(0),
                 addr: BdAddr::new([0x99, 0x88, 0x77, 0x66, 0x55, 0x44]),
                 link_type: 0,
+                encryption: EncryptionEnabled::Off,
+            }
+        );
+    }
+
+    #[test]
+    fn connection_complete_short_error_form_tolerates_one_trailing_octet() {
+        // Table 4.1 layout (`Status + BD_ADDR`) plus one implementation-specific
+        // trailing octet; the trailing octet is exposed as link_type and must
+        // not shift the address.
+        let params = [0x04, 0x99, 0x88, 0x77, 0x66, 0x55, 0x44, 0x01];
+        let event = parse(codes::event_code::CONNECTION_COMPLETE, &params)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            event,
+            HciEvent::ConnectionComplete {
+                status: Status::PAGE_TIMEOUT,
+                handle: ConnHandle::from_bits(0),
+                addr: BdAddr::new([0x99, 0x88, 0x77, 0x66, 0x55, 0x44]),
+                link_type: 0x01,
                 encryption: EncryptionEnabled::Off,
             }
         );

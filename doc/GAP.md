@@ -85,7 +85,8 @@ Activity` and `Write Inquiry/Page Scan Type`.
 - A plain `Inquiry Result` or `Inquiry Result with RSSI` carries no EIR; an EIR
   cached for that device by an earlier extended result is preserved rather
   than discarded. A later `Extended Inquiry Result` with no parseable records
-  still replaces it.
+  (including the all-zero sentinel) also preserves the previously cached EIR
+  instead of erasing it.
 
 ## Remote names and device cache
 

@@ -226,17 +226,18 @@ stateDiagram-v2
   Service Type is checked: No traffic and Best effort are accepted, while
   Guaranteed (and reserved values) is rejected because this sans-IO host
   performs no admission control (§5.3). Flush Timeout `0x0000` is undefined
-  (§5.2) and is rejected with `Unacceptable Parameters` proposing the local
-  value. The Extended Flow Specification option is non-negotiable (§5.6) and
+  (§5.2); a lenient receiver tolerates it as the default infinite timeout and
+  ignores the option rather than forcing renegotiation. The Extended Flow Specification option is non-negotiable (§5.6) and
   is not supported because this stack does not advertise the feature bit and
   does not implement the Lockstep process (§7.1), so it fails the
   configuration with `Rejected` (0x0002), carries no options, and closes the
   channel (§7.1.4 rule 4).
 - The FCS option is non-negotiable (§5.5). A valid 0/1 value is applied in
-  ERTM or Streaming mode; a reserved value is a malformed option and fails the
-  configuration; a Basic-mode request that carries it is answered positively
-  and the meaningless option is ignored. Neither FCS nor Extended Flow
-  Specification is ever placed in a negative Configure Response.
+  ERTM or Streaming mode; a reserved value is ignored leniently, keeping the
+  mode default FCS behavior rather than failing the configuration; a Basic-mode
+  request that carries it is answered positively and the meaningless option is
+  ignored. Neither FCS nor Extended Flow Specification is ever placed in a
+  negative Configure Response.
 - Unknown option types (`0x00`-`0x7F`) receive an "Unknown Options" response
   containing only those offending option bytes. Hint options (`0x80`-`0xFF`)
   are ignored and never echoed.

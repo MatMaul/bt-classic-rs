@@ -548,13 +548,12 @@ pub(crate) fn parse_config_options(data: &[u8]) -> Result<ConfigOptions, Error> 
                     return Err(Error::Malformed);
                 }
                 // §5.2 defines 0x0001-0xFFFE (finite), 0xFFFF (infinite) and
-                // leaves 0x0000 undefined. The option is negotiable, so an
-                // undefined value is rejected with an acceptable proposal.
+                // leaves 0x0000 undefined. Be lenient with a peer that sends
+                // the undefined value: keep the default infinite timeout
+                // rather than forcing a renegotiation, matching Linux/BlueZ
+                // and BTstack which accept any 16-bit value here.
                 let timeout = Reader::new(value).le_u16()?;
-                if timeout == 0 {
-                    options.flush_timeout_rejected = true;
-                    mark_failure(&mut options, config_result::UNACCEPTABLE_PARAMETERS, raw);
-                } else {
+                if timeout != 0 {
                     options.flush_timeout = Some(timeout);
                 }
             }
@@ -660,13 +659,15 @@ pub(crate) fn parse_config_options(data: &[u8]) -> Result<ConfigOptions, Error> 
                     return Err(Error::Malformed);
                 }
                 // §5.5: FCS is non-negotiable. Values other than 0/1 are
-                // reserved, so the option is invalid rather than negotiable:
-                // treat it as a malformed option, which fails the
-                // configuration without listing FCS in a negative response.
+                // reserved; be lenient with a buggy peer by ignoring the
+                // option and keeping the mode's default FCS behavior instead
+                // of failing the whole configuration (Linux/BlueZ ignores an
+                // invalid FCS value, and BTstack treats any nonzero value as
+                // FCS enabled).
                 match Reader::new(value).u8()? {
                     0 => options.fcs = Some(false),
                     1 => options.fcs = Some(true),
-                    _ => return Err(Error::Malformed),
+                    _ => {}
                 }
             }
             _ => {
@@ -1094,7 +1095,10 @@ mod tests {
     }
 
     #[test]
-    fn config_options_reject_reserved_fcs_value_as_malformed() {
+    fn config_options_ignore_reserved_fcs_value() {
+        // §5.5: FCS is non-negotiable and values other than 0/1 are reserved.
+        // Ignore the reserved value rather than failing the configuration; the
+        // segmented mode keeps its default FCS setting.
         let data = [
             option::RETRANSMISSION_AND_FLOW_CONTROL,
             9,
@@ -1111,32 +1115,22 @@ mod tests {
             1,
             2,
         ];
-        assert_eq!(parse_config_options(&data), Err(Error::Malformed));
+        let options = parse_config_options(&data).unwrap();
+        assert_eq!(options.result, config_result::SUCCESS);
+        assert_eq!(options.fcs, None);
+        assert!(options.echo.is_empty());
     }
 
     #[test]
-    fn config_options_reject_undefined_flush_timeout_value() {
-        // §5.2: 0x0000 is not a defined Flush Timeout value. The option is
-        // negotiable, so it is rejected and answered with a local proposal.
+    fn config_options_tolerate_undefined_flush_timeout_value() {
+        // §5.2: 0x0000 is not a defined Flush Timeout value. Tolerate it as
+        // the default infinite timeout instead of forcing renegotiation.
         let data = [option::FLUSH_TIMEOUT, 2, 0x00, 0x00];
         let options = parse_config_options(&data).unwrap();
-        assert_eq!(options.result, config_result::UNACCEPTABLE_PARAMETERS);
-        assert!(options.flush_timeout_rejected);
+        assert_eq!(options.result, config_result::SUCCESS);
+        assert!(!options.flush_timeout_rejected);
         assert_eq!(options.flush_timeout, None);
-        assert_eq!(options.echo.as_slice(), &data[..]);
-
-        let mut response = Vec::<u8, MAX_PDU>::new();
-        append_negative_response_options(
-            &options,
-            672,
-            Some(500),
-            super::super::L2capMode::Basic,
-            &SegmentedParams::new(),
-            &ErtmParams::new(),
-            &mut response,
-        )
-        .unwrap();
-        assert_eq!(response.as_slice(), &[option::FLUSH_TIMEOUT, 2, 0xf4, 0x01]);
+        assert!(options.echo.is_empty());
     }
 
     #[test]

@@ -73,13 +73,11 @@ impl ScoHeader {
 
     /// Decodes the 16-bit handle/flags field.
     ///
-    /// Returns [`Error::Malformed`] when either reserved bit (bits 14-15) is
-    /// set. The caller still owns any connection-handle range check; this codec
-    /// only validates the header layout.
+    /// The two reserved bits (bits 14-15) are ignored on receive (Vol 1 Part E
+    /// §2.4.1: a receiver shall ignore a reserved-for-future-use field rather
+    /// than reject the structure). The caller still owns any connection-handle
+    /// range check; this codec only decodes the header layout.
     pub const fn from_raw(raw: u16) -> Result<Self, Error> {
-        if raw & 0xc000 != 0 {
-            return Err(Error::Malformed);
-        }
         Ok(Self {
             handle: ConnHandle::from_bits(raw),
             packet_status: PacketStatusFlag::from_bits(((raw >> 12) & 0b11) as u8),
@@ -172,10 +170,15 @@ mod tests {
     }
 
     #[test]
-    fn reserved_bits_are_rejected() {
-        assert_eq!(ScoHeader::from_raw(0x4123), Err(Error::Malformed));
-        assert_eq!(ScoHeader::from_raw(0x8123), Err(Error::Malformed));
-        assert_eq!(ScoHeader::from_raw(0xc123), Err(Error::Malformed));
+    fn reserved_bits_are_ignored() {
+        let handle = ConnHandle::new(0x0123).unwrap();
+        let correctly_received = ScoHeader::new(handle, PacketStatusFlag::CorrectlyReceived);
+        assert_eq!(ScoHeader::from_raw(0x4123), Ok(correctly_received));
+        assert_eq!(ScoHeader::from_raw(0x8123), Ok(correctly_received));
+        assert_eq!(
+            ScoHeader::from_raw(0xd123),
+            Ok(ScoHeader::new(handle, PacketStatusFlag::PossiblyInvalid))
+        );
     }
 
     #[test]
@@ -228,7 +231,13 @@ mod tests {
     }
 
     #[test]
-    fn parse_packet_rejects_reserved_bits() {
-        assert_eq!(ScoPacket::parse(&[0x23, 0x41, 0x00]), Err(Error::Malformed));
+    fn parse_packet_ignores_reserved_bits() {
+        let parsed = ScoPacket::parse(&[0x23, 0x41, 0x00]).unwrap();
+        assert_eq!(parsed.header.handle.raw(), 0x0123);
+        assert_eq!(
+            parsed.header.packet_status,
+            PacketStatusFlag::CorrectlyReceived
+        );
+        assert!(parsed.data.is_empty());
     }
 }

@@ -98,8 +98,11 @@ Parse rules:
   bytes return a parse error.
 - A completion event reporting a failure may be shorter (Vol 4 Part E §4.5.1,
   Table 4.1). `Connection Complete` and `Synchronous Connection Complete`
-  accept `Status + BD_ADDR` (with or without the handle), `Disconnection
-  Complete`, `Encryption Change`, and the remote feature/version reads accept
+  accept `Status + BD_ADDR` (with or without the handle), and tolerate one
+  implementation-specific trailing octet after `Status + BD_ADDR` without
+  shifting the address (two or more trailing octets remain ambiguous with the
+  handle layout). `Disconnection Complete`, `Encryption Change`, and the remote
+  feature/version reads accept
   `Status + Handle`, and `Role Change` accepts `Status + BD_ADDR`. Omitted
   fields are neutral (`0x000` handle, encryption off, zeroed features/version)
   and the failure event is still delivered. A success status still requires the
@@ -260,8 +263,9 @@ SCO/eSCO support belongs to the core. Profiles use it as follows:
   profile can pace audio without blocking.
 - HCI Synchronous Data packets use the three-octet header from Core 6.3, Vol 4,
   Part E, section 5.4.3 (`hci::ScoHeader`): a 12-bit handle, the two-bit
-  `Packet_Status_Flag` in bits 12-13, and a one-octet `Data_Total_Length`.
-  `Host::poll_sco` returns the header with `Packet_Status_Flag = 0b00`;
+  `Packet_Status_Flag` in bits 12-13, two RFU bits, and a one-octet
+  `Data_Total_Length`. Receiving ignores RFU bits 14-15 (the encoder clears
+  them); `Host::poll_sco` returns the header with `Packet_Status_Flag = 0b00`;
   `Host::handle_sco_data` takes the decoded header and surfaces the controller's
   raw status in `Event::ScoData`. The status is never a payload octet.
 - The profile never reads a clock and never touches audio hardware.

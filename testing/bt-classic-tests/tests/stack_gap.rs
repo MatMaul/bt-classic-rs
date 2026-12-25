@@ -120,7 +120,7 @@ fn empty_eir_is_absent_and_a_plain_result_preserves_cached_eir() {
     }
 
     // The controller's "EIR bit set but no EIR received" sentinel is all
-    // zeros; it must be treated as absent rather than as present EIR.
+    // zeros; it must not erase the previously cached EIR.
     controller.extended_inquiry_result(
         &mut stack,
         now,
@@ -133,7 +133,11 @@ fn empty_eir_is_absent_and_a_plain_result_preserves_cached_eir() {
     );
     match stack.poll_event().unwrap() {
         Event::DeviceDiscovered(info) => {
-            assert!(info.eir.is_none(), "all-zero EIR must be absent");
+            assert_eq!(
+                info.eir.and_then(|eir| eir.flags()),
+                Some(0x06),
+                "all-zero EIR must preserve previously cached EIR"
+            );
         }
         other => panic!("expected DeviceDiscovered, got {other:?}"),
     }

@@ -91,10 +91,10 @@ impl<
 
             // The controller reports an all-zero EIR when it set the EIR bit
             // but did not receive the response (Vol 4 Part E §7.7.38). Treat
-            // any EIR with no parseable records as absent instead of caching
-            // 240 zero octets.
-            entry.eir.clear();
+            // any EIR with no parseable records as absent instead of replacing
+            // a previously cached EIR with 240 zero octets.
             if !eir_view.is_empty() {
+                entry.eir.clear();
                 let len = eir.len().min(MAX_EIR_LEN);
                 let _ = entry.eir.extend_from_slice(&eir[..len]);
             }
