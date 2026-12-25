@@ -394,6 +394,21 @@ impl SegmentedChannel {
         self.tx_active
     }
 
+    /// Returns whether any frame of the current transmit SDU has been handed to
+    /// the controller.
+    ///
+    /// A controller flush only covers frames already submitted; an SDU whose
+    /// first frame has not been emitted is still host-local and must stay
+    /// queued.
+    #[must_use]
+    pub(crate) const fn has_sent_frames(&self) -> bool {
+        if self.streaming {
+            self.tx_active && self.seg_base > 0
+        } else {
+            self.unacked > 0
+        }
+    }
+
     /// Returns whether transmission is currently stalled.
     #[must_use]
     pub(crate) const fn stalled(&self) -> bool {

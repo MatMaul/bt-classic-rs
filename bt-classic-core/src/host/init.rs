@@ -183,6 +183,13 @@ impl<
         self.gap.pending_pairing.clear();
         self.gap.inquiry.active = false;
         self.gap.inquiry.deadline = Instant::ZERO;
+
+        // Raw ACL messages are bound to the controller session and its
+        // connection handles. `HCI_Reset` discards every link on the
+        // controller, so queued raw fragments (including mid-message
+        // continuations) must not leak into the new session.
+        #[cfg(feature = "raw-acl")]
+        self.acl_tx.clear();
     }
 
     pub(super) fn start_init_stage(&mut self, mut stage: InitStage) {
@@ -313,8 +320,15 @@ impl<
             InitStage::WritePageScanActivity => self.config.page_scan_activity.is_some(),
             InitStage::WriteInquiryScanType => self.config.inquiry_scan_type.is_some(),
             InitStage::WritePageScanType => self.config.page_scan_type.is_some(),
+            // Controller-to-host flow control is only useful when the
+            // controller also accepts `Host Buffer Size`. Enabling it without
+            // an accepted buffer advertisement would violate §7.3.39 and leave
+            // the controller expecting completions the host never sends, so a
+            // controller that does not advertise bit 86 (bit 85) skips the
+            // whole flow-control setup and keeps the default no-flow-control
+            // mode.
             InitStage::SetControllerToHostFlowControl => {
-                self.config.controller_to_host_flow_control
+                self.config.controller_to_host_flow_control && self.supported_command_bit_set(86)
             }
             // The host's buffers are bounded by `ACL_MTU`/`SCO_MTU` whether or
             // not controller-to-host flow control is enabled. Vol 4 Part E
@@ -603,19 +617,23 @@ impl<
             return;
         }
 
-        // Vol 4 Part E §7.3.39 and §7.3.40: controller-to-host flow control
-        // requires an accepted `Host Buffer Size` before the first
-        // `Host Number Of Completed Packets`. If the advertisement is rejected,
-        // stop returning completions for a buffer model the controller never
-        // accepted.
+        // Vol 4 Part E §7.3.38, §7.3.39, and §7.3.40: once
+        // `Set Controller To Host Flow Control` has succeeded the controller
+        // has controller-to-host flow control enabled and requires the host's
+        // buffer advertisement before the first `Host Number Of Completed
+        // Packets`. A rejected `Host Buffer Size` cannot be reconciled by
+        // clearing local flags: the controller is still in the enabled mode,
+        // so the only safe recovery is an explicit controller reset through
+        // `retry_init`. With flow control disabled the command is only a
+        // length-bound advertisement and optional tolerance still applies.
         if stage == InitStage::HostBufferSize && self.hci.host_flow_control {
             warn!(
                 "hci",
-                "host buffer size rejected; disabling controller-to-host flow control",
+                "host buffer size rejected after enabling controller-to-host flow control",
                 u8("status", status.raw())
             );
-            self.hci.host_flow_control = false;
-            self.hci.sco_host_flow_control = false;
+            self.fail_init(stage, status);
+            return;
         }
 
         if Self::tolerate_init_error(stage, status) {
@@ -741,10 +759,21 @@ impl<
             }
             InitStage::ReadLocalExtendedFeatures => {
                 let complete = event::ReadLocalExtendedFeaturesComplete::parse(params)?;
-                let features = complete.features.ok_or(Error::Malformed)?;
                 if complete.page_number != 2 {
-                    return Err(Error::Malformed);
+                    // Vol 4 Part E §7.4.4 does not define the response to a
+                    // page above `Max_Page_Number`, and this is an optional
+                    // stage: a success response that returns another page (for
+                    // example page 0 or a clamped maximum) leaves page 2
+                    // unknown instead of failing the whole initialization.
+                    warn!(
+                        "hci",
+                        "read local extended features returned another page",
+                        u8("page", complete.page_number),
+                        u8("max_page", complete.max_page_number)
+                    );
+                    return Ok(());
                 }
+                let features = complete.features.ok_or(Error::Malformed)?;
                 debug!(
                     "hci",
                     "local extended features",
@@ -919,7 +948,7 @@ mod tests {
     }
 
     #[test]
-    fn rejected_host_buffer_size_disables_controller_to_host_flow_control() {
+    fn rejected_host_buffer_size_after_flow_control_fails_initialization() {
         let config = HostConfig {
             controller_to_host_flow_control: true,
             sco_over_hci: true,
@@ -931,9 +960,43 @@ mod tests {
 
         stack.handle_init_stage_failure(InitStage::HostBufferSize, Status::COMMAND_DISALLOWED);
 
-        assert!(!stack.hci.host_flow_control);
-        assert!(!stack.hci.sco_host_flow_control);
+        // The controller still has controller-to-host flow control enabled
+        // from `Set Controller To Host Flow Control`; without an accepted
+        // buffer advertisement the host cannot safely continue.
+        assert!(matches!(
+            stack.init,
+            InitState::Failed(InitStage::HostBufferSize)
+        ));
+        assert_eq!(
+            stack.poll_event(),
+            Some(Event::InitFailed {
+                stage: InitStage::HostBufferSize,
+                status: Status::COMMAND_DISALLOWED,
+            })
+        );
+    }
+
+    #[test]
+    fn rejected_host_buffer_size_without_flow_control_is_tolerated() {
+        let mut stack: Host<4, 8, 1024, 672, 16, 64> = Host::new(HostConfig::default());
+
+        stack.handle_init_stage_failure(InitStage::HostBufferSize, Status::COMMAND_DISALLOWED);
+
         assert!(!matches!(stack.init, InitState::Failed(_)));
+        assert!(!stack.hci.host_flow_control);
+    }
+
+    #[test]
+    fn controller_to_host_flow_control_requires_host_buffer_size_support() {
+        let mut stack: Host<4, 8, 1024, 672, 16, 64> = Host::new(HostConfig {
+            controller_to_host_flow_control: true,
+            ..HostConfig::default()
+        });
+        let mut commands = [0u8; 64];
+        commands[10] &= !(1 << 6); // Clear `Host Buffer Size` (bit 86).
+        stack.hci.local_supported_commands = Some(commands);
+
+        assert!(!stack.init_stage_applicable(InitStage::SetControllerToHostFlowControl));
     }
 
     #[test]
@@ -1359,7 +1422,7 @@ mod tests {
     }
 
     #[test]
-    fn read_local_extended_features_rejects_a_mismatched_page() {
+    fn read_local_extended_features_tolerates_a_mismatched_page() {
         let mut stack: Host<4, 8, 1024, 672, 16, 64> = Host::new(HostConfig::default());
         let mut params = [0u8; 12];
         params[1] = 1;
@@ -1371,9 +1434,11 @@ mod tests {
                 &params,
             )
             .unwrap();
+        assert!(!matches!(stack.init, InitState::Failed(_)));
+        assert_eq!(stack.local_feature_page(2), None);
         assert!(matches!(
             stack.init,
-            InitState::Failed(InitStage::ReadLocalExtendedFeatures)
+            InitState::Running(InitStage::SetEventMask)
         ));
     }
 

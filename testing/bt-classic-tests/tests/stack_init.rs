@@ -67,7 +67,7 @@ fn initialization_reaches_ready() {
 }
 
 #[test]
-fn rejected_host_buffer_size_disables_controller_to_host_flow_control() {
+fn rejected_host_buffer_size_after_enabling_flow_control_fails_init() {
     let now = Instant::from_micros(0);
     let config = HostConfig {
         controller_to_host_flow_control: true,
@@ -78,19 +78,58 @@ fn rejected_host_buffer_size_disables_controller_to_host_flow_control() {
     controller.set_status(op::HOST_BUFFER_SIZE, Status::COMMAND_DISALLOWED.raw());
 
     stack.init(now);
-    controller
+    let error = controller
         .run_until_ready(&mut stack, now)
-        .expect("a rejected optional stage still reaches Ready");
+        .expect_err("Host Buffer Size cannot be rejected once flow control is enabled");
+    assert!(error.contains("HostBufferSize"), "{error}");
+    assert!(!stack.is_initialized());
+    assert!(matches!(
+        stack.init_stage(),
+        Some(bt_classic_core::InitStage::HostBufferSize)
+    ));
+}
 
-    let unknown = ConnHandle::new(0x0123).unwrap();
-    assert_eq!(
-        stack.handle_acl_data(now, unknown, PbFlag::Complete, &[0, 0, 0, 0]),
-        Err(Error::NotFound)
-    );
+#[test]
+fn read_local_extended_features_mismatched_page_does_not_fail_init() {
+    let now = Instant::from_micros(0);
+    let mut stack = DefaultHost::new(HostConfig::default());
+    let mut controller = FakeController::default();
+    // A controller that clamps page 2 to page 1 and returns success.
+    controller.max_feature_page = 1;
+    stack.init(now);
+
+    let mut commands = Vec::new();
+    let mut ready = false;
+    for _ in 0..64 {
+        let polled = controller.poll_commands(&mut stack);
+        if polled.is_empty() {
+            while let Some(event) = stack.poll_event() {
+                if matches!(event, Event::Ready { .. }) {
+                    ready = true;
+                }
+            }
+            break;
+        }
+        for command in polled {
+            if command.opcode == op::READ_LOCAL_EXTENDED_FEATURES {
+                controller.command_complete(
+                    &mut stack,
+                    now,
+                    command.opcode,
+                    &[Status::SUCCESS.raw(), 1, 1, 0, 0, 0, 0, 0, 0, 0, 0],
+                );
+            } else {
+                controller.complete_default(&mut stack, now, &command);
+            }
+            commands.push(command);
+        }
+    }
+
     assert!(
-        stack.poll_command().is_none(),
-        "no completions may be returned for a rejected buffer model"
+        ready,
+        "a mismatched optional feature page must not fail init"
     );
+    assert_eq!(stack.local_feature_page(2), None);
 }
 
 #[test]

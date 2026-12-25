@@ -350,7 +350,10 @@ impl<
     /// Handles an HCI ACL packet.
     ///
     /// The payload is reassembled into an L2CAP PDU and routed to the
-    /// signaling channel or to the target connection-oriented channel.
+    /// signaling channel or to the target connection-oriented channel. A
+    /// fragment that is too large for `ACL_MTU` or carries the reserved
+    /// `Packet_Boundary_Flag` `0b11` is rejected and also aborts any partially
+    /// reassembled L2CAP PDU on the same connection (Vol 4 Part E §5.4.2).
     pub fn handle_acl_data(
         &mut self,
         now: Instant,
@@ -377,18 +380,20 @@ impl<
                 u16("handle", handle.raw()),
                 u16("len", data.len().min(u16::MAX as usize) as u16)
             );
+            self.l2cap.reject_acl_fragment(handle);
             return Err(Error::BufferTooSmall);
         }
         if pb.is_reserved() {
             // Vol 4 Part E §5.4.2: `0b11` is reserved on ACL-U. Never merge it
-            // into an L2CAP reassembly stream.
+            // into an L2CAP reassembly stream, and discard any partial PDU
+            // already buffered for this handle.
             warn!(
                 "hci",
                 "acl packet with reserved boundary flag",
                 u16("handle", handle.raw()),
                 u16("len", data.len().min(u16::MAX as usize) as u16)
             );
-            self.l2cap.note_protocol_error();
+            self.l2cap.reject_acl_fragment(handle);
             return Ok(());
         }
         trace!(
@@ -425,11 +430,14 @@ impl<
             *slot = Some((handle, 1));
             return;
         }
-        warn!(
-            "hci",
-            "no slot for unknown-handle host completion",
-            u16("handle", handle.raw())
-        );
+        // The bounded per-handle table is full. Aggregate the completion under
+        // an unknown packet's handle so no controller buffer credit is lost;
+        // these handles are all outside the live connection table, and the
+        // controller's host-buffer accounting is a total per link type.
+        match &mut self.hci.unknown_host_completion_overflow {
+            Some((_, count)) => *count = count.saturating_add(1),
+            None => self.hci.unknown_host_completion_overflow = Some((handle, 1)),
+        }
     }
 
     /// Handles an HCI synchronous data packet.

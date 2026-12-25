@@ -121,7 +121,9 @@ Parse rules:
 5. `Read Local Supported Features` (page 0 feature mask)
 6. `Read Local Supported Commands` (64-octet `Supported_Commands` mask)
 7. `Read Local Extended Features` (page 2 when the controller reports
-   Extended Features or advertises the command)
+   Extended Features or advertises the command; an optional-stage success
+   response that returns another page leaves page 2 unknown instead of failing
+   initialization)
 8. `Set Event Mask`
 9. `Set Event Mask Page 2`
 10. `Write Simple Pairing Mode` (when page 0 feature bit 51 is set)
@@ -188,9 +190,13 @@ exposes the supported-command mask when it was read.
   sent at initialization even when controller-to-host flow control is off,
   because the host buffers are always bounded by `ACL_MTU`/`SCO_MTU` and the
   controller otherwise assumes unlimited host buffers (Vol 4 Part E §7.3.39).
-  If it is rejected while controller-to-host flow control is enabled, the host
-  disables controller-to-host flow control so it never sends completions for a
-  buffer model the controller did not accept.
+  Controller-to-host flow control is only enabled when the controller
+  advertises `Host Buffer Size` (bit 86 of `Supported_Commands`). If `Host
+  Buffer Size` is rejected after `Set Controller To Host Flow Control`
+  succeeded, initialization fails with `Event::InitFailed` at `HostBufferSize`
+  instead of clearing local flags while the controller still has flow control
+  enabled; `Host::retry_init` resets the controller. With flow control off the
+  stage stays optional and a rejection is tolerated.
 - The stack maintains outstanding ACL and SCO counts. `Number Of Completed
   Packets` is the sole authority that returns host-to-controller ACL/SCO
   buffers; `Flush Occurred` does not adjust the credit counters because the
@@ -207,9 +213,12 @@ exposes the supported-command mask when it was read.
 - If controller-to-host flow control is configured, the host advertises finite
   ACL and (when SCO is routed over HCI and the controller supports it) SCO
   packet counts and returns each consumed packet, including ACL and
-  synchronous packets for stale or unknown handles. Without it the packet
-  counts are advertised as `0xFFFF` (effectively unlimited) because no
-  completions are returned.
+  synchronous packets for stale or unknown handles. Unknown handles are tracked
+  per handle up to the bounded table; additional unknown-handle completions are
+  aggregated under an unknown handle's value rather than dropped, so no
+  controller credit is lost. Without flow control the packet counts are
+  advertised as `0xFFFF` (effectively unlimited) because no completions are
+  returned.
 - `Host Number Of Completed Packets` uses no command credit or completion event
   (Vol 4 Part E §4.2), so the host still returns inbound buffers after a runtime
   command timeout (while faulted). Only ordinary commands are blocked until
@@ -366,7 +375,12 @@ SCO/eSCO support belongs to the core. Profiles use it as follows:
   completions. A controller that rejects `Host Buffer Size` never learns the
   counts at all; the ESP32 then withholds inbound ACL data indefinitely while
   flow control is on, so make sure the advertised host ACL length is accepted
-  (see the next bullet) before enabling it.
+  (see the next bullet) before enabling it. Because the controller still has
+  controller-to-host flow control enabled in that case, the host treats a
+  rejected `Host Buffer Size` as an initialization failure requiring a reset
+  rather than silently disabling its local completion path. The flow-control
+  stage is also skipped when the controller does not advertise `Host Buffer
+  Size` in `Supported_Commands`.
 - **Host buffer size:** `Host Buffer Size` advertises the configured host
   buffers clamped to the controller's own data packet length from `Read Buffer
   Size` **and** to the `ACL_MTU`/`SCO_MTU` const generics that bound the receive

@@ -294,8 +294,12 @@ TX:
 - Later fragments of either kind use `PbFlag::Continuing`.
 - Each fragment is at most `min(controller ACL MTU, output buffer, remaining
   L2CAP bytes)`.
-- Only emit when the controller has ACL credit; if a flush discards fragments,
-  report the loss and reset TX state.
+- Only emit when the controller has ACL credit. A controller `Flush Occurred`
+  only covers user data already submitted for the handle (and the remaining
+  fragments of a partially submitted PDU): it cancels the active fragmented
+  PDU, drops only a partially sent signaling PDU, and rewinds/aborts only
+  segmented channels that have frames in the controller. Queued SDUs on other
+  channels and unsent signaling PDUs stay queued.
 
 RX:
 
@@ -304,6 +308,10 @@ RX:
 - `Continuing` appends to the per-connection reassembly state.
 - A new start while incomplete discards the incomplete PDU and increments an
   error counter.
+- An ACL fragment rejected by the host layer for being larger than `ACL_MTU`
+  or carrying the reserved PB flag `0b11` also aborts the connection's partial
+  L2CAP reassembly (including a staged ERTM PDU) and counts a protocol error,
+  so a later `Continuing` fragment cannot append across the dropped packet.
 - Reject PDUs larger than the destination channel RX capacity; never truncate
   silently. In a non-`Open` channel this is counted as a protocol error and may
   emit `RxOverrun`, but the channel is retained.
@@ -653,10 +661,12 @@ frame format, sequence space, SAR, MPS, and FCS, but is not acknowledged.
   not from an automatic flush timeout. §8.3.1.1 requires a retransmitted
   I-frame to keep its original TxSeq, so on `Flush_Occurred` the stack retains
   the transmit SDU and rewinds every unacknowledged frame for retransmission
-  from `ExpectedAckSeq`, reporting `ErtmFlush` with the affected range (§8.6.2.1
+  from `ExpectedAckSeq`, reporting `L2capFlush` with the affected range (§8.6.2.1
   permits immediate error recovery). The SDU is not released with `TxReady`.
-  If a retransmission would exceed `MaxTransmit`, the channel is closed through
-  the normal disconnection procedure instead.
+  Only channels with frames already submitted to the controller are affected;
+  host-local queued SDUs and unsent signaling PDUs remain queued. If a
+  retransmission would exceed `MaxTransmit`, the channel is closed through the
+  normal disconnection procedure instead.
 - **ERTM MaxTransmit direction:** the sender of the Retransmission and Flow
   Control option in a Configure Request specifies the value its peer must use,
   and MaxTransmit values in a Configure Response are ignored (Vol 3 Part A

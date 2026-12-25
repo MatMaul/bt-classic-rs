@@ -90,9 +90,30 @@ impl<
             }
         }
         for slot in &mut self.hci.unknown_host_completions {
-            if let Some((handle, count)) = slot.take() {
-                return Some(Command::HostNumberOfCompletedPackets { handle, count });
+            if let Some((handle, count)) = slot {
+                let chunk = (*count).min(u32::from(u16::MAX)) as u16;
+                *count -= u32::from(chunk);
+                let handle = *handle;
+                if *count == 0 {
+                    *slot = None;
+                }
+                return Some(Command::HostNumberOfCompletedPackets {
+                    handle,
+                    count: chunk,
+                });
             }
+        }
+        if let Some((handle, count)) = self.hci.unknown_host_completion_overflow.as_mut() {
+            let chunk = (*count).min(u32::from(u16::MAX)) as u16;
+            *count -= u32::from(chunk);
+            let handle = *handle;
+            if *count == 0 {
+                self.hci.unknown_host_completion_overflow = None;
+            }
+            return Some(Command::HostNumberOfCompletedPackets {
+                handle,
+                count: chunk,
+            });
         }
         None
     }

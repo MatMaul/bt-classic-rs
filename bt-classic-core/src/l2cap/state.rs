@@ -1840,3 +1840,67 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+pub(crate) mod tests_support {
+    use super::*;
+
+    /// Adds an open Basic-mode channel on `handle` with the given CIDs.
+    pub(crate) fn add_open_basic_channel(
+        state: &mut L2capState<2, 4, 64>,
+        handle: ConnHandle,
+        local_cid: u16,
+        remote_cid: u16,
+    ) -> ChannelId {
+        let params = L2capChannelParams::basic(64);
+        let index = state.free_channel_slot().expect("free channel slot");
+        state.channels[index] = Some(Channel::new(
+            handle,
+            local_cid,
+            Some(remote_cid),
+            0x1001,
+            OwnerId::UNOWNED,
+            ChannelDirection::Outbound,
+            ChannelState::Open,
+            params,
+            params.accept_modes,
+            None,
+        ));
+        ChannelId::from_raw(local_cid)
+    }
+
+    /// Adds an open ERTM channel on `handle` with the given CIDs.
+    pub(crate) fn add_open_ertm_channel(
+        state: &mut L2capState<2, 4, 64>,
+        handle: ConnHandle,
+        local_cid: u16,
+        remote_cid: u16,
+    ) -> ChannelId {
+        let params = L2capChannelParams::enhanced_retransmission(
+            64,
+            SegmentedParams { mps: 64, fcs: true },
+            ErtmParams::new(),
+        );
+        let index = state.free_channel_slot().expect("free channel slot");
+        let mut channel = Channel::new(
+            handle,
+            local_cid,
+            Some(remote_cid),
+            0x1001,
+            OwnerId::UNOWNED,
+            ChannelDirection::Outbound,
+            ChannelState::Open,
+            params,
+            params.accept_modes,
+            None,
+        );
+        channel.segmented = Some(SegmentedChannel::new_ertm(
+            &params.segmented,
+            &params.segmented,
+            &params.ertm,
+            &params.ertm,
+        ));
+        state.channels[index] = Some(channel);
+        ChannelId::from_raw(local_cid)
+    }
+}

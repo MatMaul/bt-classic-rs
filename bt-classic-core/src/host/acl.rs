@@ -145,7 +145,9 @@ impl<
     /// [`PbFlag::Reserved`] (`0b11`), which Vol 4 Part E §5.4.2 does not allow
     /// on the wire. [`PbFlag::Complete`] is accepted as the host-side
     /// whole-PDU flag and is emitted as [`PbFlag::FirstNonFlushable`] by
-    /// [`Self::poll_acl`].
+    /// [`Self::poll_acl`]. Queued raw data belongs to the controller session:
+    /// [`Self::retry_init`] discards it together with the links `HCI_Reset`
+    /// removes.
     #[cfg(feature = "raw-acl")]
     pub fn queue_acl(&mut self, handle: ConnHandle, pb: PbFlag, data: &[u8]) -> Result<(), Error> {
         if handle.is_reserved() || pb.is_reserved() {
@@ -182,6 +184,10 @@ impl<const ACL_MTU: usize> AclTxState<ACL_MTU> {
         Self {
             queue: Deque::new(),
         }
+    }
+
+    pub(super) fn clear(&mut self) {
+        self.queue.clear();
     }
 }
 

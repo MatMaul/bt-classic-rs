@@ -561,9 +561,18 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
         self.protocol_errors
     }
 
-    /// Counts an HCI/L2CAP framing error reported before PDU dispatch.
-    pub(crate) fn note_protocol_error(&mut self) {
+    /// Accounts for an inbound ACL fragment rejected before PDU dispatch.
+    ///
+    /// The fragment is not part of the L2CAP reassembly stream, so any
+    /// partially reassembled PDU on `handle` is abandoned instead of letting a
+    /// later `Continuing` fragment append across the missing packet. A partial
+    /// ERTM PDU's staged receive payload is rolled back with the reassembly
+    /// state (Vol 3 Part A §3.3.4, §3.3.7).
+    pub(crate) fn reject_acl_fragment(&mut self, handle: ConnHandle) {
         self.protocol_errors = self.protocol_errors.saturating_add(1);
+        if let Some(conn_index) = self.connection_index(handle) {
+            let _ = self.reset_rx_pdu(conn_index);
+        }
     }
 
     /// Returns the reliability counters for `cid`, if it is a segmented (ERTM

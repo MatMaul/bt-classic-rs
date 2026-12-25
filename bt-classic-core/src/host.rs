@@ -77,9 +77,13 @@ use init::InitState;
 /// The maximum number of queued HCI commands.
 const MAX_PENDING_COMMANDS: usize = 8;
 
-/// Maximum number of unknown handles whose inbound ACL buffers are awaiting a
-/// `Host Number Of Completed Packets` command.
-const MAX_UNKNOWN_COMPLETION_HANDLES: usize = 8;
+/// Maximum number of unknown handles whose inbound ACL buffers are tracked
+/// individually while awaiting a `Host Number Of Completed Packets` command.
+///
+/// Any further distinct unknown handles are folded into a single aggregated
+/// completion so controller buffer credits are never dropped. See
+/// [`HciState::unknown_host_completion_overflow`].
+const MAX_UNKNOWN_COMPLETION_HANDLES: usize = 32;
 
 /// The maximum number of queued outbound ACL messages.
 #[cfg(feature = "raw-acl")]
@@ -237,7 +241,11 @@ pub struct HostConfig {
     /// Vol 4 Part E §7.3.39 only lets the controller assume unlimited host
     /// buffers when the command was never issued. Without flow control the
     /// advertised packet counts are effectively unlimited because the host
-    /// cannot return completions.
+    /// cannot return completions. Enabling this requires the controller to
+    /// advertise and accept `Host Buffer Size`; a controller that does not
+    /// advertise the command skips flow-control setup, and a rejection after
+    /// `Set Controller To Host Flow Control` fails initialization until
+    /// [`Host::retry_init`] resets the controller (Vol 4 Part E §7.3.38–40).
     pub controller_to_host_flow_control: bool,
     /// Route synchronous (SCO/eSCO) audio over the HCI transport.
     ///
@@ -1210,7 +1218,9 @@ struct HciState {
     /// Set once `Set Controller To Host Flow Control` succeeds. The host must
     /// then return ACL buffers with `Host Number Of Completed Packets`,
     /// otherwise the controller stops delivering ACL data after the advertised
-    /// `HostBufferSize` count is used.
+    /// `HostBufferSize` count is used. A rejected `Host Buffer Size` therefore
+    /// fails initialization while this is set instead of clearing the flag
+    /// while the controller remains in flow-controlled mode.
     host_flow_control: bool,
     /// Whether controller-to-host flow control covers synchronous data.
     ///
@@ -1248,7 +1258,16 @@ struct HciState {
     /// A packet consumed for a stale or unknown handle still frees a controller
     /// buffer (Vol 4 Part E §4.2, §7.3.40), so the completion cannot be tied to
     /// the connection or synchronous-link table.
-    unknown_host_completions: [Option<(ConnHandle, u16)>; MAX_UNKNOWN_COMPLETION_HANDLES],
+    unknown_host_completions: [Option<(ConnHandle, u32)>; MAX_UNKNOWN_COMPLETION_HANDLES],
+    /// Aggregated completions for unknown handles that did not fit in
+    /// `unknown_host_completions`.
+    ///
+    /// The controller's host-buffer credit is a total per link type (Vol 4
+    /// Part E §7.3.39, §7.3.40), and every handle here is already outside the
+    /// live connection table. Folding overflow counts into one completion
+    /// paired with an unknown packet's handle keeps the credit lossless
+    /// instead of dropping it when the bounded per-handle table is full.
+    unknown_host_completion_overflow: Option<(ConnHandle, u32)>,
 }
 
 impl HciState {
@@ -1277,6 +1296,7 @@ impl HciState {
             secure_connections_host_support: false,
             unknown_completed_packets: 0,
             unknown_host_completions: [None; MAX_UNKNOWN_COMPLETION_HANDLES],
+            unknown_host_completion_overflow: None,
         }
     }
 
@@ -2175,5 +2195,113 @@ mod tests {
             count += 1;
         }
         assert_eq!(count, 16);
+    }
+
+    #[test]
+    fn unknown_host_completions_are_lossless_when_the_table_overflows() {
+        let now = Instant::from_micros(0);
+        let mut stack = test_stack();
+        stack.hci.host_flow_control = true;
+        let handles: std::vec::Vec<ConnHandle> = (0x0100u16..0x0122)
+            .map(|raw| ConnHandle::new(raw).unwrap())
+            .collect();
+        for &handle in &handles {
+            let _ = stack.handle_acl_data(now, handle, PbFlag::Complete, &[0, 0, 0, 0]);
+        }
+
+        let mut commands = 0u32;
+        let mut completed = 0u32;
+        let mut packet = [0u8; 259];
+        while let Some(command) = stack.poll_command() {
+            assert_eq!(
+                command.opcode(),
+                bt_core::hci::codes::op::HOST_NUMBER_OF_COMPLETED_PACKETS
+            );
+            let len = command.encode(&mut packet).unwrap();
+            assert_eq!(packet[3], 1);
+            let count = u16::from_le_bytes([packet[6], packet[7]]);
+            completed += u32::from(count);
+            commands += 1;
+            assert!(len == 8);
+        }
+        assert_eq!(completed, handles.len() as u32);
+        assert_eq!(
+            commands,
+            MAX_UNKNOWN_COMPLETION_HANDLES as u32 + 1,
+            "the per-handle slots plus one aggregated overflow completion"
+        );
+    }
+
+    #[test]
+    fn rejected_acl_fragments_abort_in_progress_l2cap_reassembly() {
+        let now = Instant::from_micros(0);
+        let mut stack = test_stack();
+        stack.init = InitState::Complete;
+        let handle = ConnHandle::new(1).unwrap();
+        let addr = BdAddr::new([1, 2, 3, 4, 5, 6]);
+        stack.connect(now, addr).unwrap();
+        stack
+            .handle_connection_complete(
+                Status::SUCCESS,
+                handle,
+                addr,
+                ACL_LINK_TYPE,
+                EncryptionEnabled::Off,
+            )
+            .unwrap();
+        while stack.poll_event().is_some() {}
+
+        // A signaling Echo Request split over two ACL fragments.
+        let pdu = [0x04, 0x00, 0x01, 0x00, 0x08, 0x07, 0x00, 0x00];
+        stack
+            .handle_acl_data(now, handle, PbFlag::FirstFlushable, &pdu[..6])
+            .unwrap();
+
+        // An oversized packet is rejected and aborts the partial PDU.
+        assert_eq!(
+            stack.handle_acl_data(now, handle, PbFlag::Continuing, &[0u8; 17]),
+            Err(Error::BufferTooSmall)
+        );
+        assert_eq!(
+            stack.handle_acl_data(now, handle, PbFlag::Continuing, &pdu[6..]),
+            Err(Error::Malformed),
+            "the continuation must not append to the dropped fragment"
+        );
+
+        // The reserved PB flag does the same.
+        stack
+            .handle_acl_data(now, handle, PbFlag::FirstFlushable, &pdu[..6])
+            .unwrap();
+        assert_eq!(
+            stack.handle_acl_data(now, handle, PbFlag::Reserved, &[1, 2]),
+            Ok(())
+        );
+        assert_eq!(
+            stack.handle_acl_data(now, handle, PbFlag::Continuing, &pdu[6..]),
+            Err(Error::Malformed)
+        );
+        assert!(stack.l2cap_protocol_errors() >= 4);
+    }
+
+    #[test]
+    #[cfg(feature = "raw-acl")]
+    fn reset_discards_queued_raw_acl_fragments() {
+        let now = Instant::from_micros(0);
+        let mut stack = test_stack();
+        stack.init = InitState::Faulted;
+        stack.hci.acl_mtu = 16;
+        stack.hci.acl_total_packets = 8;
+        let handle = ConnHandle::new(1).unwrap();
+        stack
+            .queue_acl(handle, PbFlag::Complete, &[1, 2, 3, 4, 5])
+            .unwrap();
+
+        assert!(stack.retry_init(now));
+        // Restore controller data state after the reset without re-queueing
+        // raw fragments, to show the old queued message is gone.
+        stack.hci.acl_mtu = 16;
+        stack.hci.acl_total_packets = 8;
+        let mut out = [0u8; 16];
+        assert!(stack.poll_acl(&mut out).is_none());
     }
 }

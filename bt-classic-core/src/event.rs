@@ -223,7 +223,10 @@ pub enum Event<'a> {
         /// Link type value.
         link_type: u8,
     },
-    /// An ACL packet was flushed.
+    /// The controller flushed pending data for an ACL connection.
+    ///
+    /// Only data already submitted to the controller is covered; host-queued
+    /// SDUs and unsent signaling PDUs remain queued.
     FlushOccurred {
         /// Connection handle.
         handle: ConnHandle,

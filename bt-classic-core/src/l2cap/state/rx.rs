@@ -1180,4 +1180,28 @@ mod tests {
         assert!(!state.has_rx(new_cid));
         assert!(state.rx_data(new_cid).is_none_or(|data| data.is_empty()));
     }
+
+    #[test]
+    fn rejected_acl_fragment_aborts_partial_reassembly() {
+        let now = Instant::from_micros(0);
+        let (mut state, handle) = state_with_link();
+        let packet = signaling_pdu(&command(code::ECHO_REQUEST, 9, &[0xaa; 8]));
+
+        // Start reassembling a multi-fragment signaling PDU.
+        state
+            .receive(handle, PbFlag::FirstFlushable, &packet[..5], now)
+            .unwrap();
+
+        // An HCI-layer rejected fragment (oversized payload or reserved PB)
+        // has to abandon the partial PDU.
+        state.reject_acl_fragment(handle);
+        assert_eq!(state.protocol_errors(), 1);
+
+        assert_eq!(
+            state.receive(handle, PbFlag::Continuing, &packet[5..], now),
+            Err(Error::Malformed),
+            "a later continuation must not append across the dropped fragment"
+        );
+        assert!(poll_signaling(&mut state, now).is_none());
+    }
 }
