@@ -432,7 +432,10 @@ exist in ERTM.
   channel's RTX deadline (§5.4, §5.5, §4.10). A masked-off FCS bit leaves FCS
   enabled (the default) without sending the option.
 - The frame codec supports I-frames and S-frames (RR, RNR, REJ, SREJ), the
-  extended control field, SAR, MPS-boundary rules, and FCS.
+  extended control field, SAR, MPS-boundary rules, and FCS. The decoder keeps
+  a received S-frame with both P=1 and F=1 structurally intact so the receiver
+  can ignore it (§8.6.5.4); the outbound encoder rejects that combination
+  (§8.6.1.5).
 - The reliability state machine covers sequence assignment, retransmission,
   duplicate discard, reordering recovery, RR/RNR, retransmission/monitor timers,
   maximum transmit (`MaxTransmit = 0` means unlimited), flush recovery, and

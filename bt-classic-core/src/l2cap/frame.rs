@@ -8,9 +8,10 @@
 //! ```
 //!
 //! The codec is deliberately independent of channel and stack state. It
-//! validates structure, sequence ranges, SAR/MPS consistency, and the optional
-//! 16-bit FCS, but it does not track windows, timers, or acknowledgements; the
-//! reliability state machine is layered on top of these primitives.
+//! validates structure, sequence ranges, SAR/MPS consistency, the control-field
+//! combinations that shall not be transmitted, and the optional 16-bit FCS,
+//! but it does not track windows, timers, or acknowledgements; the reliability
+//! state machine is layered on top of these primitives.
 //!
 //! The decoder is panic-free on hostile input: every access is bounds-checked
 //! and every length is validated before it is used.
@@ -180,8 +181,7 @@ pub(crate) enum Control {
 }
 
 impl Control {
-    /// Encodes the control field as a little-endian 16-bit value.
-    pub(crate) fn encode(self) -> Result<u16, FrameError> {
+    fn bits(self) -> u16 {
         match self {
             Self::I {
                 sar,
@@ -189,13 +189,10 @@ impl Control {
                 tx_seq,
                 final_bit,
             } => {
-                if req_seq > MAX_SEQ || tx_seq > MAX_SEQ {
-                    return Err(FrameError::InvalidParameter);
-                }
-                Ok((u16::from(sar.as_raw()) << 14)
+                (u16::from(sar.as_raw()) << 14)
                     | (u16::from(req_seq) << 8)
                     | (u16::from(final_bit) << 7)
-                    | (u16::from(tx_seq) << 1))
+                    | (u16::from(tx_seq) << 1)
             }
             Self::S {
                 function,
@@ -203,22 +200,50 @@ impl Control {
                 poll,
                 final_bit,
             } => {
-                if req_seq > MAX_SEQ {
-                    return Err(FrameError::InvalidParameter);
-                }
-                Ok(0x0001
+                0x0001
                     | (u16::from(function.as_raw()) << 2)
                     | (u16::from(poll) << 4)
                     | (u16::from(final_bit) << 7)
-                    | (u16::from(req_seq) << 8))
+                    | (u16::from(req_seq) << 8)
             }
         }
     }
 
+    /// Encodes the control field as a little-endian 16-bit value.
+    ///
+    /// Rejects sequence numbers outside the 6-bit range and, per §8.6.1.5 and
+    /// §8.6.5.4, S-frames with both the P-bit and the F-bit set. The decoder
+    /// remains structural for received frames; the reliability receiver
+    /// ignores the prohibited combination.
+    pub(crate) fn encode(self) -> Result<u16, FrameError> {
+        match self {
+            Self::I {
+                req_seq, tx_seq, ..
+            } if req_seq > MAX_SEQ || tx_seq > MAX_SEQ => Err(FrameError::InvalidParameter),
+            Self::S {
+                req_seq,
+                poll,
+                final_bit,
+                ..
+            } if req_seq > MAX_SEQ || (poll && final_bit) => Err(FrameError::InvalidParameter),
+            _ => Ok(self.bits()),
+        }
+    }
+
+    /// Returns the raw control word without outbound validation.
+    ///
+    /// Test-only helper used to build receive-side PDUs that a conformant
+    /// transmitter must never send, such as an S-frame with P=1 and F=1.
+    #[cfg(test)]
+    pub(crate) fn raw_bits_for_test(self) -> u16 {
+        self.bits()
+    }
+
     /// Decodes an enhanced control field.
     ///
-    /// Reserved bits are ignored, matching the lenient receive behavior
-    /// expected of a host.
+    /// The decoder is structural and lenient: reserved bits are ignored and a
+    /// prohibited S-frame with both P=1 and F=1 is preserved for inspection so
+    /// the receiver can ignore it per §8.6.5.4.
     #[must_use]
     pub(crate) const fn decode(raw: u16) -> Self {
         if raw & 0x0001 == 0 {
@@ -756,7 +781,7 @@ mod tests {
             Control::S {
                 function: Supervisory::Rej,
                 req_seq: 0x3f,
-                poll: true,
+                poll: false,
                 final_bit: true,
             },
             Control::S {
@@ -794,18 +819,29 @@ mod tests {
             .unwrap(),
             0x6aaa
         );
-        // S-frame: RR, P=1 (bit 4), F=1 (bit 7), ReqSeq 0x3f (bits 8-13).
+        // S-frame: RR, P=1 (bit 4), F=0, ReqSeq 0x3f (bits 8-13).
         assert_eq!(
             Control::S {
                 function: Supervisory::Rr,
                 req_seq: 0x3f,
                 poll: true,
-                final_bit: true,
+                final_bit: false,
             }
             .encode()
             .unwrap(),
-            0x3f91
+            0x3f11
         );
+        // §8.6.1.5 / §8.6.5.4: an S-frame with both P=1 and F=1 shall not be
+        // transmitted. The decoder still preserves it for the receiver to
+        // ignore.
+        let prohibited = Control::S {
+            function: Supervisory::Rr,
+            req_seq: 0x3f,
+            poll: true,
+            final_bit: true,
+        };
+        assert_eq!(prohibited.encode(), Err(FrameError::InvalidParameter));
+        assert_eq!(Control::decode(0x3f91), prohibited);
         // Reserved bits are ignored on receive.
         assert_eq!(
             Control::decode(0x0003),
@@ -951,6 +987,23 @@ mod tests {
                 let _ = Frame::decode(&data[..length], false);
             }
         }
+    }
+
+    #[test]
+    fn frame_rejects_supervisory_poll_and_final() {
+        let frame = Frame {
+            cid: 0x0040,
+            control: Control::S {
+                function: Supervisory::Rnr,
+                req_seq: 7,
+                poll: true,
+                final_bit: true,
+            },
+            information: &[],
+            fcs: true,
+        };
+        let mut out = [0u8; 16];
+        assert_eq!(frame.encode(&mut out), Err(FrameError::InvalidParameter));
     }
 
     #[test]
@@ -1240,12 +1293,31 @@ mod tests {
                         "{}: information",
                         vector.id
                     );
-                    assert_eq!(
-                        encode_frame(&frame),
-                        vector.packet,
-                        "{}: round trip",
-                        vector.id
-                    );
+                    match frame.control.encode() {
+                        Ok(_) => {
+                            assert_eq!(
+                                encode_frame(&frame),
+                                vector.packet,
+                                "{}: round trip",
+                                vector.id
+                            );
+                        }
+                        Err(error) => {
+                            assert_eq!(error, FrameError::InvalidParameter, "{}", vector.id);
+                            assert!(
+                                matches!(
+                                    frame.control,
+                                    Control::S {
+                                        poll: true,
+                                        final_bit: true,
+                                        ..
+                                    }
+                                ),
+                                "{}: only a P=1/F=1 S-frame may be non-encodable",
+                                vector.id
+                            );
+                        }
+                    }
                 }
                 L2capFrameOutcome::Malformed => {
                     let result = Frame::decode(&vector.packet, vector.fcs);

@@ -2340,7 +2340,7 @@ mod tests {
         let mut stage = Vec::<u8, 1024>::new();
         channel.begin_pdu(&mut stage, &header, info_len, fcs_len);
 
-        let raw = control.encode().unwrap().to_le_bytes();
+        let raw = control.raw_bits_for_test().to_le_bytes();
         let mut bytes = Vec::<u8, 700>::new();
         bytes.extend_from_slice(&raw).unwrap();
         bytes.extend_from_slice(info).unwrap();
@@ -2829,7 +2829,7 @@ mod tests {
         let mut stage = Vec::<u8, 1024>::new();
         channel.begin_pdu(&mut stage, &header, info_len, fcs_len);
 
-        let raw = control.encode().unwrap().to_le_bytes();
+        let raw = control.raw_bits_for_test().to_le_bytes();
         let mut bytes = Vec::<u8, 700>::new();
         bytes.extend_from_slice(&raw).unwrap();
         bytes.extend_from_slice(info).unwrap();

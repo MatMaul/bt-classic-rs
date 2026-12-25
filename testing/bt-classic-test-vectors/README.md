@@ -209,7 +209,10 @@ last two octets are the optional FCS. A parsed vector carries a `frame` object:
 `outcome: "bad_fcs"` means the structure is valid but the FCS is wrong. The
 loader checks the packet's length, CID, control word, and information field
 against `frame`. The core test also asserts that decoding and re-encoding the
-frame reproduces `packet` exactly.
+frame reproduces `packet` exactly, except for a structurally decoded S-frame
+with both P and F set: the specification prohibits transmitting that
+combination, so the encoder rejects it while the decoder preserves it for the
+receiver to ignore.
 
 ERTM frame vectors cover every I-frame SAR value, every supervisory function,
 zero-length and maximum sequence numbers, poll and final bits, FCS and no-FCS
