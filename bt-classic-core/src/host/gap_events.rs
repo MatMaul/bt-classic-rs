@@ -12,13 +12,20 @@ impl<
 > Host<MAX_CONNECTIONS, MAX_L2CAP_CHANNELS, ACL_MTU, L2CAP_MTU, MAX_EVENTS, SCO_MTU, MAX_DEVICES>
 {
     pub(super) fn handle_inquiry_complete(&mut self, status: Status) {
-        if !self.gap.inquiry.active {
-            // A late completion after a cancel or timeout is ignored.
-            return;
+        match self.gap.inquiry {
+            InquiryState::Active { .. } => {
+                self.gap.inquiry = InquiryState::Idle;
+                self.push_event(EventMeta::InquiryComplete { status });
+            }
+            InquiryState::Stopping => {
+                // The controller finished on its own before the cleanup
+                // cancel took effect; no second completion is reported.
+                self.gap.inquiry = InquiryState::Idle;
+            }
+            InquiryState::Idle => {
+                // A late completion after a cancel or timeout is ignored.
+            }
         }
-
-        self.gap.inquiry.active = false;
-        self.push_event(EventMeta::InquiryComplete { status });
     }
 
     pub(super) fn handle_inquiry_result(&mut self, result: InquiryResult) {
@@ -158,7 +165,7 @@ impl<
         let pending = PendingIncoming {
             addr,
             class_of_device,
-            role: None,
+            state: IncomingState::Pending,
             observed_role: None,
             deadline: self
                 .now
@@ -191,16 +198,14 @@ impl<
                 )
                 .is_ok()
             {
-                let deadline = self
-                    .now
-                    .wrapping_add(self.timeout_from_slots(self.config.connection_accept_timeout));
+                let deadline = self.now.wrapping_add(self.config.connect_timeout);
                 if let Some(pending) = self
                     .gap
                     .pending_incoming
                     .iter_mut()
                     .find(|pending| pending.addr == addr)
                 {
-                    pending.role = Some(role);
+                    pending.state = IncomingState::Accepted { role };
                     pending.deadline = deadline;
                 }
             } else {
@@ -298,9 +303,10 @@ impl<
         // A successful Connection Complete only belongs to an outstanding
         // procedure: an outbound `Create Connection`, an inbound link the host
         // already accepted, or a tolerated late completion after an explicit
-        // cancel. An inbound request the application has not accepted yet still
-        // has no recorded role, so it does not count.
-        let accepted_incoming_role = pending_incoming.and_then(|pending| pending.role);
+        // cancel. An inbound request still awaiting the application's decision
+        // has no accepted state, so it does not count.
+        let accepted_incoming_role =
+            pending_incoming.and_then(|pending| pending.state.accepted_role());
         if accepted_incoming_role.is_none()
             && pending_connect.is_none()
             && cancelled_connect.is_none()
@@ -369,8 +375,9 @@ impl<
 
         let security = SecurityState {
             encryption,
-            // The Connection Complete event carries no key size, so the
-            // negotiated size stays unknown until a v2 change reports it.
+            // The Connection Complete event carries no key size. The key size
+            // stays unknown until the automatic `Read Encryption Key Size`
+            // query queued below or a v2 Encryption Change reports it.
             key_size: 0,
             ..SecurityState::NONE
         };
@@ -433,6 +440,17 @@ impl<
 
         let effects = self.l2cap.set_security(handle, security, self.now);
         self.push_l2cap_effects(effects);
+        // `Connection Complete` carries no key size (Vol 4 Part E §7.7.3). If
+        // the link already came up encrypted, ask for the mandatory key size so
+        // the stored security state can satisfy key-size policies without
+        // application action (Vol 3 Part C §5.2.2.8, Vol 4 Part E §7.5.7).
+        if security.encrypted() && self.enqueue_encryption_key_size_query(handle).is_err() {
+            debug!(
+                "security",
+                "automatic encryption key size query not queued",
+                u16("handle", handle.raw())
+            );
+        }
         info!(
             "gap",
             "link connected",
@@ -1308,7 +1326,7 @@ mod tests {
             .push(PendingIncoming {
                 addr: peer(),
                 class_of_device: ClassOfDevice::UNSPECIFIED,
-                role: None,
+                state: IncomingState::Pending,
                 observed_role: None,
                 deadline: Instant::from_micros(0),
             })
@@ -1883,5 +1901,263 @@ mod tests {
                 raw: b"Peer Name",
             })
         );
+    }
+
+    #[test]
+    fn duplicate_incoming_decisions_are_rejected() {
+        let mut host = test_host();
+        host.config.scan_enable = ScanEnable::Both;
+        host.handle_connection_request(peer(), ClassOfDevice::UNSPECIFIED, ACL_LINK_TYPE)
+            .unwrap();
+        assert!(matches!(
+            host.poll_event(),
+            Some(Event::ConnectionRequest { .. })
+        ));
+
+        host.accept_connection(peer(), Role::Peripheral).unwrap();
+        assert_eq!(
+            host.accept_connection(peer(), Role::Central),
+            Err(Error::WouldBlock)
+        );
+        assert_eq!(
+            host.reject_connection(peer(), HostRejectReason::REJECTED_DUE_TO_LIMITED_RESOURCES),
+            Err(Error::WouldBlock)
+        );
+
+        let command = host.poll_command().expect("single accept command");
+        assert!(matches!(
+            command,
+            Command::AcceptConnectionRequest { addr, role: Role::Peripheral } if addr == peer()
+        ));
+        assert!(
+            host.poll_command().is_none(),
+            "no duplicate accept or reject may be queued"
+        );
+    }
+
+    #[test]
+    fn auto_accept_refuses_a_second_application_decision() {
+        let mut host = test_host();
+        host.config.scan_enable = ScanEnable::Both;
+        host.config.auto_accept_connections = true;
+        host.handle_connection_request(peer(), ClassOfDevice::UNSPECIFIED, ACL_LINK_TYPE)
+            .unwrap();
+        assert!(host.poll_event().is_none());
+
+        assert_eq!(
+            host.accept_connection(peer(), Role::Peripheral),
+            Err(Error::WouldBlock)
+        );
+        assert_eq!(
+            host.reject_connection(peer(), HostRejectReason::REJECTED_DUE_TO_LIMITED_RESOURCES),
+            Err(Error::WouldBlock)
+        );
+        let accept = host.poll_command().expect("auto accept");
+        assert!(matches!(accept, Command::AcceptConnectionRequest { .. }));
+        assert!(host.poll_command().is_none());
+    }
+
+    #[test]
+    fn accepted_incoming_timeout_fails_locally_without_reject() {
+        let mut host = test_host();
+        host.config.scan_enable = ScanEnable::Both;
+        host.config.connect_timeout = Duration::from_millis(100);
+        host.handle_connection_request(peer(), ClassOfDevice::UNSPECIFIED, ACL_LINK_TYPE)
+            .unwrap();
+        let _ = host.poll_event();
+        host.accept_connection(peer(), Role::Peripheral).unwrap();
+        let accept = host.poll_command().expect("accept command");
+        host.handle_command_status(Status::SUCCESS, 1, accept.opcode())
+            .unwrap();
+
+        let deadline = host.next_deadline().expect("accepted deadline");
+        host.handle_timeout(deadline);
+
+        assert_eq!(
+            host.poll_event(),
+            Some(Event::ConnectionFailed {
+                addr: peer(),
+                status: Status::HOST_TIMEOUT,
+            })
+        );
+        assert!(
+            host.poll_command().is_none(),
+            "an accepted request must never be rejected on the wire"
+        );
+    }
+
+    #[test]
+    fn undecided_incoming_timeout_rejects_with_a_permitted_reason() {
+        let mut host = test_host();
+        host.config.scan_enable = ScanEnable::Both;
+        host.handle_connection_request(peer(), ClassOfDevice::UNSPECIFIED, ACL_LINK_TYPE)
+            .unwrap();
+        let _ = host.poll_event();
+
+        let deadline = host.next_deadline().expect("accept deadline");
+        host.handle_timeout(deadline);
+
+        let reject = host.poll_command().expect("queued reject");
+        assert!(matches!(
+            reject,
+            Command::RejectConnectionRequest {
+                addr,
+                reason: HostRejectReason::REJECTED_DUE_TO_LIMITED_RESOURCES,
+            } if addr == peer()
+        ));
+    }
+
+    #[test]
+    fn failed_inquiry_cancel_keeps_inquiry_active_until_controller_completion() {
+        let mut host = test_host();
+        host.start_inquiry(Instant::ZERO, InquiryParams::default())
+            .unwrap();
+        let inquiry = host.poll_command().expect("inquiry command");
+        host.handle_command_status(Status::SUCCESS, 1, inquiry.opcode())
+            .unwrap();
+
+        host.cancel_inquiry().unwrap();
+        let cancel = host.poll_command().expect("inquiry cancel command");
+        assert_eq!(cancel.opcode(), bt_core::hci::codes::op::INQUIRY_CANCEL);
+        host.handle_command_complete(1, cancel.opcode(), &[Status::COMMAND_DISALLOWED.raw()])
+            .unwrap();
+
+        assert!(host.gap.inquiry.is_active());
+        assert!(
+            host.poll_event().is_none(),
+            "a failed cancel must not report the inquiry as ended"
+        );
+
+        host.handle_hci_event(
+            Instant::ZERO,
+            bt_core::hci::codes::event_code::INQUIRY_COMPLETE,
+            &[Status::SUCCESS.raw()],
+        )
+        .unwrap();
+        assert_eq!(
+            host.poll_event(),
+            Some(Event::InquiryComplete {
+                status: Status::SUCCESS,
+            })
+        );
+    }
+
+    #[test]
+    fn queued_inquiry_cancel_is_dropped_after_inquiry_failure() {
+        let mut host = test_host();
+        host.start_inquiry(Instant::ZERO, InquiryParams::default())
+            .unwrap();
+        let inquiry = host.poll_command().expect("inquiry command");
+        host.cancel_inquiry().unwrap();
+
+        host.handle_command_status(Status::COMMAND_DISALLOWED, 1, inquiry.opcode())
+            .unwrap();
+        assert_eq!(
+            host.poll_event(),
+            Some(Event::InquiryComplete {
+                status: Status::COMMAND_DISALLOWED,
+            })
+        );
+        assert!(
+            host.poll_command().is_none(),
+            "the queued cancel must be dropped once the inquiry is no longer active"
+        );
+        assert!(host.poll_event().is_none());
+    }
+
+    #[test]
+    fn timed_out_inquiry_cancels_controller_without_second_completion() {
+        let mut host = test_host();
+        host.start_inquiry(Instant::ZERO, InquiryParams::default())
+            .unwrap();
+        let inquiry = host.poll_command().expect("inquiry command");
+        host.handle_command_status(Status::SUCCESS, 1, inquiry.opcode())
+            .unwrap();
+
+        let deadline = host.next_deadline().expect("inquiry deadline");
+        host.handle_timeout(deadline);
+        assert_eq!(
+            host.poll_event(),
+            Some(Event::InquiryComplete {
+                status: Status::HOST_TIMEOUT,
+            })
+        );
+        assert_eq!(
+            host.start_inquiry(Instant::ZERO, InquiryParams::default()),
+            Err(Error::WouldBlock),
+            "a new inquiry waits for the cleanup cancel to resolve"
+        );
+
+        let cancel = host.poll_command().expect("cleanup cancel");
+        assert_eq!(cancel.opcode(), bt_core::hci::codes::op::INQUIRY_CANCEL);
+        host.handle_command_complete(1, cancel.opcode(), &[Status::SUCCESS.raw()])
+            .unwrap();
+        assert!(
+            host.poll_event().is_none(),
+            "the cleanup cancel must not emit a second InquiryComplete"
+        );
+
+        host.handle_hci_event(
+            Instant::ZERO,
+            bt_core::hci::codes::event_code::INQUIRY_COMPLETE,
+            &[Status::SUCCESS.raw()],
+        )
+        .unwrap();
+        assert!(host.poll_event().is_none());
+    }
+
+    #[test]
+    fn encrypted_connection_complete_queries_the_key_size() {
+        let mut host = test_host();
+        host.config.scan_enable = ScanEnable::Both;
+        let handle = handle();
+
+        host.handle_connection_request(peer(), ClassOfDevice::UNSPECIFIED, ACL_LINK_TYPE)
+            .unwrap();
+        let _ = host.poll_event();
+        host.accept_connection(peer(), Role::Peripheral).unwrap();
+        host.commands.clear();
+
+        host.handle_connection_complete(
+            Status::SUCCESS,
+            handle,
+            peer(),
+            ACL_LINK_TYPE,
+            EncryptionEnabled::On,
+        )
+        .unwrap();
+        assert!(matches!(
+            host.poll_event(),
+            Some(Event::Connected {
+                encryption: EncryptionEnabled::On,
+                ..
+            })
+        ));
+        assert_eq!(
+            host.gap.connection(handle).unwrap().security.key_size,
+            0,
+            "the key size stays unknown until the query completes"
+        );
+
+        let command = host.poll_command().expect("key-size query");
+        assert_eq!(
+            command.opcode(),
+            bt_core::hci::codes::op::READ_ENCRYPTION_KEY_SIZE
+        );
+        let mut params = [0u8; 4];
+        params[0] = Status::SUCCESS.raw();
+        params[1..3].copy_from_slice(&handle.raw().to_le_bytes());
+        params[3] = 16;
+        host.handle_command_complete(1, command.opcode(), &params)
+            .unwrap();
+
+        assert_eq!(host.gap.connection(handle).unwrap().security.key_size, 16);
+        assert!(matches!(
+            host.poll_event(),
+            Some(Event::EncryptionChanged {
+                key_size: Some(16),
+                ..
+            })
+        ));
     }
 }

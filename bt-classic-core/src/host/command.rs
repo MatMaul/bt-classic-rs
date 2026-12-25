@@ -141,11 +141,10 @@ impl<
             | CommandContext::GapEncrypt { handle, .. }
             | CommandContext::GapReadEncryptionKeySize(handle)
             | CommandContext::GapRoleDiscovery(handle) => self.gap.connection(handle).is_none(),
-            CommandContext::GapAccept(addr) => !self
-                .gap
-                .pending_incoming
-                .iter()
-                .any(|pending| pending.addr == addr),
+            CommandContext::GapAccept(addr) => !self.gap.pending_incoming.iter().any(|pending| {
+                pending.addr == addr && matches!(pending.state, IncomingState::Accepted { .. })
+            }),
+            CommandContext::GapInquiryCancel => matches!(self.gap.inquiry, InquiryState::Idle),
             CommandContext::ScoSetup { acl_handle } => self.gap.connection(acl_handle).is_none(),
             CommandContext::ScoAccept { addr } => {
                 self.sco.pending_incoming_for_addr(addr).is_none()
@@ -240,12 +239,22 @@ impl<
     pub(super) fn report_abandoned_command(&mut self, context: CommandContext, status: Status) {
         match context {
             CommandContext::HciInit(stage) => self.fail_init(stage, status),
-            CommandContext::GapInquiry | CommandContext::GapInquiryCancel => {
-                if self.gap.inquiry.active {
-                    self.gap.inquiry.active = false;
+            CommandContext::GapInquiry => {
+                if self.gap.inquiry.is_active() {
+                    self.gap.inquiry = InquiryState::Idle;
                     self.push_event(EventMeta::InquiryComplete { status });
                 }
             }
+            CommandContext::GapInquiryCancel => match self.gap.inquiry {
+                InquiryState::Active { .. } => {
+                    // An abandoned cancel (transport fault or timeout) leaves
+                    // the inquiry unresolved; report the failure.
+                    self.gap.inquiry = InquiryState::Idle;
+                    self.push_event(EventMeta::InquiryComplete { status });
+                }
+                InquiryState::Stopping => self.gap.inquiry = InquiryState::Idle,
+                InquiryState::Idle => {}
+            },
             CommandContext::GapRemoteName(addr) => {
                 self.finish_remote_name(addr, status, false);
             }
@@ -256,8 +265,9 @@ impl<
             }
             CommandContext::GapConnectCancel(_) => {}
             CommandContext::GapAccept(addr) => {
-                let _ = self.gap.take_pending_incoming(addr);
-                self.push_event(EventMeta::ConnectionFailed { addr, status });
+                if self.gap.take_pending_incoming(addr).is_some() {
+                    self.push_event(EventMeta::ConnectionFailed { addr, status });
+                }
             }
             CommandContext::GapReject(_) => {}
             CommandContext::GapDisconnect(handle) => {
@@ -421,10 +431,17 @@ impl<
             }
             // The controller does not send `Inquiry Complete` after a
             // successful `Inquiry Cancel`, so the command completion is the
-            // only signal that ends the local inquiry procedure.
-            if matches!(context, CommandContext::GapInquiryCancel) && self.gap.inquiry.active {
-                self.gap.inquiry.active = false;
-                self.push_event(EventMeta::InquiryComplete { status });
+            // only signal that ends the local inquiry procedure. A success for
+            // the cleanup cancel after a host timeout only clears `Stopping`.
+            if matches!(context, CommandContext::GapInquiryCancel) {
+                match self.gap.inquiry {
+                    InquiryState::Active { .. } => {
+                        self.gap.inquiry = InquiryState::Idle;
+                        self.push_event(EventMeta::InquiryComplete { status });
+                    }
+                    InquiryState::Stopping => self.gap.inquiry = InquiryState::Idle,
+                    InquiryState::Idle => {}
+                }
             }
             // A configuration command only becomes the cached value once the
             // controller accepts it. A rejection leaves the previous value in
@@ -486,12 +503,22 @@ impl<
                     self.fail_init(stage, status);
                 }
             }
-            CommandContext::GapInquiry | CommandContext::GapInquiryCancel => {
-                if self.gap.inquiry.active {
-                    self.gap.inquiry.active = false;
+            CommandContext::GapInquiry => {
+                if self.gap.inquiry.is_active() {
+                    self.gap.inquiry = InquiryState::Idle;
                     self.push_event(EventMeta::InquiryComplete { status });
                 }
             }
+            CommandContext::GapInquiryCancel => match self.gap.inquiry {
+                InquiryState::Active { .. } => {
+                    // A failed `Inquiry Cancel` leaves the controller
+                    // inquiring (Vol 4 Part E §7.1.2); keep the inquiry open
+                    // and wait for the real `Inquiry Complete` event.
+                    warn!("gap", "inquiry cancel failed", u8("status", status.raw()));
+                }
+                InquiryState::Stopping => self.gap.inquiry = InquiryState::Idle,
+                InquiryState::Idle => {}
+            },
             CommandContext::GapRemoteName(addr) => self.finish_remote_name(addr, status, false),
             CommandContext::GapRemoteNameCancel(_) => {}
             CommandContext::GapConnect(addr) => {
@@ -500,8 +527,9 @@ impl<
             }
             CommandContext::GapConnectCancel(_) => {}
             CommandContext::GapAccept(addr) => {
-                let _ = self.gap.take_pending_incoming(addr);
-                self.push_event(EventMeta::ConnectionFailed { addr, status });
+                if self.gap.take_pending_incoming(addr).is_some() {
+                    self.push_event(EventMeta::ConnectionFailed { addr, status });
+                }
             }
             CommandContext::GapReject(_) => {}
             CommandContext::GapDisconnect(handle) => {

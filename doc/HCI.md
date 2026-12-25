@@ -44,9 +44,12 @@ stage is optional, so a controller that rejects the command still reaches
 `HostConfig::link_supervision_timeout` applies a timeout to every new Central
 link and `Host::set_link_supervision_timeout` changes an established Central
 link. Both are opt-in, so the controller keeps its own value unless the
-application configures one. `0` means no timeout; non-zero values use the
-controller's mandatory range `0x0190..=0xFFFF` (Vol 4 Part E §7.3.42). A
-Peripheral link never has the command written for it.
+application configures one. `0` means no timeout; every other `u16` is the
+legal HCI range `0x0001..=0xFFFF` (Vol 4 Part E §7.3.42). The host does not
+clamp below the controller's mandatory `0x0190` floor: the controller answers
+`Parameter Out Of Mandatory Range` when it cannot support the value, and that
+rejection is reported through `Event::ConfigChanged`. A Peripheral link never
+has the command written for it.
 `Read Encryption Key Size` (opcode `0x1408`, OGF Status Parameters, Vol 4 Part E
 §7.5.7) is implemented. The host issues it automatically after a v1
 `Encryption Change` (or a v2 event without a usable key size) reports encryption

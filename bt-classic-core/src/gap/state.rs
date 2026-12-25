@@ -28,19 +28,25 @@ const MAX_REMOTE_NAME_LEN: usize = 248;
 
 /// The state of the inquiry procedure.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct InquiryState {
-    /// Whether an inquiry is currently active.
-    pub active: bool,
-    /// Safety deadline for the inquiry.
-    pub deadline: Instant,
+pub(crate) enum InquiryState {
+    /// No inquiry is active.
+    Idle,
+    /// An inquiry is active; `deadline` is its host-side safety deadline.
+    Active {
+        /// Safety deadline for the inquiry.
+        deadline: Instant,
+    },
+    /// The host reported a timeout and queued `Inquiry Cancel` to stop the
+    /// controller. A new inquiry is refused until that command resolves, and a
+    /// late `Inquiry Complete` ends the state without emitting a second event.
+    Stopping,
 }
 
 impl InquiryState {
-    const fn idle() -> Self {
-        Self {
-            active: false,
-            deadline: Instant::ZERO,
-        }
+    /// Returns whether the inquiry procedure is open for results/completion.
+    #[must_use]
+    pub const fn is_active(self) -> bool {
+        matches!(self, Self::Active { .. })
     }
 }
 
@@ -62,19 +68,45 @@ pub(crate) struct PendingConnect {
     pub deadline: Instant,
 }
 
-/// An incoming connection request awaiting an application decision.
+/// The decision state of an incoming ACL connection request.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum IncomingState {
+    /// The request awaits an application `accept_connection` or
+    /// `reject_connection` decision.
+    Pending,
+    /// `Accept Connection Request` was queued with the requested local role and
+    /// the link awaits `Connection Complete`.
+    Accepted {
+        /// Local role requested in `Accept Connection Request`.
+        role: Role,
+    },
+}
+
+impl IncomingState {
+    /// Returns the requested local role once the request has been accepted.
+    #[must_use]
+    pub const fn accepted_role(self) -> Option<Role> {
+        match self {
+            Self::Pending => None,
+            Self::Accepted { role } => Some(role),
+        }
+    }
+}
+
+/// An incoming connection request awaiting an application decision or
+/// completion.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct PendingIncoming {
     /// Remote address.
     pub addr: BdAddr,
     /// Remote Class of Device.
     pub class_of_device: ClassOfDevice,
-    /// Role requested by `accept_connection`, if accepted.
-    pub role: Option<Role>,
+    /// Whether the request is undecided or already accepted.
+    pub state: IncomingState,
     /// Current role reported by a `Role Change` event that raced ahead of
     /// `Connection Complete`.
     pub observed_role: Option<Role>,
-    /// Connection accept timeout deadline.
+    /// Host-side safety deadline.
     pub deadline: Instant,
 }
 
@@ -511,7 +543,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_DEVICES: usize>
         // still refers to it.
         const { assert!(MAX_DEVICES <= 32, "MAX_DEVICES must be at most 32") };
         Self {
-            inquiry: InquiryState::idle(),
+            inquiry: InquiryState::Idle,
             pending_connects: Vec::new(),
             cancelled_connects: Vec::new(),
             pending_incoming: Vec::new(),

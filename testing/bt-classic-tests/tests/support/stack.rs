@@ -86,7 +86,7 @@ pub fn complete_link_info(
                         0x1234,
                     );
                 }
-                op::WRITE_LINK_SUPERVISION_TIMEOUT => {
+                op::WRITE_LINK_SUPERVISION_TIMEOUT | op::READ_ENCRYPTION_KEY_SIZE => {
                     controller.complete_default(stack, now, &command);
                 }
                 other => panic!("unexpected link-info opcode 0x{other:04x}"),

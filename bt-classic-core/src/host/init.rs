@@ -181,8 +181,7 @@ impl<
         self.gap.remote_name_result.clear();
         self.gap.pending_security.clear();
         self.gap.pending_pairing.clear();
-        self.gap.inquiry.active = false;
-        self.gap.inquiry.deadline = Instant::ZERO;
+        self.gap.inquiry = InquiryState::Idle;
 
         // Raw ACL messages are bound to the controller session and its
         // connection handles. `HCI_Reset` discards every link on the

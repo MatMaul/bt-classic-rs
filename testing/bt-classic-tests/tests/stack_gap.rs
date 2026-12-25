@@ -869,6 +869,131 @@ fn inquiry_cancel_waits_for_completion_and_ignores_late_events() {
 }
 
 #[test]
+fn inquiry_cancel_failure_keeps_the_inquiry_open() {
+    let now = Instant::from_micros(0);
+    let controller = FakeController::default();
+    let mut stack = initialized(&controller, now);
+
+    stack.start_inquiry(now, InquiryParams::default()).unwrap();
+    let commands = controller.poll_commands(&mut stack);
+    assert_eq!(commands[0].opcode, op::INQUIRY);
+    controller.command_status(&mut stack, now, op::INQUIRY, Status::SUCCESS);
+
+    stack.cancel_inquiry().unwrap();
+    let commands = controller.poll_commands(&mut stack);
+    assert_eq!(commands[0].opcode, op::INQUIRY_CANCEL);
+    controller.command_complete(
+        &mut stack,
+        now,
+        op::INQUIRY_CANCEL,
+        &[Status::COMMAND_DISALLOWED.raw()],
+    );
+
+    // The controller is still inquiring; its real completion ends the
+    // procedure.
+    assert!(stack.poll_event().is_none());
+    controller.inquiry_complete(&mut stack, now, Status::SUCCESS);
+    assert_eq!(
+        stack.poll_event(),
+        Some(Event::InquiryComplete {
+            status: Status::SUCCESS,
+        })
+    );
+}
+
+#[test]
+fn accepted_inbound_timeout_fails_locally_without_reject() {
+    let now = Instant::from_micros(0);
+    let controller = FakeController::default();
+    let config = HostConfig {
+        scan_enable: ScanEnable::Both,
+        connect_timeout: Duration::from_millis(100),
+        ..HostConfig::default()
+    };
+    let mut stack = initialized_with(&controller, config, now);
+
+    controller.connection_request(&mut stack, now, PEER, COD, 0x01);
+    assert!(matches!(
+        stack.poll_event(),
+        Some(Event::ConnectionRequest { .. })
+    ));
+    stack.accept_connection(PEER, Role::Peripheral).unwrap();
+    let commands = controller.poll_commands(&mut stack);
+    assert_eq!(commands[0].opcode, op::ACCEPT_CONNECTION_REQUEST);
+    controller.command_status(
+        &mut stack,
+        now,
+        op::ACCEPT_CONNECTION_REQUEST,
+        Status::SUCCESS,
+    );
+
+    let deadline = stack.next_deadline().expect("accepted connection deadline");
+    stack.handle_timeout(deadline);
+
+    assert_eq!(
+        stack.poll_event(),
+        Some(Event::ConnectionFailed {
+            addr: PEER,
+            status: Status::HOST_TIMEOUT,
+        })
+    );
+    assert!(
+        controller.poll_commands(&mut stack).is_empty(),
+        "an accepted request must not be rejected on the wire"
+    );
+}
+
+#[test]
+fn encrypted_inbound_connection_queries_the_key_size() {
+    let now = Instant::from_micros(0);
+    let controller = FakeController::default();
+    let config = HostConfig {
+        scan_enable: ScanEnable::Both,
+        ..HostConfig::default()
+    };
+    let mut stack = initialized_with(&controller, config, now);
+    let handle = ConnHandle::new(3).unwrap();
+
+    controller.connection_request(&mut stack, now, PEER, COD, 0x01);
+    let _ = stack.poll_event();
+    stack.accept_connection(PEER, Role::Peripheral).unwrap();
+    let commands = controller.poll_commands(&mut stack);
+    assert_eq!(commands[0].opcode, op::ACCEPT_CONNECTION_REQUEST);
+    controller.command_status(
+        &mut stack,
+        now,
+        op::ACCEPT_CONNECTION_REQUEST,
+        Status::SUCCESS,
+    );
+
+    controller.connection_complete(&mut stack, now, Status::SUCCESS, handle, PEER, 0x01, true);
+    assert_eq!(
+        stack.poll_event(),
+        Some(Event::Connected {
+            handle,
+            addr: PEER,
+            role: Role::Peripheral,
+            encryption: bt_classic_core::hci::EncryptionEnabled::On,
+        })
+    );
+    assert_eq!(stack.security(handle).unwrap().key_size, 0);
+
+    let commands = controller.poll_commands(&mut stack);
+    assert_eq!(commands[0].opcode, op::READ_ENCRYPTION_KEY_SIZE);
+    controller.complete_default(&mut stack, now, &commands[0]);
+    assert_eq!(stack.security(handle).unwrap().key_size, 16);
+    assert!(matches!(
+        stack.poll_event(),
+        Some(Event::EncryptionChanged {
+            key_size: Some(16),
+            ..
+        })
+    ));
+
+    complete_link_info(&mut stack, &controller, now, handle);
+}
+
+#[test]
 fn connect_timeout_reports_failure_and_cancels_the_procedure() {
     let now = Instant::from_micros(0);
     let controller = FakeController::default();
@@ -1025,10 +1150,28 @@ fn link_supervision_timeout_can_change_for_an_established_link() {
         })
     );
 
-    // Values below the controller's mandatory range are rejected locally.
+    // The full HCI range is passed through; the controller rejects values
+    // below its mandatory range instead of the host refusing them locally.
+    stack.set_link_supervision_timeout(handle, 0x018f).unwrap();
+    let commands = controller.poll_commands(&mut stack);
+    assert_eq!(commands.len(), 1);
     assert_eq!(
-        stack.set_link_supervision_timeout(handle, 0x018f),
-        Err(Error::InvalidParameter)
+        commands[0].packet,
+        vec![0x37, 0x0c, 0x04, 0x03, 0x00, 0x8f, 0x01]
+    );
+    controller.command_complete(
+        &mut stack,
+        now,
+        op::WRITE_LINK_SUPERVISION_TIMEOUT,
+        &[Status::PARAMETER_OUT_OF_MANDATORY_RANGE.raw()],
+    );
+    assert_eq!(stack.link_supervision_timeout(handle), Some(0x0c80));
+    assert_eq!(
+        stack.poll_event(),
+        Some(Event::ConfigChanged {
+            kind: ConfigKind::LinkSupervisionTimeout,
+            status: Status::PARAMETER_OUT_OF_MANDATORY_RANGE,
+        })
     );
     // Zero means "no timeout" and is a legal command value.
     stack.set_link_supervision_timeout(handle, 0).unwrap();

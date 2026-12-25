@@ -35,7 +35,7 @@ impl<
         self.now = now;
         self.require_ready()?;
 
-        if self.gap.inquiry.active {
+        if !matches!(self.gap.inquiry, InquiryState::Idle) {
             return Err(Error::WouldBlock);
         }
 
@@ -50,8 +50,7 @@ impl<
         )?;
 
         let duration = Duration::from_micros(u64::from(units) * 1_280_000);
-        self.gap.inquiry = InquiryState {
-            active: true,
+        self.gap.inquiry = InquiryState::Active {
             deadline: now
                 .wrapping_add(duration)
                 .wrapping_add(self.config.command_timeout),
@@ -60,9 +59,12 @@ impl<
     }
 
     /// Cancels the active inquiry.
+    ///
+    /// A failed controller cancellation leaves the inquiry active so the real
+    /// `Inquiry Complete` event can still end it (Vol 4 Part E §7.1.2).
     pub fn cancel_inquiry(&mut self) -> Result<(), Error> {
         self.require_ready()?;
-        if !self.gap.inquiry.active {
+        if !self.gap.inquiry.is_active() {
             return Err(Error::NotFound);
         }
 
@@ -162,6 +164,10 @@ impl<
 
     /// Accepts a pending incoming connection request with the requested local
     /// role.
+    ///
+    /// The request must still be undecided. A duplicate call after acceptance
+    /// returns [`Error::WouldBlock`] without queueing a second command, and a
+    /// request already rejected returns [`Error::NotFound`].
     pub fn accept_connection(&mut self, addr: BdAddr, role: Role) -> Result<(), Error> {
         self.require_ready()?;
         let Some(index) = self
@@ -172,22 +178,31 @@ impl<
         else {
             return Err(Error::NotFound);
         };
+        if !matches!(
+            self.gap.pending_incoming[index].state,
+            IncomingState::Pending
+        ) {
+            return Err(Error::WouldBlock);
+        }
 
         self.enqueue_command(
             CommandContext::GapAccept(addr),
             Command::AcceptConnectionRequest { addr, role },
         )?;
 
-        let deadline = self
-            .now
-            .wrapping_add(self.timeout_from_slots(self.config.connection_accept_timeout));
+        // Once accepted, the completion is a connection procedure rather than
+        // an accept-decision deadline, so bound it by `connect_timeout`.
+        let deadline = self.now.wrapping_add(self.config.connect_timeout);
         let pending = &mut self.gap.pending_incoming[index];
-        pending.role = Some(role);
+        pending.state = IncomingState::Accepted { role };
         pending.deadline = deadline;
         Ok(())
     }
 
     /// Rejects a pending incoming connection request.
+    ///
+    /// Only an undecided request can be rejected. After acceptance the request
+    /// returns [`Error::WouldBlock`] without sending a conflicting command.
     pub fn reject_connection(
         &mut self,
         addr: BdAddr,
@@ -202,6 +217,12 @@ impl<
         else {
             return Err(Error::NotFound);
         };
+        if !matches!(
+            self.gap.pending_incoming[index].state,
+            IncomingState::Pending
+        ) {
+            return Err(Error::WouldBlock);
+        }
 
         self.enqueue_command(
             CommandContext::GapReject(addr),
@@ -604,10 +625,13 @@ impl<
     /// Sets the link supervision timeout of an established ACL link and queues
     /// `Write Link Supervision Timeout`.
     ///
-    /// `timeout` is in 0.625 ms units: `0` means no timeout, and any other
-    /// value must be in the controller's mandatory range `0x0190..=0xFFFF`
-    /// (Vol 4 Part E §7.3.42). Only the Central may write this value for an ACL
-    /// link; a Peripheral link returns [`Error::Unsupported`].
+    /// `timeout` is in 0.625 ms units: `0` means no timeout, and every other
+    /// `u16` value is in the HCI range `0x0001..=0xFFFF` (Vol 4 Part E
+    /// §7.3.42). The controller answers `Parameter Out Of Mandatory Range` for
+    /// values below its mandatory `0x0190` floor, which is reported through
+    /// [`Event::ConfigChanged`] rather than rejected locally. Only the Central
+    /// may write this value for an ACL link; a Peripheral link returns
+    /// [`Error::Unsupported`].
     ///
     /// This applies to the given link only. Set
     /// [`HostConfig::link_supervision_timeout`] to apply a timeout to every new
@@ -621,9 +645,6 @@ impl<
         timeout: u16,
     ) -> Result<(), Error> {
         self.require_ready()?;
-        if timeout != 0 && timeout < LINK_SUPERVISION_TIMEOUT_MIN {
-            return Err(Error::InvalidParameter);
-        }
         let Some(connection) = self.gap.connection(handle) else {
             return Err(Error::NotFound);
         };

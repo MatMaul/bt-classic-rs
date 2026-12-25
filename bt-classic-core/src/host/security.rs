@@ -136,7 +136,8 @@ impl<
     /// command from the single in-flight slot.
     ///
     /// A v1 `Encryption Change` (or a v2 event without a usable key size)
-    /// already triggers this query automatically. This method lets an
+    /// already triggers this query automatically, as does a `Connection
+    /// Complete` that reports encryption enabled. This method lets an
     /// application refresh the value on demand.
     ///
     /// Returns [`Error::NotFound`] for an unknown handle and

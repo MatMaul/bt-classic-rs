@@ -629,12 +629,24 @@ impl<
             }
         }
 
-        if self.gap.inquiry.active && Instant::reached(now, self.gap.inquiry.deadline) {
-            self.gap.inquiry.active = false;
+        if let InquiryState::Active { deadline } = self.gap.inquiry
+            && Instant::reached(now, deadline)
+        {
             self.push_event(EventMeta::InquiryComplete {
                 status: Status::HOST_TIMEOUT,
             });
-            let _ = self.enqueue_command(CommandContext::GapInquiryCancel, Command::InquiryCancel);
+            // Best-effort cleanup: stop the controller inquiry without
+            // reporting a second completion when the cancel resolves. If the
+            // command cannot be queued, return to Idle so late controller
+            // events are ignored.
+            if self
+                .enqueue_command(CommandContext::GapInquiryCancel, Command::InquiryCancel)
+                .is_ok()
+            {
+                self.gap.inquiry = InquiryState::Stopping;
+            } else {
+                self.gap.inquiry = InquiryState::Idle;
+            }
         }
 
         let mut index = 0;
@@ -660,13 +672,29 @@ impl<
         while index < self.gap.pending_incoming.len() {
             if Instant::reached(now, self.gap.pending_incoming[index].deadline) {
                 let pending = self.gap.pending_incoming.swap_remove(index);
-                let _ = self.enqueue_command(
-                    CommandContext::GapReject(pending.addr),
-                    Command::RejectConnectionRequest {
-                        addr: pending.addr,
-                        reason: HostRejectReason::REJECTED_DUE_TO_LIMITED_RESOURCES,
-                    },
-                );
+                match pending.state {
+                    IncomingState::Pending => {
+                        // The application never decided before the accept
+                        // timeout; reject with a permitted Host Reject code.
+                        let _ = self.enqueue_command(
+                            CommandContext::GapReject(pending.addr),
+                            Command::RejectConnectionRequest {
+                                addr: pending.addr,
+                                reason: HostRejectReason::REJECTED_DUE_TO_LIMITED_RESOURCES,
+                            },
+                        );
+                    }
+                    IncomingState::Accepted { .. } => {
+                        // `Accept Connection Request` was already sent; never
+                        // follow it with `Reject Connection Request`
+                        // (Vol 4 Part E §7.1.8/§7.1.9). Fail the pending host
+                        // wait locally and let the controller resolve the link.
+                        self.push_event(EventMeta::ConnectionFailed {
+                            addr: pending.addr,
+                            status: Status::HOST_TIMEOUT,
+                        });
+                    }
+                }
             } else {
                 index += 1;
             }
@@ -738,8 +766,11 @@ impl<
     pub fn next_deadline(&self) -> Option<Instant> {
         let mut deadline = self.in_flight.as_ref().map(|in_flight| in_flight.deadline);
 
-        if self.gap.inquiry.active {
-            deadline = Self::earlier(deadline, self.gap.inquiry.deadline);
+        if let InquiryState::Active {
+            deadline: inquiry_deadline,
+        } = self.gap.inquiry
+        {
+            deadline = Self::earlier(deadline, inquiry_deadline);
         }
         for pending in &self.gap.pending_connects {
             deadline = Self::earlier(deadline, pending.deadline);

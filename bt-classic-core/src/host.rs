@@ -16,10 +16,10 @@ use crate::{
     gap::PairingAuthorization, gap::RemoteVersion, gap::SecurityConfig, gap::SecurityLevel,
     gap::SecurityRequirements, gap::SecurityState, gap::association_model,
     gap::link_key_meets_level, gap::link_key_type_is_authenticated, gap::state::Connection,
-    gap::state::DEFAULT_MAX_DEVICES, gap::state::GapState, gap::state::InquiryState,
-    gap::state::LinkInfoStage, gap::state::MAX_FEATURE_PAGE, gap::state::NameOrigin,
-    gap::state::PendingConnect, gap::state::PendingIncoming, gap::state::PendingPairing,
-    gap::state::PendingRemoteName, gap::state::PendingSecurityRequest,
+    gap::state::DEFAULT_MAX_DEVICES, gap::state::GapState, gap::state::IncomingState,
+    gap::state::InquiryState, gap::state::LinkInfoStage, gap::state::MAX_FEATURE_PAGE,
+    gap::state::NameOrigin, gap::state::PendingConnect, gap::state::PendingIncoming,
+    gap::state::PendingPairing, gap::state::PendingRemoteName, gap::state::PendingSecurityRequest,
     gap::state::SecurityProcedure, gap::state::SecurityRequestKind,
 };
 use crate::{
@@ -181,10 +181,13 @@ pub struct HostConfig {
     /// Connection` for the same address.
     ///
     /// `0` means no timeout (the link is never torn down by supervision).
-    /// Non-zero values are clamped to the controller's mandatory range
-    /// `0x0190..=0xFFFF` (Vol 4 Part E §7.3.42). Vol 4 Part E §7.3.42 only
-    /// lets the Central write the link supervision timeout, so the host skips
-    /// this write on links where it is the Peripheral.
+    /// Every other `u16` is the full legal HCI range `0x0001..=0xFFFF` (Vol 4
+    /// Part E §7.3.42); the controller itself answers `Parameter Out Of
+    /// Mandatory Range` when the value is below the controller's mandatory
+    /// `0x0190` floor, and that rejection is reported through
+    /// `Event::ConfigChanged`. Vol 4 Part E §7.3.42 only lets the Central write
+    /// the link supervision timeout, so the host skips this write on links
+    /// where it is the Peripheral.
     pub link_supervision_timeout: Option<u16>,
     /// Security policy used during initialization and by the optional
     /// automatic link-security policy.
@@ -215,7 +218,8 @@ pub struct HostConfig {
     /// Gateway, for example) can match it. This does not affect
     /// [`Host::accept_connection`], which takes the role from its caller.
     pub accept_role: Role,
-    /// Maximum time to wait for a connection procedure to complete.
+    /// Maximum time to wait for a connection procedure (outbound connect or
+    /// an accepted incoming connection) to complete.
     pub connect_timeout: Duration,
     /// Maximum time to wait for the `Disconnection Complete` event after the
     /// controller accepts a `Disconnect` command.
@@ -634,9 +638,6 @@ pub(super) const PAGE_TIMEOUT_MIN: u16 = 0x0001;
 pub(super) const CONNECTION_ACCEPT_TIMEOUT_MIN: u16 = 0x0001;
 /// Maximum legal `Connection_Accept_Timeout` value (Vol 4 Part E §7.3.14).
 pub(super) const CONNECTION_ACCEPT_TIMEOUT_MAX: u16 = 0xb540;
-/// Minimum non-zero `Link_Supervision_Timeout` a controller is required to
-/// accept (Vol 4 Part E §7.3.42); `0` means no timeout.
-pub(super) const LINK_SUPERVISION_TIMEOUT_MIN: u16 = 0x0190;
 
 /// The sans-IO Bluetooth Classic host core.
 ///
@@ -875,13 +876,6 @@ impl<
         config.connection_accept_timeout = config
             .connection_accept_timeout
             .clamp(CONNECTION_ACCEPT_TIMEOUT_MIN, CONNECTION_ACCEPT_TIMEOUT_MAX);
-        config.link_supervision_timeout = config.link_supervision_timeout.map(|timeout| {
-            if timeout == 0 {
-                0
-            } else {
-                timeout.max(LINK_SUPERVISION_TIMEOUT_MIN)
-            }
-        });
         let mut l2cap = L2capState::new(config.l2cap_rtx, config.l2cap_ertx);
         let sdp = SdpState::new(config.sdp);
         let sdp_config_error = sdp.config_error();
@@ -1780,18 +1774,24 @@ mod tests {
     }
 
     #[test]
-    fn link_supervision_timeout_config_is_clamped_and_zero_is_kept() {
+    fn link_supervision_timeout_config_preserves_the_full_hci_range() {
         let stack: Host<4, 8, 16, 672, 16> = Host::new(HostConfig {
             link_supervision_timeout: Some(0x0010),
             ..HostConfig::default()
         });
-        assert_eq!(stack.config.link_supervision_timeout, Some(0x0190));
+        assert_eq!(stack.config.link_supervision_timeout, Some(0x0010));
 
         let stack: Host<4, 8, 16, 672, 16> = Host::new(HostConfig {
             link_supervision_timeout: Some(0),
             ..HostConfig::default()
         });
         assert_eq!(stack.config.link_supervision_timeout, Some(0));
+
+        let stack: Host<4, 8, 16, 672, 16> = Host::new(HostConfig {
+            link_supervision_timeout: Some(0xffff),
+            ..HostConfig::default()
+        });
+        assert_eq!(stack.config.link_supervision_timeout, Some(0xffff));
     }
 
     #[test]

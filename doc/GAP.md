@@ -62,6 +62,14 @@ Activity` and `Write Inquiry/Page Scan Type`.
   T_GAP(100) (10.24 s), per GAP §6.1.4/§6.2.4; a shorter requested duration is
   raised to that floor. Abort early via `cancel_inquiry` or `max_responses`
   instead of shortening the duration.
+- `cancel_inquiry` sends `Inquiry Cancel`. A successful cancel ends the local
+  inquiry and synthesizes `InquiryComplete` from the command completion
+  (Vol 4 Part E §7.1.2). A failed cancel leaves the inquiry active and waits
+  for the controller's real `Inquiry Complete`; it is not reported as the end
+  of the inquiry. A queued cancel is dropped if the inquiry procedure ends
+  before it reaches the controller. On the host timeout, the timeout
+  `InquiryComplete` is emitted and a best-effort cancel stops the controller
+  without a second completion.
 - `HostConfig::inquiry_mode` requests RSSI and Extended Inquiry Result
   reporting during initialization, so a real controller reports RSSI, name, and
   EIR instead of the plain `Inquiry Result` event that carries none of them.
@@ -127,6 +135,8 @@ Outbound:
   Connection`, and tracks a timeout.
 - On success, allocate a connection, emit `Event::Connected` with the
   `Connection Complete` encryption state, and queue link-information discovery.
+  When `Connection Complete` reports encryption enabled, the host also queues
+  the mandatory `Read Encryption Key Size` query.
 - On failure, release pending state and emit `Event::ConnectionFailed`.
 - `cancel_connect` sends `Create Connection Cancel` and tolerates a late
   completion until the original connect deadline.
@@ -140,6 +150,17 @@ Inbound:
 - If the stack is not connectable or the table is full, reject with a meaningful
   HCI reason.
 - The local role requested when auto-accepting is `HostConfig::accept_role`.
+- Each incoming ACL request is either pending a decision or accepted. Only a
+  pending request can be accepted or rejected: a duplicate `accept_connection`,
+  a `reject_connection` after acceptance, or an application accept after
+  auto-accept returns `WouldBlock` without queueing a second command, and an
+  accepted request returns `NotFound` after a rejection.
+- An accepted request is never followed by `Reject Connection Request`
+  (Vol 4 Part E §7.1.8/§7.1.9). Its completion is bounded by
+  `HostConfig::connect_timeout`; expiry fails the wait locally with
+  `ConnectionFailed` and `HOST_TIMEOUT` instead of rejecting on the wire. A
+  still-undecided request expires at the controller's accept timeout and is
+  rejected with `Rejected due to Limited Resources`.
 
 Completion:
 
@@ -200,9 +221,13 @@ Per-connection `SecurityState`: `authenticated`, `encryption`
 (`EncryptionEnabled`: off, enabled with an unspecified cipher from
 `Connection Complete`, E0, AES-CCM, or a preserved reserved value),
 `mitm_protected`, `key_size`, `bonded`, `key_type`, `remote_supports_ssp`, and
-the derived `level()` and `encrypted()`. The v1 `Encryption Change` event
-carries no key size, so `key_size` stays zero (unknown) rather than assuming 16
-octets; `Event::EncryptionChanged::key_size` is `None` in that case. `key_type`
+the derived `level()` and `encrypted()`. `Connection Complete` and the v1
+`Encryption Change` event carry no key size, so `key_size` stays zero (unknown)
+rather than assuming 16 octets; the host queues `Read Encryption Key Size`
+automatically after a `Connection Complete` that reports encryption enabled and
+after a v1 (or out-of-range v2) `Encryption Change` that reports encryption on.
+`Event::EncryptionChanged::key_size` is `None` in the initial event and carries
+the resolved value when the query completes. `key_type`
 is `None` until the controller reports a `Link Key Notification` or the host
 records the type supplied with a reused stored key; a `Changed Combination`
 key keeps the previous type because it preserves the strength of the key it
@@ -345,8 +370,10 @@ Encryption:
   procedure keeps its own completion or the security timeout.
 - A v1 `Encryption Change` carries no key size, so when it reports encryption
   on the host sends `Read Encryption Key Size` (Vol 4 Part E §7.5.7) instead of
-  guessing. A v2 event whose size is outside the mandated `0x07..=0x10` range is
-  treated the same way. The query is appended to the command queue, so it never
+  guessing; the same automatic query follows a `Connection Complete` that
+  reports encryption enabled, since that event carries no key size either. A v2
+  event whose size is outside the mandated `0x07..=0x10` range is treated the
+  same way. The query is appended to the command queue, so it never
   displaces an in-flight or already-queued security command. The completion
   updates `SecurityState.key_size` and emits a second `Event::EncryptionChanged`
   with the resolved size; a failed or out-of-range completion leaves the size

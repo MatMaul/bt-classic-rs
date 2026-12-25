@@ -495,7 +495,9 @@ pub enum Event<'a> {
         encryption: EncryptionEnabled,
         /// Negotiated key size in octets, or `None` when unknown.
         ///
-        /// The v1 event never reports a key size, so it stays `None`.
+        /// A v1 event or a `Connection Complete` reports no key size, so the
+        /// follow-up `Read Encryption Key Size` completion carries the resolved
+        /// size here.
         key_size: Option<u8>,
         /// The link's security state after the change.
         security: SecurityState,
