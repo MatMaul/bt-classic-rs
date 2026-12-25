@@ -1158,6 +1158,10 @@ pub struct ChannelInfo {
     pub local_mtu: u16,
     /// Peer receive MTU, once it has been advertised.
     pub remote_mtu: Option<u16>,
+    /// Whether a reliable Basic-mode channel discarded a PDU whose length did
+    /// not match its L2CAP header and is now known to have lost data (Vol 3
+    /// Part A §7.2.2).
+    pub unreliable: bool,
     /// Negotiated channel mode.
     pub mode: L2capMode,
     /// Flush timeout advertised for this channel.

@@ -62,9 +62,9 @@ fn ertm_channel(tx_window: u8) -> L2capChannelParams {
     L2capChannelParams::enhanced_retransmission(672, SegmentedParams::new(), ertm_params(tx_window))
 }
 
-/// Returns whether a Configure Request PDU carries `option_type` in its
+/// Returns the offset of `option_type` in a Configure Request PDU's
 /// configuration options.
-fn configure_has_option(pdu: &[u8], option_type: u8) -> bool {
+fn configure_option_offset(pdu: &[u8], option_type: u8) -> Option<usize> {
     // L2CAP header (4) | Code (1) | Identifier (1) | Length (2) |
     // DCID (2) | Flags (2) | options.
     let mut index = 12;
@@ -72,11 +72,17 @@ fn configure_has_option(pdu: &[u8], option_type: u8) -> bool {
         let kind = pdu[index];
         let len = usize::from(pdu[index + 1]);
         if kind == option_type {
-            return true;
+            return Some(index);
         }
         index += 2 + len;
     }
-    false
+    None
+}
+
+/// Returns whether a Configure Request PDU carries `option_type` in its
+/// configuration options.
+fn configure_has_option(pdu: &[u8], option_type: u8) -> bool {
+    configure_option_offset(pdu, option_type).is_some()
 }
 
 /// Establishes a channel and returns the local CIDs on both sides when the
@@ -324,7 +330,11 @@ fn ertm_retries_in_basic_after_a_rejection() {
     // The first Configure Request asks for ERTM.
     let configure = poll_pdu(&mut stack, &controller, now);
     assert_eq!(configure[4], 0x04, "expected a Configure Request");
-    assert_eq!(configure[16], 0x04, "expected the RFC option");
+    let rfc = configure_option_offset(&configure, 0x04).expect("expected the RFC option");
+    assert_eq!(
+        configure[rfc + 2],
+        L2capMode::EnhancedRetransmission.as_raw()
+    );
 
     let mut response = Vec::new();
     response.extend_from_slice(&cid.raw().to_le_bytes());
@@ -343,8 +353,8 @@ fn ertm_retries_in_basic_after_a_rejection() {
     assert_eq!(retry[4], 0x04, "expected a replacement Configure Request");
     assert_eq!(
         &retry[12..],
-        &[0x01, 0x02, 0xa0, 0x02],
-        "expected only the MTU option in the Basic retry"
+        &[],
+        "the all-default Basic retry carries no options"
     );
     assert_eq!(stack.l2cap_channel(cid).unwrap().mode, L2capMode::Basic);
 }
@@ -947,9 +957,12 @@ fn open_outbound_streaming(
 
     let configure = poll_pdu(stack, controller, now);
     assert_eq!(configure[4], 0x04, "expected a Configure Request");
-    // MTU (4 bytes) then Flush Timeout (4 bytes) precede the RFC option.
-    assert_eq!(configure[20], 0x04, "expected the Streaming RFC option");
-    assert_eq!(configure[22], L2capMode::Streaming.as_raw());
+    // The default MTU is omitted; the finite Flush Timeout (4 bytes) precedes
+    // the RFC option.
+    assert!(!configure_has_option(&configure, 0x01));
+    assert_eq!(configure[12], 0x02, "expected the Flush Timeout option");
+    let rfc = configure_option_offset(&configure, 0x04).expect("expected the Streaming RFC option");
+    assert_eq!(configure[rfc + 2], L2capMode::Streaming.as_raw());
     (cid, configure[5])
 }
 
@@ -1019,8 +1032,15 @@ fn ertm_request_after_local_config_is_renegotiated_before_the_response() {
         replacement[4], 0x04,
         "the replacement Configure Request must be queued first"
     );
-    assert_eq!(&replacement[12..16], &[0x01, 0x02, 0xa0, 0x02]);
-    assert_eq!(replacement[16], 0x04, "expected the RFC option");
+    assert!(
+        !configure_has_option(&replacement, 0x01),
+        "the default MTU is omitted"
+    );
+    let rfc = configure_option_offset(&replacement, 0x04).expect("expected the RFC option");
+    assert_eq!(
+        replacement[rfc + 2],
+        L2capMode::EnhancedRetransmission.as_raw()
+    );
 
     let accepted = poll_pdu(&mut stack, &controller, now);
     assert_eq!(accepted[4], 0x05, "expected a Configure Response");
@@ -1072,8 +1092,11 @@ fn ertm_request_while_a_configure_request_is_outstanding_answers_immediately() {
 
     let replacement = poll_pdu(&mut stack, &controller, now);
     assert_eq!(replacement[4], 0x04, "expected the replacement request");
-    assert_eq!(replacement[16], 0x04, "expected the ERTM RFC option");
-    assert_eq!(replacement[18], L2capMode::EnhancedRetransmission.as_raw());
+    let rfc = configure_option_offset(&replacement, 0x04).expect("expected the ERTM RFC option");
+    assert_eq!(
+        replacement[rfc + 2],
+        L2capMode::EnhancedRetransmission.as_raw()
+    );
 
     accept_our_configure(&mut stack, now, handle, cid, replacement[5]);
 

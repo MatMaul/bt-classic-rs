@@ -324,6 +324,21 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
         };
 
         if result == ConnectionResult::Pending.as_raw() {
+            let duplicate = self.connections[conn_index]
+                .as_ref()
+                .and_then(|conn| conn.pending)
+                .is_some_and(|pending| pending.pending_response_received);
+            if duplicate {
+                // §4: a duplicate Pending response is silently discarded and
+                // must not restart the ERTX timer (§6.2.2).
+                return Ok(());
+            }
+            if let Some(pending) = self.connections[conn_index]
+                .as_mut()
+                .and_then(|conn| conn.pending.as_mut())
+            {
+                pending.pending_response_received = true;
+            }
             if let Some(channel) = self.channels[index].as_mut() {
                 // §6.2.2: a Pending response stops RTX and starts ERTX.
                 channel.deadline = Some(now.wrapping_add(self.ertx));

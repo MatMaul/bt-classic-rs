@@ -132,6 +132,14 @@ pub(crate) enum L2capEvent {
         cid: Option<ChannelId>,
         owner: OwnerId,
     },
+    /// A reliable Basic-mode channel discarded a PDU whose length did not
+    /// match its L2CAP header and is now known to have lost data (Vol 3 Part A
+    /// §7.2.2).
+    ChannelUnreliable {
+        handle: ConnHandle,
+        cid: ChannelId,
+        owner: OwnerId,
+    },
     FlushOutcome {
         handle: ConnHandle,
         cid: ChannelId,
@@ -230,6 +238,10 @@ impl PendingKind {
 struct PendingRequest {
     identifier: u8,
     kind: PendingKind,
+    /// Whether a non-final `Pending` response has already been received for
+    /// this request. Further Pending responses are duplicates and are silently
+    /// discarded (§4, §6.2.2).
+    pending_response_received: bool,
 }
 
 /// A signaling PDU waiting for ACL credit.
@@ -277,10 +289,17 @@ struct RxPdu {
     received: usize,
     cid: u16,
     target: RxTarget,
-    /// The first bytes of an oversized signaling C-frame: Code, Identifier,
-    /// and Length are enough to build the Command Reject.
-    signal_head: [u8; signal::HEADER_LEN],
-    signal_head_len: usize,
+    /// Streaming scanner for an oversized signaling C-frame. It walks the
+    /// command headers, skipping response payloads, to find the first request
+    /// command whose identifier the single Command Reject must match (§4.1).
+    oversize_header: [u8; signal::HEADER_LEN],
+    oversize_header_len: usize,
+    /// Remaining payload bytes of a response command being skipped.
+    oversize_skip: usize,
+    /// Identifier of the first request command, if one was found.
+    oversize_request_id: Option<u8>,
+    /// Set once the first request command has been found.
+    oversize_done: bool,
 }
 
 impl RxPdu {
@@ -293,8 +312,11 @@ impl RxPdu {
             received: 0,
             cid: 0,
             target: RxTarget::None,
-            signal_head: [0; signal::HEADER_LEN],
-            signal_head_len: 0,
+            oversize_header: [0; signal::HEADER_LEN],
+            oversize_header_len: 0,
+            oversize_skip: 0,
+            oversize_request_id: None,
+            oversize_done: false,
         }
     }
 
@@ -305,7 +327,10 @@ impl RxPdu {
         self.received = 0;
         self.cid = 0;
         self.target = RxTarget::None;
-        self.signal_head_len = 0;
+        self.oversize_header_len = 0;
+        self.oversize_skip = 0;
+        self.oversize_request_id = None;
+        self.oversize_done = false;
     }
 
     fn reset(&mut self) {
@@ -315,10 +340,45 @@ impl RxPdu {
         self.received = 0;
         self.cid = 0;
         self.target = RxTarget::None;
-        // `signal_head` keeps its previous bytes; they are only read once
-        // `signal_head_len` reaches `HEADER_LEN`, and every byte is written
-        // before that.
-        self.signal_head_len = 0;
+        self.oversize_header_len = 0;
+        self.oversize_skip = 0;
+        self.oversize_request_id = None;
+        self.oversize_done = false;
+    }
+
+    /// Scans discarded oversized-signaling payload bytes for command headers.
+    ///
+    /// Responses are skipped using their Length field; the first complete
+    /// request command header supplies the Command Reject identifier (§4.1).
+    /// A request with identifier 0 is invalid and is not answered.
+    fn scan_oversize(&mut self, mut bytes: &[u8]) {
+        while !self.oversize_done && !bytes.is_empty() {
+            if self.oversize_skip > 0 {
+                let take = self.oversize_skip.min(bytes.len());
+                self.oversize_skip -= take;
+                bytes = &bytes[take..];
+                continue;
+            }
+            let room = signal::HEADER_LEN - self.oversize_header_len;
+            let take = room.min(bytes.len());
+            let start = self.oversize_header_len;
+            self.oversize_header[start..start + take].copy_from_slice(&bytes[..take]);
+            self.oversize_header_len += take;
+            bytes = &bytes[take..];
+            if self.oversize_header_len < signal::HEADER_LEN {
+                break;
+            }
+            let header = self.oversize_header;
+            self.oversize_header_len = 0;
+            if !signal::is_response(header[0]) {
+                self.oversize_done = true;
+                if header[1] != 0 {
+                    self.oversize_request_id = Some(header[1]);
+                }
+                break;
+            }
+            self.oversize_skip = usize::from(u16::from_le_bytes([header[2], header[3]]));
+        }
     }
 }
 
@@ -516,6 +576,9 @@ struct Channel<const L2CAP_MTU: usize> {
     accept_modes: L2capModeMask,
     local_mtu: u16,
     remote_mtu: Option<u16>,
+    /// Set after a reliable Basic-mode channel discarded a length-inconsistent
+    /// PDU (§7.2.2).
+    unreliable: bool,
     remote_mode: Option<L2capMode>,
     remote_segmented: Option<SegmentedParams>,
     remote_ertm: Option<ErtmParams>,
@@ -592,6 +655,11 @@ struct Channel<const L2CAP_MTU: usize> {
     /// mode in force before the reconfiguration was Basic (the rule only
     /// applies to ERTM).
     reconfig_local_mtu_floor: Option<u16>,
+    /// Previously agreed local receive MTU and flush timeout when a
+    /// reconfiguration started. They let the reverse Configure Request omit
+    /// options that still carry the previously agreed value (§4.4).
+    reconfig_previous_local_mtu: Option<u16>,
+    reconfig_previous_flush_timeout: Option<u16>,
     connect_request_id: Option<u8>,
     /// The peer's connection request was answered with `Pending` and is held
     /// while the link's `SecurityState` does not satisfy the PSM policy.
@@ -646,6 +714,7 @@ impl<const L2CAP_MTU: usize> Channel<L2CAP_MTU> {
             accept_modes,
             local_mtu: params.mtu,
             remote_mtu: None,
+            unreliable: false,
             remote_mode: None,
             remote_segmented: None,
             remote_ertm: None,
@@ -671,6 +740,8 @@ impl<const L2CAP_MTU: usize> Channel<L2CAP_MTU> {
             remote_cfg_rsp_sent: false,
             reconfiguring: false,
             reconfig_local_mtu_floor: None,
+            reconfig_previous_local_mtu: None,
+            reconfig_previous_flush_timeout: None,
             connect_request_id: None,
             security_pending: false,
             pending_connection_response: false,
@@ -723,6 +794,7 @@ impl<const L2CAP_MTU: usize> Channel<L2CAP_MTU> {
             direction: self.direction,
             local_mtu: self.local_mtu,
             remote_mtu: self.remote_mtu,
+            unreliable: self.unreliable,
             mode: self.mode,
             flush_timeout: self.params.flush_timeout,
             segmented: if segmented {
@@ -1166,6 +1238,40 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
             );
         }
         Ok(true)
+    }
+
+    /// Marks the channel a length-inconsistent PDU belonged to as unreliable
+    /// when it is a reliable Basic-mode channel (Vol 3 Part A §7.2.2).
+    ///
+    /// Returns whether the target was such a channel, so the receive path can
+    /// deliver the indication instead of failing the ingress call.
+    fn mark_channel_unreliable(
+        &mut self,
+        handle: ConnHandle,
+        target: RxTarget,
+        effects: &mut Effects,
+    ) -> bool {
+        let RxTarget::Channel(index) = target else {
+            return false;
+        };
+        let Some(channel) = self.channels.get_mut(index).and_then(Option::as_mut) else {
+            return false;
+        };
+        if channel.handle != handle || channel.mode != L2capMode::Basic || !channel.is_reliable() {
+            return false;
+        }
+        if !channel.unreliable {
+            channel.unreliable = true;
+            emit(
+                effects,
+                L2capEvent::ChannelUnreliable {
+                    handle,
+                    cid: ChannelId::from_raw(channel.local_cid),
+                    owner: channel.owner,
+                },
+            );
+        }
+        true
     }
 
     fn connection_index(&self, handle: ConnHandle) -> Option<usize> {
@@ -1838,6 +1944,52 @@ mod tests {
                 .any(|effect| matches!(effect, L2capEvent::ChannelClosed { cid: closed, .. } if *closed == cid)),
             "unanswered request did not time out: {effects:?}"
         );
+    }
+    #[test]
+    fn duplicate_pending_connection_response_does_not_extend_ertx() {
+        let now = Instant::from_micros(0);
+        let mut state =
+            L2capState::<2, 4, 64>::new(Duration::from_secs(30), Duration::from_secs(300));
+        let handle = ConnHandle::new(1).unwrap();
+        state.add_connection(handle).unwrap();
+        let cid = state.connect(handle, TEST_PSM, now).unwrap();
+        let request = poll_signaling(&mut state, now);
+        let identifier = request[5];
+        let pending = connection_response(
+            cid.raw(),
+            SOURCE_CID,
+            ConnectionResult::Pending.as_raw(),
+            identifier,
+        );
+        state
+            .receive(handle, PbFlag::Complete, &pending, now)
+            .unwrap();
+        assert_eq!(
+            state.next_deadline(),
+            Some(now.wrapping_add(Duration::from_secs(300)))
+        );
+
+        let duplicate_now = now.wrapping_add(Duration::from_secs(200));
+        let effects = state
+            .receive(handle, PbFlag::Complete, &pending, duplicate_now)
+            .unwrap();
+        assert!(effects.is_empty(), "duplicate Pending must be silent");
+        assert_eq!(
+            state.next_deadline(),
+            Some(now.wrapping_add(Duration::from_secs(300))),
+            "a duplicate Pending response must not restart ERTX"
+        );
+        assert_eq!(state.protocol_errors(), 0);
+
+        // The original 300 s bound still closes the channel even though the
+        // duplicate arrived at 200 s.
+        let expired = now.wrapping_add(Duration::from_secs(301));
+        let effects = state.handle_timeout(expired);
+        assert!(effects.iter().any(|effect| matches!(
+            effect,
+            L2capEvent::ChannelClosed { cid: closed, .. } if *closed == cid
+        )));
+        assert!(state.channel(cid).is_none());
     }
 }
 

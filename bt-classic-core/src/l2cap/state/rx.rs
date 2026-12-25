@@ -362,8 +362,21 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
             }
             if offset >= data.len() {
                 if complete {
+                    let target = self.connections[conn_index]
+                        .as_ref()
+                        .map_or(RxTarget::None, |conn| conn.rx.target);
                     self.reset_rx_pdu(conn_index)?;
                     self.protocol_errors = self.protocol_errors.saturating_add(1);
+                    // Discard the partially copied PDU before reporting a
+                    // reliable Basic-mode channel as unreliable (§7.2.2).
+                    if let RxTarget::Channel(index) = target
+                        && let Some(channel) = self.channels.get_mut(index).and_then(Option::as_mut)
+                    {
+                        channel.rx_buf.clear();
+                    }
+                    if self.mark_channel_unreliable(handle, target, &mut effects) {
+                        return Ok(effects);
+                    }
                     return Err(Error::Malformed);
                 }
                 return Ok(effects);
@@ -430,36 +443,39 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                     let conn = self.connections[conn_index]
                         .as_mut()
                         .ok_or(Error::NotFound)?;
-                    let room = signal::HEADER_LEN - conn.rx.signal_head_len;
-                    let keep = room.min(count);
-                    if keep > 0 {
-                        let head_len = conn.rx.signal_head_len;
-                        conn.rx.signal_head[head_len..head_len + keep]
-                            .copy_from_slice(&data[offset..offset + keep]);
-                        conn.rx.signal_head_len = head_len + keep;
-                    }
+                    conn.rx.scan_oversize(&data[offset..offset + count]);
                     conn.rx.received += count;
                 }
             }
             offset += count;
         }
 
-        let (target, _cid, signal_head, signal_head_len) = {
+        let (target, oversize_request_id) = {
             let conn = self.connections[conn_index]
                 .as_ref()
                 .ok_or(Error::NotFound)?;
-            (
-                conn.rx.target,
-                conn.rx.cid,
-                conn.rx.signal_head,
-                conn.rx.signal_head_len,
-            )
+            (conn.rx.target, conn.rx.oversize_request_id)
         };
         self.connections[conn_index]
             .as_mut()
             .ok_or(Error::NotFound)?
             .rx
             .reset();
+
+        if offset < data.len() {
+            // §7.2.2: the PDU Length field is a consistency check. Extra bytes
+            // beyond the signaled length mean the PDU does not match, so it is
+            // discarded; a reliable Basic-mode channel is reported unreliable.
+            self.protocol_errors = self.protocol_errors.saturating_add(1);
+            self.abort_ertm_rx(conn_index, target);
+            if let RxTarget::Channel(index) = target
+                && let Some(channel) = self.channels.get_mut(index).and_then(Option::as_mut)
+            {
+                channel.rx_buf.clear();
+            }
+            let _ = self.mark_channel_unreliable(handle, target, &mut effects);
+            return Ok(effects);
+        }
 
         match target {
             RxTarget::Signaling => {
@@ -580,23 +596,15 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
             RxTarget::OversizeSignaling => {
                 // §4.1: the identifier matches the first request command and a
                 // frame carrying only responses is silently discarded. A
-                // truncated frame is not identifiable, so it is dropped.
-                if signal_head_len == signal::HEADER_LEN
-                    && !signal::is_response(signal_head[0])
-                    && signal_head[1] != 0
+                // truncated frame with no complete request header is dropped.
+                if let Some(identifier) = oversize_request_id
                     && self
-                        .send_signaling_mtu_reject(conn_index, signal_head[1])
+                        .send_signaling_mtu_reject(conn_index, identifier)
                         .is_err()
                 {
                     self.protocol_errors = self.protocol_errors.saturating_add(1);
                 }
             }
-        }
-
-        if offset < data.len() {
-            // A complete PDU was already processed; trailing bytes are
-            // malformed but must not discard events produced by the PDU.
-            self.protocol_errors = self.protocol_errors.saturating_add(1);
         }
 
         Ok(effects)
@@ -1203,5 +1211,139 @@ mod tests {
             "a later continuation must not append across the dropped fragment"
         );
         assert!(poll_signaling(&mut state, now).is_none());
+    }
+    #[test]
+    fn reliable_basic_channel_is_marked_unreliable_on_truncated_pdu() {
+        let now = Instant::from_micros(0);
+        let (mut state, handle, cid) = state_with_channel(ChannelState::Open);
+        let packet = channel_pdu(cid, &[1, 2, 3]);
+        let effects = state
+            .receive(handle, PbFlag::Complete, &packet[..packet.len() - 1], now)
+            .unwrap();
+        assert!(
+            matches!(
+                effects.as_slice(),
+                [L2capEvent::ChannelUnreliable { cid: event_cid, .. }]
+                    if event_cid.raw() == cid
+            ),
+            "expected an unreliable indication: {effects:?}"
+        );
+        let channel_id = ChannelId::from_raw(cid);
+        assert!(state.channel(channel_id).unwrap().unreliable);
+        assert_eq!(state.protocol_errors(), 1);
+        assert!(!state.has_rx(channel_id));
+        assert!(
+            state.rx_data(channel_id).is_none_or(|data| data.is_empty()),
+            "the partial PDU must be discarded"
+        );
+        assert_eq!(
+            state.channel(channel_id).unwrap().state,
+            ChannelState::Open,
+            "the channel stays open"
+        );
+
+        // A later invalid length does not repeat the indication.
+        let effects = state
+            .receive(handle, PbFlag::Complete, &packet[..packet.len() - 1], now)
+            .unwrap();
+        assert!(effects.is_empty());
+        assert_eq!(state.protocol_errors(), 2);
+    }
+
+    #[test]
+    fn reliable_basic_channel_is_marked_unreliable_on_trailing_bytes() {
+        let now = Instant::from_micros(0);
+        let (mut state, handle, cid) = state_with_channel(ChannelState::Open);
+        let mut packet = channel_pdu(cid, &[1, 2, 3]);
+        packet.push(0xff);
+        let effects = state
+            .receive(handle, PbFlag::Complete, &packet, now)
+            .unwrap();
+        assert!(
+            matches!(
+                effects.as_slice(),
+                [L2capEvent::ChannelUnreliable { cid: event_cid, .. }]
+                    if event_cid.raw() == cid
+            ),
+            "expected an unreliable indication: {effects:?}"
+        );
+        let channel_id = ChannelId::from_raw(cid);
+        assert!(state.channel(channel_id).unwrap().unreliable);
+        assert_eq!(state.protocol_errors(), 1);
+        assert!(!state.has_rx(channel_id), "the invalid PDU is discarded");
+        assert!(state.rx_data(channel_id).is_none_or(|data| data.is_empty()));
+    }
+
+    #[test]
+    fn non_reliable_basic_channel_is_not_marked_unreliable() {
+        let now = Instant::from_micros(0);
+        let (mut state, handle, cid) = state_with_channel(ChannelState::Open);
+        let index = state
+            .channels
+            .iter()
+            .position(|slot| {
+                slot.as_ref()
+                    .is_some_and(|channel| channel.local_cid == cid)
+            })
+            .unwrap();
+        state.channels[index].as_mut().unwrap().params.flush_timeout = Some(100);
+        let packet = channel_pdu(cid, &[1, 2, 3]);
+        assert_eq!(
+            state.receive(handle, PbFlag::Complete, &packet[..packet.len() - 1], now,),
+            Err(Error::Malformed)
+        );
+        assert_eq!(state.protocol_errors(), 1);
+        assert!(!state.channel(ChannelId::from_raw(cid)).unwrap().unreliable);
+    }
+
+    #[test]
+    fn oversized_frame_rejects_the_first_request_after_a_response() {
+        let now = Instant::from_micros(0);
+        let (mut state, handle) = state_with_link();
+
+        // A response command followed by a request command, together longer
+        // than MTU_sig. §4.1 requires the reject to match the request's
+        // identifier, not the leading response.
+        let mut oversized = command(code::CONNECTION_RESPONSE, 5, &[0u8; 8]);
+        oversized.extend_from_slice(&command(code::ECHO_REQUEST, 9, &[0u8; 60]));
+        assert!(oversized.len() > signal::MAX_PDU);
+        let packet = signaling_pdu(&oversized);
+
+        state
+            .receive(handle, PbFlag::Complete, &packet, now)
+            .unwrap();
+
+        let reject = poll_signaling(&mut state, now).expect("expected a Command Reject");
+        assert_eq!(&reject[4..6], &[code::COMMAND_REJECT, 9]);
+        assert_eq!(
+            &reject[8..10],
+            &signal::reject_reason::SIGNALING_MTU_EXCEEDED.to_le_bytes()
+        );
+        assert_eq!(&reject[10..12], &(signal::MAX_PDU as u16).to_le_bytes());
+        assert!(
+            poll_signaling(&mut state, now).is_none(),
+            "a frame earns a single reject"
+        );
+    }
+
+    #[test]
+    fn oversized_response_then_request_split_across_fragments_rejects_request() {
+        let now = Instant::from_micros(0);
+        let (mut state, handle) = state_with_link();
+
+        let mut oversized = command(code::CONNECTION_RESPONSE, 5, &[0u8; 8]);
+        oversized.extend_from_slice(&command(code::ECHO_REQUEST, 11, &[0u8; 60]));
+        let packet = signaling_pdu(&oversized);
+        // Split inside the leading response's payload so the scanner must skip
+        // it across fragments before reading the request header.
+        state
+            .receive(handle, PbFlag::FirstFlushable, &packet[..10], now)
+            .unwrap();
+        state
+            .receive(handle, PbFlag::Continuing, &packet[10..], now)
+            .unwrap();
+
+        let reject = poll_signaling(&mut state, now).expect("expected a Command Reject");
+        assert_eq!(&reject[4..6], &[code::COMMAND_REJECT, 11]);
     }
 }

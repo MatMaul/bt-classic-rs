@@ -41,6 +41,7 @@ pub fn event_name(event: &Event<'_>) -> &'static str {
         Event::L2capChannelClosed { .. } => "L2capChannelClosed",
         Event::L2capTxReady { .. } => "L2capTxReady",
         Event::RxOverrun { .. } => "RxOverrun",
+        Event::L2capChannelUnreliable { .. } => "L2capChannelUnreliable",
         Event::L2capFlush { .. } => "L2capFlush",
         Event::LinkKeyRequest { .. } => "LinkKeyRequest",
         Event::LinkKeyNotification { .. } => "LinkKeyNotification",

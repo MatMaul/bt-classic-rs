@@ -319,6 +319,14 @@ pub enum OwnedEvent {
         /// Channel identifier when it could be determined.
         cid: Option<ChannelId>,
     },
+    /// A reliable Basic-mode L2CAP channel discarded a length-inconsistent PDU
+    /// and is no longer reliable.
+    L2capChannelUnreliable {
+        /// Connection handle.
+        handle: ConnHandle,
+        /// Local channel identifier.
+        cid: ChannelId,
+    },
     /// The controller flushed ACL packets carrying ERTM frames.
     ///
     /// The affected unacknowledged frames are retransmitted with their original
@@ -688,6 +696,9 @@ impl Event<'_> {
             },
             Self::L2capTxReady { cid } => OwnedEvent::L2capTxReady { cid },
             Self::RxOverrun { handle, cid } => OwnedEvent::RxOverrun { handle, cid },
+            Self::L2capChannelUnreliable { handle, cid } => {
+                OwnedEvent::L2capChannelUnreliable { handle, cid }
+            }
             Self::L2capFlush {
                 handle,
                 cid,

@@ -501,7 +501,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                     // Queue the replacement request first so it reaches the
                     // peer while it is still configuring, without ever
                     // withholding the response (§7.1).
-                    self.send_configure_request(index, conn_index, now)?;
+                    self.send_configure_request(index, conn_index, now, effects)?;
                 }
                 self.send_configure_accept(index, conn_index, identifier, response_flags)?;
                 if let Some(channel) = self.channels[index].as_mut() {
@@ -624,7 +624,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
     }
 
     /// Tears down a channel after a §5.4 mode conflict.
-    fn disconnect_for_configuration_conflict(
+    pub(in crate::l2cap::state) fn disconnect_for_configuration_conflict(
         &mut self,
         index: usize,
         conn_index: usize,
@@ -809,7 +809,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                 channel.local_cfg_rsp_result = config_result::SUCCESS;
             }
             if reissue {
-                self.send_configure_request(index, conn_index, now)?;
+                self.send_configure_request(index, conn_index, now, effects)?;
             }
             return Ok(());
         }
@@ -836,6 +836,21 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
         // its deadline switches from RTX to ERTX (§6.2.2). No channel state
         // advances until the final response for the same identifier arrives.
         if result == config_result::PENDING {
+            let duplicate = self.connections[conn_index]
+                .as_ref()
+                .and_then(|conn| conn.pending)
+                .is_some_and(|pending| pending.pending_response_received);
+            if duplicate {
+                // §4: a duplicate Pending response is silently discarded. It
+                // must not restart ERTX or re-apply its option adjustments.
+                return Ok(());
+            }
+            if let Some(pending) = self.connections[conn_index]
+                .as_mut()
+                .and_then(|conn| conn.pending.as_mut())
+            {
+                pending.pending_response_received = true;
+            }
             // A Pending response carries the same wildcard return values and
             // adjustments as a positive one (§4.5).
             self.apply_configure_response_options(index, &fragment_options);
@@ -950,10 +965,13 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
         if result == config_result::SUCCESS {
             if let Some(channel) = self.channels[index].as_mut() {
                 channel.local_cfg_rsp_received = true;
-                // The final response ends the ERTX transaction. Until the peer's
-                // own direction completes, the channel keeps the ordinary RTX
-                // deadline; `try_open` clears it once the channel opens.
-                channel.set_configuration_deadline(now, self.rtx);
+                // §6.2.1: the final response disables RTX. If the peer's own
+                // Configure Request is still outstanding, only the overall
+                // §7.1.4 configuration bound remains; `try_open` clears it once
+                // the channel opens.
+                channel.deadline = channel
+                    .config_start
+                    .map(|start| start.wrapping_add(MAX_CONFIGURATION));
             }
             self.try_open(index, effects);
         } else if result == config_result::UNACCEPTABLE_PARAMETERS {
@@ -1069,6 +1087,16 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
             };
             channel.local_mtu = agreed;
             channel.params.mtu = agreed;
+        }
+
+        // §4.5: a positive/Pending response may adjust the non-negotiated
+        // Flush Timeout the requester proposed. The option belongs to Basic and
+        // Streaming mode; ERTM recovers lost PDUs through its own ARQ.
+        if let Some(flush_timeout) = options.flush_timeout
+            && !channel.mode.is_ertm()
+            && channel.params.flush_timeout != Some(flush_timeout)
+        {
+            channel.params.flush_timeout = Some(flush_timeout);
         }
 
         if !channel.mode.is_segmented() {

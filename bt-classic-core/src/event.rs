@@ -347,6 +347,18 @@ pub enum Event<'a> {
         /// Channel identifier when it could be determined.
         cid: Option<ChannelId>,
     },
+    /// A reliable Basic-mode L2CAP channel received a PDU whose length did not
+    /// match its L2CAP header and discarded it (Vol 3 Part A §7.2.2).
+    ///
+    /// The channel stays open, but a PDU was lost and the channel is no longer
+    /// reliable. Further invalid lengths do not repeat this event; the state is
+    /// also visible through [`crate::l2cap::ChannelInfo::unreliable`].
+    L2capChannelUnreliable {
+        /// Connection handle.
+        handle: ConnHandle,
+        /// Local channel identifier.
+        cid: ChannelId,
+    },
     /// The controller flushed ACL packets carrying ERTM frames.
     ///
     /// `first_seq` and `last_seq` identify the affected unacknowledged range.

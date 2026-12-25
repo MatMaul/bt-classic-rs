@@ -385,6 +385,10 @@ impl<
                 L2capEvent::RxOverrun { handle, cid, owner } => {
                     let _ = self.push_event(EventMeta::RxOverrun { handle, cid, owner });
                 }
+                L2capEvent::ChannelUnreliable { handle, cid, owner } => {
+                    let _ =
+                        self.push_event(EventMeta::L2capChannelUnreliable { handle, cid, owner });
+                }
                 L2capEvent::FlushOutcome {
                     handle,
                     cid,
@@ -687,6 +691,11 @@ pub(super) enum EventMeta {
         cid: Option<ChannelId>,
         owner: OwnerId,
     },
+    L2capChannelUnreliable {
+        handle: ConnHandle,
+        cid: ChannelId,
+        owner: OwnerId,
+    },
     L2capFlush {
         handle: ConnHandle,
         cid: ChannelId,
@@ -838,6 +847,7 @@ impl EventMeta {
             | Self::L2capChannelReconfiguring { .. }
             | Self::L2capChannelReconfigured { .. }
             | Self::L2capChannelClosed { .. }
+            | Self::L2capChannelUnreliable { .. }
             | Self::L2capFlush { .. }
             | Self::SdpComplete { .. }
             | Self::SdpMore { .. }
@@ -1025,6 +1035,11 @@ impl EventMeta {
                 cid,
                 owner: _,
             } => Some(Event::RxOverrun { handle, cid }),
+            Self::L2capChannelUnreliable {
+                handle,
+                cid,
+                owner: _,
+            } => Some(Event::L2capChannelUnreliable { handle, cid }),
             Self::L2capFlush {
                 handle,
                 cid,
@@ -1188,6 +1203,7 @@ impl EventMeta {
             | Self::L2capChannelClosed { owner, .. }
             | Self::L2capTxReady { owner, .. }
             | Self::RxOverrun { owner, .. }
+            | Self::L2capChannelUnreliable { owner, .. }
             | Self::L2capFlush { owner, .. }
             | Self::SecurityRequired { owner, .. }
             | Self::SdpServiceRecord { owner, .. }

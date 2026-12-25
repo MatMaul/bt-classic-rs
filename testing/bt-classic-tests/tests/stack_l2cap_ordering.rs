@@ -731,7 +731,11 @@ fn mode_switch_answers_immediately_and_waits_for_a_sibling_to_reissue() {
         "the replacement Configure Request is sent when the channel frees"
     );
     assert_eq!(&replacement[8..10], &0x0043u16.to_le_bytes());
-    assert_eq!(replacement[16], 0x04, "expected the ERTM RFC option");
+    assert_eq!(
+        replacement[12], 0x04,
+        "expected the ERTM RFC option (all-default MTU omitted)"
+    );
+    assert_eq!(replacement[14], L2capMode::EnhancedRetransmission.as_raw());
 
     accept_our_configure(&mut stack, now, handle, cid2, replacement[5]);
 

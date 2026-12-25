@@ -28,7 +28,11 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                 channel: Some(kind.channel()),
             })
             .map_err(|_| Error::NoResources)?;
-        conn.pending = Some(PendingRequest { identifier, kind });
+        conn.pending = Some(PendingRequest {
+            identifier,
+            kind,
+            pending_response_received: false,
+        });
         Ok(())
     }
 
@@ -55,7 +59,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
     }
 
     pub(super) fn start_next_configuration(&mut self, conn_index: usize, now: Instant) -> Effects {
-        let effects = Effects::new();
+        let mut effects = Effects::new();
         let Some(handle) = self.connections[conn_index]
             .as_ref()
             .map(|conn| conn.handle)
@@ -119,29 +123,17 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
         // §5.4: Enhanced Retransmission and Streaming mode may only be offered
         // to a peer that advertised them in its Extended Feature Mask. Query the
         // mask once and wait for the answer; the channel's RTX deadline bounds
-        // the wait and `handle_timeout` falls back to Basic if the peer never
-        // answers.
-        if self.channel_prefers_enhanced(index) {
-            let preferred = self.channels[index]
-                .as_ref()
-                .map_or(L2capMode::Basic, |channel| channel.params.mode);
-            match self.connection_peer_features(conn_index) {
-                None => {
-                    if self.send_information_request(conn_index, index).is_ok() {
-                        return effects;
-                    }
-                    // No signaling slot for the query: fall back to Basic and
-                    // configure immediately rather than strand the channel.
-                    self.fall_back_to_basic(index);
-                }
-                Some(mask) if !Self::mask_advertises(mask, preferred) => {
-                    self.fall_back_to_basic(index);
-                }
-                Some(_) => {}
-            }
+        // the wait and `handle_timeout` resolves the mode if the peer never
+        // answers. If the query cannot be queued, the mode resolver falls back
+        // to an accepted mode (Basic only unless the peer has been queried).
+        if self.channel_prefers_enhanced(index)
+            && self.connection_peer_features(conn_index).is_none()
+            && self.send_information_request(conn_index, index).is_ok()
+        {
+            return effects;
         }
 
-        let _ = self.send_configure_request(index, conn_index, now);
+        let _ = self.send_configure_request(index, conn_index, now, &mut effects);
         effects
     }
 
@@ -199,18 +191,46 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
         )
     }
 
-    /// Downgrades a channel's local preference to Basic mode.
+    /// Chooses the mode to offer for `params` given the peer's Extended Feature
+    /// Mask and the channel's accepted modes.
     ///
-    /// Basic mode is mandatory, so it remains available even when the peer did
-    /// not advertise ERTM (§5.4).
-    fn fall_back_to_basic(&mut self, index: usize) {
-        if let Some(channel) = self.channels[index].as_mut()
-            && channel.params.mode.is_segmented()
-        {
-            let mut params = channel.params;
-            params.mode = L2capMode::Basic;
-            channel.set_params(params);
+    /// §5.4: ERTM and Streaming require the peer's advertised feature bit; Basic
+    /// is always available. The preferred mode is kept when it is accepted and
+    /// available. Otherwise the highest-precedence accepted mode the peer
+    /// supports is chosen. `None` means the channel accepts no mode the peer
+    /// supports (state 2); the caller disconnects it rather than silently
+    /// opening Basic.
+    fn resolve_configure_mode(
+        params: &L2capChannelParams,
+        accept_modes: L2capModeMask,
+        peer_features: Option<u32>,
+    ) -> Option<L2capMode> {
+        let mask = peer_features.unwrap_or(0);
+        let available = |mode: L2capMode| {
+            if !accept_modes.contains(mode) || !Self::mask_advertises(mask, mode) {
+                return false;
+            }
+            match mode {
+                L2capMode::Basic => true,
+                L2capMode::EnhancedRetransmission => {
+                    params.ertm.is_valid() && params.segmented.is_valid()
+                }
+                L2capMode::Streaming => {
+                    params.segmented.is_valid()
+                        && params.flush_timeout.is_some_and(is_finite_flush_timeout)
+                }
+            }
+        };
+        if available(params.mode) {
+            return Some(params.mode);
         }
+        [
+            L2capMode::Basic,
+            L2capMode::EnhancedRetransmission,
+            L2capMode::Streaming,
+        ]
+        .into_iter()
+        .find(|mode| available(*mode))
     }
 
     /// Sends a Configure Request for one channel.
@@ -221,8 +241,18 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
         index: usize,
         conn_index: usize,
         now: Instant,
+        effects: &mut Effects,
     ) -> Result<(), Error> {
-        let (remote_cid, local_mtu, params, fresh) = {
+        let (
+            remote_cid,
+            local_mtu,
+            mut params,
+            fresh,
+            accept_modes,
+            reconfiguring,
+            previous_local_mtu,
+            previous_flush_timeout,
+        ) = {
             let Some(channel) = self.channels[index].as_ref() else {
                 return Ok(());
             };
@@ -234,6 +264,10 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                 channel.local_mtu,
                 channel.params,
                 !channel.local_cfg_sent,
+                channel.accept_modes,
+                channel.reconfiguring,
+                channel.reconfig_previous_local_mtu,
+                channel.reconfig_previous_flush_timeout,
             )
         };
         if fresh && let Some(channel) = self.channels[index].as_mut() {
@@ -244,38 +278,60 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
         }
 
         // §5.4/§5.5: ERTM, Streaming, and the FCS option may only be offered
-        // when the peer advertised them in its Extended Feature Mask. The caller
-        // queries the mask before reaching this point for a locally preferred
-        // segmented channel; a peer that did not advertise the mode is
-        // downgraded to Basic mode.
-        let mut params = params;
-        if params.mode.is_segmented() {
-            let supports_mode = self
-                .connection_peer_features(conn_index)
-                .is_some_and(|mask| Self::mask_advertises(mask, params.mode));
-            if !supports_mode {
-                params.mode = L2capMode::Basic;
-            } else if !self.peer_supports_fcs(conn_index) {
-                // The FCS option cannot be negotiated with this peer; the
-                // default is FCS enabled (§5.5).
-                params.segmented.fcs = true;
-            }
-            if let Some(channel) = self.channels[index].as_mut() {
-                channel.set_params(params);
+        // when the peer advertised them in its Extended Feature Mask. Resolve a
+        // mode that is both accepted by this channel and supported by the peer;
+        // a state-2 channel with no such mode is disconnected, never silently
+        // downgraded to Basic.
+        let peer_features = self.connection_peer_features(conn_index);
+        let Some(mode) = Self::resolve_configure_mode(&params, accept_modes, peer_features) else {
+            debug!("l2cap", "no acceptable mode", text("disconnecting channel"));
+            self.disconnect_for_configuration_conflict(index, conn_index, now, effects);
+            return Ok(());
+        };
+        if mode != params.mode {
+            params.mode = mode;
+            if mode.is_ertm() {
+                params.flush_timeout = None;
             }
         }
+        if params.mode.is_segmented() && !self.peer_supports_fcs(conn_index) {
+            // The FCS option cannot be negotiated with this peer; the default
+            // is FCS enabled (§5.5).
+            params.segmented.fcs = true;
+        }
+        if let Some(channel) = self.channels[index].as_mut() {
+            channel.set_params(params);
+        }
 
+        // §4.4: include only options that differ from the default or the
+        // previously agreed value. An all-default request carries no options
+        // with C=0.
+        let previous_mtu = if reconfiguring {
+            previous_local_mtu.unwrap_or(DEFAULT_MTU)
+        } else {
+            DEFAULT_MTU
+        };
+        let previous_flush_timeout = if reconfiguring {
+            previous_flush_timeout.unwrap_or(u16::MAX)
+        } else {
+            u16::MAX
+        };
         // MTU (4) + flush timeout (4) + RFC (11) + FCS (3) + the fixed
         // destination CID and flags (4). A fresh request always ends the
         // fragment sequence (C=0); outgoing requests are never fragmented.
         let mut request = Vec::<u8, 32>::new();
         let _ = request.extend_from_slice(&remote_cid.to_le_bytes());
         let _ = request.extend_from_slice(&0u16.to_le_bytes());
-        let _ = request.extend_from_slice(&[option::MTU, 2]);
-        let _ = request.extend_from_slice(&local_mtu.to_le_bytes());
-        if let Some(flush_timeout) = params.flush_timeout {
-            let _ = request.extend_from_slice(&[option::FLUSH_TIMEOUT, 2]);
-            let _ = request.extend_from_slice(&flush_timeout.to_le_bytes());
+        if local_mtu != previous_mtu {
+            let _ = request.extend_from_slice(&[option::MTU, 2]);
+            let _ = request.extend_from_slice(&local_mtu.to_le_bytes());
+        }
+        if !params.mode.is_ertm() {
+            let flush_timeout = params.flush_timeout.unwrap_or(u16::MAX);
+            if flush_timeout != previous_flush_timeout {
+                let _ = request.extend_from_slice(&[option::FLUSH_TIMEOUT, 2]);
+                let _ = request.extend_from_slice(&flush_timeout.to_le_bytes());
+            }
         }
         if params.mode.is_segmented() {
             // Over ACL-U the Retransmission and Monitor timeout fields in an
@@ -535,6 +591,9 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
         // size. Remember the value in force so a smaller one is refused for the
         // rest of the reconfiguration. A channel that was Basic has no floor.
         channel.reconfig_local_mtu_floor = channel.mode.is_segmented().then_some(channel.local_mtu);
+        channel.reconfig_previous_local_mtu = Some(channel.local_mtu);
+        channel.reconfig_previous_flush_timeout =
+            Some(channel.params.flush_timeout.unwrap_or(u16::MAX));
         channel.start_configuration(now, rtx);
         emit(
             effects,
@@ -658,6 +717,8 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
             channel.config_start = None;
             channel.reconfiguring = false;
             channel.reconfig_local_mtu_floor = None;
+            channel.reconfig_previous_local_mtu = None;
+            channel.reconfig_previous_flush_timeout = None;
             pending_rx = channel.rx_ready;
             if mode.is_segmented()
                 && let Some(remote_segmented) = remote_segmented
@@ -990,8 +1051,9 @@ mod tests {
             channel.local_cfg_rsp_result = config_result::UNACCEPTABLE_PARAMETERS;
         }
 
+        let mut effects = Effects::new();
         state
-            .send_configure_request(index, conn_index, now)
+            .send_configure_request(index, conn_index, now, &mut effects)
             .unwrap();
         let request = poll_signaling(&mut state, now);
         assert_eq!(request[4], code::CONFIGURE_REQUEST);

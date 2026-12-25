@@ -166,9 +166,9 @@ pub(crate) mod extended_features {
 ///
 /// When a C-frame exceeds `MTU_sig`, §4.1 requires a single Command Reject
 /// that matches the first request command, but a frame that carries only
-/// responses is silently discarded. The receiver can only inspect the first
-/// command without buffering a frame it has already rejected, so it uses this
-/// classification for that command.
+/// responses is silently discarded. The receiver scans the discarded frame's
+/// command headers with this classification, skipping response payloads, until
+/// it finds the first request command.
 pub(crate) const fn is_response(code: u8) -> bool {
     matches!(
         code,

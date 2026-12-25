@@ -74,16 +74,19 @@ Implementation details:
   CID). A mismatch is silently discarded, so the transaction stays pending and
   keeps its RTX deadline; an unknown or mismatched identifier is likewise
   ignored (§4.7).
-- `Connection Response` with `Pending` keeps the channel waiting; a final
-  response completes it. A peer that retransmits its Connection Request with the
-  same identifier receives the same Pending (or final) response again.
+- `Connection Response` with `Pending` keeps the channel waiting under ERTX; a
+  final response completes it. A duplicate `Pending` response for the same
+  outstanding request is silently discarded and never extends ERTX (§4, §6.2.2).
+  A peer that retransmits its Connection Request with the same identifier
+  receives the same Pending (or final) response again.
 - A Configure Response is matched by identifier and source CID. Its result is
   decoded from Table 4.8 (§4.5): `0x0004 Pending` is not final. The outstanding
   Configure Request stays on the connection, the channel deadline switches from
   RTX to ERTX, and the channel state does not advance until the final response
   for the same identifier arrives (§6.2.2, §7.1.3). A Pending response may carry
-  parameter adjustments, which are applied like a positive response.
-  `0x0005 Flow Spec Rejected` is a defined negative result: since this stack does
+  parameter adjustments, which are applied like a positive response. A duplicate
+  `Pending` response for the same identifier is silently discarded and does not
+  restart the configuration timer. `0x0005 Flow Spec Rejected` is a defined negative result: since this stack does
   not negotiate Extended Flow Specifications there is no adjusted QoS to retry
   with, so the channel is closed as a configuration failure. Any result outside
   `0x0000`-`0x0005` is a protocol violation: the channel is closed and the
@@ -96,10 +99,11 @@ Implementation details:
 - `MTU_sig` is 64 octets (`MAX_PDU`). An inbound C-frame longer than that is
   discarded and answered with a single Command Reject, reason `0x0001`
   (signaling MTU exceeded), whose Reason Data carries the local `MTU_sig`.
-  The Identifier comes from the frame's first command, so a multi-command
-  frame gets one reject. A frame whose first command is a response is silently
-  discarded (§4.1), and a truncated frame has no identifier to reject, so it
-  is dropped and counted as a protocol error.
+  While discarding it, the receiver scans the command headers (skipping response
+  payloads) so the Identifier matches the frame's first request command, even
+  when responses precede it; a multi-command frame gets one reject. A frame
+  carrying only responses is silently discarded (§4.1), and a truncated frame
+  with no complete request header is dropped and counted as a protocol error.
 - A C-frame may carry several commands and every request in it is answered
   (§4, §4.1). The outbound signaling queue is sized for the largest legal frame
   (`MTU_sig / 4` minimum-size commands) plus the single outstanding local
@@ -200,9 +204,13 @@ stateDiagram-v2
 | ERTX | A request the peer answered `Pending` | `l2cap_ertx` | 60–300 s | 300 s |
 
   Values outside the ranges are clamped. A `Pending` Connection Response or
-  Configure Response cancels RTX and starts ERTX; the final response ends ERTX
-  and restores the ordinary RTX deadline until configuration completes (or, for
-  a Configure Response, opens the channel and clears the deadline). An inbound
+  Configure Response cancels RTX and starts ERTX; duplicate `Pending` responses
+  are discarded without resetting it, and ERTX never outlives 300 s from its
+  initial start (§6.2.2). The final response disables RTX. For a Connect
+  Response the channel keeps its ordinary RTX deadline while configuration
+  starts; after a final positive Configure Response with the peer's Configure
+  Request still outstanding, only the overall 120 s configuration limit bounds
+  the wait (§6.2.1, §7.1.4). An inbound
   request held with a `Pending` Connection Response (application, authorization,
   or security wait) is bounded by the local ERTX timer as well; on expiry or
   local close the stack sends a final refusal (`SecurityBlock` for a
@@ -219,7 +227,16 @@ stateDiagram-v2
 
 ## Configuration
 
-- Send a Configure Request with the MTU option carrying the local RX MTU.
+- Configure Requests include only options that differ from their default or
+  previously agreed value (§4.4): the MTU option carries the local RX MTU only
+  when it differs from 672 or the previously agreed local MTU, and the Flush
+  Timeout option only when it differs from `0xFFFF` or the previously agreed
+  value. When every parameter is at its default or previous value, the request
+  has no options (Data Length 4, C=0). The Flush Timeout option is not sent for
+  ERTM, which recovers loss through its own ARQ.
+- A Flush Timeout option in a positive or Pending Configure Response adjusts the
+  outgoing Flush Timeout for Basic and Streaming channels (§4.5), changing the
+  Packet_Boundary_Flag reliability decision accordingly; it is ignored in ERTM.
 - Parse MTU, flush timeout, QoS, Retransmission/Flow Control, FCS, and
   Extended Flow Specification options. Basic-mode peers keep working
   unchanged; ERTM is requested only by callers that need it. The QoS option's
@@ -312,6 +329,12 @@ RX:
   or carrying the reserved PB flag `0b11` also aborts the connection's partial
   L2CAP reassembly (including a staged ERTM PDU) and counts a protocol error,
   so a later `Continuing` fragment cannot append across the dropped packet.
+- The L2CAP header PDU Length is a consistency check (§7.2.2): a complete ACL
+  packet shorter than the signaled length or carrying bytes beyond it discards
+  the PDU and increments the protocol-error counter. For a reliable Basic-mode
+  channel (infinite/absent Flush Timeout), the channel is marked unreliable in
+  `ChannelInfo::unreliable` and reported once with
+  `Event::L2capChannelUnreliable`; the channel remains open.
 - Reject PDUs larger than the destination channel RX capacity; never truncate
   silently. In a non-`Open` channel this is counted as a protocol error and may
   emit `RxOverrun`, but the channel is retained.
@@ -371,7 +394,8 @@ RX:
 - `poll_acl` drains one fragment at a time.
 - Received data is surfaced as `Event::L2capData`; lifecycle and backpressure
   use `L2capChannelOpened`, `L2capChannelReconfiguring`,
-  `L2capChannelReconfigured`, `L2capChannelClosed`, and `L2capTxReady`.
+  `L2capChannelReconfigured`, `L2capChannelClosed`, `L2capChannelUnreliable`,
+  and `L2capTxReady`.
 
 ## Security hook
 
@@ -393,10 +417,10 @@ RX:
 - A failed authentication, pairing, or security-procedure timeout sends
   `Security Block` (`0x0003`). The application can also reject a held or
   pending request through `l2cap_reject(cid, SecurityBlock)`.
-- A request held for link security has no local timer: it lives until security
-  resolves, the application decides, or the ACL link disconnects, which releases
-  it. Pending responses are repeated if the peer retransmits, so a long user
-  prompt does not strand the peer's ERTX timer.
+- A request held for link security is bounded by the local ERTX timer like any
+  other `Pending` response. On expiry the stack sends the final `Security Block`
+  refusal and releases the channel. Pending responses are repeated if the peer
+  retransmits, so a long user prompt does not strand the peer's ERTX timer.
 - A manually accepted request, and a request answered `Pending` for application
   authorization (an auto-accept policy with `SecurityRequirements::authorization`),
   is bounded by ERTX like any other Pending response; the application has 60–300 s
@@ -427,10 +451,14 @@ exist in ERTM.
   FCS option (`0x05`), and extended-feature advertisement.
 - ERTM and the FCS option are only offered to a peer that advertised them in its
   Extended Feature Mask (InfoType `0x0002`). The stack queries the mask the first
-  time a channel would configure ERTM, caches it on the connection, and falls
-  back to Basic if the peer rejects the query or does not answer before the
-  channel's RTX deadline (§5.4, §5.5, §4.10). A masked-off FCS bit leaves FCS
-  enabled (the default) without sending the option.
+  time a channel would configure ERTM, caches it on the connection, and resolves
+  an accepted mode if the peer rejects the query or does not answer before the
+  channel's RTX deadline (§5.4, §5.5, §4.10). Fallback picks the
+  highest-precedence mode in `accept_modes` that the peer supports. A channel
+  that requires one mode (state 2, `accept_modes` excludes the alternatives) is
+  disconnected when the peer does not advertise it instead of silently opening
+  Basic. A masked-off FCS bit leaves FCS enabled (the default) without sending
+  the option.
 - The frame codec supports I-frames and S-frames (RR, RNR, REJ, SREJ), the
   extended control field, SAR, MPS-boundary rules, and FCS. The decoder keeps
   a received S-frame with both P=1 and F=1 structurally intact so the receiver
@@ -529,8 +557,10 @@ frame format, sequence space, SAR, MPS, and FCS, but is not acknowledged.
 
 - It is selected through the Retransmission and Flow Control option and may
   only be offered to a peer that advertised bit 4 (Streaming) in its Extended
-  Feature Mask. Like ERTM, the stack queries and caches the mask, and falls
-  back to Basic when the peer does not advertise the mode (§5.4).
+  Feature Mask. Like ERTM, the stack queries and caches the mask and resolves an
+  accepted fallback when the peer does not advertise the mode (§5.4); a state-2
+  channel with no accepted fallback is disconnected rather than downgraded to
+  Basic.
 - Only I-frames are sent or accepted. S-frames (RR, RNR, REJ, SREJ) are never
   generated; a well-formed received S-frame is ignored, while one carrying an
   information field is the §3.3.7 step 3c fatal framing error. ReqSeq is always
