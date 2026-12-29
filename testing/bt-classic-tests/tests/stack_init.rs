@@ -330,10 +330,11 @@ fn sco_over_hci_routes_synchronous_audio_on_a_broadcom_controller() {
         .iter()
         .find(|command| command.opcode == op::HOST_BUFFER_SIZE)
         .expect("Host Buffer Size should be sent");
+    let [slots_lo, slots_hi] = (DefaultHost::CONNECTION_CAPACITY as u16).to_le_bytes();
     assert_eq!(
         &host_buffers.packet[3..],
-        &[0x00, 0x04, 60, 0x08, 0x00, 0x10, 0x00],
-        "the total synchronous RX capacity (16 slots, one per DefaultHost connection) is advertised when SCO is over HCI"
+        &[0x00, 0x04, 60, 0x08, 0x00, slots_lo, slots_hi],
+        "the total synchronous RX capacity (one slot per DefaultHost connection) is advertised when SCO is over HCI"
     );
 
     let flow_control = outcome
