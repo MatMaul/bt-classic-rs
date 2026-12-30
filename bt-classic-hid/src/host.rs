@@ -869,9 +869,10 @@ impl<
             return Ok(());
         };
         let was_connected = self.links[index].connected_emitted;
-        self.links[index].reset_connection();
-        self.links[index].discovery.reset();
-        self.links[index].desired_protocol = self.config.protocol;
+        // Everything the entry holds belongs to this link and its peer. The
+        // controller may assign the same handle to another device next, or a
+        // new handle to this one.
+        let _ = self.links.swap_remove(index);
         if was_connected {
             self.emit(QueuedEvent::Disconnected { handle, reason });
         }
@@ -1759,6 +1760,53 @@ mod tests {
             Some(HidEvent::SecurityRequired { handle: HANDLE, .. })
         ));
         assert!(host.poll_action().is_none());
+    }
+
+    #[test]
+    fn the_next_link_starts_without_the_record_of_the_last_device() {
+        let mut host = TestHost::new(HidHostConfig {
+            security: None,
+            ..HidHostConfig::default()
+        })
+        .unwrap();
+        link_up(&mut host, HANDLE);
+        host.connect(Instant::ZERO, HANDLE).unwrap();
+        let mut attributes = [0u8; 256];
+        let len = hid_attributes(&mut attributes);
+        for event in [
+            Event::L2capChannelOpened {
+                handle: HANDLE,
+                cid: ChannelId::new(0x40).unwrap(),
+                psm: bt_classic_core::sdp::SDP_PSM,
+                mtu: 672,
+                direction: ChannelDirection::Outbound,
+            },
+            Event::SdpServiceRecord {
+                handle: HANDLE,
+                record_handle: 1,
+                attributes: AttributeList::new(&attributes[..len]),
+            },
+            Event::SdpComplete {
+                handle: HANDLE,
+                total_records: 1,
+            },
+        ] {
+            host.handle_core_event(Instant::ZERO, &event).unwrap();
+        }
+        assert!(host.record(HANDLE).is_some());
+        while host.poll_action().is_some() {}
+
+        link_down(&mut host, HANDLE);
+        assert_eq!(host.link_count(), 0);
+
+        // Another device may come up with the same handle.
+        link_up(&mut host, HANDLE);
+        host.connect(Instant::ZERO, HANDLE).unwrap();
+        assert!(host.record(HANDLE).is_none());
+        assert!(matches!(
+            host.poll_action(),
+            Some(L2capAction::SdpConnect { handle: HANDLE })
+        ));
     }
 
     #[test]

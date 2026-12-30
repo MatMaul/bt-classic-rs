@@ -470,6 +470,28 @@ impl Pair {
         }
     }
 
+    /// Drops the ACL link on both sides. The stacks keep their events.
+    pub fn disconnect(&mut self) {
+        let reason = Status::REMOTE_USER_TERMINATED_CONNECTION;
+        for (stack, controller) in [(&mut self.a, &self.ca), (&mut self.b, &self.cb)] {
+            controller.disconnection_complete(
+                stack,
+                self.now,
+                Status::SUCCESS,
+                self.handle,
+                reason,
+            );
+        }
+    }
+
+    /// Connects the stacks again after [`Pair::disconnect`]. Both controllers
+    /// assign `handle` to the new link.
+    pub fn reconnect(&mut self, handle: ConnHandle) {
+        self.handle = handle;
+        establish_link(&mut self.a, &self.ca, self.now, handle, PEER_A);
+        establish_link(&mut self.b, &self.cb, self.now, handle, PEER_B);
+    }
+
     pub fn pump(&mut self) {
         pump_recording(
             &mut self.a,

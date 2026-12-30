@@ -736,8 +736,10 @@ impl<
             return Ok(());
         };
         let was_connected = self.links[index].connected_emitted;
-        self.links[index].reset_connection();
-        self.links[index].discovery.reset();
+        // Everything the entry holds belongs to this link and its peer. The
+        // controller may assign the same handle to another device next, or a
+        // new handle to this one.
+        let _ = self.links.swap_remove(index);
         if was_connected {
             self.emit(QueuedEvent::Disconnected { handle, reason });
         }
