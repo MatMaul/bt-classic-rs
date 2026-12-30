@@ -307,6 +307,9 @@ impl<
     /// this from the `Event::Connected` handler, or once
     /// [`bt_classic_core::SecurityManager::is_ready`] returns `true`. Discovery
     /// starts as soon as the link meets the configured security.
+    ///
+    /// Call it for every link, also when a known device connects by itself and
+    /// opens the channels. The host forgets a device when its link goes down.
     pub fn connect(&mut self, now: Instant, handle: ConnHandle) -> Result<(), Error> {
         self.now = now;
         let index = self.link_index_or_insert(handle)?;
