@@ -1780,6 +1780,51 @@ fn outbound_abort_waits_for_the_abort_response() {
 }
 
 #[test]
+fn commands_that_cross_settle_on_both_sides() {
+    let (mut pair, mut a, mut b) = setup();
+    open_stream(&mut pair, &mut a, &mut b);
+    let started = Event::Started {
+        local_seid: 1,
+        remote_seid: 1,
+    };
+    let suspended = Event::Suspended {
+        local_seid: 1,
+        remote_seid: 1,
+    };
+
+    // Each side sends its command before it reads the peer's.
+    a.start(pair.now, 1).unwrap();
+    b.start(pair.now, 1).unwrap();
+    drive(&mut pair, &mut a, &mut b);
+    for session in [&mut a, &mut b] {
+        assert_eq!(session.stream().unwrap().state, StreamState::Streaming);
+        assert_eq!(drain_events(session), [started]);
+    }
+
+    a.suspend(pair.now, 1).unwrap();
+    b.suspend(pair.now, 1).unwrap();
+    drive(&mut pair, &mut a, &mut b);
+    for session in [&mut a, &mut b] {
+        assert_eq!(session.stream().unwrap().state, StreamState::Open);
+        assert_eq!(drain_events(session), [suspended]);
+    }
+
+    a.close(pair.now, 1).unwrap();
+    b.close(pair.now, 1).unwrap();
+    drive(&mut pair, &mut a, &mut b);
+    for session in [&mut a, &mut b] {
+        assert!(session.stream().is_none());
+        assert!(session.media_cid().is_none());
+        assert!(session.signaling_cid().is_some());
+        assert!(
+            !drain_events(session)
+                .iter()
+                .any(|event| matches!(event, Event::Rejected { .. } | Event::ProtocolError { .. }))
+        );
+    }
+}
+
+#[test]
 fn close_enters_closing_and_rejects_start() {
     let (mut pair, mut a, mut b) = setup();
     open_stream(&mut pair, &mut a, &mut b);

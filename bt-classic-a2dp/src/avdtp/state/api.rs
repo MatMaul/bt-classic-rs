@@ -169,9 +169,11 @@ impl Session {
                 "transaction timeout",
                 u8("signal", transaction.signal.as_raw())
             );
-            self.emit(Event::Timeout {
-                signal: transaction.signal,
-            });
+            if !self.settled_by_peer(&transaction.context) {
+                self.emit(Event::Timeout {
+                    signal: transaction.signal,
+                });
+            }
         }
         if self.rx_fragment.active && Instant::reached(now, self.rx_fragment.deadline) {
             let signal = self.rx_fragment.signal;

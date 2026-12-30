@@ -2,7 +2,9 @@
 
 mod support;
 
-use bt_classic_a2dp::{A2dpEvent, A2dpSink, A2dpSource, SinkConfig, SourceConfig, rtp, sdp};
+use bt_classic_a2dp::{
+    A2dpEvent, A2dpSink, A2dpSource, SinkConfig, SinkState, SourceConfig, SourceState, rtp, sdp,
+};
 use bt_classic_core::{
     AttributeRange, ChannelDirection, Event, HostConfig, L2capMode, sdp_services,
 };
@@ -809,6 +811,80 @@ fn suspend_resume_and_close() {
     assert_eq!(harness.sink.state(), bt_classic_a2dp::SinkState::Listening);
     assert!(harness.source.session().stream().is_none());
     assert!(harness.sink.session().stream().is_none());
+}
+
+fn assert_no_errors(harness: &Harness) {
+    for events in [&harness.source_events, &harness.sink_events] {
+        assert!(
+            !events
+                .iter()
+                .any(|event| matches!(event, A2dpEvent::Error(_))),
+            "{events:?}"
+        );
+    }
+}
+
+#[test]
+fn source_can_start_the_stream_that_the_sink_opened() {
+    let mut harness = Harness::new();
+    harness
+        .sink
+        .connect(harness.pair.now, support::stack::PEER_A)
+        .unwrap();
+    for _ in 0..64 {
+        harness.forward();
+        // The sink starts the stream in the same round.
+        if harness.source.state() == SourceState::Open {
+            harness.source.start(harness.pair.now).unwrap();
+        }
+        harness.apply_actions();
+        harness.pair.pump();
+        harness.collect_events();
+    }
+    assert_eq!(
+        (harness.source.state(), harness.sink.state()),
+        (SourceState::Streaming, SinkState::Streaming)
+    );
+    assert_no_errors(&harness);
+}
+
+#[test]
+fn both_sides_can_suspend_and_start_at_the_same_time() {
+    // A side that still waits for another answer holds its command back and
+    // tries again later. The peer's command has arrived by then.
+    for (source_waits, sink_waits) in [(false, false), (true, false), (false, true)] {
+        let mut harness = Harness::new();
+        harness.setup();
+        for suspend in [true, false] {
+            let now = harness.pair.now;
+            if source_waits {
+                harness.source.get_configuration(now).unwrap();
+            }
+            if sink_waits {
+                harness.sink.get_configuration(now).unwrap();
+            }
+            let expected = if suspend {
+                harness.source.suspend(now).unwrap();
+                harness.sink.suspend(now).unwrap();
+                (SourceState::Suspended, SinkState::Suspended)
+            } else {
+                harness.source.start(now).unwrap();
+                harness.sink.start(now).unwrap();
+                (SourceState::Streaming, SinkState::Streaming)
+            };
+            harness.drive();
+            harness.pair.now = harness.pair.now.wrapping_add(Duration::from_millis(100));
+            harness.source.handle_timeout(harness.pair.now);
+            harness.sink.handle_timeout(harness.pair.now);
+            harness.drive();
+            assert_eq!(
+                (harness.source.state(), harness.sink.state()),
+                expected,
+                "source waits: {source_waits}, sink waits: {sink_waits}"
+            );
+        }
+        assert_no_errors(&harness);
+    }
 }
 
 #[test]

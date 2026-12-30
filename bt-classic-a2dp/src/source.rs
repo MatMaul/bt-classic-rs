@@ -1008,6 +1008,9 @@ impl<'a, const MEDIA_LEN: usize> A2dpSource<'a, MEDIA_LEN> {
                 self.run_pending(true);
             }
             avdtp::Event::Started { .. } => {
+                // The peer was faster than a Start still waiting to be sent.
+                self.pending
+                    .take_if(|pending| matches!(pending.action, SourceAction::Start { .. }));
                 self.state = SourceState::Streaming;
                 self.next_packet = Some(self.now);
                 self.underrun_reported = false;
@@ -1021,6 +1024,9 @@ impl<'a, const MEDIA_LEN: usize> A2dpSource<'a, MEDIA_LEN> {
                 }
             }
             avdtp::Event::Suspended { .. } => {
+                // The peer was faster than a Suspend still waiting to be sent.
+                self.pending
+                    .take_if(|pending| matches!(pending.action, SourceAction::Suspend { .. }));
                 self.state = SourceState::Suspended;
                 self.next_packet = None;
                 info!("a2dp", "source suspended");

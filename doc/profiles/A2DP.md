@@ -199,6 +199,11 @@ attribute IDs are re-exported from `bt_classic_core::sdp`.
   stops at the first failure, replying with a two-octet Reject carrying that
   SEID; it models only one active stream, so a list with more than one distinct
   SEID is rejected on the first unsupported entry rather than as `BAD_LENGTH`.
+- **Commands that cross:** either side may send Start, Suspend, or Close, so both
+  can be on the air at once. A sink that opens the stream starts it itself, and
+  many sources start it too as soon as it is open. The session accepts the
+  peer's command and ignores the answer to its own, whether that is an Accept or
+  a Bad State reject; treating it as an error aborts a stream that works.
 - **mSBC:** it uses 15 blocks, 8 subbands, bitpool 26, 16 kHz mono, plus H2
   framing, CRC, and packet-loss concealment. `Blocks::Fifteen` is mSBC-only and
   stays out of `Blocks::ALL`; the codec is reachable through `Config::msbc()`

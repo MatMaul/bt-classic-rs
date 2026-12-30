@@ -1266,6 +1266,9 @@ impl<'a> A2dpSink<'a> {
                 self.run_pending(true);
             }
             avdtp::Event::Started { .. } => {
+                // The peer was faster than a Start still waiting to be sent.
+                self.pending
+                    .take_if(|pending| matches!(pending.action, SinkAction::Start { .. }));
                 self.state = SinkState::Streaming;
                 self.reset_reception();
                 self.decoder = Some(Decoder::new());
@@ -1281,6 +1284,9 @@ impl<'a> A2dpSink<'a> {
                 }
             }
             avdtp::Event::Suspended { .. } => {
+                // The peer was faster than a Suspend still waiting to be sent.
+                self.pending
+                    .take_if(|pending| matches!(pending.action, SinkAction::Suspend { .. }));
                 self.state = SinkState::Suspended;
                 info!("a2dp", "sink suspended");
                 if let Some(handle) = self.handle {
