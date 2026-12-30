@@ -6,7 +6,9 @@
 //! [`Application::handle_event`], [`Application::handle_timeout`], and
 //! [`Application::service`], so profiles stay unchanged.
 
-use core::pin::pin;
+use core::future::{Future, poll_fn};
+use core::pin::{Pin, pin};
+use core::task::Poll;
 
 use bt_core::{debug, info, warn};
 
@@ -745,9 +747,19 @@ where
     /// Runs until the transport fails, the host rejects an action, or
     /// [`Application::finished`] returns `true`.
     ///
+    /// The runner writes while a read waits for the controller, and it polls both.
+    /// A transport may lock its bus for one transfer. Its read must not keep a
+    /// lock that a write needs while it only waits for data.
+    ///
+    /// To stop and go on later, let [`Application::finished`] return `true` and call
+    /// `run` again. When the future is dropped during a write, or when a write fails,
+    /// the packet that is being written can be lost, and so can one that arrived
+    /// meanwhile.
+    ///
     /// The read in flight is dropped when `run` returns and when its future is
-    /// dropped. A byte-stream transport, such as H4 over a UART, can lose part of
-    /// a packet that way.
+    /// dropped. A transport that takes a packet in several steps, such as H4 over a
+    /// UART, can lose part of a packet that way and is out of step afterwards. Keep
+    /// `run` going on such a transport.
     pub async fn run(&mut self) -> Result<(), Error<T::Error>> {
         let Self {
             host,
@@ -797,6 +809,8 @@ where
             // steps, so dropping its future when a timer fires would lose the
             // bytes already taken from the stream.
             let mut read = pin!(transport.read::<ControllerToHostPacket>(&mut *rx));
+            // A packet that arrived during a write waits here for its turn.
+            let mut early = None;
 
             let result = loop {
                 now = core_now();
@@ -815,7 +829,9 @@ where
                     let packet = RawCommand {
                         data: &command_buffer[..len],
                     };
-                    transport.write(&packet).await.map_err(Error::Transport)?;
+                    write_while_reading(transport.write(&packet), read.as_mut(), &mut early)
+                        .await
+                        .map_err(Error::Transport)?;
                 }
 
                 while let Some(tx) = host.poll_acl(acl_buffer) {
@@ -824,7 +840,9 @@ where
                         pb: tx.pb,
                         data: tx.data,
                     };
-                    transport.write(&packet).await.map_err(Error::Transport)?;
+                    write_while_reading(transport.write(&packet), read.as_mut(), &mut early)
+                        .await
+                        .map_err(Error::Transport)?;
                 }
 
                 while let Some(tx) = host.poll_sco(sco_buffer) {
@@ -833,11 +851,21 @@ where
                         packet_status: tx.header.packet_status.to_bits(),
                         data: tx.data,
                     };
-                    transport.write(&packet).await.map_err(Error::Transport)?;
+                    write_while_reading(transport.write(&packet), read.as_mut(), &mut early)
+                        .await
+                        .map_err(Error::Transport)?;
                 }
 
                 if app.finished() {
                     info!("runner", "application finished");
+                    // A packet that arrived during a write has left the transport.
+                    // The host gets it now, so that a later call can go on.
+                    if let Some(result) = early {
+                        let packet = result.map_err(Error::Transport)?;
+                        if let Err(error) = ingest_controller_packet(host, core_now(), packet) {
+                            app.handle_core_error(error);
+                        }
+                    }
                     return Ok(());
                 }
 
@@ -869,7 +897,8 @@ where
                 // A timer that is due goes first. A transfer can queue an event in
                 // every pass, and then no timer would ever run.
                 if run_again && !deadline.is_some_and(|due| Instant::reached(now, due)) {
-                    if let Either::First(result) = select(read.as_mut(), yield_now()).await {
+                    let packet = next_packet(read.as_mut(), &mut early);
+                    if let Either::First(result) = select(packet, yield_now()).await {
                         break result;
                     }
                     continue;
@@ -894,9 +923,8 @@ where
                         let now = core_now();
                         match wait_after_timeout(now, host.next_deadline(), app.next_deadline()) {
                             NextWait::Pass => {
-                                if let Either::First(result) =
-                                    select(read.as_mut(), yield_now()).await
-                                {
+                                let packet = next_packet(read.as_mut(), &mut early);
+                                if let Either::First(result) = select(packet, yield_now()).await {
                                     break result;
                                 }
                                 continue;
@@ -915,8 +943,9 @@ where
                     None => None,
                 };
 
+                let packet = next_packet(read.as_mut(), &mut early);
                 match wait {
-                    Some(wait) => match select(read.as_mut(), Timer::after_micros(wait)).await {
+                    Some(wait) => match select(packet, Timer::after_micros(wait)).await {
                         Either::First(result) => break result,
                         Either::Second(()) => {
                             let now = core_now();
@@ -924,7 +953,7 @@ where
                             app.handle_timeout(now);
                         }
                     },
-                    None => break read.as_mut().await,
+                    None => break packet.await,
                 }
             };
 
@@ -934,6 +963,34 @@ where
                 app.handle_core_error(error);
             }
         }
+    }
+}
+
+/// Writes one packet and keeps `read` going meanwhile, so that a transport that
+/// locks something for the time of a transfer cannot stop on its own read. A
+/// packet that arrives goes to `early`.
+async fn write_while_reading<W: Future, R: Future>(
+    write: W,
+    mut read: Pin<&mut R>,
+    early: &mut Option<R::Output>,
+) -> W::Output {
+    let mut write = pin!(write);
+    poll_fn(|cx| {
+        if early.is_none()
+            && let Poll::Ready(result) = read.as_mut().poll(cx)
+        {
+            *early = Some(result);
+        }
+        write.as_mut().poll(cx)
+    })
+    .await
+}
+
+/// Returns the packet that arrived during a write, or waits for `read`.
+async fn next_packet<R: Future>(read: Pin<&mut R>, early: &mut Option<R::Output>) -> R::Output {
+    match early.take() {
+        Some(result) => result,
+        None => read.await,
     }
 }
 

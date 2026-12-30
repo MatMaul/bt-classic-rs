@@ -13,8 +13,8 @@ use std::sync::Mutex;
 use bt_classic_a2dp::{A2dpSource, SourceConfig};
 use bt_classic_core::L2capAction;
 use bt_classic_core::{
-    AclTx, Command, DefaultHost, Event, HostConfig, PairingAuthorization, RoutedEvent, ScoHeader,
-    ScoTx, SecurityConfig,
+    AclTx, Command, DefaultHost, Event, HostConfig, PairingAuthorization, RoutedEvent, ScanEnable,
+    ScoHeader, ScoTx, SecurityConfig,
 };
 use bt_classic_embassy::{Application, BlockingRunner, Error, HostAccess, HostAction, Runner};
 use bt_classic_tests::support::{a2dp as a2dp_support, record::CoreRecord};
@@ -654,7 +654,10 @@ struct ScriptedHost {
     /// Queue an event in every pass, as during a transfer that the controller
     /// takes as fast as the application sends.
     busy: bool,
+    /// Send a command in every pass.
+    sends: bool,
     event: bool,
+    command: bool,
     timer: Option<Instant>,
 }
 
@@ -693,11 +696,12 @@ impl HostAccess for ScriptedHost {
     }
 
     fn poll_command(&mut self) -> Option<Command> {
-        None
+        std::mem::take(&mut self.command).then_some(Command::Reset)
     }
 
     fn poll_acl<'a>(&'a mut self, _out: &'a mut [u8]) -> Option<AclTx<'a>> {
         self.event |= self.busy;
+        self.command = self.sends;
         None
     }
 
@@ -880,6 +884,97 @@ fn async_runner_delivers_an_event_that_service_queued() {
     let mut runner = Runner::new(ScriptedHost::default(), FakeTransport::new(), app);
     let result = block_on(with_timeout(Duration::from_secs(2), runner.run()));
     assert!(matches!(result, Ok(Ok(()))), "{result:?}");
+}
+
+/// A transport with one bus for both directions, such as SPI. A transfer locks
+/// the bus. The controller always has another packet.
+struct SharedBus(embassy_sync::mutex::Mutex<NoopRawMutex, ()>);
+
+impl ErrorType for SharedBus {
+    type Error = FakeError;
+}
+
+impl Transport for SharedBus {
+    async fn read<'a, P: PacketToHost<'a>>(&self, rx: &'a mut [u8]) -> Result<P, Self::Error> {
+        let _transfer = self.0.lock().await;
+        embassy_time::Timer::after_micros(100).await;
+        let event = frame_event(event_code::INQUIRY_COMPLETE, &[0]);
+        P::read_hci_async(PacketKind::Event, &mut SliceReader::new(&event[1..]), rx)
+            .await
+            .map_err(FakeError::from)
+    }
+
+    async fn write<P: PacketToController>(&self, _tx: &P) -> Result<(), Self::Error> {
+        let _transfer = self.0.lock().await;
+        Ok(())
+    }
+}
+
+#[test]
+fn async_runner_reads_while_it_writes() {
+    let host = ScriptedHost {
+        busy: true,
+        sends: true,
+        ..ScriptedHost::default()
+    };
+    let app = Ticker {
+        next: Instant::ZERO,
+        ticks: 0,
+    };
+    let bus = SharedBus(embassy_sync::mutex::Mutex::new(()));
+    let mut runner = Runner::new(host, bus, app);
+    let result = block_on(with_timeout(Duration::from_secs(2), runner.run()));
+    assert!(matches!(result, Ok(Ok(()))), "{result:?}");
+}
+
+/// The controller answers before the write of the command is over.
+struct QuickAnswer(FakeTransport);
+
+impl ErrorType for QuickAnswer {
+    type Error = FakeError;
+}
+
+impl Transport for QuickAnswer {
+    async fn read<'a, P: PacketToHost<'a>>(&self, rx: &'a mut [u8]) -> Result<P, Self::Error> {
+        self.0.read(rx).await
+    }
+
+    async fn write<P: PacketToController>(&self, tx: &P) -> Result<(), Self::Error> {
+        self.0.write(tx).await?;
+        yield_now().await;
+        Ok(())
+    }
+}
+
+#[test]
+fn async_runner_keeps_a_packet_that_arrives_during_the_last_write() {
+    let transport = QuickAnswer(FakeTransport::new());
+    let host = DefaultHost::new(HostConfig::default());
+    let mut runner = Runner::new(host, transport, InitApp { ready: false });
+    let result = block_on(with_timeout(Duration::from_secs(2), runner.run()));
+    assert!(matches!(result, Ok(Ok(()))), "{result:?}");
+
+    // The application is finished, so this call writes the command and returns.
+    runner.host_mut().set_scan_enable(ScanEnable::Both).unwrap();
+    let result = block_on(with_timeout(Duration::from_secs(2), runner.run()));
+    assert!(matches!(result, Ok(Ok(()))), "{result:?}");
+
+    // The next one waits. A command without an answer has a deadline.
+    runner.app_mut().ready = false;
+    let waits = block_on(with_timeout(Duration::from_millis(20), runner.run()));
+    assert!(waits.is_err(), "{waits:?}");
+    assert_eq!(runner.host().next_deadline(), None, "the answer was lost");
+
+    // An error of the read is not lost either.
+    runner.app_mut().ready = true;
+    runner.host_mut().set_scan_enable(ScanEnable::None).unwrap();
+    let cut_off = vec![PacketKind::Event as u8, event_code::COMMAND_COMPLETE, 4];
+    runner.transport().0.push(cut_off);
+    let result = block_on(with_timeout(Duration::from_secs(2), runner.run()));
+    assert!(
+        matches!(result, Ok(Err(Error::Transport(FakeError::Hci)))),
+        "{result:?}"
+    );
 }
 
 #[test]
