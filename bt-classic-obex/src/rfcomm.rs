@@ -269,8 +269,9 @@ impl<
 
     /// Makes a server ready to accept inbound OBEX DLCs on its server channel.
     ///
-    /// The shared `RfcommSession` must already be listening on the same server
-    /// channel; the transport queues a matching `Listen` action for convenience.
+    /// The transport queues a `Listen` action for the shared `RfcommSession` on
+    /// each link that meets the security requirements. The action stays in the
+    /// queue until the application takes it or the link ends.
     pub fn listen(
         &mut self,
         core: &mut ObexSession<PACKET, BODY, EVENTS, OUT>,
@@ -906,7 +907,9 @@ impl<
         self.rx_len = 0;
         self.send_pending = false;
         core.set_bearer_max_packet(0);
-        self.actions.clear();
+        // A `Listen` is for the ACL link, and that may still be up.
+        self.actions
+            .retain(|action| matches!(action, QueuedAction::Listen { .. }));
         self.state = if self.role == ObexRole::Server && self.listening {
             ObexState::Listening
         } else {
@@ -922,6 +925,7 @@ impl<
         self.connect_requested = false;
         self.connect_channel = None;
         self.reset_session(core);
+        self.actions.clear();
         self.state = if self.listening {
             ObexState::WaitingForLink
         } else {
@@ -1247,35 +1251,77 @@ mod tests {
         ));
     }
 
+    fn link_up(adapter: &mut TestAdapter, handle: ConnHandle) {
+        let connected = Event::Connected {
+            handle,
+            addr: BdAddr::new([handle.raw() as u8; 6]),
+            role: Role::Peripheral,
+            encryption: EncryptionEnabled::Off,
+        };
+        adapter
+            .handle_core_event(Instant::ZERO, &connected)
+            .unwrap();
+    }
+
+    fn secure(adapter: &mut TestAdapter, handle: ConnHandle) {
+        let secured = Event::EncryptionChanged {
+            handle,
+            status: Status::SUCCESS,
+            encryption: EncryptionEnabled::OnAesCcm,
+            key_size: Some(16),
+            security: SecurityState {
+                authenticated: true,
+                encryption: EncryptionEnabled::OnAesCcm,
+                key_size: 16,
+                ..SecurityState::NONE
+            },
+        };
+        adapter.handle_core_event(Instant::ZERO, &secured).unwrap();
+    }
+
+    fn link_down(adapter: &mut TestAdapter, handle: ConnHandle) {
+        let disconnected = Event::Disconnected {
+            handle,
+            addr: BdAddr::NULL,
+            reason: Status::REMOTE_USER_TERMINATED_CONNECTION,
+        };
+        adapter
+            .handle_core_event(Instant::ZERO, &disconnected)
+            .unwrap();
+    }
+
+    #[test]
+    fn listening_survives_a_multiplexer_that_closes_at_once() {
+        let closed = RfcommEvent::Closed {
+            handle: handle(),
+            dlci: 0,
+            reason: Status::REMOTE_USER_TERMINATED_CONNECTION,
+        };
+        let mut adapter = secured_server();
+        link_up(&mut adapter, handle());
+        secure(&mut adapter, handle());
+        // The application has not applied the action yet.
+        adapter.handle_rfcomm_event(Instant::ZERO, &closed).unwrap();
+        assert!(matches!(
+            adapter.poll_action(),
+            Some(ObexAction::Rfcomm(RfcommObexAction::Listen { .. }))
+        ));
+        // The session keeps the registration, so once is enough.
+        adapter.handle_rfcomm_event(Instant::ZERO, &closed).unwrap();
+        assert!(adapter.poll_action().is_none());
+    }
+
+    #[test]
+    fn a_queued_listen_ends_with_the_link() {
+        let mut adapter = secured_server();
+        link_up(&mut adapter, handle());
+        secure(&mut adapter, handle());
+        link_down(&mut adapter, handle());
+        assert!(adapter.poll_action().is_none());
+    }
+
     #[test]
     fn the_security_of_another_link_does_not_count() {
-        fn link_up(adapter: &mut TestAdapter, handle: ConnHandle) {
-            let connected = Event::Connected {
-                handle,
-                addr: BdAddr::new([handle.raw() as u8; 6]),
-                role: Role::Peripheral,
-                encryption: EncryptionEnabled::Off,
-            };
-            adapter
-                .handle_core_event(Instant::ZERO, &connected)
-                .unwrap();
-        }
-        fn secure(adapter: &mut TestAdapter, handle: ConnHandle) {
-            let secured = Event::EncryptionChanged {
-                handle,
-                status: Status::SUCCESS,
-                encryption: EncryptionEnabled::OnAesCcm,
-                key_size: Some(16),
-                security: SecurityState {
-                    authenticated: true,
-                    encryption: EncryptionEnabled::OnAesCcm,
-                    key_size: 16,
-                    ..SecurityState::NONE
-                },
-            };
-            adapter.handle_core_event(Instant::ZERO, &secured).unwrap();
-        }
-
         // The first link ends while a second one is up. The second one is secured,
         // and then a third device connects.
         let [first, second, third] = [1, 2, 3].map(|raw| ConnHandle::new(raw).unwrap());
@@ -1283,14 +1329,7 @@ mod tests {
         link_up(&mut adapter, first);
         secure(&mut adapter, first);
         link_up(&mut adapter, second);
-        let disconnected = Event::Disconnected {
-            handle: first,
-            addr: BdAddr::NULL,
-            reason: Status::REMOTE_USER_TERMINATED_CONNECTION,
-        };
-        adapter
-            .handle_core_event(Instant::ZERO, &disconnected)
-            .unwrap();
+        link_down(&mut adapter, first);
         secure(&mut adapter, second);
         link_up(&mut adapter, third);
         assert!(!accepts(&mut adapter, third));
