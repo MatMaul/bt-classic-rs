@@ -32,9 +32,6 @@ impl<
         if self.handle.is_some() && self.handle != Some(handle) {
             return Ok(());
         }
-        if self.handle.is_none() {
-            self.handle = Some(handle);
-        }
         if self.server_channels == 0 {
             warn!(
                 "rfcomm",
@@ -53,6 +50,7 @@ impl<
             self.queue_reject(cid, ConnectionResult::NoResourcesAvailable)?;
             return Ok(());
         }
+        self.handle = Some(handle);
         self.cid = Some(cid);
         self.role = Some(RfcommRole::Acceptor);
         self.mux_state = MuxState::WaitSabm;

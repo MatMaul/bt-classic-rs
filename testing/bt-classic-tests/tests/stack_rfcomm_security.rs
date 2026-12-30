@@ -1,0 +1,178 @@
+//! The security requirement of a standalone RFCOMM server applies to every
+//! ACL link, whatever handle the controller assigns to it.
+
+mod support;
+
+use bt_classic_core::{
+    ActionSource, DefaultHost, EncryptionEnabled, Event, ListeningProfile, OwnerId, PendingActions,
+    SecurityRequirements, drive,
+};
+use bt_classic_rfcomm::ServerChannel;
+use bt_classic_spp::{DefaultSpp, SppConfig};
+use bt_core::{ConnHandle, Instant, PbFlag, Role, Status};
+use support::{
+    fake_controller::FakeController,
+    stack::{PEER_A, establish_link, initialized, l2cap_pdu, signal_command},
+};
+
+const RFCOMM_PSM: u16 = 0x0003;
+const CONNECTION_REQUEST: u8 = 0x02;
+const CONNECTION_RESPONSE: u8 = 0x03;
+const NOW: Instant = Instant::from_micros(0);
+
+fn server_channel() -> ServerChannel {
+    ServerChannel::new(4).unwrap()
+}
+
+fn required() -> Option<SecurityRequirements> {
+    Some(SecurityRequirements {
+        authentication: true,
+        encryption: true,
+        ..SecurityRequirements::NONE
+    })
+}
+
+/// A listening facade on its own host. The peer is a scripted L2CAP client.
+struct Server<F> {
+    host: DefaultHost,
+    controller: FakeController,
+    facade: F,
+    pending: PendingActions,
+    next_cid: u16,
+}
+
+impl<F: ListeningProfile + ActionSource> Server<F> {
+    fn new(mut facade: F) -> Self {
+        let controller = FakeController::default();
+        let mut host = initialized(&controller, NOW);
+        assert!(facade.register(&mut host, OwnerId::UNOWNED).is_ok());
+        assert!(facade.listen(NOW).is_ok());
+        Self {
+            host,
+            controller,
+            facade,
+            pending: PendingActions::new(),
+            next_cid: 0x0040,
+        }
+    }
+
+    fn link_up(&mut self, handle: ConnHandle) {
+        establish_link(&mut self.host, &self.controller, NOW, handle, PEER_A);
+        // `establish_link` consumes the events of the host.
+        let connected = Event::Connected {
+            handle,
+            addr: PEER_A,
+            role: Role::Central,
+            encryption: EncryptionEnabled::Off,
+        };
+        assert!(self.facade.handle_core_event(NOW, &connected).is_ok());
+    }
+
+    fn secure(&mut self, handle: ConnHandle) {
+        let (host, controller) = (&mut self.host, &self.controller);
+        controller.authentication_complete(host, NOW, Status::SUCCESS, handle);
+        controller.encryption_change_v2(
+            host,
+            NOW,
+            Status::SUCCESS,
+            handle,
+            EncryptionEnabled::OnAesCcm,
+            16,
+        );
+        self.service();
+    }
+
+    fn link_down(&mut self, handle: ConnHandle) {
+        self.controller.disconnection_complete(
+            &mut self.host,
+            NOW,
+            Status::SUCCESS,
+            handle,
+            Status::REMOTE_USER_TERMINATED_CONNECTION,
+        );
+        self.service();
+    }
+
+    fn service(&mut self) {
+        while let Some(event) = self.host.poll_event() {
+            assert!(self.facade.handle_core_event(NOW, &event).is_ok());
+        }
+        assert!(drive(&mut self.facade, &mut self.host, NOW, &mut self.pending).is_ok());
+    }
+
+    /// Requests the RFCOMM channel and returns whether the server accepts it.
+    fn accepts(&mut self, handle: ConnHandle) -> bool {
+        let cid = self.next_cid;
+        self.next_cid += 1;
+        let identifier = cid as u8;
+        let mut request = Vec::from(RFCOMM_PSM.to_le_bytes());
+        request.extend_from_slice(&cid.to_le_bytes());
+        let request = l2cap_pdu(1, &signal_command(CONNECTION_REQUEST, identifier, &request));
+        self.host
+            .handle_acl_data(NOW, handle, PbFlag::Complete, &request)
+            .unwrap();
+        self.service();
+
+        // The last answer counts: the host may send Pending first.
+        let mut result = None;
+        let mut buffer = [0u8; 1024];
+        while let Some(tx) = self.host.poll_acl(&mut buffer) {
+            if tx.data[4..6] == [CONNECTION_RESPONSE, identifier] {
+                result = Some(u16::from_le_bytes([tx.data[12], tx.data[13]]));
+            }
+            let sent_on = tx.handle;
+            self.controller
+                .completed_packets(&mut self.host, NOW, sent_on, 1);
+        }
+        let result = result.expect("the request was not answered");
+        assert_ne!(result, 0x0001, "the request was left pending");
+        result == 0
+    }
+}
+
+/// The controller may assign the same handle to the next link or a new one.
+const LINKS: [[u16; 2]; 2] = [[1, 1], [1, 2]];
+
+fn serves_every_link<F: ListeningProfile + ActionSource>(name: &str, facade: impl Fn() -> F) {
+    for links in LINKS {
+        let mut server = Server::new(facade());
+        for handle in links.map(|raw| ConnHandle::new(raw).unwrap()) {
+            server.link_up(handle);
+            assert!(server.accepts(handle), "{name}: refused, links {links:?}");
+            server.link_down(handle);
+        }
+    }
+}
+
+fn secures_every_link<F: ListeningProfile + ActionSource>(name: &str, facade: impl Fn() -> F) {
+    for links in LINKS {
+        let mut server = Server::new(facade());
+        for handle in links.map(|raw| ConnHandle::new(raw).unwrap()) {
+            server.link_up(handle);
+            assert!(
+                !server.accepts(handle),
+                "{name}: accepted without security, links {links:?}"
+            );
+            server.secure(handle);
+            assert!(
+                server.accepts(handle),
+                "{name}: refused with security, links {links:?}"
+            );
+            server.link_down(handle);
+        }
+    }
+}
+
+fn spp(security: Option<SecurityRequirements>) -> DefaultSpp {
+    DefaultSpp::new(SppConfig::server(server_channel()).with_security(security)).unwrap()
+}
+
+#[test]
+fn spp_server_serves_every_link() {
+    serves_every_link("SPP", || spp(None));
+}
+
+#[test]
+fn spp_server_secures_every_link() {
+    secures_every_link("SPP", || spp(required()));
+}
