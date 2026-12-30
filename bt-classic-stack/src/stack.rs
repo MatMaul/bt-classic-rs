@@ -778,7 +778,9 @@ impl<
             note_error(&mut error, self.mux.handle_core_event(now, &routed.event));
             note_error(&mut error, self.drain_rfcomm(now));
         }
-        if matches!(routed.event, Event::Disconnected { .. }) {
+        // The session drops its handle when its own link goes down. Another
+        // link's teardown must not touch the open DLCs or the active call.
+        if matches!(routed.event, Event::Disconnected { .. }) && self.mux.handle().is_none() {
             // The session usually closes every DLC and emits `Closed` events
             // before this point; clear the routing table anyway so a session
             // that reset without events cannot leave a stale DLCI owner.

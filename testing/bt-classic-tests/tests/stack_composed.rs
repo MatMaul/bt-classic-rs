@@ -824,6 +824,62 @@ fn link_teardown_resets_every_rfcomm_profile() {
 }
 
 #[test]
+fn another_links_teardown_leaves_the_active_call_alone() {
+    let mut fixture = fixture();
+    let now = bt_core::Instant::ZERO;
+    let sco = ConnHandle::new(0x100).unwrap();
+    fixture
+        .stack
+        .handle_event(now, RoutedEvent::new(connected_event(), None))
+        .unwrap();
+    open_inbound_mux(&mut fixture);
+    open_dlc(&mut fixture, HFP_CHANNEL << 1);
+    for event in [
+        bt_classic_core::Event::ScoConnected {
+            handle: sco,
+            acl_handle: handle(),
+            addr: bt_core::BdAddr::NULL,
+            link_type: bt_classic_core::ScoLinkType::Sco,
+        },
+        bt_classic_core::Event::Disconnected {
+            handle: ConnHandle::new(2).unwrap(),
+            addr: bt_core::BdAddr::NULL,
+            reason: Status::REMOTE_USER_TERMINATED_CONNECTION,
+        },
+        bt_classic_core::Event::ScoData {
+            handle: sco,
+            packet_status: bt_classic_core::PacketStatusFlag::CorrectlyReceived,
+            data: &[1; 60],
+        },
+    ] {
+        fixture
+            .stack
+            .handle_event(now, RoutedEvent::new(event, None))
+            .unwrap();
+    }
+
+    let hfp = fixture.stack.hfp().unwrap();
+    assert!(hfp.is_audio_active());
+    assert_ne!(hfp.read_pcm_i16(&mut [0; 60]), 0, "the call went silent");
+
+    // The end of the call still reaches the profile.
+    fixture
+        .stack
+        .handle_event(
+            now,
+            RoutedEvent::new(
+                bt_classic_core::Event::ScoDisconnected {
+                    handle: sco,
+                    reason: Status::REMOTE_USER_TERMINATED_CONNECTION,
+                },
+                None,
+            ),
+        )
+        .unwrap();
+    assert!(!fixture.stack.hfp().unwrap().is_audio_active());
+}
+
+#[test]
 fn disconnect_rfcomm_tears_down_every_rfcomm_profile() {
     let mut fixture = fixture();
     let now = bt_core::Instant::ZERO;
