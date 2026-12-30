@@ -741,6 +741,9 @@ pub enum HfpEvent {
         indicators: Indicators,
     },
     /// The call state derived from the indicators changed.
+    ///
+    /// A gateway reports [`CallState::ActiveAndHeld`] once more when the
+    /// hands-free unit swaps the two calls.
     CallState {
         /// ACL connection handle.
         handle: ConnHandle,

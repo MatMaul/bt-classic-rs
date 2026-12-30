@@ -148,28 +148,45 @@ impl<'a, const SCO_PACKET: usize, const EVENTS: usize> Engine<'a, SCO_PACKET, EV
         }
     }
 
+    /// Applies `AT+CHLD=<action>` as HFP 1.6 section 4.33.2 defines it.
     pub(super) fn handle_chld(&mut self, action: u8) -> Result<(), Error> {
-        match action {
-            0 => match self.call_state {
-                CallState::ActiveAndHeld => self.apply_call_state(CallState::Active),
-                CallState::Held => self.apply_call_state(CallState::Idle),
-                _ => Ok(()),
-            },
-            1 => self.apply_call_state(CallState::Idle),
-            2 => match self.call_state {
-                CallState::Active => self.apply_call_state(CallState::Held),
-                CallState::ActiveAndHeld => self.apply_call_state(CallState::Held),
-                _ => Ok(()),
-            },
-            3 => match self.call_state {
-                CallState::Held => self.apply_call_state(CallState::ActiveAndHeld),
-                CallState::Active | CallState::ActiveAndHeld => {
-                    self.apply_call_state(CallState::ActiveAndHeld)
-                }
-                _ => Ok(()),
-            },
-            _ => Ok(()),
+        let state = match (action, self.call_state) {
+            // Release the held call.
+            (0, CallState::ActiveAndHeld) => CallState::Active,
+            (0, CallState::Held) => CallState::Idle,
+            // Release the active call and resume the held one.
+            (1, CallState::ActiveAndHeld | CallState::Held) => CallState::Active,
+            (1, _) => CallState::Idle,
+            // Put the active call on hold and resume the held one.
+            (2, CallState::Active) => CallState::Held,
+            (2, CallState::Held) => CallState::Active,
+            (2, CallState::ActiveAndHeld) => return self.swap_calls(),
+            // Join the held call to the active one.
+            (3, CallState::ActiveAndHeld | CallState::Held) => CallState::Active,
+            _ => return Ok(()),
+        };
+        self.apply_call_state(state)
+    }
+
+    /// The active and the held call change places. That leaves the state as it
+    /// is, but section 4.31.2 asks for a report, and the application has to do it.
+    fn swap_calls(&mut self) -> Result<(), Error> {
+        if self.indicator_mode {
+            self.send_ciev(4, self.indicators.call_held)?;
         }
+        if let Some(handle) = self.handle {
+            let state = self.call_state;
+            self.emit(HfpEvent::CallState { handle, state });
+        }
+        Ok(())
+    }
+
+    /// Ends the active call. A second one stays on hold.
+    pub(super) fn handle_chup(&mut self) -> Result<(), Error> {
+        self.apply_call_state(match self.call_state {
+            CallState::ActiveAndHeld => CallState::Held,
+            _ => CallState::Idle,
+        })
     }
 
     pub(super) fn emit_volume(&mut self) {

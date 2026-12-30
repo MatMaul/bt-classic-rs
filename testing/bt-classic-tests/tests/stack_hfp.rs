@@ -1721,3 +1721,50 @@ fn reconnecting_on_the_same_link_enables_caller_id_again() {
         );
     }
 }
+
+/// HFP 1.6 sections 4.31.2 and 4.33.2. Swapping the calls is reported although
+/// the value stays the same, and the audio stays open while a call is active.
+#[test]
+fn hands_free_controls_an_active_and_a_held_call() {
+    use CallState::{Active, ActiveAndHeld, Held};
+    for (state, command, next, callheld) in [
+        (ActiveAndHeld, "AT+CHLD=0\r", Active, 0),
+        (ActiveAndHeld, "AT+CHLD=1\r", Active, 0),
+        (ActiveAndHeld, "AT+CHLD=2\r", ActiveAndHeld, 1),
+        (ActiveAndHeld, "AT+CHLD=3\r", Active, 0),
+        (ActiveAndHeld, "AT+CHUP\r", Held, 2),
+        (Held, "AT+CHLD=1\r", Active, 0),
+        (Held, "AT+CHLD=2\r", Active, 0),
+    ] {
+        let mut harness = Harness::new();
+        harness.wait_for_slc();
+        let now = harness.pair.now;
+        harness.agent.set_call_state(now, Active).unwrap();
+        harness.wait_for_audio();
+        harness.agent.set_call_state(now, state).unwrap();
+        harness.drive();
+        harness.agent_events.clear();
+        harness.at_trace.clear();
+
+        harness.inject_at_from_hands_free(command.as_bytes());
+        harness.drive();
+        let told = harness
+            .agent_events
+            .iter()
+            .any(|event| matches!(event, HfpEvent::CallState { state, .. } if *state == next));
+        assert!(told, "{command:?} in {state:?}");
+        let reports: Vec<_> = harness
+            .at_lines(AtOrigin::AudioGateway)
+            .filter(|line| line.starts_with(b"+CIEV"))
+            .map(|line| String::from_utf8_lossy(line).into_owned())
+            .collect();
+        assert_eq!(
+            reports,
+            [format!("+CIEV: 4,{callheld}")],
+            "{command:?} in {state:?}"
+        );
+        assert_eq!(harness.agent.call_state(), next);
+        assert_eq!(harness.hands_free.call_state(), next);
+        assert_eq!(harness.agent.is_audio_active(), next != Held);
+    }
+}

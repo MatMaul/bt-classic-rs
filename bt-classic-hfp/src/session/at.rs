@@ -338,7 +338,7 @@ impl<'a, const SCO_PACKET: usize, const EVENTS: usize> Engine<'a, SCO_PACKET, EV
             }
             AtCommand::Chup => {
                 let _ = self.send_line(b"OK");
-                let _ = self.apply_call_state(CallState::Idle);
+                let _ = self.handle_chup();
             }
             AtCommand::Answer => {
                 let _ = self.send_line(b"OK");
