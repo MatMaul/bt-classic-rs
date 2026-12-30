@@ -740,11 +740,7 @@ impl<const REPORT: usize, const ACTIONS: usize, const EVENTS: usize, const OUT: 
             self.interrupt = None;
             self.control
         };
-        self.control = None;
-        self.interrupt = None;
-        self.awaiting_report = None;
-        self.deadline = None;
-        self.state = HidState::Idle;
+        self.reset_connection();
         if let Some(other) = other {
             let _ = self.push_action(QueuedAction::L2capDisconnect(other));
         }
@@ -1069,6 +1065,10 @@ impl<const REPORT: usize, const ACTIONS: usize, const EVENTS: usize, const OUT: 
         self.control = None;
         self.interrupt = None;
         self.mtu = 0;
+        // Every HID connection starts in the configured protocol, whatever the
+        // last host asked for.
+        self.protocol = self.config.protocol;
+        self.idle = self.config.idle;
         self.awaiting_report = None;
         self.deadline = None;
         self.state = HidState::Idle;
@@ -1247,6 +1247,54 @@ mod tests {
                 ..
             })
         ));
+    }
+
+    /// A BIOS sets boot protocol. The operating system expects report protocol.
+    #[test]
+    fn a_new_connection_starts_in_the_configured_protocol() {
+        let mut device = DefaultHidDevice::new(HidDeviceConfig::default()).unwrap();
+        let cid = ChannelId::new(0x40).unwrap();
+        for link_goes_down in [false, true] {
+            link_up(&mut device, COMPUTER);
+            input(
+                &mut device,
+                Event::L2capChannelOpened {
+                    handle: COMPUTER,
+                    cid,
+                    psm: CONTROL_CHANNEL_PSM,
+                    mtu: 672,
+                    direction: ChannelDirection::Inbound,
+                },
+            );
+            // SET_PROTOCOL(boot), SET_IDLE(10)
+            for data in [&[0x70][..], &[0x90, 10]] {
+                input(
+                    &mut device,
+                    Event::L2capData {
+                        handle: COMPUTER,
+                        cid,
+                        data,
+                    },
+                );
+            }
+            assert_eq!((device.protocol(), device.idle()), (Protocol::Boot, 10));
+
+            if link_goes_down {
+                link_down(&mut device, COMPUTER);
+            } else {
+                input(
+                    &mut device,
+                    Event::L2capChannelClosed {
+                        handle: COMPUTER,
+                        cid,
+                        psm: CONTROL_CHANNEL_PSM,
+                        direction: ChannelDirection::Inbound,
+                        reason: Status::REMOTE_USER_TERMINATED_CONNECTION,
+                    },
+                );
+            }
+            assert_eq!((device.protocol(), device.idle()), (Protocol::Report, 0));
+        }
     }
 
     #[test]
