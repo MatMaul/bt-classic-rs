@@ -1676,3 +1676,25 @@ fn an_unsupported_codec_offer_makes_the_hands_free_re_advertise() {
         harness.at_trace
     );
 }
+
+#[test]
+fn ringback_audio_stays_open_until_the_call_ends() {
+    let mut harness = Harness::new();
+    harness.wait_for_slc();
+    let now = harness.pair.now;
+    harness
+        .agent
+        .set_call_state(now, CallState::Dialing)
+        .unwrap();
+    harness.agent.start_audio(now).unwrap();
+    harness.wait_for_audio();
+
+    for state in [CallState::Alerting, CallState::Active] {
+        harness.agent.set_call_state(now, state).unwrap();
+        harness.drive();
+        assert!(harness.agent.is_audio_active(), "{state:?}");
+    }
+    harness.agent.hang_up(now).unwrap();
+    harness.drive();
+    assert!(!harness.agent.is_audio_active());
+}

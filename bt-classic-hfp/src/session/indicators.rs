@@ -140,12 +140,12 @@ impl<'a, const SCO_PACKET: usize, const EVENTS: usize> Engine<'a, SCO_PACKET, EV
                 self.emit(HfpEvent::CallState { handle, state });
             }
         }
-        if matches!(state, CallState::Active | CallState::ActiveAndHeld) {
-            self.start_ag_audio()?;
-        } else {
-            self.stop_audio()?;
+        match state {
+            CallState::Active | CallState::ActiveAndHeld => self.start_ag_audio(),
+            // The link may already carry the ringback tone.
+            CallState::Dialing | CallState::Alerting => Ok(()),
+            CallState::Idle | CallState::Incoming | CallState::Held => self.stop_audio(),
         }
-        Ok(())
     }
 
     pub(super) fn handle_chld(&mut self, action: u8) -> Result<(), Error> {
