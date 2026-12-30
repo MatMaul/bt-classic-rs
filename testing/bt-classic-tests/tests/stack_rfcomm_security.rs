@@ -7,8 +7,11 @@ use bt_classic_core::{
     ActionSource, DefaultHost, EncryptionEnabled, Event, ListeningProfile, OwnerId, PendingActions,
     SecurityRequirements, drive,
 };
+use bt_classic_hfp::{DefaultHfpAudioGateway, DefaultHfpHandsFree, HfpConfig};
+use bt_classic_hsp::{DefaultHspAudioGateway, DefaultHspHeadset, HspConfig};
 use bt_classic_rfcomm::ServerChannel;
 use bt_classic_spp::{DefaultSpp, SppConfig};
+use bt_classic_tests::support::pcm::{pcm_i16, pcm_u8};
 use bt_core::{ConnHandle, Instant, PbFlag, Role, Status};
 use support::{
     fake_controller::FakeController,
@@ -167,6 +170,32 @@ fn spp(security: Option<SecurityRequirements>) -> DefaultSpp {
     DefaultSpp::new(SppConfig::server(server_channel()).with_security(security)).unwrap()
 }
 
+fn hfp_gateway(security: Option<SecurityRequirements>) -> DefaultHfpAudioGateway<'static> {
+    let mut config = HfpConfig::audio_gateway(server_channel());
+    config.security = security;
+    DefaultHfpAudioGateway::new(config, pcm_i16()).unwrap()
+}
+
+fn hfp_hands_free(security: Option<SecurityRequirements>) -> DefaultHfpHandsFree<'static> {
+    let mut config = HfpConfig::hands_free();
+    config.server_channel = server_channel();
+    config.security = security;
+    DefaultHfpHandsFree::new(config, pcm_i16()).unwrap()
+}
+
+fn hsp_gateway(security: Option<SecurityRequirements>) -> DefaultHspAudioGateway<'static> {
+    let mut config = HspConfig::audio_gateway(server_channel());
+    config.security = security;
+    DefaultHspAudioGateway::new(config, pcm_u8()).unwrap()
+}
+
+fn hsp_headset(security: Option<SecurityRequirements>) -> DefaultHspHeadset<'static> {
+    let mut config = HspConfig::headset();
+    config.server_channel = server_channel();
+    config.security = security;
+    DefaultHspHeadset::new(config, pcm_u8()).unwrap()
+}
+
 #[test]
 fn spp_server_serves_every_link() {
     serves_every_link("SPP", || spp(None));
@@ -175,4 +204,28 @@ fn spp_server_serves_every_link() {
 #[test]
 fn spp_server_secures_every_link() {
     secures_every_link("SPP", || spp(required()));
+}
+
+#[test]
+fn hfp_servers_serve_every_link() {
+    serves_every_link("HFP gateway", || hfp_gateway(None));
+    serves_every_link("HFP hands-free", || hfp_hands_free(None));
+}
+
+#[test]
+fn hfp_servers_secure_every_link() {
+    secures_every_link("HFP gateway", || hfp_gateway(required()));
+    secures_every_link("HFP hands-free", || hfp_hands_free(required()));
+}
+
+#[test]
+fn hsp_servers_serve_every_link() {
+    serves_every_link("HSP gateway", || hsp_gateway(None));
+    serves_every_link("HSP headset", || hsp_headset(None));
+}
+
+#[test]
+fn hsp_servers_secure_every_link() {
+    secures_every_link("HSP gateway", || hsp_gateway(required()));
+    secures_every_link("HSP headset", || hsp_headset(required()));
 }

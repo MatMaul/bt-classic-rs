@@ -1004,13 +1004,13 @@ macro_rules! impl_hfp_facade {
             }
 
             fn handle_core_event(&mut self, now: Instant, event: &Event<'_>) -> Result<(), Error> {
-                if event.l2cap().is_some() {
-                    let result = self.rfcomm.handle_core_event(now, event);
-                    self.engine.drain_rfcomm(now, &mut self.rfcomm);
-                    if let Err(error) = result {
-                        self.engine.emit_rfcomm_error(error);
-                        return Err(Error::Rfcomm(error));
-                    }
+                // The session is bound to one ACL link, so it needs the link
+                // events as well.
+                let result = self.rfcomm.handle_core_event(now, event);
+                self.engine.drain_rfcomm(now, &mut self.rfcomm);
+                if let Err(error) = result {
+                    self.engine.emit_rfcomm_error(error);
+                    return Err(Error::Rfcomm(error));
                 }
                 self.engine
                     .handle_core_event(now, event, &mut self.rfcomm)?;
