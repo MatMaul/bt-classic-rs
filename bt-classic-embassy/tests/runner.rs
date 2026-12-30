@@ -5,6 +5,7 @@
 //! `A2dpSource` through the runner, using the same action/event adapters as the
 //! simulated and live harnesses.
 
+use std::cell::Cell;
 use std::collections::VecDeque;
 use std::convert::Infallible;
 use std::sync::Mutex;
@@ -12,17 +13,20 @@ use std::sync::Mutex;
 use bt_classic_a2dp::{A2dpSource, SourceConfig};
 use bt_classic_core::L2capAction;
 use bt_classic_core::{
-    DefaultHost, Event, HostConfig, PairingAuthorization, RoutedEvent, SecurityConfig,
+    AclTx, Command, DefaultHost, Event, HostConfig, PairingAuthorization, RoutedEvent, ScoHeader,
+    ScoTx, SecurityConfig,
 };
-use bt_classic_embassy::{Application, BlockingRunner, Error, HostAction, Runner};
+use bt_classic_embassy::{Application, BlockingRunner, Error, HostAccess, HostAction, Runner};
 use bt_classic_tests::support::{a2dp as a2dp_support, record::CoreRecord};
 use bt_core::{
-    BdAddr, Instant, IoCapabilities, IoCapabilityNegativeReplyReason, hci::codes::event_code,
-    hci::codes::op,
+    BdAddr, ConnHandle, DisconnectReason, Error as CoreError, Instant, IoCapabilities,
+    IoCapabilityNegativeReplyReason, PbFlag, Status, hci::codes::event_code, hci::codes::op,
 };
 use bt_hci::ReadHciError;
 use bt_hci::transport::{PacketKind, PacketToController, PacketToHost, Transport};
 use bt_hci_transport::blocking::TryError;
+use embassy_futures::select::{Either, select};
+use embassy_futures::yield_now;
 use embassy_sync::blocking_mutex::raw::NoopRawMutex;
 use embassy_sync::signal::Signal;
 use embassy_time::{Duration, with_timeout};
@@ -590,6 +594,292 @@ fn async_runner_keeps_a_started_read_across_deadlines() {
     let result = block_on(with_timeout(Duration::from_secs(2), runner.run()));
     assert!(matches!(result, Ok(Ok(()))), "{result:?}");
     assert!(runner.app().ready, "a controller packet was lost");
+}
+
+/// Starts a one-shot timer that is already due and does its work in `service`.
+struct OneShot {
+    at: Option<Instant>,
+    started: bool,
+    serviced: bool,
+}
+
+impl Application for OneShot {
+    type Host = DefaultHost;
+
+    fn handle_event(&mut self, now: Instant, event: RoutedEvent<'_>) {
+        if matches!(&event.event, Event::Ready { .. }) {
+            self.at = Some(now);
+            self.started = true;
+        }
+    }
+
+    fn next_deadline(&self) -> Option<Instant> {
+        self.at
+    }
+
+    fn handle_timeout(&mut self, now: Instant) {
+        if self.at.is_some_and(|at| Instant::reached(now, at)) {
+            self.at = None;
+        }
+    }
+
+    fn service(&mut self, _now: Instant, _host: &mut DefaultHost) -> Result<(), bt_core::Error> {
+        self.serviced = self.started && self.at.is_none();
+        Ok(())
+    }
+
+    fn finished(&self) -> bool {
+        self.serviced
+    }
+}
+
+#[test]
+fn async_runner_services_a_cleared_one_shot_deadline() {
+    let mut runner = Runner::new(
+        DefaultHost::new(HostConfig::default()),
+        FakeTransport::new(),
+        OneShot {
+            at: None,
+            started: false,
+            serviced: false,
+        },
+    );
+    let result = block_on(with_timeout(Duration::from_secs(2), runner.run()));
+    assert!(matches!(result, Ok(Ok(()))), "{result:?}");
+}
+
+/// A host that does what the test tells it to.
+#[derive(Default)]
+struct ScriptedHost {
+    /// Queue an event in every pass, as during a transfer that the controller
+    /// takes as fast as the application sends.
+    busy: bool,
+    event: bool,
+    timer: Option<Instant>,
+}
+
+impl HostAccess for ScriptedHost {
+    const MAX_CONTROLLER_PACKET: usize = 16;
+    const MAX_COMMAND_LEN: usize = 16;
+    const MAX_ACL_FRAGMENT: usize = 16;
+    const MAX_SCO_PACKET: usize = 16;
+
+    fn init(&mut self, _now: Instant) {}
+
+    fn handle_hci_event(&mut self, _: Instant, _: u8, _: &[u8]) -> Result<(), CoreError> {
+        Ok(())
+    }
+
+    fn handle_acl_data(
+        &mut self,
+        _: Instant,
+        _: ConnHandle,
+        _: PbFlag,
+        _: &[u8],
+    ) -> Result<(), CoreError> {
+        Ok(())
+    }
+
+    fn handle_sco_data(&mut self, _: Instant, _: ScoHeader, _: &[u8]) -> Result<(), CoreError> {
+        Ok(())
+    }
+
+    fn handle_timeout(&mut self, now: Instant) {
+        self.timer = self.timer.filter(|&at| !Instant::reached(now, at));
+    }
+
+    fn next_deadline(&self) -> Option<Instant> {
+        self.timer
+    }
+
+    fn poll_command(&mut self) -> Option<Command> {
+        None
+    }
+
+    fn poll_acl<'a>(&'a mut self, _out: &'a mut [u8]) -> Option<AclTx<'a>> {
+        self.event |= self.busy;
+        None
+    }
+
+    fn poll_sco<'a>(&'a mut self, _out: &'a mut [u8]) -> Option<ScoTx<'a>> {
+        None
+    }
+
+    fn poll_event(&mut self) -> Option<Event<'_>> {
+        None
+    }
+
+    fn poll_routed_event(&mut self) -> Option<RoutedEvent<'_>> {
+        let event = Event::InquiryComplete {
+            status: Status::SUCCESS,
+        };
+        std::mem::take(&mut self.event).then(|| RoutedEvent::new(event, None))
+    }
+
+    fn disconnect(&mut self, _: ConnHandle, _: DisconnectReason) -> Result<(), CoreError> {
+        Ok(())
+    }
+
+    fn accept_pairing(&mut self, _: BdAddr) -> Result<(), CoreError> {
+        Ok(())
+    }
+
+    fn reject_pairing(
+        &mut self,
+        _: BdAddr,
+        _: IoCapabilityNegativeReplyReason,
+    ) -> Result<(), CoreError> {
+        Ok(())
+    }
+}
+
+/// Counts how often its timer runs.
+struct Ticker {
+    next: Instant,
+    ticks: u32,
+}
+
+impl Application for Ticker {
+    type Host = ScriptedHost;
+
+    fn handle_event(&mut self, _now: Instant, _event: RoutedEvent<'_>) {}
+
+    fn next_deadline(&self) -> Option<Instant> {
+        Some(self.next)
+    }
+
+    fn handle_timeout(&mut self, now: Instant) {
+        if Instant::reached(now, self.next) {
+            self.next = now.wrapping_add(bt_core::Duration::from_millis(1));
+            self.ticks += 1;
+        }
+    }
+
+    fn finished(&self) -> bool {
+        self.ticks == 3
+    }
+}
+
+#[test]
+fn async_runner_serves_timers_while_events_keep_coming() {
+    for host_timer_first in [false, true] {
+        let now = embassy_time::Instant::now().as_micros();
+        let host = ScriptedHost {
+            busy: true,
+            timer: host_timer_first.then_some(Instant::from_micros(now)),
+            ..ScriptedHost::default()
+        };
+        let app = Ticker {
+            next: Instant::from_micros(now + 20_000),
+            ticks: 0,
+        };
+        let mut runner = Runner::new(host, FakeTransport::new(), app);
+        let result = block_on(with_timeout(Duration::from_secs(2), runner.run()));
+        assert!(
+            matches!(result, Ok(Ok(()))),
+            "host timer first {host_timer_first}: {result:?}"
+        );
+    }
+}
+
+/// Waits for another task.
+struct Waiter<'a> {
+    /// Due in every pass, if set.
+    next: Option<Instant>,
+    passes: u32,
+    done: &'a Cell<bool>,
+}
+
+impl Application for Waiter<'_> {
+    type Host = ScriptedHost;
+
+    fn handle_event(&mut self, _now: Instant, _event: RoutedEvent<'_>) {}
+
+    fn next_deadline(&self) -> Option<Instant> {
+        self.next
+    }
+
+    fn handle_timeout(&mut self, _now: Instant) {
+        let step = bt_core::Duration::from_micros(1);
+        self.next = self.next.map(|next| next.wrapping_add(step));
+    }
+
+    fn service(&mut self, _now: Instant, _host: &mut ScriptedHost) -> Result<(), CoreError> {
+        self.passes += 1;
+        // Ends the test when nothing else gets a turn.
+        if self.passes == 1_000 {
+            return Err(CoreError::NoResources);
+        }
+        Ok(())
+    }
+
+    fn finished(&self) -> bool {
+        self.done.get()
+    }
+}
+
+#[test]
+fn async_runner_gives_other_tasks_a_turn() {
+    let long_ago = Instant::ZERO.wrapping_sub(bt_core::Duration::from_secs(1));
+    // An event in every pass, and a timer that is due in every pass.
+    for (busy, next) in [(true, None), (false, Some(long_ago))] {
+        let done = Cell::new(false);
+        let host = ScriptedHost {
+            busy,
+            ..ScriptedHost::default()
+        };
+        let app = Waiter {
+            next,
+            passes: 0,
+            done: &done,
+        };
+        let mut runner = Runner::new(host, FakeTransport::new(), app);
+        let other_task = async {
+            yield_now().await;
+            done.set(true);
+            std::future::pending::<()>().await;
+        };
+        let run = with_timeout(Duration::from_secs(2), runner.run());
+        let result = block_on(select(run, other_task));
+        assert!(
+            matches!(result, Either::First(Ok(Ok(())))),
+            "busy {busy}: {result:?}"
+        );
+    }
+}
+
+/// Queues an event from `service` and waits for it.
+struct Prompted {
+    asked: bool,
+    answered: bool,
+}
+
+impl Application for Prompted {
+    type Host = ScriptedHost;
+
+    fn handle_event(&mut self, _now: Instant, _event: RoutedEvent<'_>) {
+        self.answered = true;
+    }
+
+    fn service(&mut self, _now: Instant, host: &mut ScriptedHost) -> Result<(), CoreError> {
+        host.event = !std::mem::replace(&mut self.asked, true);
+        Ok(())
+    }
+
+    fn finished(&self) -> bool {
+        self.answered
+    }
+}
+
+#[test]
+fn async_runner_delivers_an_event_that_service_queued() {
+    let app = Prompted {
+        asked: false,
+        answered: false,
+    };
+    let mut runner = Runner::new(ScriptedHost::default(), FakeTransport::new(), app);
+    let result = block_on(with_timeout(Duration::from_secs(2), runner.run()));
+    assert!(matches!(result, Ok(Ok(()))), "{result:?}");
 }
 
 #[test]

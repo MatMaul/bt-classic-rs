@@ -20,6 +20,7 @@ use bt_core::{
 use bt_hci::ControllerToHostPacket;
 use bt_hci::transport::Transport;
 use embassy_futures::select::{Either, select};
+use embassy_futures::yield_now;
 use embassy_time::{Instant as EmbassyInstant, Timer};
 
 use crate::adapter::{RawAcl, RawCommand, RawSync, ingest_controller_packet};
@@ -744,8 +745,9 @@ where
     /// Runs until the transport fails, the host rejects an action, or
     /// [`Application::finished`] returns `true`.
     ///
-    /// Dropping the future also drops the read it has in flight. A byte-stream
-    /// transport, such as H4 over a UART, can lose part of a packet that way.
+    /// The read in flight is dropped when `run` returns and when its future is
+    /// dropped. A byte-stream transport, such as H4 over a UART, can lose part of
+    /// a packet that way.
     pub async fn run(&mut self) -> Result<(), Error<T::Error>> {
         let Self {
             host,
@@ -802,10 +804,10 @@ where
                     app.handle_event(now, event);
                 }
                 app.service(now, host).map_err(Error::Host)?;
-                let mut applied_action = false;
+                let mut run_again = false;
                 while let Some(action) = app.poll_host_action() {
                     apply_host_action(host, action).map_err(Error::Host)?;
-                    applied_action = true;
+                    run_again = true;
                 }
 
                 while let Some(command) = host.poll_command() {
@@ -839,15 +841,19 @@ where
                     return Ok(());
                 }
 
-                // A host action can queue an application event without producing
-                // an HCI command. Re-run the loop so the event is delivered before
-                // waiting on the transport, which would otherwise block forever
-                // when no deadline is pending.
-                if applied_action {
-                    continue;
+                // Host actions, `service` and the writes above can all queue an
+                // application event without a new controller packet: a pairing
+                // prompt, a timeout, or a channel that can send again. Deliver it
+                // in another pass instead of waiting on the transport, which would
+                // block forever when no deadline is pending. The controller and the
+                // other tasks still get their turn, so a busy application cannot
+                // starve them.
+                now = core_now();
+                if let Some(event) = host.poll_routed_event() {
+                    app.handle_event(now, event);
+                    run_again = true;
                 }
 
-                now = core_now();
                 let app_deadline = app.next_deadline();
                 let app_already_serviced = app_deadline.is_some_and(|deadline| {
                     Instant::reached(now, deadline)
@@ -860,6 +866,15 @@ where
                 };
                 let deadline = bt_core::earliest([host.next_deadline(), pending_app]);
 
+                // A timer that is due goes first. A transfer can queue an event in
+                // every pass, and then no timer would ever run.
+                if run_again && !deadline.is_some_and(|due| Instant::reached(now, due)) {
+                    if let Either::First(result) = select(read.as_mut(), yield_now()).await {
+                        break result;
+                    }
+                    continue;
+                }
+
                 // How long to wait for controller input. `None` waits indefinitely.
                 let wait = match deadline {
                     Some(deadline) if Instant::reached(now, deadline) => {
@@ -871,12 +886,21 @@ where
                         host.handle_timeout(now);
                         app.handle_timeout(now);
                         // Remember which application deadline this pass serviced so
-                        // an unchanged due one is not handled again.
-                        serviced_app_deadline = app_deadline.map(Instant::as_micros);
+                        // an unchanged due one is not handled again. One that is
+                        // still ahead was not serviced.
+                        serviced_app_deadline = app_deadline
+                            .filter(|&deadline| Instant::reached(now, deadline))
+                            .map(Instant::as_micros);
                         let now = core_now();
                         match wait_after_timeout(now, host.next_deadline(), app.next_deadline()) {
-                            NextWait::Pass => continue,
-                            NextWait::Indefinite => None,
+                            NextWait::Pass => {
+                                if let Either::First(result) =
+                                    select(read.as_mut(), yield_now()).await
+                                {
+                                    break result;
+                                }
+                                continue;
+                            }
                             NextWait::BoundedPoll => {
                                 warn!(
                                     "runner",
@@ -920,11 +944,9 @@ const SELF_DEADLINE_WAIT_MICROS: u64 = 1_000;
 /// What to wait for after handling a due deadline.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum NextWait {
-    /// Run another pass before waiting: a deadline is pending, and `service` is
-    /// where its work is done.
+    /// Run another pass before waiting: `service` is where the work of the
+    /// deadline is done, also when `handle_timeout` already cleared it.
     Pass,
-    /// Nothing is pending: wait for controller input.
-    Indefinite,
     /// A host deadline survived its timeout: poll for input at a bounded rate.
     BoundedPoll,
 }
@@ -941,17 +963,17 @@ enum NextWait {
 /// PCM drain, with nothing left to wake them.
 ///
 /// A deadline that survives the extra pass is caught by the caller's
-/// `serviced_app_deadline`, so this cannot spin the loop.
+/// `serviced_app_deadline`. The transport and the other tasks get a turn before
+/// the pass, so an application whose deadline is due every time cannot block them.
 fn wait_after_timeout(
     now: Instant,
     next_stack: Option<Instant>,
     next_app: Option<Instant>,
 ) -> NextWait {
     match bt_core::earliest([next_stack, next_app]) {
-        // The timer moved forward: run another pass immediately.
+        // The timer moved forward or was cleared: run another pass immediately.
         Some(next) if !Instant::reached(now, next) => NextWait::Pass,
-        // Nothing is pending: wait for controller input.
-        None => NextWait::Indefinite,
+        None => NextWait::Pass,
         // Only an application deadline is due: let `service` clear it.
         Some(_) if next_stack.is_none_or(|deadline| !Instant::reached(now, deadline)) => {
             NextWait::Pass
@@ -992,8 +1014,8 @@ mod tests {
     }
 
     #[test]
-    fn nothing_pending_waits_for_controller_input() {
-        assert_eq!(wait_after_timeout(NOW, None, None), NextWait::Indefinite);
+    fn a_cleared_deadline_runs_another_pass() {
+        assert_eq!(wait_after_timeout(NOW, None, None), NextWait::Pass);
     }
 
     /// The media pacing deadline is advanced by `service` when a packet is sent,
