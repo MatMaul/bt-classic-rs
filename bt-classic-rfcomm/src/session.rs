@@ -46,6 +46,8 @@ const MAX_FRAME_OVERHEAD: usize = 6;
 const MAX_FRAME_TOTAL: usize = MAX_FRAME_PAYLOAD + MAX_FRAME_OVERHEAD;
 const MAX_ACTIONS: usize = 8;
 const ACTION_DATA_LEN: usize = 2048;
+/// A credit grant: address, control, length, credit count and FCS.
+const CREDIT_FRAME_LEN: usize = 5;
 const MAX_CONTROL_FRAME: usize = mcc::MAX_VALUE_LEN + MAX_FRAME_OVERHEAD + 2;
 
 /// Session timing and flow-control configuration.
@@ -401,6 +403,7 @@ pub struct RfcommSession<
     action_data: [u8; ACTION_DATA_LEN],
     action_data_len: usize,
     pending_sends: usize,
+    credit_frame: [u8; CREDIT_FRAME_LEN],
     events: Deque<EventMeta, MAX_EVENTS>,
     events_dropped: u32,
     rx_dropped: u32,
@@ -1150,5 +1153,22 @@ mod tests {
         let (mut opened, _) = settle(&mut a, &mut b);
         opened.sort_unstable();
         assert_eq!(opened, [2, 4, 6, 8, 10, 12, 14, 16]);
+    }
+
+    #[test]
+    fn a_full_action_queue_does_not_lose_a_credit_grant() {
+        let (mut a, mut b) = connected(RfcommConfig {
+            initial_credits: 8,
+            ..config()
+        });
+        // Eight frames of `b` fill its action queue, so there is no room for a
+        // grant while eight frames of `a` use up all the credits.
+        b.send(6, &[0; 8 * 127]).unwrap();
+        a.send(6, &[0; 8 * 127]).unwrap();
+        carry(&mut a, &mut b);
+        assert_eq!(settle(&mut a, &mut b).1, 8 * 127);
+
+        a.send(6, &[0; 8 * 127]).unwrap();
+        assert_eq!(settle(&mut a, &mut b).1, 8 * 127);
     }
 }

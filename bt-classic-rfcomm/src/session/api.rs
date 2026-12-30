@@ -33,6 +33,7 @@ impl<
             action_data: [0; ACTION_DATA_LEN],
             action_data_len: 0,
             pending_sends: 0,
+            credit_frame: [0; CREDIT_FRAME_LEN],
             events: Deque::new(),
             events_dropped: 0,
             rx_dropped: 0,

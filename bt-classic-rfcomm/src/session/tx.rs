@@ -9,30 +9,43 @@ impl<
     const MAX_EVENTS: usize,
 > RfcommSession<MAX_DLCS, TX_CAPACITY, RX_BACKLOG, MAX_EVENTS>
 {
-    pub(super) fn replenish_credits(&mut self, index: usize) {
-        if !self.dlcs[index].credit_based {
-            return;
-        }
-        let threshold = u16::from(self.config.initial_credits / 2).max(1);
-        if self.dlcs[index].rx_credits > threshold {
-            return;
-        }
-        let grant =
-            u16::from(self.config.initial_credits).saturating_sub(self.dlcs[index].rx_credits);
-        if grant == 0 {
-            return;
-        }
-        let dlci = self.dlcs[index].dlci;
-        if self.send_uih(dlci, Some(grant as u8), &[]).is_ok() {
-            self.dlcs[index].rx_credits = self.dlcs[index].rx_credits.saturating_add(grant);
-            debug!(
-                "rfcomm",
-                "credits granted",
-                u8("dlci", dlci),
-                dec("credits", u32::from(grant)),
-                dec("rx_credits", u32::from(self.dlcs[index].rx_credits))
-            );
-        }
+    /// Returns the DLC that is owed a credit grant.
+    pub(super) fn credit_grant_due(&self) -> Option<usize> {
+        let initial = u16::from(self.config.initial_credits);
+        let threshold = initial / 2;
+        self.dlcs.iter().position(|dlc| {
+            dlc.state == DlcState::Open && dlc.credit_based && dlc.rx_credits <= threshold
+        })
+    }
+
+    /// Encodes the next credit grant into `credit_frame`.
+    ///
+    /// The grant follows from the DLC state each time an action is polled, so
+    /// a full action queue delays it but cannot lose it.
+    pub(super) fn take_credit_grant(&mut self) -> Option<(ChannelId, usize)> {
+        let cid = self.cid?;
+        let index = self.credit_grant_due()?;
+        let command = self.command_bit();
+        let dlc = &mut self.dlcs[index];
+        let grant = u16::from(self.config.initial_credits) - dlc.rx_credits;
+        let len = frame::encode(
+            &mut self.credit_frame,
+            dlc.dlci,
+            command,
+            frame::control(FrameType::Uih, true),
+            Some(grant as u8),
+            &[],
+        )
+        .ok()?;
+        dlc.rx_credits += grant;
+        debug!(
+            "rfcomm",
+            "credits granted",
+            u8("dlci", dlc.dlci),
+            dec("credits", u32::from(grant)),
+            dec("rx_credits", u32::from(dlc.rx_credits))
+        );
+        Some((cid, len))
     }
 
     pub(super) fn send_mcc(

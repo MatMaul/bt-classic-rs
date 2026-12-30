@@ -500,7 +500,6 @@ impl<
             let handle = self.handle.ok_or(Error::UnexpectedState)?;
             let dlci = self.dlcs[index].dlci;
             self.emit_data(handle, dlci, frame.info);
-            self.replenish_credits(index);
         }
         self.pump_tx();
         Ok(())

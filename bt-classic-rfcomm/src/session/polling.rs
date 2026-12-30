@@ -151,6 +151,12 @@ impl<
 
     /// Returns the next queued action.
     pub fn poll_action(&mut self) -> Option<L2capAction<'_>> {
+        if let Some((cid, len)) = self.take_credit_grant() {
+            return Some(L2capAction::Send {
+                cid,
+                data: &self.credit_frame[..len],
+            });
+        }
         let action = self.actions.pop_front()?;
         if matches!(action, ActionMeta::Send { .. }) {
             self.pending_sends = self.pending_sends.saturating_sub(1);
@@ -184,7 +190,7 @@ impl<
     /// Returns whether an action is queued.
     #[must_use]
     pub fn has_action(&self) -> bool {
-        !self.actions.is_empty()
+        !self.actions.is_empty() || (self.cid.is_some() && self.credit_grant_due().is_some())
     }
 
     /// Returns the next application event.
