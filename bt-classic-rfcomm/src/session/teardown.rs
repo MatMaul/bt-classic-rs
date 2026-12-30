@@ -98,6 +98,9 @@ impl<
         self.tx_cursor = 0;
         if clear_handle {
             self.handle = None;
+            // `listen` was for the link that ended. A profile calls it again
+            // once the next link meets its security requirements.
+            self.server_channels = 0;
         }
     }
 

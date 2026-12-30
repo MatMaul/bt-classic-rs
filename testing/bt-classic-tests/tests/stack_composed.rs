@@ -15,8 +15,9 @@ use bt_classic_a2dp::SinkConfig;
 #[cfg(feature = "sink")]
 use bt_classic_avrcp::AvrcpConfig;
 use bt_classic_core::{
-    AttributeRange, ChannelDirection, ChannelId, ConnectionResult, HostOps, L2capAction,
-    L2capChannelParams, OwnerId, PendingActions, PsmPolicy, RoutedEvent, ScoParams,
+    AttributeRange, ChannelDirection, ChannelId, ConnectionResult, EncryptionEnabled, HostOps,
+    L2capAction, L2capChannelParams, OwnerId, PendingActions, PsmPolicy, RoutedEvent, ScoParams,
+    SecurityRequirements, SecurityState,
 };
 use bt_classic_core::{pcm::PcmBuffers, pcm::PcmRing};
 use bt_classic_hfp::HfpConfig;
@@ -821,6 +822,52 @@ fn link_teardown_resets_every_rfcomm_profile() {
         (None, None)
     );
     assert_eq!(fixture.stack.rfcomm_handle(), None);
+}
+
+#[test]
+fn every_link_has_to_meet_the_security_of_each_rfcomm_profile() {
+    let required = SecurityRequirements {
+        authentication: true,
+        encryption: true,
+        ..SecurityRequirements::NONE
+    };
+    let mut fixture = fixture_unlistened_with(|config| {
+        let spp = bt_classic_spp::SppConfig::server(channel(SPP_CHANNEL));
+        config.spp = Some(spp.with_security(Some(required)));
+    });
+    let now = bt_core::Instant::ZERO;
+    fixture.stack.listen(now).unwrap();
+
+    let secured = bt_classic_core::Event::EncryptionChanged {
+        handle: handle(),
+        status: Status::SUCCESS,
+        encryption: EncryptionEnabled::OnAesCcm,
+        key_size: Some(16),
+        security: SecurityState {
+            authenticated: true,
+            encryption: EncryptionEnabled::OnAesCcm,
+            key_size: 16,
+            ..SecurityState::NONE
+        },
+    };
+    let disconnected = bt_classic_core::Event::Disconnected {
+        handle: handle(),
+        addr: bt_core::BdAddr::NULL,
+        reason: Status::REMOTE_USER_TERMINATED_CONNECTION,
+    };
+    let mut listening_after = |event: &bt_classic_core::Event<'static>| {
+        let stack = &mut fixture.stack;
+        stack
+            .handle_event(now, RoutedEvent::new(event.clone(), None))
+            .unwrap();
+        [HFP_CHANNEL, HSP_CHANNEL, SPP_CHANNEL].map(|raw| stack.is_listening_on(channel(raw)))
+    };
+
+    for _ in 0..2 {
+        assert_eq!(listening_after(&connected_event()), [true, true, false]);
+        assert_eq!(listening_after(&secured), [true, true, true]);
+        assert_eq!(listening_after(&disconnected), [false, false, false]);
+    }
 }
 
 #[test]

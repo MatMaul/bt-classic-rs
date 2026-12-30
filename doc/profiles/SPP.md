@@ -60,7 +60,8 @@ If `connect` or `listen` is called before the ACL connection exists, the facade
 waits for `Event::Connected`. If the link does not satisfy the configured
 security requirements, the facade emits `SppEvent::SecurityRequired` and waits
 for the core's security state to satisfy `SppConfig::security` before starting
-SDP, RFCOMM, or accepting an inbound connection.
+SDP, RFCOMM, or accepting an inbound connection. Every ACL link has to meet the
+requirements again.
 
 ### Shared RFCOMM
 

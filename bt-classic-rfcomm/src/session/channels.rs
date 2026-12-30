@@ -12,7 +12,9 @@ impl<
     /// Registers a server channel for inbound DLCs.
     ///
     /// `handle` binds the session to an ACL connection. A session may listen on
-    /// several server channels, but only one ACL connection at a time.
+    /// several server channels, but only one ACL connection at a time. The
+    /// registration ends with that connection, so a caller that requires a
+    /// secure link can check each one before it listens again.
     pub fn listen(
         &mut self,
         now: Instant,

@@ -488,6 +488,7 @@ impl<
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bt_core::BdAddr;
 
     fn handle(raw: u16) -> ConnHandle {
         ConnHandle::new(raw).unwrap()
@@ -651,6 +652,45 @@ mod tests {
             } => assert_eq!(action_cid, cid),
             other => panic!("unexpected action {other:?}"),
         }
+    }
+
+    fn request(session: &mut RfcommSession<8, 256, 512, 8>, conn: ConnHandle) -> ConnectionResult {
+        let event = Event::L2capChannelRequest {
+            handle: conn,
+            cid: channel(0x40),
+            psm: frame::PSM,
+        };
+        session.handle_core_event(Instant::ZERO, &event).unwrap();
+        match session.poll_action().unwrap() {
+            L2capAction::Accept { .. } => ConnectionResult::Success,
+            L2capAction::Reject { result, .. } => result,
+            other => panic!("unexpected action {other:?}"),
+        }
+    }
+
+    #[test]
+    fn listening_ends_with_the_link() {
+        let mut session = RfcommSession::<8, 256, 512, 8>::new(config()).unwrap();
+        session.listen(Instant::ZERO, handle(1), server(1)).unwrap();
+        session
+            .handle_core_event(
+                Instant::ZERO,
+                &Event::Disconnected {
+                    handle: handle(1),
+                    addr: BdAddr::NULL,
+                    reason: Status::REMOTE_USER_TERMINATED_CONNECTION,
+                },
+            )
+            .unwrap();
+        assert!(!session.is_listening(server(1)));
+        assert_eq!(
+            request(&mut session, handle(1)),
+            ConnectionResult::PsmNotSupported
+        );
+
+        // The refusal leaves the session free for another link.
+        session.listen(Instant::ZERO, handle(2), server(1)).unwrap();
+        assert_eq!(request(&mut session, handle(2)), ConnectionResult::Success);
     }
 
     #[test]
