@@ -11,8 +11,8 @@ use bt_core::{debug, info, warn};
 use bt_core::collections::{Deque, Vec};
 
 use bt_classic_core::{
-    ChannelDirection, ChannelId, ConnectionResult, CoreEventHandler, Event, HostOps, L2capAction,
-    L2capEvent, LinkEvent, OwnerId, Psm, Registrar, SdpEvent, SecurityState, Timeline,
+    ChannelDirection, ChannelId, ConnectionResult, CoreEventHandler, DefaultHost, Event, HostOps,
+    L2capAction, L2capEvent, LinkEvent, OwnerId, Psm, Registrar, SdpEvent, SecurityState, Timeline,
     sdp::SDP_PSM, sdp::SdpProbe, sdp::SdpProbeOutcome,
 };
 use bt_core::{BdAddr, ConnHandle, Error as CoreError, Instant, Status};
@@ -148,7 +148,7 @@ pub struct HidHost<
 > {
     config: HidHostConfig,
     links: Vec<HostLink<DESCRIPTOR>, DEVICES>,
-    untracked_security: UntrackedSecurity<DEVICES>,
+    untracked_security: UntrackedSecurity<{ DefaultHost::CONNECTION_CAPACITY }>,
     actions: Deque<QueuedAction, ACTIONS>,
     events: Deque<QueuedEvent<REPORT>, EVENTS>,
     out: Deque<OutMessage<REPORT>, OUT>,
@@ -1747,6 +1747,25 @@ mod tests {
         assert!(matches!(
             host.poll_action(),
             Some(L2capAction::Accept { .. })
+        ));
+    }
+
+    /// A host for one keyboard, while a phone without HID is connected as well.
+    #[test]
+    fn a_link_without_hid_does_not_hide_the_security_of_the_hid_link() {
+        let phone = ConnHandle::new(2).unwrap();
+        let mut host = TestHost::new(HidHostConfig::default()).unwrap();
+        link_up(&mut host, phone);
+        link_secured(&mut host, phone);
+        link_up(&mut host, HANDLE);
+        link_secured(&mut host, HANDLE);
+
+        host.connect(Instant::ZERO, HANDLE).unwrap();
+        let event = host.poll_event();
+        assert!(event.is_none(), "{event:?}");
+        assert!(matches!(
+            host.poll_action(),
+            Some(L2capAction::SdpConnect { handle: HANDLE })
         ));
     }
 
