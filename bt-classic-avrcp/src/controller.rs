@@ -440,6 +440,10 @@ impl<
     fn poll_action(&mut self) -> Option<L2capAction<'_>> {
         AvrcpController::poll_action(self)
     }
+
+    fn action_applied(&mut self) {
+        self.engine.action_applied();
+    }
 }
 
 impl<

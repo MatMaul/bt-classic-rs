@@ -259,6 +259,16 @@ pub trait ActionSource {
 
     /// Returns the next queued action.
     fn poll_action(&mut self) -> Option<Self::Action<'_>>;
+
+    /// Tells the facade that the action it returned last did not fail.
+    ///
+    /// [`drive_for`] calls this after it applied an action. A facade with
+    /// several channels can then keep the next SDU of a channel until
+    /// [`Event::L2capTxReady`](crate::Event::L2capTxReady) reports that the
+    /// last one has left, so a busy channel does not hold back the others. The
+    /// default does nothing. An apply loop that never calls this still sends
+    /// everything, but all channels of the facade wait for each other.
+    fn action_applied(&mut self) {}
 }
 
 /// Applies the actions `facade` queued, then retries deferred operations.
@@ -290,10 +300,12 @@ pub fn drive_for<F: ActionSource, S: HostOps>(
     pending: &mut PendingActions,
 ) -> Result<(), Error> {
     pending.retry(stack, now)?;
-    while pending.can_defer(owner)
-        && let Some(action) = facade.poll_action()
-    {
+    while pending.can_defer(owner) {
+        let Some(action) = facade.poll_action() else {
+            break;
+        };
         action.apply_for(owner, stack, now, pending)?;
+        facade.action_applied();
     }
     pending.retry(stack, now)
 }

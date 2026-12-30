@@ -1357,6 +1357,42 @@ mod tests {
     }
 
     #[test]
+    fn a_facade_hears_that_its_action_was_applied() {
+        /// Counts the actions that were handed out and those that were applied.
+        struct Counting(usize, usize);
+
+        impl ActionSource for Counting {
+            type Action<'a> = L2capAction<'a>;
+
+            fn poll_action(&mut self) -> Option<L2capAction<'_>> {
+                self.0 += 1;
+                let cid = ChannelId::new(0x0040 + u16::try_from(self.0).unwrap()).unwrap();
+                (self.0 <= 3).then_some(L2capAction::Send { cid, data: &[0] })
+            }
+
+            fn action_applied(&mut self) {
+                self.1 += 1;
+            }
+        }
+
+        let now = Instant::from_micros(0);
+        let mut fake = Fake::default();
+        fake.l2cap_mode.set(L2capMode::Serve);
+        fake.l2cap_failing.set(Some(0x0042));
+        let mut pending = PendingActions::new();
+        let mut facade = Counting(0, 0);
+        let result = drive(&mut facade, &mut fake, now, &mut pending);
+        assert_eq!(result, Err(Error::Unsupported));
+        assert_eq!((facade.0, facade.1), (2, 1), "the second action failed");
+
+        // A deferred action counts as applied, because the queue has it.
+        fake.l2cap_busy.set(Some(0x0043));
+        drive(&mut facade, &mut fake, now, &mut pending).unwrap();
+        assert_eq!((facade.0, facade.1), (3, 2));
+        assert!(!pending.is_empty());
+    }
+
+    #[test]
     fn a_failed_sco_control_keeps_the_rest_of_the_queue() {
         let now = Instant::from_micros(0);
         let handle = ConnHandle::new(1).unwrap();

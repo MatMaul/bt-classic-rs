@@ -85,6 +85,8 @@ struct Channel<const OUT: usize, const MSG: usize, const PKT: usize> {
     frame: [u8; PKT],
     frame_len: usize,
     frame_returned: bool,
+    /// Whether the core still holds the last frame.
+    in_flight: bool,
 }
 
 impl<const OUT: usize, const MSG: usize, const PKT: usize> Channel<OUT, MSG, PKT> {
@@ -98,6 +100,7 @@ impl<const OUT: usize, const MSG: usize, const PKT: usize> Channel<OUT, MSG, PKT
             frame: [0; PKT],
             frame_len: 0,
             frame_returned: false,
+            in_flight: false,
         }
     }
 
@@ -112,6 +115,7 @@ impl<const OUT: usize, const MSG: usize, const PKT: usize> Channel<OUT, MSG, PKT
         self.framer = Framer::new();
         self.frame_len = 0;
         self.frame_returned = false;
+        self.in_flight = false;
     }
 
     fn close(&mut self) {
@@ -121,6 +125,7 @@ impl<const OUT: usize, const MSG: usize, const PKT: usize> Channel<OUT, MSG, PKT
         self.framer = Framer::new();
         self.frame_len = 0;
         self.frame_returned = false;
+        self.in_flight = false;
     }
 
     const fn is_open(&self) -> bool {
@@ -147,8 +152,14 @@ impl<const OUT: usize, const MSG: usize, const PKT: usize> Channel<OUT, MSG, PKT
     }
 
     /// Returns the next encoded AVCTP packet, if any.
+    ///
+    /// A frame that the core cannot take yet would hold back every action of
+    /// this facade, so a channel hands out one frame at a time.
     fn poll_frame(&mut self) -> Option<(ChannelId, &[u8])> {
         let cid = self.cid?;
+        if self.in_flight {
+            return None;
+        }
 
         if self.frame_returned {
             self.frame_returned = false;
@@ -317,6 +328,8 @@ pub(crate) struct Engine<
     control: Channel<MAX_CONTROL_OUT, CONTROL_MESSAGE, PACKET>,
     browsing: Channel<MAX_BROWSING_OUT, BROWSING_MESSAGE, BROWSING_PACKET>,
     actions: Deque<ControlAction, MAX_ACTIONS>,
+    /// The channel of the frame that was handed out as the last action.
+    sending: Option<ChannelId>,
     events: Deque<QueuedEvent, EVENTS>,
     pending: [Option<Pending>; MAX_TRANSACTIONS],
     registrations: [Option<Registration>; MAX_REGISTRATIONS],

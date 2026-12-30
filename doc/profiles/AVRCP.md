@@ -147,6 +147,16 @@ For an AVRCP Target (TG):
   `accept_modes` only when a mode has to be enforced. `browsing_params` uses the
   same defaults, which covers BTstack's ERTM browsing channel without an
   explicit override.
+- **AVRCP waits for `L2capTxReady`:** each AVCTP channel gives the core one
+  frame and keeps the next one until `L2capTxReady` reports that it has left. So
+  a browsing channel whose peer is not ready (ERTM) does not hold back the
+  control channel or a disconnect. `drive` tells the facade through
+  `ActionSource::action_applied` that the core took a frame. A hand-written loop
+  has to do this after every action that did not fail, or all actions of the
+  facade wait for the deferred frame. Pass every core event to
+  `handle_core_event`. If the core's event queue overflows and an `L2capTxReady`
+  is lost (`Host::events_dropped`), the channel sends nothing more until it
+  closes.
 - **AVRCP browsing transport:** `AvrcpConfig::browsing_params` selects the L2CAP
   parameters for the browsing channel. The default is basic mode, but BTstack's
   browsing service requires Enhanced Retransmission mode and an

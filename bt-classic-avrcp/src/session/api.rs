@@ -33,6 +33,7 @@ impl<
             control: Channel::new(),
             browsing: Channel::new(),
             actions: Deque::new(),
+            sending: None,
             events: Deque::new(),
             pending: [None; MAX_TRANSACTIONS],
             registrations: [None; MAX_REGISTRATIONS],
