@@ -744,15 +744,15 @@ impl<
         now: Instant,
         data: &[u8],
     ) -> Result<(), Error> {
-        if self.rx_len + data.len() > PACKET {
-            self.rx_len = 0;
-            core.report_error(Error::Malformed);
-            return Ok(());
-        }
-        self.rx[self.rx_len..self.rx_len + data.len()].copy_from_slice(data);
-        self.rx_len += data.len();
-
+        let mut rest = data;
+        let mut outcome = Ok(());
         loop {
+            // The peer may send packets back to back. Each complete one leaves
+            // the buffer before the octets behind it need the room.
+            let (fits, later) = rest.split_at(rest.len().min(PACKET - self.rx_len));
+            self.rx[self.rx_len..self.rx_len + fits.len()].copy_from_slice(fits);
+            self.rx_len += fits.len();
+            rest = later;
             if self.rx_len < 3 {
                 break;
             }
@@ -774,9 +774,9 @@ impl<
             self.rx.copy_within(declared..self.rx_len, 0);
             self.rx_len -= declared;
             self.sync_state(core);
-            result?;
+            outcome = outcome.and(result);
         }
-        Ok(())
+        outcome
     }
 
     fn on_connected(
@@ -1126,6 +1126,38 @@ mod tests {
                 ..
             })
         ));
+    }
+
+    #[test]
+    fn packets_sent_back_to_back_all_arrive() {
+        const BODY: usize = 395;
+        let mut stream = std::vec::Vec::new();
+        let mut buffer = [0u8; 512];
+        let connect_len = connect_packet(&mut buffer);
+        stream.extend_from_slice(&buffer[..connect_len]);
+        for number in 0..6 {
+            let mut writer = PacketWriter::request(&mut buffer, packet::opcode::PUT).unwrap();
+            writer.add_body(&[number; BODY], false).unwrap();
+            stream.extend_from_slice(writer.finish().unwrap());
+        }
+
+        // Up to the 512 octets that the buffer holds, and beyond them.
+        for size in [1, 127, 128, 500, 512, 1000] {
+            let mut adapter = server();
+            open_server(&mut adapter);
+            let mut received = 0;
+            for part in stream.chunks(size) {
+                feed(&mut adapter, part);
+                while let Some(event) = adapter.poll_event() {
+                    match event {
+                        ObexEvent::Data { data, .. } => received += data.len(),
+                        ObexEvent::Error(error) => panic!("{error} with {size} octets per event"),
+                        _ => {}
+                    }
+                }
+            }
+            assert_eq!(received, 6 * BODY, "{size} octets per event");
+        }
     }
 
     #[test]
