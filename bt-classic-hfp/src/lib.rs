@@ -548,8 +548,10 @@ impl CallState {
             3 => Self::Alerting,
             _ => match (indicators.call, indicators.call_held) {
                 (0, _) => Self::Idle,
-                (_, 1) => Self::Held,
-                (_, 2) => Self::ActiveAndHeld,
+                // HFP 1.6 section 4.31.2: 1 is an active and a held call, 2 is a
+                // held call with no active call.
+                (_, 1) => Self::ActiveAndHeld,
+                (_, 2) => Self::Held,
                 _ => Self::Active,
             },
         }
@@ -588,12 +590,12 @@ impl CallState {
             Self::Held => {
                 indicators.call = 1;
                 indicators.call_setup = 0;
-                indicators.call_held = 1;
+                indicators.call_held = 2;
             }
             Self::ActiveAndHeld => {
                 indicators.call = 1;
                 indicators.call_setup = 0;
-                indicators.call_held = 2;
+                indicators.call_held = 1;
             }
         }
         indicators
@@ -1160,5 +1162,13 @@ mod tests {
                 state
             );
         }
+    }
+
+    #[test]
+    fn held_calls_use_the_callheld_values_from_the_specification() {
+        let held = CallState::Held.apply(Indicators::DEFAULT);
+        assert_eq!((held.call, held.call_held), (1, 2));
+        let both = CallState::ActiveAndHeld.apply(Indicators::DEFAULT);
+        assert_eq!((both.call, both.call_held), (1, 1));
     }
 }
