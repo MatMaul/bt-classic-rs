@@ -938,6 +938,9 @@ impl SegmentedChannel {
     /// Leaves WAIT_F after the outstanding poll is answered or superseded.
     fn exit_wait_f(&mut self) {
         self.wait_f = false;
+        // A poll that has not been sent yet must not go out any more: nothing
+        // would wait for its answer.
+        self.send_poll = false;
         self.retry_count = 0;
         self.monitor_deadline = None;
     }
@@ -4540,6 +4543,28 @@ mod tests {
         assert!(answer.tx_complete);
         assert!(!channel.tx_active());
         assert_eq!(channel.counters().max_transmit_exceeded, 0);
+    }
+
+    #[test]
+    fn a_poll_not_yet_sent_is_dropped_when_wait_f_ends() {
+        let (mut channel, payload) = channel_with_max_transmit(5);
+        let mut sdu = Vec::<u8, 1024>::new();
+        let expired = Instant::ZERO.wrapping_add(Duration::from_millis(2_500));
+        assert_eq!(channel.handle_timeout(expired), TimeoutOutcome::Retransmit);
+        assert!(channel.wait_f);
+
+        // No controller buffer is free, so the poll waits. Meanwhile an SREJ
+        // for the oldest frame ends WAIT_F and stops the monitor timer.
+        let srej = s_frame_with_req(Supervisory::Srej, 0, false);
+        assert!(!receive(&mut channel, &mut sdu, srej, &[], true).fatal);
+        assert!(!channel.wait_f);
+        while let Some(frame) = channel.next_frame(expired, &payload) {
+            assert!(
+                !matches!(frame, TxFrame::S { poll: true, .. }),
+                "a poll without a timer for its answer: {frame:?}"
+            );
+        }
+        assert!(channel.next_deadline().is_some());
     }
 
     #[test]
