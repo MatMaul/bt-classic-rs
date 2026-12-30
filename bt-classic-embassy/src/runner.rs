@@ -852,12 +852,6 @@ where
                     app.handle_event(now, event);
                     run_again = true;
                 }
-                if run_again {
-                    if let Either::First(result) = select(read.as_mut(), yield_now()).await {
-                        break result;
-                    }
-                    continue;
-                }
 
                 let app_deadline = app.next_deadline();
                 let app_already_serviced = app_deadline.is_some_and(|deadline| {
@@ -870,6 +864,15 @@ where
                     app_deadline
                 };
                 let deadline = bt_core::earliest([host.next_deadline(), pending_app]);
+
+                // A timer that is due goes first. A transfer can queue an event in
+                // every pass, and then no timer would ever run.
+                if run_again && !deadline.is_some_and(|due| Instant::reached(now, due)) {
+                    if let Either::First(result) = select(read.as_mut(), yield_now()).await {
+                        break result;
+                    }
+                    continue;
+                }
 
                 // How long to wait for controller input. `None` waits indefinitely.
                 let wait = match deadline {

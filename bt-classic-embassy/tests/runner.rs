@@ -12,13 +12,14 @@ use std::sync::Mutex;
 use bt_classic_a2dp::{A2dpSource, SourceConfig};
 use bt_classic_core::L2capAction;
 use bt_classic_core::{
-    DefaultHost, Event, HostConfig, PairingAuthorization, RoutedEvent, SecurityConfig,
+    AclTx, Command, DefaultHost, Event, HostConfig, PairingAuthorization, RoutedEvent, ScoHeader,
+    ScoTx, SecurityConfig,
 };
-use bt_classic_embassy::{Application, BlockingRunner, Error, HostAction, Runner};
+use bt_classic_embassy::{Application, BlockingRunner, Error, HostAccess, HostAction, Runner};
 use bt_classic_tests::support::{a2dp as a2dp_support, record::CoreRecord};
 use bt_core::{
-    BdAddr, Instant, IoCapabilities, IoCapabilityNegativeReplyReason, hci::codes::event_code,
-    hci::codes::op,
+    BdAddr, ConnHandle, DisconnectReason, Error as CoreError, Instant, IoCapabilities,
+    IoCapabilityNegativeReplyReason, PbFlag, Status, hci::codes::event_code, hci::codes::op,
 };
 use bt_hci::ReadHciError;
 use bt_hci::transport::{PacketKind, PacketToController, PacketToHost, Transport};
@@ -640,6 +641,124 @@ fn async_runner_services_a_cleared_one_shot_deadline() {
             serviced: false,
         },
     );
+    let result = block_on(with_timeout(Duration::from_secs(2), runner.run()));
+    assert!(matches!(result, Ok(Ok(()))), "{result:?}");
+}
+
+/// A host with one more event after every pass, as during a transfer that the
+/// controller takes as fast as the application sends.
+#[derive(Default)]
+struct BusyHost {
+    event: bool,
+}
+
+impl HostAccess for BusyHost {
+    const MAX_CONTROLLER_PACKET: usize = 16;
+    const MAX_COMMAND_LEN: usize = 16;
+    const MAX_ACL_FRAGMENT: usize = 16;
+    const MAX_SCO_PACKET: usize = 16;
+
+    fn init(&mut self, _now: Instant) {}
+
+    fn handle_hci_event(&mut self, _: Instant, _: u8, _: &[u8]) -> Result<(), CoreError> {
+        Ok(())
+    }
+
+    fn handle_acl_data(
+        &mut self,
+        _: Instant,
+        _: ConnHandle,
+        _: PbFlag,
+        _: &[u8],
+    ) -> Result<(), CoreError> {
+        Ok(())
+    }
+
+    fn handle_sco_data(&mut self, _: Instant, _: ScoHeader, _: &[u8]) -> Result<(), CoreError> {
+        Ok(())
+    }
+
+    fn handle_timeout(&mut self, _now: Instant) {}
+
+    fn next_deadline(&self) -> Option<Instant> {
+        None
+    }
+
+    fn poll_command(&mut self) -> Option<Command> {
+        None
+    }
+
+    fn poll_acl<'a>(&'a mut self, _out: &'a mut [u8]) -> Option<AclTx<'a>> {
+        self.event = true;
+        None
+    }
+
+    fn poll_sco<'a>(&'a mut self, _out: &'a mut [u8]) -> Option<ScoTx<'a>> {
+        None
+    }
+
+    fn poll_event(&mut self) -> Option<Event<'_>> {
+        None
+    }
+
+    fn poll_routed_event(&mut self) -> Option<RoutedEvent<'_>> {
+        let event = Event::InquiryComplete {
+            status: Status::SUCCESS,
+        };
+        std::mem::take(&mut self.event).then(|| RoutedEvent::new(event, None))
+    }
+
+    fn disconnect(&mut self, _: ConnHandle, _: DisconnectReason) -> Result<(), CoreError> {
+        Ok(())
+    }
+
+    fn accept_pairing(&mut self, _: BdAddr) -> Result<(), CoreError> {
+        Ok(())
+    }
+
+    fn reject_pairing(
+        &mut self,
+        _: BdAddr,
+        _: IoCapabilityNegativeReplyReason,
+    ) -> Result<(), CoreError> {
+        Ok(())
+    }
+}
+
+/// Counts how often its timer runs.
+struct Ticker {
+    next: Instant,
+    ticks: u32,
+}
+
+impl Application for Ticker {
+    type Host = BusyHost;
+
+    fn handle_event(&mut self, _now: Instant, _event: RoutedEvent<'_>) {}
+
+    fn next_deadline(&self) -> Option<Instant> {
+        Some(self.next)
+    }
+
+    fn handle_timeout(&mut self, now: Instant) {
+        if Instant::reached(now, self.next) {
+            self.next = now.wrapping_add(bt_core::Duration::from_millis(1));
+            self.ticks += 1;
+        }
+    }
+
+    fn finished(&self) -> bool {
+        self.ticks == 3
+    }
+}
+
+#[test]
+fn async_runner_serves_timers_while_events_keep_coming() {
+    let app = Ticker {
+        next: Instant::ZERO,
+        ticks: 0,
+    };
+    let mut runner = Runner::new(BusyHost::default(), FakeTransport::new(), app);
     let result = block_on(with_timeout(Duration::from_secs(2), runner.run()));
     assert!(matches!(result, Ok(Ok(()))), "{result:?}");
 }
