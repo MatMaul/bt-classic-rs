@@ -824,6 +824,45 @@ fn link_teardown_resets_every_rfcomm_profile() {
 }
 
 #[test]
+fn disconnect_rfcomm_tears_down_every_rfcomm_profile() {
+    let mut fixture = fixture();
+    let now = bt_core::Instant::ZERO;
+    fixture
+        .stack
+        .handle_event(now, RoutedEvent::new(connected_event(), None))
+        .unwrap();
+    open_inbound_mux(&mut fixture);
+
+    let pn = pn_frame(10);
+    fixture
+        .stack
+        .handle_event(now, RoutedEvent::new(l2cap_data(&pn), Some(RFCOMM_OWNER)))
+        .unwrap();
+    let sabm = control_frame(10, true, frame::control(frame::FrameType::Sabm, true));
+    fixture
+        .stack
+        .handle_event(now, RoutedEvent::new(l2cap_data(&sabm), Some(RFCOMM_OWNER)))
+        .unwrap();
+    fixture.stack.service(now, &mut fixture.fake).unwrap();
+    assert!(fixture.stack.spp().unwrap().is_connected());
+
+    fixture.stack.disconnect_rfcomm(now).unwrap();
+    fixture.stack.service(now, &mut fixture.fake).unwrap();
+
+    assert!(!fixture.stack.spp().unwrap().is_connected());
+    assert_eq!(
+        (
+            fixture.stack.hfp().unwrap().dlci(),
+            fixture.stack.hsp().unwrap().dlci()
+        ),
+        (None, None)
+    );
+
+    // A second teardown on an already-closing session is a no-op.
+    fixture.stack.disconnect_rfcomm(now).unwrap();
+}
+
+#[test]
 fn another_links_teardown_leaves_the_active_call_alone() {
     let mut fixture = fixture();
     let now = bt_core::Instant::ZERO;
@@ -877,45 +916,6 @@ fn another_links_teardown_leaves_the_active_call_alone() {
         )
         .unwrap();
     assert!(!fixture.stack.hfp().unwrap().is_audio_active());
-}
-
-#[test]
-fn disconnect_rfcomm_tears_down_every_rfcomm_profile() {
-    let mut fixture = fixture();
-    let now = bt_core::Instant::ZERO;
-    fixture
-        .stack
-        .handle_event(now, RoutedEvent::new(connected_event(), None))
-        .unwrap();
-    open_inbound_mux(&mut fixture);
-
-    let pn = pn_frame(10);
-    fixture
-        .stack
-        .handle_event(now, RoutedEvent::new(l2cap_data(&pn), Some(RFCOMM_OWNER)))
-        .unwrap();
-    let sabm = control_frame(10, true, frame::control(frame::FrameType::Sabm, true));
-    fixture
-        .stack
-        .handle_event(now, RoutedEvent::new(l2cap_data(&sabm), Some(RFCOMM_OWNER)))
-        .unwrap();
-    fixture.stack.service(now, &mut fixture.fake).unwrap();
-    assert!(fixture.stack.spp().unwrap().is_connected());
-
-    fixture.stack.disconnect_rfcomm(now).unwrap();
-    fixture.stack.service(now, &mut fixture.fake).unwrap();
-
-    assert!(!fixture.stack.spp().unwrap().is_connected());
-    assert_eq!(
-        (
-            fixture.stack.hfp().unwrap().dlci(),
-            fixture.stack.hsp().unwrap().dlci()
-        ),
-        (None, None)
-    );
-
-    // A second teardown on an already-closing session is a no-op.
-    fixture.stack.disconnect_rfcomm(now).unwrap();
 }
 
 #[test]
