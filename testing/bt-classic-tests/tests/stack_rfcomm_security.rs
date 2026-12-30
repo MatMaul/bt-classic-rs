@@ -12,7 +12,7 @@ use bt_classic_hsp::{DefaultHspAudioGateway, DefaultHspHeadset, HspConfig};
 use bt_classic_rfcomm::ServerChannel;
 use bt_classic_spp::{DefaultSpp, SppConfig};
 use bt_classic_tests::support::pcm::{pcm_i16, pcm_u8};
-use bt_core::{ConnHandle, Instant, PbFlag, Role, Status};
+use bt_core::{BdAddr, ConnHandle, Instant, PbFlag, Role, Status};
 use support::{
     fake_controller::FakeController,
     stack::{PEER_A, establish_link, initialized, l2cap_pdu, signal_command},
@@ -60,11 +60,15 @@ impl<F: ListeningProfile + ActionSource> Server<F> {
     }
 
     fn link_up(&mut self, handle: ConnHandle) {
-        establish_link(&mut self.host, &self.controller, NOW, handle, PEER_A);
+        // Each device has its own address.
+        let mut raw = PEER_A.octets();
+        raw[0] ^= handle.raw() as u8;
+        let addr = BdAddr::new(raw);
+        establish_link(&mut self.host, &self.controller, NOW, handle, addr);
         // `establish_link` consumes the events of the host.
         let connected = Event::Connected {
             handle,
-            addr: PEER_A,
+            addr,
             role: Role::Central,
             encryption: EncryptionEnabled::Off,
         };
@@ -228,4 +232,35 @@ fn hsp_servers_serve_every_link() {
 fn hsp_servers_secure_every_link() {
     secures_every_link("HSP gateway", || hsp_gateway(required()));
     secures_every_link("HSP headset", || hsp_headset(required()));
+}
+
+/// The first link ends while a second one is up. The second one is secured, and
+/// then a third device connects.
+fn secures_a_link_next_to_another<F: ListeningProfile + ActionSource>(name: &str, facade: F) {
+    let [first, second, third] = [1, 2, 3].map(|raw| ConnHandle::new(raw).unwrap());
+    let mut server = Server::new(facade);
+    server.link_up(first);
+    server.secure(first);
+    server.link_up(second);
+    server.link_down(first);
+    server.secure(second);
+    server.link_up(third);
+    assert!(
+        !server.accepts(third),
+        "{name}: accepted the third link without security"
+    );
+    server.secure(third);
+    assert!(
+        server.accepts(third),
+        "{name}: refused the third link with security"
+    );
+}
+
+#[test]
+fn the_security_of_another_link_does_not_count() {
+    secures_a_link_next_to_another("SPP", spp(required()));
+    secures_a_link_next_to_another("HFP gateway", hfp_gateway(required()));
+    secures_a_link_next_to_another("HFP hands-free", hfp_hands_free(required()));
+    secures_a_link_next_to_another("HSP gateway", hsp_gateway(required()));
+    secures_a_link_next_to_another("HSP headset", hsp_headset(required()));
 }

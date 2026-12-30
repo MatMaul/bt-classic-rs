@@ -65,7 +65,8 @@ impl<'a, const SCO_PACKET: usize, const EVENTS: usize> Engine<'a, SCO_PACKET, EV
         state: SecurityState,
         rfcomm: &mut RfcommSession<D, T, R, E>,
     ) -> Result<(), Error> {
-        if self.handle.is_some() && self.handle != Some(handle) {
+        // The state of another link says nothing about the next one.
+        if self.handle != Some(handle) {
             return Ok(());
         }
         self.security = state;

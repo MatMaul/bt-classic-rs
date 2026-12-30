@@ -647,7 +647,8 @@ impl<const MAX_EVENTS: usize> SppCore<MAX_EVENTS> {
         state: SecurityState,
         rfcomm: &mut RfcommSession<D, T, R, E>,
     ) -> Result<(), Error> {
-        if self.handle.is_some() && self.handle != Some(handle) {
+        // The state of another link says nothing about the next one.
+        if self.handle != Some(handle) {
             return Ok(());
         }
         self.security = state;
