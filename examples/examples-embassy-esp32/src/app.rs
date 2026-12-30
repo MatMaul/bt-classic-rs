@@ -767,7 +767,9 @@ impl Application for App {
                     self.next_attempt = None;
                 }
             }
-            Event::Connected { handle, addr, role } => {
+            Event::Connected {
+                handle, addr, role, ..
+            } => {
                 info!("connected to {} as {}", defmt::Display2Format(addr), role);
                 // Normally the target is already set (outbound page, accepted
                 // inbound request, or a restored bond). Adopt the peer if the

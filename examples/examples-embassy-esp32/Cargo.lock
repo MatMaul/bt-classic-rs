@@ -111,7 +111,7 @@ dependencies = [
 
 [[package]]
 name = "bt-classic-a2dp"
-version = "0.0.5"
+version = "0.0.6"
 dependencies = [
  "bt-classic-core",
  "bt-classic-sbc",
@@ -122,7 +122,7 @@ dependencies = [
 
 [[package]]
 name = "bt-classic-avrcp"
-version = "0.0.5"
+version = "0.0.6"
 dependencies = [
  "bt-classic-core",
  "bt-classic-obex",
@@ -133,7 +133,7 @@ dependencies = [
 
 [[package]]
 name = "bt-classic-core"
-version = "0.0.5"
+version = "0.0.6"
 dependencies = [
  "bt-core",
  "defmt 1.2.0",
@@ -142,7 +142,7 @@ dependencies = [
 
 [[package]]
 name = "bt-classic-embassy"
-version = "0.0.5"
+version = "0.0.6"
 dependencies = [
  "bt-classic-core",
  "bt-classic-obex",
@@ -159,7 +159,7 @@ dependencies = [
 
 [[package]]
 name = "bt-classic-obex"
-version = "0.0.5"
+version = "0.0.6"
 dependencies = [
  "bt-classic-core",
  "bt-classic-rfcomm",
@@ -170,7 +170,7 @@ dependencies = [
 
 [[package]]
 name = "bt-classic-rfcomm"
-version = "0.0.5"
+version = "0.0.6"
 dependencies = [
  "bt-classic-core",
  "bt-core",
@@ -180,7 +180,7 @@ dependencies = [
 
 [[package]]
 name = "bt-classic-sbc"
-version = "0.0.5"
+version = "0.0.6"
 dependencies = [
  "defmt 1.2.0",
  "derive_more",
@@ -188,7 +188,7 @@ dependencies = [
 
 [[package]]
 name = "bt-core"
-version = "0.0.5"
+version = "0.0.6"
 dependencies = [
  "defmt 1.2.0",
  "derive_more",

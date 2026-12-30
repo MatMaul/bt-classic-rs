@@ -15,7 +15,7 @@ use bt_classic_a2dp::codec::{
 use bt_classic_a2dp::{A2dpEvent, A2dpSource, SourceConfig, SourceState};
 use bt_classic_core::pcm::PcmRing;
 use bt_core::{BdAddr, ConnHandle, Duration, Error as CoreError, Instant};
-use bt_classic_core::{ChannelId, CoreEventHandler, Event, HostOps, OwnerId, PendingActions, Registrar, Timeline, assign_owner};
+use bt_classic_core::{ChannelId, CoreEventHandler, Event, HostOps, OwnerId, PendingActions, Registrar, Timeline};
 use defmt::{debug, info, warn};
 use static_cell::StaticCell;
 
@@ -325,6 +325,18 @@ impl A2dpTone {
                 self.media_blocked_at = None;
                 info!("a2dp: stream suspended")
             }
+            A2dpEvent::Closed { .. }
+            | A2dpEvent::Aborted { .. }
+            | A2dpEvent::MediaClosed { .. }
+            | A2dpEvent::SignalingClosed { .. } => {
+                // The facade is idle again; `attach` starts over after a pause.
+                info!("a2dp: stream ended");
+                self.retry_at = Some(now.wrapping_add(RETRY_DELAY));
+                self.initiate_at = None;
+                self.media_ready = false;
+                self.last_media_at = None;
+                self.media_blocked_at = None;
+            }
             A2dpEvent::Disconnected { reason, .. } => {
                 info!("a2dp: disconnected: {}", reason);
                 self.retry_at = None;
@@ -334,6 +346,9 @@ impl A2dpTone {
                 self.media_blocked_at = None;
             }
             A2dpEvent::SecurityRequired { .. } => debug!("a2dp: link security required"),
+            A2dpEvent::ConfigurationReceived { .. } => {
+                debug!("a2dp: sink reported its configuration")
+            }
             A2dpEvent::DelayReported { delay, .. } => {
                 debug!("a2dp: sink reports {} tenth(s) of a ms of delay", delay)
             }
