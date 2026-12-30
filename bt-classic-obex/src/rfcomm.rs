@@ -790,6 +790,8 @@ impl<
         }
         self.handle = Some(handle);
         self.addr = Some(addr);
+        // Security requested for another link does not count for this one.
+        self.awaiting_security = false;
         if !self.security_satisfied() {
             self.require_security(core);
             return Ok(());
@@ -798,7 +800,8 @@ impl<
     }
 
     fn on_security(&mut self, handle: ConnHandle, state: SecurityState) -> Result<(), Error> {
-        if self.handle.is_some() && self.handle != Some(handle) {
+        // The state of another link says nothing about the next one.
+        if self.handle != Some(handle) {
             return Ok(());
         }
         self.security = state;
@@ -949,7 +952,9 @@ mod tests {
     use crate::ObexRequest;
     use crate::header::PacketWriter;
     use crate::packet::{self, Message};
+    use bt_classic_core::{EncryptionEnabled, SecurityRequirements};
     use bt_classic_rfcomm::frame;
+    use bt_core::Role;
 
     struct TestAdapter {
         core: ObexSession<512, 512, 8, 8>,
@@ -973,6 +978,10 @@ mod tests {
 
         fn listen(&mut self, now: Instant) -> Result<(), Error> {
             self.transport.listen(&mut self.core, now)
+        }
+
+        fn handle_core_event(&mut self, now: Instant, event: &Event<'_>) -> Result<(), Error> {
+            self.transport.handle_core_event(&mut self.core, now, event)
         }
 
         fn handle_rfcomm_event(
@@ -1182,17 +1191,14 @@ mod tests {
         assert!(adapter.dlci().is_none());
     }
 
-    #[test]
-    fn security_gates_an_inbound_dlc() {
+    fn secured_server() -> TestAdapter {
         let mut adapter = TestAdapter::new(
             ObexRole::Server,
             ObexRfcommConfig {
-                security: Some(bt_classic_core::SecurityRequirements {
+                security: Some(SecurityRequirements {
                     authentication: true,
                     encryption: true,
-                    mitm_protection: false,
-                    authorization: false,
-                    level: bt_classic_core::SecurityLevel::Level0,
+                    ..SecurityRequirements::NONE
                 }),
                 server_channel: ServerChannel::new(3).unwrap(),
                 ..ObexRfcommConfig::DEFAULT
@@ -1201,24 +1207,95 @@ mod tests {
         .unwrap();
         adapter.listen(Instant::ZERO).unwrap();
         adapter
+    }
+
+    /// Requests the server channel and returns whether the server accepts it.
+    fn accepts(adapter: &mut TestAdapter, handle: ConnHandle) -> bool {
+        adapter
             .handle_rfcomm_event(
                 Instant::ZERO,
                 &RfcommEvent::Incoming {
-                    handle: handle(),
+                    handle,
                     dlci: dlci(),
                     server_channel: ServerChannel::new(3).unwrap(),
                 },
             )
             .unwrap();
-        assert!(matches!(
-            adapter.poll_action(),
-            Some(ObexAction::Rfcomm(RfcommObexAction::Reject { dlci: rejected }))
-                if rejected == dlci()
-        ));
+        loop {
+            match adapter.poll_action() {
+                Some(ObexAction::Rfcomm(RfcommObexAction::Listen { .. })) => {}
+                Some(ObexAction::Rfcomm(RfcommObexAction::Accept { dlci: answered })) => {
+                    assert_eq!(answered, dlci());
+                    return true;
+                }
+                Some(ObexAction::Rfcomm(RfcommObexAction::Reject { dlci: answered })) => {
+                    assert_eq!(answered, dlci());
+                    return false;
+                }
+                _ => panic!("the request was not answered"),
+            }
+        }
+    }
+
+    #[test]
+    fn security_gates_an_inbound_dlc() {
+        let mut adapter = secured_server();
+        assert!(!accepts(&mut adapter, handle()));
         assert!(matches!(
             adapter.poll_event(),
             Some(ObexEvent::SecurityRequired { .. })
         ));
+    }
+
+    #[test]
+    fn the_security_of_another_link_does_not_count() {
+        fn link_up(adapter: &mut TestAdapter, handle: ConnHandle) {
+            let connected = Event::Connected {
+                handle,
+                addr: BdAddr::new([handle.raw() as u8; 6]),
+                role: Role::Peripheral,
+                encryption: EncryptionEnabled::Off,
+            };
+            adapter
+                .handle_core_event(Instant::ZERO, &connected)
+                .unwrap();
+        }
+        fn secure(adapter: &mut TestAdapter, handle: ConnHandle) {
+            let secured = Event::EncryptionChanged {
+                handle,
+                status: Status::SUCCESS,
+                encryption: EncryptionEnabled::OnAesCcm,
+                key_size: Some(16),
+                security: SecurityState {
+                    authenticated: true,
+                    encryption: EncryptionEnabled::OnAesCcm,
+                    key_size: 16,
+                    ..SecurityState::NONE
+                },
+            };
+            adapter.handle_core_event(Instant::ZERO, &secured).unwrap();
+        }
+
+        // The first link ends while a second one is up. The second one is secured,
+        // and then a third device connects.
+        let [first, second, third] = [1, 2, 3].map(|raw| ConnHandle::new(raw).unwrap());
+        let mut adapter = secured_server();
+        link_up(&mut adapter, first);
+        secure(&mut adapter, first);
+        link_up(&mut adapter, second);
+        let disconnected = Event::Disconnected {
+            handle: first,
+            addr: BdAddr::NULL,
+            reason: Status::REMOTE_USER_TERMINATED_CONNECTION,
+        };
+        adapter
+            .handle_core_event(Instant::ZERO, &disconnected)
+            .unwrap();
+        secure(&mut adapter, second);
+        link_up(&mut adapter, third);
+        assert!(!accepts(&mut adapter, third));
+        secure(&mut adapter, third);
+        assert!(accepts(&mut adapter, third));
     }
 
     #[test]

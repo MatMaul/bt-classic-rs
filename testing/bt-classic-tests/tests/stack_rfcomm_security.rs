@@ -4,21 +4,30 @@
 mod support;
 
 use bt_classic_core::{
-    ActionSource, DefaultHost, EncryptionEnabled, Event, ListeningProfile, OwnerId, PendingActions,
-    SecurityRequirements, drive,
+    ActionSource, CoreEventHandler, DefaultHost, EncryptionEnabled, Event, HostOps, L2capAction,
+    Listening, ListeningProfile, OwnerId, PendingActions, Psm, PsmPolicy, Registrar,
+    SecurityRequirements, Timeline, drive,
 };
-use bt_classic_hfp::{DefaultHfpAudioGateway, DefaultHfpHandsFree, HfpConfig};
-use bt_classic_hsp::{DefaultHspAudioGateway, DefaultHspHeadset, HspConfig};
-use bt_classic_rfcomm::ServerChannel;
-use bt_classic_spp::{DefaultSpp, SppConfig};
+use bt_classic_hfp::{
+    DefaultHfpAudioGateway, DefaultHfpHandsFree, HfpConfig, HfpEvent, HfpFacade as _,
+};
+use bt_classic_hsp::{
+    DefaultHspAudioGateway, DefaultHspHeadset, HspConfig, HspEvent, HspFacade as _,
+};
+use bt_classic_obex::ObexAction;
+use bt_classic_pbap::{PbapConfig, PbapRfcommServer, ServerEvent};
+use bt_classic_rfcomm::{DefaultRfcommSession, RfcommConfig, ServerChannel};
+use bt_classic_spp::{DefaultSpp, SppConfig, SppEvent};
 use bt_classic_tests::support::pcm::{pcm_i16, pcm_u8};
-use bt_core::{ConnHandle, Instant, PbFlag, Role, Status};
+use bt_core::{BdAddr, ConnHandle, Instant, PbFlag, Role, Status};
 use support::{
     fake_controller::FakeController,
     stack::{PEER_A, establish_link, initialized, l2cap_pdu, signal_command},
 };
 
 const RFCOMM_PSM: u16 = 0x0003;
+/// A service next to the facade that needs security.
+const OTHER_PSM: u16 = 0x1003;
 const CONNECTION_REQUEST: u8 = 0x02;
 const CONNECTION_RESPONSE: u8 = 0x03;
 const NOW: Instant = Instant::from_micros(0);
@@ -48,6 +57,9 @@ impl<F: ListeningProfile + ActionSource> Server<F> {
     fn new(mut facade: F) -> Self {
         let controller = FakeController::default();
         let mut host = initialized(&controller, NOW);
+        let other = PsmPolicy::manual(1024).with_security(required().unwrap());
+        host.register_psm(Psm::new(OTHER_PSM).unwrap(), other)
+            .unwrap();
         assert!(facade.register(&mut host, OwnerId::UNOWNED).is_ok());
         assert!(facade.listen(NOW).is_ok());
         Self {
@@ -60,15 +72,20 @@ impl<F: ListeningProfile + ActionSource> Server<F> {
     }
 
     fn link_up(&mut self, handle: ConnHandle) {
-        establish_link(&mut self.host, &self.controller, NOW, handle, PEER_A);
+        // Each device has its own address.
+        let mut raw = PEER_A.octets();
+        raw[0] ^= handle.raw() as u8;
+        let addr = BdAddr::new(raw);
+        establish_link(&mut self.host, &self.controller, NOW, handle, addr);
         // `establish_link` consumes the events of the host.
         let connected = Event::Connected {
             handle,
-            addr: PEER_A,
+            addr,
             role: Role::Central,
             encryption: EncryptionEnabled::Off,
         };
         assert!(self.facade.handle_core_event(NOW, &connected).is_ok());
+        self.service();
     }
 
     fn secure(&mut self, handle: ConnHandle) {
@@ -105,10 +122,17 @@ impl<F: ListeningProfile + ActionSource> Server<F> {
 
     /// Requests the RFCOMM channel and returns whether the server accepts it.
     fn accepts(&mut self, handle: ConnHandle) -> bool {
+        let result = self.request(handle, RFCOMM_PSM);
+        assert_ne!(result, 0x0001, "the request was left pending");
+        result == 0
+    }
+
+    /// Requests a channel and returns the result that the host answers.
+    fn request(&mut self, handle: ConnHandle, psm: u16) -> u16 {
         let cid = self.next_cid;
         self.next_cid += 1;
         let identifier = cid as u8;
-        let mut request = Vec::from(RFCOMM_PSM.to_le_bytes());
+        let mut request = Vec::from(psm.to_le_bytes());
         request.extend_from_slice(&cid.to_le_bytes());
         let request = l2cap_pdu(1, &signal_command(CONNECTION_REQUEST, identifier, &request));
         self.host
@@ -127,9 +151,7 @@ impl<F: ListeningProfile + ActionSource> Server<F> {
             self.controller
                 .completed_packets(&mut self.host, NOW, sent_on, 1);
         }
-        let result = result.expect("the request was not answered");
-        assert_ne!(result, 0x0001, "the request was left pending");
-        result == 0
+        result.expect("the request was not answered")
     }
 }
 
@@ -196,6 +218,87 @@ fn hsp_headset(security: Option<SecurityRequirements>) -> DefaultHspHeadset<'sta
     DefaultHspHeadset::new(config, pcm_u8()).unwrap()
 }
 
+/// A PBAP server and the RFCOMM session that the application shares with it.
+struct PhoneBook {
+    server: PbapRfcommServer,
+    session: DefaultRfcommSession,
+}
+
+impl PhoneBook {
+    fn poll_event(&mut self) -> Option<ServerEvent<'_>> {
+        self.server.poll_event()
+    }
+}
+
+impl CoreEventHandler for PhoneBook {
+    type Error = bt_classic_pbap::Error;
+
+    fn handle_core_event(&mut self, now: Instant, event: &Event<'_>) -> Result<(), Self::Error> {
+        self.session.handle_core_event(now, event).unwrap();
+        while let Some(event) = self.session.poll_event() {
+            self.server.handle_rfcomm_event(now, &event)?;
+        }
+        self.server.handle_core_event(now, event)
+    }
+}
+
+impl Registrar for PhoneBook {
+    fn register<S: HostOps>(&self, stack: &mut S, owner: OwnerId) -> Result<(), Self::Error> {
+        let psm = Psm::new(RFCOMM_PSM).unwrap();
+        stack
+            .register_psm_for(psm, owner, PsmPolicy::manual(1024))
+            .unwrap();
+        Ok(())
+    }
+}
+
+impl Listening for PhoneBook {
+    fn listen(&mut self, now: Instant) -> Result<(), Self::Error> {
+        self.server.listen(now)
+    }
+
+    fn is_listening(&self) -> bool {
+        self.server.is_listening()
+    }
+}
+
+impl Timeline for PhoneBook {
+    fn handle_timeout(&mut self, now: Instant) {
+        self.session.handle_timeout(now);
+        self.server.handle_timeout(now);
+    }
+
+    fn next_deadline(&self) -> Option<Instant> {
+        bt_core::earliest([self.session.next_deadline(), self.server.next_deadline()])
+    }
+}
+
+impl ActionSource for PhoneBook {
+    type Action<'a> = L2capAction<'a>;
+
+    fn poll_action(&mut self) -> Option<Self::Action<'_>> {
+        while let Some(action) = self.server.poll_action() {
+            match action {
+                ObexAction::Rfcomm(action) => action.apply(&mut self.session, NOW).unwrap(),
+                ObexAction::L2cap(action) => panic!("unexpected action {action:?}"),
+            }
+        }
+        self.session.poll_action()
+    }
+}
+
+fn phone_book(security: Option<SecurityRequirements>) -> PhoneBook {
+    let config = PbapConfig {
+        security,
+        rfcomm_server_channel: server_channel(),
+        ..PbapConfig::DEFAULT
+    };
+    PhoneBook {
+        server: PbapRfcommServer::new(config).unwrap(),
+        session: DefaultRfcommSession::new(RfcommConfig::default()).unwrap(),
+    }
+}
+
 #[test]
 fn spp_server_serves_every_link() {
     serves_every_link("SPP", || spp(None));
@@ -228,4 +331,114 @@ fn hsp_servers_serve_every_link() {
 fn hsp_servers_secure_every_link() {
     secures_every_link("HSP gateway", || hsp_gateway(required()));
     secures_every_link("HSP headset", || hsp_headset(required()));
+}
+
+#[test]
+fn pbap_server_serves_every_link() {
+    serves_every_link("PBAP", || phone_book(None));
+}
+
+#[test]
+fn pbap_server_secures_every_link() {
+    secures_every_link("PBAP", || phone_book(required()));
+}
+
+/// The first link ends while a second one is up. The second one is secured, and
+/// then a third device connects.
+fn secures_a_link_next_to_another<F: ListeningProfile + ActionSource>(name: &str, facade: F) {
+    let [first, second, third] = [1, 2, 3].map(|raw| ConnHandle::new(raw).unwrap());
+    let mut server = Server::new(facade);
+    server.link_up(first);
+    server.secure(first);
+    server.link_up(second);
+    server.link_down(first);
+    server.secure(second);
+    server.link_up(third);
+    assert!(
+        !server.accepts(third),
+        "{name}: accepted the third link without security"
+    );
+    server.secure(third);
+    assert!(
+        server.accepts(third),
+        "{name}: refused the third link with security"
+    );
+}
+
+#[test]
+fn the_security_of_another_link_does_not_count() {
+    secures_a_link_next_to_another("SPP", spp(required()));
+    secures_a_link_next_to_another("HFP gateway", hfp_gateway(required()));
+    secures_a_link_next_to_another("HFP hands-free", hfp_hands_free(required()));
+    secures_a_link_next_to_another("HSP gateway", hsp_gateway(required()));
+    secures_a_link_next_to_another("HSP headset", hsp_headset(required()));
+    secures_a_link_next_to_another("PBAP", phone_book(required()));
+}
+
+/// Drains the events of a facade and returns the links that it wants secured.
+trait SecurityRequests {
+    fn security_requests(&mut self) -> Vec<ConnHandle>;
+}
+
+macro_rules! security_requests {
+    ($($facade:ty => $event:ident),* $(,)?) => {$(
+        impl SecurityRequests for $facade {
+            fn security_requests(&mut self) -> Vec<ConnHandle> {
+                let mut links = Vec::new();
+                while let Some(event) = self.poll_event() {
+                    if let $event::SecurityRequired { handle, .. } = event {
+                        links.push(handle);
+                    }
+                }
+                links
+            }
+        }
+    )*};
+}
+
+security_requests! {
+    DefaultSpp => SppEvent,
+    DefaultHfpAudioGateway<'_> => HfpEvent,
+    DefaultHfpHandsFree<'_> => HfpEvent,
+    DefaultHspAudioGateway<'_> => HspEvent,
+    DefaultHspHeadset<'_> => HspEvent,
+    PhoneBook => ServerEvent,
+}
+
+/// The first link ends while a second one is up. The second device requests
+/// another service that needs security, and then a third device connects.
+fn asks_for_the_security_of_its_own_link<F>(name: &str, facade: F)
+where
+    F: ListeningProfile + ActionSource + SecurityRequests,
+{
+    let [first, second, third] = [1, 2, 3].map(|raw| ConnHandle::new(raw).unwrap());
+    let mut server = Server::new(facade);
+    server.link_up(first);
+    server.link_up(second);
+    server.link_down(first);
+    assert_eq!(server.facade.security_requests(), [first], "{name}");
+    server.request(second, OTHER_PSM);
+    assert_eq!(server.facade.security_requests(), [second], "{name}");
+
+    server.link_up(third);
+    assert_eq!(
+        server.facade.security_requests(),
+        [third],
+        "{name}: did not ask for the security of the third link"
+    );
+    server.secure(third);
+    assert!(
+        server.accepts(third),
+        "{name}: refused the third link with security"
+    );
+}
+
+#[test]
+fn a_security_request_for_another_link_does_not_count() {
+    asks_for_the_security_of_its_own_link("SPP", spp(required()));
+    asks_for_the_security_of_its_own_link("HFP gateway", hfp_gateway(required()));
+    asks_for_the_security_of_its_own_link("HFP hands-free", hfp_hands_free(required()));
+    asks_for_the_security_of_its_own_link("HSP gateway", hsp_gateway(required()));
+    asks_for_the_security_of_its_own_link("HSP headset", hsp_headset(required()));
+    asks_for_the_security_of_its_own_link("PBAP", phone_book(required()));
 }
