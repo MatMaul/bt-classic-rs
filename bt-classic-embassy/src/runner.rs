@@ -745,8 +745,9 @@ where
     /// Runs until the transport fails, the host rejects an action, or
     /// [`Application::finished`] returns `true`.
     ///
-    /// Dropping the future also drops the read it has in flight. A byte-stream
-    /// transport, such as H4 over a UART, can lose part of a packet that way.
+    /// The read in flight is dropped when `run` returns and when its future is
+    /// dropped. A byte-stream transport, such as H4 over a UART, can lose part of
+    /// a packet that way.
     pub async fn run(&mut self) -> Result<(), Error<T::Error>> {
         let Self {
             host,
@@ -885,11 +886,21 @@ where
                         host.handle_timeout(now);
                         app.handle_timeout(now);
                         // Remember which application deadline this pass serviced so
-                        // an unchanged due one is not handled again.
-                        serviced_app_deadline = app_deadline.map(Instant::as_micros);
+                        // an unchanged due one is not handled again. One that is
+                        // still ahead was not serviced.
+                        serviced_app_deadline = app_deadline
+                            .filter(|&deadline| Instant::reached(now, deadline))
+                            .map(Instant::as_micros);
                         let now = core_now();
                         match wait_after_timeout(now, host.next_deadline(), app.next_deadline()) {
-                            NextWait::Pass => continue,
+                            NextWait::Pass => {
+                                if let Either::First(result) =
+                                    select(read.as_mut(), yield_now()).await
+                                {
+                                    break result;
+                                }
+                                continue;
+                            }
                             NextWait::BoundedPoll => {
                                 warn!(
                                     "runner",
@@ -952,7 +963,8 @@ enum NextWait {
 /// PCM drain, with nothing left to wake them.
 ///
 /// A deadline that survives the extra pass is caught by the caller's
-/// `serviced_app_deadline`, so this cannot spin the loop.
+/// `serviced_app_deadline`. The transport and the other tasks get a turn before
+/// the pass, so an application whose deadline is due every time cannot block them.
 fn wait_after_timeout(
     now: Instant,
     next_stack: Option<Instant>,

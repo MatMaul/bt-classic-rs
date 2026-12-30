@@ -5,6 +5,7 @@
 //! `A2dpSource` through the runner, using the same action/event adapters as the
 //! simulated and live harnesses.
 
+use std::cell::Cell;
 use std::collections::VecDeque;
 use std::convert::Infallible;
 use std::sync::Mutex;
@@ -24,6 +25,8 @@ use bt_core::{
 use bt_hci::ReadHciError;
 use bt_hci::transport::{PacketKind, PacketToController, PacketToHost, Transport};
 use bt_hci_transport::blocking::TryError;
+use embassy_futures::select::{Either, select};
+use embassy_futures::yield_now;
 use embassy_sync::blocking_mutex::raw::NoopRawMutex;
 use embassy_sync::signal::Signal;
 use embassy_time::{Duration, with_timeout};
@@ -645,14 +648,17 @@ fn async_runner_services_a_cleared_one_shot_deadline() {
     assert!(matches!(result, Ok(Ok(()))), "{result:?}");
 }
 
-/// A host with one more event after every pass, as during a transfer that the
-/// controller takes as fast as the application sends.
+/// A host that does what the test tells it to.
 #[derive(Default)]
-struct BusyHost {
+struct ScriptedHost {
+    /// Queue an event in every pass, as during a transfer that the controller
+    /// takes as fast as the application sends.
+    busy: bool,
     event: bool,
+    timer: Option<Instant>,
 }
 
-impl HostAccess for BusyHost {
+impl HostAccess for ScriptedHost {
     const MAX_CONTROLLER_PACKET: usize = 16;
     const MAX_COMMAND_LEN: usize = 16;
     const MAX_ACL_FRAGMENT: usize = 16;
@@ -678,10 +684,12 @@ impl HostAccess for BusyHost {
         Ok(())
     }
 
-    fn handle_timeout(&mut self, _now: Instant) {}
+    fn handle_timeout(&mut self, now: Instant) {
+        self.timer = self.timer.filter(|&at| !Instant::reached(now, at));
+    }
 
     fn next_deadline(&self) -> Option<Instant> {
-        None
+        self.timer
     }
 
     fn poll_command(&mut self) -> Option<Command> {
@@ -689,7 +697,7 @@ impl HostAccess for BusyHost {
     }
 
     fn poll_acl<'a>(&'a mut self, _out: &'a mut [u8]) -> Option<AclTx<'a>> {
-        self.event = true;
+        self.event |= self.busy;
         None
     }
 
@@ -732,7 +740,7 @@ struct Ticker {
 }
 
 impl Application for Ticker {
-    type Host = BusyHost;
+    type Host = ScriptedHost;
 
     fn handle_event(&mut self, _now: Instant, _event: RoutedEvent<'_>) {}
 
@@ -754,11 +762,122 @@ impl Application for Ticker {
 
 #[test]
 fn async_runner_serves_timers_while_events_keep_coming() {
-    let app = Ticker {
-        next: Instant::ZERO,
-        ticks: 0,
+    for host_timer_first in [false, true] {
+        let now = embassy_time::Instant::now().as_micros();
+        let host = ScriptedHost {
+            busy: true,
+            timer: host_timer_first.then_some(Instant::from_micros(now)),
+            ..ScriptedHost::default()
+        };
+        let app = Ticker {
+            next: Instant::from_micros(now + 20_000),
+            ticks: 0,
+        };
+        let mut runner = Runner::new(host, FakeTransport::new(), app);
+        let result = block_on(with_timeout(Duration::from_secs(2), runner.run()));
+        assert!(
+            matches!(result, Ok(Ok(()))),
+            "host timer first {host_timer_first}: {result:?}"
+        );
+    }
+}
+
+/// Waits for another task.
+struct Waiter<'a> {
+    /// Due in every pass, if set.
+    next: Option<Instant>,
+    passes: u32,
+    done: &'a Cell<bool>,
+}
+
+impl Application for Waiter<'_> {
+    type Host = ScriptedHost;
+
+    fn handle_event(&mut self, _now: Instant, _event: RoutedEvent<'_>) {}
+
+    fn next_deadline(&self) -> Option<Instant> {
+        self.next
+    }
+
+    fn handle_timeout(&mut self, _now: Instant) {
+        let step = bt_core::Duration::from_micros(1);
+        self.next = self.next.map(|next| next.wrapping_add(step));
+    }
+
+    fn service(&mut self, _now: Instant, _host: &mut ScriptedHost) -> Result<(), CoreError> {
+        self.passes += 1;
+        // Ends the test when nothing else gets a turn.
+        if self.passes == 1_000 {
+            return Err(CoreError::NoResources);
+        }
+        Ok(())
+    }
+
+    fn finished(&self) -> bool {
+        self.done.get()
+    }
+}
+
+#[test]
+fn async_runner_gives_other_tasks_a_turn() {
+    let long_ago = Instant::ZERO.wrapping_sub(bt_core::Duration::from_secs(1));
+    // An event in every pass, and a timer that is due in every pass.
+    for (busy, next) in [(true, None), (false, Some(long_ago))] {
+        let done = Cell::new(false);
+        let host = ScriptedHost {
+            busy,
+            ..ScriptedHost::default()
+        };
+        let app = Waiter {
+            next,
+            passes: 0,
+            done: &done,
+        };
+        let mut runner = Runner::new(host, FakeTransport::new(), app);
+        let other_task = async {
+            yield_now().await;
+            done.set(true);
+            std::future::pending::<()>().await;
+        };
+        let run = with_timeout(Duration::from_secs(2), runner.run());
+        let result = block_on(select(run, other_task));
+        assert!(
+            matches!(result, Either::First(Ok(Ok(())))),
+            "busy {busy}: {result:?}"
+        );
+    }
+}
+
+/// Queues an event from `service` and waits for it.
+struct Prompted {
+    asked: bool,
+    answered: bool,
+}
+
+impl Application for Prompted {
+    type Host = ScriptedHost;
+
+    fn handle_event(&mut self, _now: Instant, _event: RoutedEvent<'_>) {
+        self.answered = true;
+    }
+
+    fn service(&mut self, _now: Instant, host: &mut ScriptedHost) -> Result<(), CoreError> {
+        host.event = !std::mem::replace(&mut self.asked, true);
+        Ok(())
+    }
+
+    fn finished(&self) -> bool {
+        self.answered
+    }
+}
+
+#[test]
+fn async_runner_delivers_an_event_that_service_queued() {
+    let app = Prompted {
+        asked: false,
+        answered: false,
     };
-    let mut runner = Runner::new(BusyHost::default(), FakeTransport::new(), app);
+    let mut runner = Runner::new(ScriptedHost::default(), FakeTransport::new(), app);
     let result = block_on(with_timeout(Duration::from_secs(2), runner.run()));
     assert!(matches!(result, Ok(Ok(()))), "{result:?}");
 }
