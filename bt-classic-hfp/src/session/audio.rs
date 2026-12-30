@@ -478,6 +478,21 @@ impl<'a, const SCO_PACKET: usize, const EVENTS: usize> Engine<'a, SCO_PACKET, EV
 
     pub(super) fn advance_audio(&mut self, codec: AudioCodec, samples: usize) {
         let micros = (samples as u64).saturating_mul(1_000_000) / u64::from(codec.sample_rate());
-        self.next_audio = Some(self.now.wrapping_add(Duration::from_micros(micros.max(1))));
+        self.next_audio = Some(next_packet(self.next_audio, self.now, micros.max(1)));
+    }
+}
+
+/// Returns when the packet after the one due at `due` is due.
+///
+/// The synchronous link consumes audio at a fixed rate, so a late service pass
+/// must not move the schedule. After a gap of more than two packets the
+/// schedule restarts at `now`, as in the A2DP source.
+fn next_packet(due: Option<Instant>, now: Instant, micros: u64) -> Instant {
+    let interval = Duration::from_micros(micros);
+    let next = due.unwrap_or(now).wrapping_add(interval);
+    if Instant::reached(now, next) && now.elapsed_since(next).as_micros() > 2 * micros {
+        now.wrapping_add(interval)
+    } else {
+        next
     }
 }

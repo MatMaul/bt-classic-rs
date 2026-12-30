@@ -169,7 +169,10 @@ accepts an optional `name: b"..."` override; `SERVICE_NAME` and
   controller queue drained; a rejected `SendSco` loses the packet.
 - **HSP pacing:** audio output is paced at 8 kHz from
   `HspConfig::sco_packet_len`. `handle_timeout` must be called at
-  `next_deadline`, or audio stalls until the next input event.
+  `next_deadline`, or audio stalls until the next input event. A call that comes
+  a little late does not lower the rate: the next packet is due one interval
+  after the previous deadline, and only a gap of more than two packets restarts
+  the schedule. HFP does the same.
 - **HSP SDP records:** the record macros always include
   `RemoteAudioVolumeControl`. Attribute IDs must stay strictly ascending inside
   the record; `ServiceName` (`0x0100`) precedes the volume attribute (`0x0302`).

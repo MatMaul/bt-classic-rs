@@ -825,6 +825,53 @@ fn transmit_underrun_is_reported_once() {
 }
 
 #[test]
+fn late_service_does_not_slow_the_transmit_audio() {
+    let handle = ConnHandle::new(1).unwrap();
+    let now = Instant::from_micros(0);
+    let mut headset: DefaultHspHeadset<'static> =
+        HspHeadset::new(HspConfig::headset(), shared_pcm::pcm_u8()).unwrap();
+    headset
+        .handle_core_event(
+            now,
+            &Event::Connected {
+                handle,
+                addr: PEER_B,
+                role: Role::Central,
+                encryption: Default::default(),
+            },
+        )
+        .unwrap();
+    headset
+        .handle_core_event(
+            now,
+            &Event::ScoConnected {
+                handle: ConnHandle::new(2).unwrap(),
+                acl_handle: handle,
+                addr: PEER_B,
+                link_type: ScoLinkType::Sco,
+            },
+        )
+        .unwrap();
+
+    // Every deadline is serviced one millisecond late for ten seconds.
+    let mut octets = 0;
+    loop {
+        let deadline = headset.next_deadline().unwrap();
+        if deadline.as_micros() >= 10_000_000 {
+            break;
+        }
+        headset.write_pcm(&[0; 60]).unwrap();
+        headset.handle_timeout(deadline.wrapping_add(Duration::from_millis(1)));
+        while let Some(action) = headset.poll_action() {
+            if let HspAction::SendSco { data, .. } = action {
+                octets += data.len();
+            }
+        }
+    }
+    assert!(octets >= 79_900, "sent {octets} of 80000 octets");
+}
+
+#[test]
 fn pcm_overrun_is_reported() {
     let mut config = HspConfig::headset();
     config.security = None;
