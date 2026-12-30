@@ -1,9 +1,9 @@
 //! The PAN/BNEP facade.
 
 use bt_classic_core::{
-    ChannelDirection, ChannelId, ConnectionResult, CoreEventHandler, Event, HostOps, L2capAction,
-    L2capEvent, LinkEvent, Listening, OwnerId, Psm, Registrar, SdpEvent, SecurityState, Timeline,
-    sdp::SDP_PSM, sdp::SdpProbe, sdp::SdpProbeOutcome,
+    ChannelDirection, ChannelId, ConnectionResult, CoreEventHandler, DefaultHost, Event, HostOps,
+    L2capAction, L2capEvent, LinkEvent, Listening, OwnerId, Psm, Registrar, SdpEvent,
+    SecurityState, Timeline, sdp::SDP_PSM, sdp::SdpProbe, sdp::SdpProbeOutcome,
 };
 use bt_core::collections::{Deque, Vec};
 use bt_core::{BdAddr, ConnHandle, Error as CoreError, Instant, Status};
@@ -100,6 +100,10 @@ impl<const FILTERS: usize> Link<FILTERS> {
 /// packet (incoming or outgoing), and `ACTIONS`, `EVENTS`, `OUT`, and `FILTERS`
 /// bound the queued actions, application events, outgoing packets, and filter
 /// ranges per link.
+///
+/// A link that comes up while all `LINKS` entries are taken gets one when it uses
+/// PAN after another link went down. The facade remembers the address and the
+/// security of as many such links as `DefaultHost` can have.
 pub struct Pan<
     const LINKS: usize = 4,
     const BUFFER: usize = 1691,
@@ -110,6 +114,9 @@ pub struct Pan<
 > {
     config: PanConfig,
     links: Vec<Link<FILTERS>, LINKS>,
+    /// Links that came up while `links` was full. They get an entry when they
+    /// use PAN after another link went down.
+    other_links: Vec<(ConnHandle, BdAddr, SecurityState), { DefaultHost::CONNECTION_CAPACITY }>,
     actions: Deque<QueuedAction, ACTIONS>,
     events: Deque<QueuedEvent<BUFFER>, EVENTS>,
     out: Deque<OutMessage<BUFFER>, OUT>,
@@ -159,6 +166,7 @@ impl<
         Ok(Self {
             config,
             links: Vec::new(),
+            other_links: Vec::new(),
             actions: Deque::new(),
             events: Deque::new(),
             out: Deque::new(),
@@ -686,9 +694,15 @@ impl<
         if let Some(index) = self.link_index(handle) {
             return Ok(index);
         }
-        if self.links.push(Link::new(handle, &self.config)).is_err() {
+        let mut link = Link::new(handle, &self.config);
+        if let Some(&(_, addr, security)) = self.other_links.iter().find(|link| link.0 == handle) {
+            link.addr = Some(addr);
+            link.security = security;
+        }
+        if self.links.push(link).is_err() {
             return Err(Error::NoResources);
         }
+        self.other_links.retain(|link| link.0 != handle);
         Ok(self.links.len() - 1)
     }
 
@@ -712,7 +726,11 @@ impl<
             Some(index) => index,
             None => match self.link_index_or_insert(handle) {
                 Ok(index) => index,
-                Err(_) => return Ok(()),
+                Err(_) => {
+                    self.other_links.retain(|link| link.0 != handle);
+                    let _ = self.other_links.push((handle, addr, SecurityState::NONE));
+                    return Ok(());
+                }
             },
         };
         self.links[index].addr = Some(addr);
@@ -732,6 +750,7 @@ impl<
     }
 
     fn on_disconnected(&mut self, handle: ConnHandle, reason: Status) -> Result<(), Error> {
+        self.other_links.retain(|link| link.0 != handle);
         let Some(index) = self.link_index(handle) else {
             return Ok(());
         };
@@ -748,6 +767,9 @@ impl<
 
     fn on_security(&mut self, handle: ConnHandle, state: SecurityState) -> Result<(), Error> {
         let Some(index) = self.link_index(handle) else {
+            if let Some(link) = self.other_links.iter_mut().find(|link| link.0 == handle) {
+                link.2 = state;
+            }
             return Ok(());
         };
         self.links[index].security = state;
@@ -1312,5 +1334,60 @@ impl<
 
     fn is_listening(&self) -> bool {
         Pan::is_listening(self)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bt_classic_core::{EncryptionEnabled, SecurityRequirements};
+    use bt_core::Role;
+
+    /// A phone without PAN takes the only entry before the client connects.
+    #[test]
+    fn a_link_that_waited_for_an_entry_keeps_its_address_and_security() {
+        let phone = ConnHandle::new(1).unwrap();
+        let client = ConnHandle::new(2).unwrap();
+        let addr = BdAddr::new([1, 2, 3, 4, 5, 6]);
+        let mut pan: Pan<1> = Pan::new(PanConfig {
+            security: Some(SecurityRequirements::encrypted()),
+            ..PanConfig::default()
+        })
+        .unwrap();
+        for (handle, addr) in [(phone, BdAddr::NULL), (client, addr)] {
+            let event = Event::Connected {
+                handle,
+                addr,
+                role: Role::Peripheral,
+                encryption: EncryptionEnabled::Off,
+            };
+            pan.handle_core_event(Instant::ZERO, &event).unwrap();
+        }
+        let secured = Event::AuthenticationComplete {
+            handle: Some(client),
+            addr,
+            status: Status::SUCCESS,
+            security: SecurityState {
+                authenticated: true,
+                encryption: EncryptionEnabled::OnAesCcm,
+                key_size: 16,
+                ..SecurityState::NONE
+            },
+        };
+        pan.handle_core_event(Instant::ZERO, &secured).unwrap();
+        let phone_left = Event::Disconnected {
+            handle: phone,
+            addr: BdAddr::NULL,
+            reason: Status::REMOTE_USER_TERMINATED_CONNECTION,
+        };
+        pan.handle_core_event(Instant::ZERO, &phone_left).unwrap();
+
+        pan.connect(Instant::ZERO, client).unwrap();
+        assert!(matches!(
+            pan.poll_action(),
+            Some(L2capAction::SdpConnect { handle }) if handle == client
+        ));
+        // Compressed packets leave out the address of the client.
+        assert_eq!(pan.links[0].addr, Some(addr));
     }
 }
