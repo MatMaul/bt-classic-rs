@@ -129,19 +129,11 @@ impl<
     }
 
     pub(super) fn queue_send(&mut self, cid: ChannelId, data: &[u8]) -> Result<(), Error> {
-        if self.actions.is_full() {
+        if !self.has_room(1, data.len()) {
             debug!("rfcomm", "transmit deferred", text("action queue full"));
             return Err(Error::WouldBlock);
         }
         let end = self.action_data_len + data.len();
-        if end > ACTION_DATA_LEN {
-            warn!(
-                "rfcomm",
-                "transmit rejected",
-                text("action data buffer full")
-            );
-            return Err(Error::NoResources);
-        }
         self.action_data[self.action_data_len..end].copy_from_slice(data);
         let offset = self.action_data_len;
         self.action_data_len = end;

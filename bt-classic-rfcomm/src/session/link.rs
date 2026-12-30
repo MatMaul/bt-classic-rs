@@ -137,6 +137,10 @@ impl<
             return Ok(());
         }
         self.pump_rx();
+        // A command that waited for room may have ended the multiplexer.
+        if self.cid != Some(cid) {
+            return Ok(());
+        }
         if self.rx_backlog.push_slice(data).is_err() {
             self.rx_dropped = self.rx_dropped.saturating_add(1);
             warn!(

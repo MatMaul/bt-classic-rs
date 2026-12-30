@@ -13,6 +13,11 @@ impl<
         self.dlcs.iter().position(|dlc| dlc.dlci == dlci)
     }
 
+    /// Returns whether every DLC is taken, counting the connects that wait.
+    pub(super) fn dlcs_taken(&self) -> bool {
+        self.dlcs.len() + self.pending_outbound.len() >= MAX_DLCS
+    }
+
     pub(super) fn command_bit(&self) -> bool {
         matches!(self.role, Some(RfcommRole::Initiator))
     }

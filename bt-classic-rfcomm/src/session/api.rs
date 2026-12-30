@@ -19,6 +19,7 @@ impl<
             cid: None,
             role: None,
             mux_state: MuxState::Closed,
+            mux_disc_waits: false,
             mux_deadline: None,
             mux_retries: 0,
             peer_l2cap_mtu: config.l2cap_params.mtu,

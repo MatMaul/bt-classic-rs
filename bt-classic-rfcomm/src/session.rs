@@ -44,8 +44,17 @@ pub const MAX_DATA_EVENT: usize = 128;
 
 const MAX_FRAME_OVERHEAD: usize = 6;
 const MAX_FRAME_TOTAL: usize = MAX_FRAME_PAYLOAD + MAX_FRAME_OVERHEAD;
-const MAX_ACTIONS: usize = 8;
-const ACTION_DATA_LEN: usize = 2048;
+/// Data frames that may wait in the action queue, and the bytes they may take.
+const MAX_DATA_ACTIONS: usize = 8;
+const MAX_DATA_BYTES: usize = 2048;
+/// The most control frames that one received frame asks for: a PN response, a
+/// UA and an MSC command.
+///
+/// There is room for them next to the data, so a stream cannot keep the session
+/// from answering the peer, or the application from opening and closing DLCs.
+const CONTROL_RESERVE: usize = 3;
+const MAX_ACTIONS: usize = MAX_DATA_ACTIONS + CONTROL_RESERVE;
+const ACTION_DATA_LEN: usize = MAX_DATA_BYTES + CONTROL_RESERVE * MAX_CONTROL_FRAME;
 /// A credit grant: address, control, length, credit count and FCS.
 const CREDIT_FRAME_LEN: usize = 5;
 const MAX_CONTROL_FRAME: usize = mcc::MAX_VALUE_LEN + MAX_FRAME_OVERHEAD + 2;
@@ -65,6 +74,9 @@ pub struct RfcommConfig {
     /// Largest RFCOMM information field this side accepts.
     pub max_frame_size: u16,
     /// Initial credit grant when credit-based flow control is used.
+    ///
+    /// A peer may have this many frames of [`Self::max_frame_size`] on the way
+    /// for each DLC. See [`RfcommSession`] for the receive backlog this needs.
     pub initial_credits: u8,
     /// Time to wait for a PN, SABM, UA, or DISC response.
     pub response_timeout: Duration,
@@ -140,6 +152,19 @@ enum DlcState {
     Open,
     /// DISC was sent and UA is outstanding.
     Closing,
+    /// The application has ended the DLC, and this frame waits for room.
+    Ending(LastFrame),
+}
+
+/// The frame that ends a DLC.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LastFrame {
+    /// DISC for an open DLC, which ends with the answer.
+    Disc,
+    /// DISC for a DLC that is not open yet, which ends with this frame.
+    Cancel,
+    /// DM for a DLC that the application rejects, which ends with this frame.
+    Reject,
 }
 
 /// An application-visible RFCOMM event.
@@ -377,6 +402,16 @@ impl<const N: usize> ByteQueue<N> {
 /// `MAX_DLCS` bounds the number of concurrent data channels, `TX_CAPACITY`
 /// bounds the bytes queued per DLC, `RX_BACKLOG` bounds the bytes waiting to be
 /// parsed from L2CAP, and `MAX_EVENTS` bounds the application event queue.
+///
+/// Frames wait in the receive backlog while the event queue is full, or while a
+/// command of the peer waits for room for its answer. A credit grant does not
+/// depend on the space that is left there. To hold all that a peer may send,
+/// `RX_BACKLOG` needs `initial_credits * (max_frame_size + 6)` bytes for every
+/// DLC that receives at the same time, and some more for commands. The default
+/// of 1,024 bytes is enough for one DLC with the default [`RfcommConfig`].
+/// An SDU that does not fit is dropped. [`Self::handle_core_event`] returns
+/// [`Error::NoResources`] then, [`RfcommEvent::Error`] reports it, and
+/// [`Self::rx_dropped`] counts it.
 pub struct RfcommSession<
     const MAX_DLCS: usize = 8,
     const TX_CAPACITY: usize = 1024,
@@ -389,6 +424,7 @@ pub struct RfcommSession<
     cid: Option<ChannelId>,
     role: Option<RfcommRole>,
     mux_state: MuxState,
+    mux_disc_waits: bool,
     mux_deadline: Option<Instant>,
     mux_retries: u8,
     peer_l2cap_mtu: u16,
@@ -774,7 +810,7 @@ mod tests {
         uih_frame(0, true, &info[..len])
     }
 
-    fn drain_actions(session: &mut RfcommSession<8, 256, 512, 8>) {
+    fn drain_actions<const E: usize>(session: &mut RfcommSession<8, 256, 512, E>) {
         while session.poll_action().is_some() {}
     }
 
@@ -791,8 +827,8 @@ mod tests {
     }
 
     /// Opens the multiplexer as the acceptor and drains the UA and events.
-    fn open_inbound_mux(
-        session: &mut RfcommSession<8, 256, 512, 8>,
+    fn open_inbound_mux<const E: usize>(
+        session: &mut RfcommSession<8, 256, 512, E>,
         conn: ConnHandle,
         cid: ChannelId,
     ) {
@@ -1048,12 +1084,9 @@ mod tests {
         while let Some(action) = from.poll_action() {
             if let L2capAction::Send { cid, data } = action {
                 let data = data.to_vec();
-                let event = Event::L2capData {
-                    handle: handle(1),
-                    cid,
-                    data: &data,
-                };
-                to.handle_core_event(Instant::ZERO, &event).unwrap();
+                receive(to, &data);
+                let ready = Event::L2capTxReady { cid };
+                from.handle_core_event(Instant::ZERO, &ready).unwrap();
                 frames += 1;
             }
         }
@@ -1128,15 +1161,99 @@ mod tests {
         (a, b)
     }
 
+    /// Two connected sessions whose credits do not limit a stream.
+    fn connected_with_many_credits() -> (Session, Session) {
+        connected(RfcommConfig {
+            initial_credits: 255,
+            ..config()
+        })
+    }
+
+    fn receive(session: &mut Session, data: &[u8]) {
+        let event = Event::L2capData {
+            handle: handle(1),
+            cid: channel(0x40),
+            data,
+        };
+        session.handle_core_event(Instant::ZERO, &event).unwrap();
+    }
+
+    /// Takes one frame of `session`, as an L2CAP channel with room for one SDU
+    /// does.
+    fn send_one(session: &mut Session) -> std::vec::Vec<u8> {
+        let Some(L2capAction::Send { cid, data }) = session.poll_action() else {
+            panic!("no frame is waiting");
+        };
+        let data = data.to_vec();
+        let ready = Event::L2capTxReady { cid };
+        session.handle_core_event(Instant::ZERO, &ready).unwrap();
+        data
+    }
+
+    /// Keeps the transmit buffer of DLCI 6 full.
+    fn fill(session: &mut Session) {
+        while session.tx_free(6) >= 127 {
+            session.send(6, &[0; 127]).unwrap();
+        }
+    }
+
+    /// Streams on DLCI 6 of `from`, whose frames leave one by one, and returns
+    /// the DLCIs that `from` and `to` opened meanwhile.
+    fn stream(
+        from: &mut Session,
+        to: &mut Session,
+        frames: usize,
+    ) -> (std::vec::Vec<u8>, std::vec::Vec<u8>) {
+        let (mut opened_from, mut opened_to) = (std::vec::Vec::new(), std::vec::Vec::new());
+        for _ in 0..frames {
+            fill(from);
+            receive(to, &send_one(from));
+            carry(to, from);
+            collect(from, &mut opened_from, &mut 0);
+            collect(to, &mut opened_to, &mut 0);
+        }
+        (opened_from, opened_to)
+    }
+
+    fn send_all(session: &mut Session) -> std::vec::Vec<std::vec::Vec<u8>> {
+        let mut frames = std::vec::Vec::new();
+        while session.has_action() {
+            frames.push(send_one(session));
+        }
+        frames
+    }
+
+    fn pn_with_credits(dlci: u8, flow_control: u8) -> Pn {
+        Pn {
+            dlci,
+            flow_control,
+            priority: 0,
+            ack_timer: 0,
+            max_frame_size: 127,
+            max_retransmissions: 0,
+            credits: 7,
+        }
+    }
+
+    fn msc_command(dlci: u8, signals: u8) -> std::vec::Vec<u8> {
+        let mut value = [0u8; Msc::LEN];
+        Msc { dlci, signals }.encode(&mut value);
+        let mut info = [0u8; 16];
+        let len = mcc::encode_info(&mut info, MccType::Msc, true, &value).unwrap();
+        uih_frame(0, true, &info[..len])
+    }
+
     #[test]
-    fn a_long_message_does_not_block_the_next_control_frame() {
+    fn a_long_message_does_not_block_the_next_frames() {
         let (mut a, mut b) = connected(RfcommConfig {
             max_frame_size: 512,
             ..config()
         });
         b.listen(Instant::ZERO, handle(1), server(4)).unwrap();
-        b.send(6, &[0; 1700]).unwrap();
-        settle(&mut a, &mut b);
+        for _ in 0..2 {
+            b.send(6, &[0; 1700]).unwrap();
+            assert_eq!(settle(&mut b, &mut a).1, 1700);
+        }
 
         a.connect(Instant::ZERO, handle(1), server(4)).unwrap();
         assert_eq!(settle(&mut a, &mut b).0, [8]);
@@ -1161,14 +1278,446 @@ mod tests {
             initial_credits: 8,
             ..config()
         });
-        // Eight frames of `b` fill its action queue, so there is no room for a
-        // grant while eight frames of `a` use up all the credits.
+        // Eight frames of `b` and three answers fill its action queue, so there
+        // is no room for a grant while eight frames of `a` use up all the
+        // credits.
         b.send(6, &[0; 8 * 127]).unwrap();
+        for _ in 0..3 {
+            receive(&mut b, &msc_command(6, mcc::DEFAULT_V24));
+        }
         a.send(6, &[0; 8 * 127]).unwrap();
         carry(&mut a, &mut b);
         assert_eq!(settle(&mut a, &mut b).1, 8 * 127);
 
         a.send(6, &[0; 8 * 127]).unwrap();
         assert_eq!(settle(&mut a, &mut b).1, 8 * 127);
+    }
+
+    #[test]
+    fn a_channel_opens_next_to_a_stream() {
+        for already_sent in 0..20 {
+            // The side that streams answers the peer.
+            let (mut a, mut b) = connected_with_many_credits();
+            b.listen(Instant::ZERO, handle(1), server(4)).unwrap();
+            stream(&mut b, &mut a, already_sent);
+            fill(&mut b);
+            a.connect(Instant::ZERO, handle(1), server(4)).unwrap();
+            carry(&mut a, &mut b);
+            assert_eq!(stream(&mut b, &mut a, 30).1, [8], "after {already_sent}");
+
+            // The side that streams asks the peer.
+            let (mut a, mut b) = connected_with_many_credits();
+            b.listen(Instant::ZERO, handle(1), server(4)).unwrap();
+            stream(&mut a, &mut b, already_sent);
+            fill(&mut a);
+            a.connect(Instant::ZERO, handle(1), server(4)).unwrap();
+            assert_eq!(stream(&mut a, &mut b, 30).0, [8], "after {already_sent}");
+        }
+    }
+
+    #[test]
+    fn channels_accepted_at_once_next_to_a_stream_all_open() {
+        let dlcis = [8u8, 10, 12, 14, 16];
+        for negotiated in [true, false] {
+            let (mut a, mut b) = connected_with_many_credits();
+            b.config.auto_accept = false;
+            for &dlci in &dlcis {
+                let server_channel = server(frame::server_channel(dlci));
+                b.listen(Instant::ZERO, handle(1), server_channel).unwrap();
+            }
+            fill(&mut b);
+            for &dlci in &dlcis {
+                if negotiated {
+                    let server_channel = server(frame::server_channel(dlci));
+                    a.connect(Instant::ZERO, handle(1), server_channel).unwrap();
+                    carry(&mut a, &mut b);
+                } else {
+                    let sabm = control_frame(dlci, true, frame::control(FrameType::Sabm, true));
+                    receive(&mut b, &sabm);
+                }
+            }
+            for &dlci in &dlcis {
+                b.accept(Instant::ZERO, dlci).unwrap();
+            }
+            let mut opened = std::vec::Vec::new();
+            if negotiated {
+                opened = stream(&mut b, &mut a, 60).0;
+            } else {
+                for _ in 0..60 {
+                    fill(&mut b);
+                    send_one(&mut b);
+                    collect(&mut b, &mut opened, &mut 0);
+                }
+            }
+            opened.sort_unstable();
+            assert_eq!(opened, dlcis, "negotiated: {negotiated}");
+        }
+    }
+
+    #[test]
+    fn a_stream_can_be_closed_at_any_time() {
+        for already_sent in 0..20 {
+            for whole in [false, true] {
+                let (mut a, mut b) = connected_with_many_credits();
+                stream(&mut b, &mut a, already_sent);
+                fill(&mut b);
+                if whole {
+                    b.disconnect(Instant::ZERO).unwrap();
+                } else {
+                    b.close(6).unwrap();
+                }
+                settle(&mut a, &mut b);
+                assert!(a.dlcs.is_empty() && b.dlcs.is_empty());
+            }
+        }
+    }
+
+    /// Leaves no room in the action queue of a session that has DLCI 6 open.
+    fn crowd(session: &mut Session) {
+        fill(session);
+        // Answers to the peer take the places that the data leaves free.
+        while session.has_room(1, 1) {
+            receive(session, &msc_command(6, mcc::DEFAULT_V24));
+        }
+    }
+
+    /// Sends everything and returns how many of the frames are like this.
+    fn count_sent(session: &mut Session, dlci: u8, frame_type: FrameType) -> usize {
+        let frames = send_all(session);
+        let headers = frames.iter().map(|bytes| frame::parse(bytes).unwrap().0);
+        headers
+            .filter(|frame| (frame.dlci, frame.frame_type) == (dlci, frame_type))
+            .count()
+    }
+
+    #[test]
+    fn what_finds_no_room_leaves_later() {
+        let now = Instant::ZERO;
+        let (mut a, mut b) = connected_with_many_credits();
+        crowd(&mut a);
+        let connect = |a: &mut Session| a.connect(now, handle(1), server(9));
+        connect(&mut a).unwrap();
+        assert_eq!(a.dlc_index(18), None);
+        assert_eq!(connect(&mut a), Err(Error::UnexpectedState));
+        send_all(&mut a);
+        assert!(a.dlc_index(18).is_some(), "it starts by itself");
+        crowd(&mut a);
+        assert_eq!(connect(&mut a), Err(Error::UnexpectedState));
+
+        // The peer opens the DLC while its DISC still waits.
+        send_all(&mut a);
+        let pn = pn_with_credits(18, mcc::PN_FLOW_CONTROL_RESPONSE);
+        receive(&mut a, &pn_frame(pn, false));
+        crowd(&mut a);
+        a.close(18).unwrap();
+        let ua = control_frame(18, false, frame::control(FrameType::Ua, true));
+        receive(&mut a, &ua);
+        assert_eq!(count_sent(&mut a, 18, FrameType::Disc), 1);
+        assert_eq!(a.dlc_index(18), None);
+
+        // The timer does not send a second DISC while the first one waits.
+        crowd(&mut a);
+        a.close(6).unwrap();
+        a.handle_timeout(a.next_deadline().unwrap());
+        assert_eq!(count_sent(&mut a, 6, FrameType::Disc), 1);
+        a.handle_timeout(a.next_deadline().unwrap());
+        assert_eq!(count_sent(&mut a, 6, FrameType::Disc), 1);
+
+        b.config.auto_accept = false;
+        b.listen(now, handle(1), server(4)).unwrap();
+        let pn = pn_with_credits(8, mcc::PN_FLOW_CONTROL_COMMAND);
+        receive(&mut b, &pn_frame(pn, true));
+        crowd(&mut b);
+        b.reject(now, 8).unwrap();
+        assert_eq!(count_sent(&mut b, 8, FrameType::Dm), 1);
+
+        crowd(&mut b);
+        b.disconnect(now).unwrap();
+        assert_eq!(count_sent(&mut b, 0, FrameType::Disc), 1);
+    }
+
+    #[test]
+    fn a_channel_opens_once_its_event_has_room() {
+        let (_, mut b) = connected_with_many_credits();
+        b.config.auto_accept = false;
+        b.listen(Instant::ZERO, handle(1), server(4)).unwrap();
+        let sabm = control_frame(8, true, frame::control(FrameType::Sabm, true));
+        receive(&mut b, &sabm);
+        while !b.events.is_full() {
+            receive(&mut b, &uih_frame(6, true, b"data"));
+        }
+        b.accept(Instant::ZERO, 8).unwrap();
+        assert_eq!(count_sent(&mut b, 8, FrameType::Ua), 0);
+        let mut opened = std::vec::Vec::new();
+        collect(&mut b, &mut opened, &mut 0);
+        assert_eq!(
+            (count_sent(&mut b, 8, FrameType::Ua), opened),
+            (1, [8].into())
+        );
+    }
+
+    #[test]
+    fn a_connect_without_room_changes_nothing() {
+        let mut a = Session::new(config()).unwrap();
+        let mut rejected = 0;
+        while a.queue_reject(channel(0x40), ConnectionResult::PsmNotSupported) == Ok(()) {
+            rejected += 1;
+        }
+        let connect = |a: &mut Session| a.connect(Instant::ZERO, handle(1), server(3));
+        assert_eq!(connect(&mut a), Err(Error::WouldBlock));
+        for _ in 0..rejected {
+            a.poll_action().unwrap();
+        }
+        connect(&mut a).unwrap();
+        assert!(matches!(a.poll_action(), Some(L2capAction::Connect { .. })));
+    }
+
+    /// Takes the events of `session` and returns the DLCIs that closed.
+    fn closed(session: &mut Session) -> std::vec::Vec<u8> {
+        let mut dlcis = std::vec::Vec::new();
+        for _ in 0..100 {
+            match session.poll_event() {
+                Some(RfcommEvent::Closed { dlci, .. }) => dlcis.push(dlci),
+                Some(_) => {}
+                None => return dlcis,
+            }
+        }
+        panic!("the events do not end");
+    }
+
+    #[test]
+    fn a_command_behind_the_end_of_the_multiplexer_is_dropped() {
+        let sabm = control_frame(8, true, frame::control(FrameType::Sabm, true));
+        let pn = pn_frame(pn_with_credits(8, mcc::PN_FLOW_CONTROL_COMMAND), true);
+        for (auto_accept, command) in [(true, &sabm), (false, &sabm), (false, &pn)] {
+            let (_, mut b) = connected_with_many_credits();
+            b.config.auto_accept = auto_accept;
+            b.listen(Instant::ZERO, handle(1), server(4)).unwrap();
+            // The DISC of the peer waits for room, and the command follows it.
+            crowd(&mut b);
+            let disc = control_frame(0, true, frame::control(FrameType::Disc, true));
+            receive(&mut b, &disc);
+            assert!(b.cid.is_some());
+            b.poll_action().unwrap();
+            b.poll_action().unwrap();
+            receive(&mut b, command);
+            assert!(b.cid.is_none());
+            assert_eq!(b.accept(Instant::ZERO, 8), Err(Error::NotFound));
+            assert_eq!(closed(&mut b), [0, 6]);
+            assert!(b.dlcs.is_empty());
+        }
+    }
+
+    #[test]
+    fn a_connect_that_waits_counts_as_a_dlc_and_can_be_closed() {
+        let now = Instant::ZERO;
+        let (mut a, _) = connected_with_many_credits();
+        crowd(&mut a);
+        // DLCI 6 is open, so seven more fit.
+        for server_channel in 4..11 {
+            a.connect(now, handle(1), server(server_channel)).unwrap();
+        }
+        let one_more = a.connect(now, handle(1), server(11));
+        assert_eq!(one_more, Err(Error::NoResources));
+
+        a.close(8).unwrap();
+        assert_eq!(closed(&mut a), [8]);
+        assert_eq!(a.close(8), Err(Error::NotFound));
+        send_all(&mut a);
+        assert!(a.dlc_index(8).is_none() && a.dlc_index(10).is_some());
+    }
+
+    #[test]
+    fn the_peer_cannot_take_the_dlc_of_a_connect_that_waits() {
+        let now = Instant::ZERO;
+        let (mut a, mut b) = sessions(config());
+        a.listen(now, handle(1), server(4)).unwrap();
+        b.listen(now, handle(1), server(3)).unwrap();
+        a.connect(now, handle(1), server(3)).unwrap();
+        open_l2cap(&mut a, &mut b);
+        settle(&mut a, &mut b);
+        crowd(&mut a);
+        for server_channel in 5..12 {
+            a.connect(now, handle(1), server(server_channel)).unwrap();
+        }
+        // A frame has left, and the peer is faster than `L2capTxReady`.
+        a.poll_action().unwrap();
+        let sabm = control_frame(9, false, frame::control(FrameType::Sabm, true));
+        receive(&mut a, &sabm);
+        assert_eq!(count_sent(&mut a, 9, FrameType::Dm), 1);
+        assert!((5..12).all(|server_channel| a.dlc_index(2 * server_channel).is_some()));
+    }
+
+    #[test]
+    fn an_accepted_channel_opens_while_data_keeps_the_events_full() {
+        let (_, mut b) = connected_with_many_credits();
+        b.config.auto_accept = false;
+        b.listen(Instant::ZERO, handle(1), server(4)).unwrap();
+        let sabm = control_frame(8, true, frame::control(FrameType::Sabm, true));
+        receive(&mut b, &sabm);
+        while !b.events.is_full() {
+            receive(&mut b, &uih_frame(6, true, b"data"));
+        }
+        b.accept(Instant::ZERO, 8).unwrap();
+        // The application takes one event for each frame that arrives.
+        let mut opened = false;
+        for _ in 0..60 {
+            receive(&mut b, &uih_frame(6, true, b"data"));
+            let event = b.poll_event();
+            opened |= matches!(event, Some(RfcommEvent::ChannelOpened { dlci: 8, .. }));
+        }
+        assert!(opened);
+    }
+
+    #[test]
+    fn an_answer_that_waits_for_room_does_not_stop_two_event_places() {
+        let now = Instant::ZERO;
+        let mut session = RfcommSession::<8, 256, 512, 2>::new(RfcommConfig {
+            auto_accept: false,
+            ..config()
+        })
+        .unwrap();
+        let feed = |session: &mut RfcommSession<8, 256, 512, 2>, data: &[u8]| {
+            let event = Event::L2capData {
+                handle: handle(1),
+                cid: channel(0x40),
+                data,
+            };
+            session.handle_core_event(now, &event).unwrap();
+        };
+        open_inbound_mux(&mut session, handle(1), channel(0x40));
+        session.listen(now, handle(1), server(4)).unwrap();
+        for dlci in [6, 8] {
+            feed(
+                &mut session,
+                &control_frame(dlci, true, frame::control(FrameType::Sabm, true)),
+            );
+            while session.poll_event().is_some() {}
+        }
+        session.accept(now, 6).unwrap();
+        drain_actions(&mut session);
+        while session.poll_event().is_some() {}
+
+        // Refused channels fill the action queue, so the answer has to wait.
+        for raw in 0..16 {
+            let request = Event::L2capChannelRequest {
+                handle: handle(1),
+                cid: channel(0x50 + raw),
+                psm: frame::PSM,
+            };
+            let _ = session.handle_core_event(now, &request);
+        }
+        session.accept(now, 8).unwrap();
+        drain_actions(&mut session);
+        let mut opened = false;
+        for _ in 0..4 {
+            feed(&mut session, &uih_frame(6, true, b"data"));
+            for _ in 0..4 {
+                let event = session.poll_event();
+                opened |= matches!(event, Some(RfcommEvent::ChannelOpened { dlci: 8, .. }));
+            }
+        }
+        assert!(opened);
+    }
+
+    #[test]
+    fn a_disc_does_not_wait_for_room_in_the_events() {
+        let (_, mut b) = connected_with_many_credits();
+        while !b.events.is_full() {
+            receive(&mut b, &uih_frame(6, true, b"data"));
+        }
+        b.close(6).unwrap();
+        assert_eq!(count_sent(&mut b, 6, FrameType::Disc), 1);
+    }
+
+    #[test]
+    fn status_commands_do_not_hold_back_data_next_to_a_stream() {
+        for already_sent in 0..20 {
+            let (mut a, mut b) = connected(RfcommConfig {
+                max_frame_size: 200,
+                ..config()
+            });
+            b.dlcs[0].tx_credits = 255;
+            stream(&mut b, &mut a, already_sent);
+            fill(&mut b);
+
+            // The peer reports its signals and uses all of its credits. That
+            // is more data than the receive backlog holds.
+            for _ in 0..3 {
+                receive(&mut b, &msc_command(6, mcc::DEFAULT_V24));
+            }
+            a.send(6, &[0; 7 * 200]).unwrap();
+            carry(&mut a, &mut b);
+            let mut received = 0;
+            collect(&mut b, &mut std::vec::Vec::new(), &mut received);
+            assert_eq!(received, 7 * 200, "after {already_sent}");
+        }
+    }
+
+    #[test]
+    fn the_backlog_holds_what_one_dlc_may_send() {
+        let (mut a, mut b) = connected(config());
+        // The application of `b` reads nothing until the credits run out.
+        let mut sent = 0;
+        while a.tx_is_empty(6) {
+            a.send(6, &[0; 127]).unwrap();
+            sent += 127;
+            carry(&mut a, &mut b);
+            carry(&mut b, &mut a);
+        }
+        assert_eq!(settle(&mut a, &mut b).1, sent);
+    }
+
+    #[test]
+    fn an_opening_channel_does_not_hold_back_data_next_to_a_stream() {
+        for already_sent in 9..20 {
+            let (mut a, mut b) = connected(RfcommConfig {
+                max_frame_size: 200,
+                ..config()
+            });
+            b.dlcs[0].tx_credits = 255;
+            b.listen(Instant::ZERO, handle(1), server(4)).unwrap();
+            fill(&mut b);
+            let pn = pn_with_credits(8, mcc::PN_FLOW_CONTROL_COMMAND);
+            receive(&mut b, &pn_frame(pn, true));
+            // The PN response leaves behind the data that was queued before it.
+            stream(&mut b, &mut a, already_sent);
+            fill(&mut b);
+
+            // The answers to the peer fit, so its data does not have to wait.
+            receive(&mut b, &msc_command(6, mcc::DEFAULT_V24));
+            let sabm = control_frame(8, true, frame::control(FrameType::Sabm, true));
+            receive(&mut b, &sabm);
+            a.send(6, &[0; 7 * 200]).unwrap();
+            carry(&mut a, &mut b);
+            let (mut opened, mut received) = (std::vec::Vec::new(), 0);
+            collect(&mut b, &mut opened, &mut received);
+            assert_eq!((opened, received), (std::vec![8], 7 * 200));
+        }
+    }
+
+    #[test]
+    fn a_peer_without_credits_can_stop_a_stream() {
+        let (_, mut b) = connected_with_many_credits();
+        b.close(6).unwrap();
+        receive(
+            &mut b,
+            &control_frame(6, false, frame::control(FrameType::Ua, true)),
+        );
+        // Without a PN command the channel opens without credits.
+        receive(
+            &mut b,
+            &control_frame(6, true, frame::control(FrameType::Sabm, true)),
+        );
+        fill(&mut b);
+        receive(&mut b, &msc_command(6, mcc::DEFAULT_V24 | mcc::V24_FC));
+        let mut data_frames = 0;
+        while b.has_action() {
+            fill(&mut b);
+            data_frames += usize::from(frame::parse(&send_one(&mut b)).unwrap().0.dlci == 6);
+            assert!(data_frames < 20, "the stream goes on");
+        }
+        receive(&mut b, &msc_command(6, mcc::DEFAULT_V24));
+        assert!(b.has_action(), "the stream does not resume");
     }
 }

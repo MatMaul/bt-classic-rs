@@ -59,41 +59,36 @@ impl<
             return Err(Error::UnexpectedState);
         }
         self.role = Some(RfcommRole::Initiator);
-        match self.mux_state {
-            MuxState::Open => self.start_dlc(server_channel.get()),
-            MuxState::Closed => {
-                if self.pending_outbound.contains(&server_channel.get()) {
-                    return Err(Error::UnexpectedState);
-                }
-                self.pending_outbound
-                    .push(server_channel.get())
-                    .map_err(|_| Error::NoResources)?;
-                self.mux_state = MuxState::WaitL2cap;
-                self.queue_connect()
-            }
-            MuxState::WaitL2cap => {
-                if self.pending_outbound.contains(&server_channel.get()) {
-                    return Err(Error::UnexpectedState);
-                }
-                self.pending_outbound
-                    .push(server_channel.get())
-                    .map_err(|_| Error::NoResources)?;
-                Ok(())
-            }
-            MuxState::Closing => Err(Error::UnexpectedState),
-            MuxState::WaitSabm | MuxState::WaitUa => {
-                if self.pending_outbound.contains(&server_channel.get()) {
-                    return Err(Error::UnexpectedState);
-                }
-                self.pending_outbound
-                    .push(server_channel.get())
-                    .map_err(|_| Error::NoResources)?;
-                Ok(())
-            }
+        let server_channel = server_channel.get();
+        let dlci = frame::dlci_for(server_channel, true);
+        if matches!(self.mux_state, MuxState::Closing)
+            || self.pending_outbound.contains(&server_channel)
+            || self.dlc_index(dlci).is_some()
+        {
+            return Err(Error::UnexpectedState);
         }
+        if self.dlcs_taken() {
+            return Err(Error::NoResources);
+        }
+        match self.mux_state {
+            MuxState::Open if self.has_room(1, MAX_CONTROL_FRAME) => {
+                return self.start_dlc(server_channel);
+            }
+            MuxState::Closed => {
+                self.queue_connect()?;
+                self.mux_state = MuxState::WaitL2cap;
+            }
+            _ => {}
+        }
+        self.pending_outbound
+            .push(server_channel)
+            .map_err(|_| Error::NoResources)
     }
 
     /// Accepts a DLC that was reported with [`RfcommEvent::Incoming`].
+    ///
+    /// The answer leaves as soon as there is room for it, and
+    /// [`RfcommEvent::ChannelOpened`] reports the open DLC.
     pub fn accept(&mut self, now: Instant, dlci: u8) -> Result<(), Error> {
         self.now = now;
         let index = self.dlc_index(dlci).ok_or(Error::NotFound)?;
@@ -113,23 +108,13 @@ impl<
         ) {
             return Err(Error::UnexpectedState);
         }
-        let handle = self.handle;
-        let dlci = self.dlcs[index].dlci;
         warn!(
             "rfcomm",
             "dlc rejected",
             u8("dlci", dlci),
             text("rejected by application")
         );
-        self.send_control(dlci, FrameType::Dm, true, self.response_bit())?;
-        let _ = self.dlcs.remove(index);
-        if let Some(handle) = handle {
-            self.emit(EventMeta::Closed {
-                handle,
-                dlci,
-                reason: Status::REJECTED_DUE_TO_LIMITED_RESOURCES,
-            });
-        }
+        self.end_dlc(index, LastFrame::Reject);
         Ok(())
     }
 
@@ -214,38 +199,39 @@ impl<
         }
     }
 
-    /// Closes a DLC.
+    /// Closes a DLC and discards its data that has no frame yet.
+    ///
+    /// [`RfcommEvent::Closed`] reports the end. A [`Self::connect`] that has
+    /// not started yet is taken back.
     ///
     /// The session uses the most recent `now` supplied by another call.
     pub fn close(&mut self, dlci: u8) -> Result<(), Error> {
-        let index = self.dlc_index(dlci).ok_or(Error::NotFound)?;
+        let Some(index) = self.dlc_index(dlci) else {
+            return self.cancel_connect(dlci);
+        };
         match self.dlcs[index].state {
-            DlcState::Incoming => {
-                self.reject(self.now, dlci)?;
-            }
+            DlcState::Incoming => return self.reject(self.now, dlci),
             DlcState::WaitPnResponse | DlcState::WaitSabm | DlcState::WaitUa => {
-                let handle = self.handle;
-                let dlci = self.dlcs[index].dlci;
-                self.send_control(dlci, FrameType::Disc, true, self.command_bit())?;
-                let _ = self.dlcs.remove(index);
-                if let Some(handle) = handle {
-                    self.emit(EventMeta::Closed {
-                        handle,
-                        dlci,
-                        reason: Status::CONNECTION_TERMINATED_BY_LOCAL_HOST,
-                    });
-                }
+                self.end_dlc(index, LastFrame::Cancel);
             }
-            DlcState::Open => {
-                self.dlcs[index].state = DlcState::Closing;
-                self.dlcs[index].tx.clear();
-                self.dlcs[index].retries = 0;
-                self.dlcs[index].deadline =
-                    Some(self.now.wrapping_add(self.config.response_timeout));
-                let dlci = self.dlcs[index].dlci;
-                self.send_control(dlci, FrameType::Disc, true, self.command_bit())?;
-            }
-            DlcState::Closing => {}
+            DlcState::Open => self.end_dlc(index, LastFrame::Disc),
+            DlcState::Closing | DlcState::Ending(_) => {}
+        }
+        Ok(())
+    }
+
+    /// Takes back a [`Self::connect`] that has not started yet.
+    fn cancel_connect(&mut self, dlci: u8) -> Result<(), Error> {
+        let waiting = |&server_channel: &u8| frame::dlci_for(server_channel, true) == dlci;
+        let position = self.pending_outbound.iter().position(waiting);
+        let position = position.ok_or(Error::NotFound)?;
+        let _ = self.pending_outbound.remove(position);
+        if let Some(handle) = self.handle {
+            self.emit(EventMeta::Closed {
+                handle,
+                dlci,
+                reason: Status::CONNECTION_TERMINATED_BY_LOCAL_HOST,
+            });
         }
         Ok(())
     }
@@ -267,12 +253,12 @@ impl<
         };
         match self.mux_state {
             MuxState::Open => {
-                self.send_control(0, FrameType::Disc, true, self.command_bit())?;
+                self.close_all(Status::CONNECTION_TERMINATED_BY_LOCAL_HOST);
                 self.mux_state = MuxState::Closing;
                 self.mux_deadline = Some(now.wrapping_add(self.config.response_timeout));
                 self.mux_retries = 0;
-                let reason = Status::CONNECTION_TERMINATED_BY_LOCAL_HOST;
-                self.close_all(reason);
+                self.mux_disc_waits = true;
+                self.send_deferred();
                 Ok(())
             }
             MuxState::Closed => {

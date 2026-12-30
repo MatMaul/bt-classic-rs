@@ -9,13 +9,55 @@ impl<
     const MAX_EVENTS: usize,
 > RfcommSession<MAX_DLCS, TX_CAPACITY, RX_BACKLOG, MAX_EVENTS>
 {
+    /// Sends what had to wait for room: the answers to accepted DLCs and the
+    /// frames that end a DLC or the multiplexer.
+    pub(super) fn send_deferred(&mut self) {
+        if self.mux_disc_waits {
+            let disc = self.send_control(0, FrameType::Disc, true, self.command_bit());
+            self.mux_disc_waits = disc.is_err();
+        }
+        for index in (0..self.dlcs.len()).rev() {
+            if self.dlcs[index].accepted
+                && let Err(error) = self.accept_dlc(index)
+            {
+                self.emit(EventMeta::Error(error));
+            }
+            // Cancel and Reject end the DLC with their frame, and `Closed`
+            // needs a place for that.
+            if let DlcState::Ending(last_frame) = self.dlcs[index].state
+                && (last_frame == LastFrame::Disc || !self.events.is_full())
+            {
+                self.send_last_frame(index, last_frame);
+            }
+        }
+    }
+
+    fn send_last_frame(&mut self, index: usize, last_frame: LastFrame) {
+        let dlci = self.dlcs[index].dlci;
+        let (frame_type, command) = match last_frame {
+            LastFrame::Disc | LastFrame::Cancel => (FrameType::Disc, self.command_bit()),
+            LastFrame::Reject => (FrameType::Dm, self.response_bit()),
+        };
+        if self.send_control(dlci, frame_type, true, command).is_err() {
+            return;
+        }
+        match last_frame {
+            LastFrame::Disc => self.dlcs[index].state = DlcState::Closing,
+            LastFrame::Cancel => {
+                self.finish_close(index, Status::CONNECTION_TERMINATED_BY_LOCAL_HOST);
+            }
+            LastFrame::Reject => {
+                self.finish_close(index, Status::REJECTED_DUE_TO_LIMITED_RESOURCES);
+            }
+        }
+    }
+
     pub(super) fn start_pending_outbound(&mut self) {
         if !matches!(self.mux_state, MuxState::Open) {
             return;
         }
         while let Some(server_channel) = self.pending_outbound.pop() {
-            if self.actions.is_full() || self.action_data_len + MAX_CONTROL_FRAME > ACTION_DATA_LEN
-            {
+            if !self.has_room(1, MAX_CONTROL_FRAME) {
                 debug!(
                     "rfcomm",
                     "dlc start deferred",
@@ -138,8 +180,27 @@ impl<
         self.send_control(dlci, FrameType::Ua, true, self.response_bit())
     }
 
+    /// Answers a DLC that the application accepted.
+    ///
+    /// The answer goes out as a whole. Without room for all of it the DLC stays
+    /// as it is, and [`Self::send_deferred`] tries again later.
     pub(super) fn accept_dlc(&mut self, index: usize) -> Result<(), Error> {
         if self.dlcs[index].state != DlcState::Incoming {
+            return Ok(());
+        }
+        self.dlcs[index].accepted = true;
+        // A PN response, and a UA with an MSC command.
+        let frames = usize::from(self.dlcs[index].peer_pn.is_some())
+            + 2 * usize::from(self.dlcs[index].sabm_received);
+        // The answer can bring two events, the credits and the open DLC.
+        let events_fit = self.events.is_empty() || self.events.len() + 2 <= MAX_EVENTS;
+        if !events_fit || !self.has_room(frames, frames * MAX_CONTROL_FRAME) {
+            debug!(
+                "rfcomm",
+                "dlc answer deferred",
+                u8("dlci", self.dlcs[index].dlci),
+                text("queue full")
+            );
             return Ok(());
         }
         debug!(
@@ -148,7 +209,15 @@ impl<
             u8("dlci", self.dlcs[index].dlci),
             bool("pn_received", self.dlcs[index].peer_pn.is_some())
         );
-        self.dlcs[index].accepted = true;
+        let answered = self.answer_dlc(index);
+        if answered.is_err() {
+            // The caller has the error, so nothing may try again by itself.
+            self.dlcs[index].accepted = false;
+        }
+        answered
+    }
+
+    fn answer_dlc(&mut self, index: usize) -> Result<(), Error> {
         if let Some(pn) = self.dlcs[index].peer_pn {
             self.apply_pn(index, pn);
             self.dlcs[index].rx_credits = if self.dlcs[index].credit_based {

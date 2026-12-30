@@ -61,13 +61,8 @@ impl<
                     );
                     if self.mux_retries < self.config.max_retries {
                         self.mux_retries = self.mux_retries.saturating_add(1);
-                        if self
-                            .send_control(0, FrameType::Disc, true, self.command_bit())
-                            .is_ok()
-                        {
-                            self.mux_deadline =
-                                Some(now.wrapping_add(self.config.response_timeout));
-                        }
+                        self.mux_deadline = Some(now.wrapping_add(self.config.response_timeout));
+                        self.mux_disc_waits = true;
                     } else {
                         self.abort_mux(Status::CONNECTION_TIMEOUT);
                     }
@@ -91,7 +86,7 @@ impl<
                     DlcState::WaitPnResponse => "pn",
                     DlcState::WaitSabm => "pn response",
                     DlcState::WaitUa => "sabm",
-                    DlcState::Closing => "disc",
+                    DlcState::Closing | DlcState::Ending(_) => "disc",
                     DlcState::Incoming | DlcState::Open => "idle",
                 });
                 line.dec("retry", u32::from(self.dlcs[index].retries));
@@ -127,13 +122,14 @@ impl<
                         self.abort_dlc(index, Status::CONNECTION_TIMEOUT);
                     }
                 }
-                DlcState::Closing => {
+                DlcState::Closing | DlcState::Ending(_) => {
                     if self.dlcs[index].retries < self.config.max_retries {
                         self.dlcs[index].retries = self.dlcs[index].retries.saturating_add(1);
                         self.dlcs[index].deadline =
                             Some(now.wrapping_add(self.config.response_timeout));
-                        let dlci = self.dlcs[index].dlci;
-                        let _ = self.send_control(dlci, FrameType::Disc, true, self.command_bit());
+                        if self.dlcs[index].state == DlcState::Closing {
+                            self.dlcs[index].state = DlcState::Ending(LastFrame::Disc);
+                        }
                     } else {
                         self.finish_close(index, Status::CONNECTION_TIMEOUT);
                     }
@@ -144,6 +140,7 @@ impl<
             }
         }
 
+        self.send_deferred();
         self.start_pending_outbound();
         self.pump_tx();
         self.pump_rx();
@@ -197,6 +194,7 @@ impl<
     pub fn poll_event(&mut self) -> Option<RfcommEvent<'_>> {
         self.pump_rx();
         let event = self.events.pop_front()?;
+        self.send_deferred();
         Some(match event {
             EventMeta::Connected { handle, dlci } => RfcommEvent::Connected { handle, dlci },
             EventMeta::Incoming {
@@ -300,6 +298,7 @@ impl<
             }
             L2capEvent::TxReady { cid } => {
                 if self.cid == Some(cid) {
+                    self.send_deferred();
                     self.start_pending_outbound();
                     self.pump_tx();
                 }

@@ -60,7 +60,7 @@ impl<
                 self.send_control(frame.dlci, FrameType::Dm, true, self.response_bit())?;
                 return Ok(());
             }
-            if self.dlcs.len() >= MAX_DLCS {
+            if self.dlcs_taken() {
                 warn!(
                     "rfcomm",
                     "dlc rejected",
@@ -91,8 +91,7 @@ impl<
         match self.dlcs[index].state {
             DlcState::Incoming => {
                 if self.dlcs[index].accepted {
-                    self.send_ua(index)?;
-                    self.open_dlc(index)?;
+                    self.accept_dlc(index)?;
                 }
             }
             DlcState::WaitPnResponse => {
@@ -121,7 +120,7 @@ impl<
             DlcState::Open => {
                 self.send_ua(index)?;
             }
-            DlcState::Closing => {
+            DlcState::Closing | DlcState::Ending(_) => {
                 warn!(
                     "rfcomm",
                     "sabm during close",
@@ -164,7 +163,7 @@ impl<
             DlcState::Closing => {
                 self.finish_close(index, Status::CONNECTION_TERMINATED_BY_LOCAL_HOST);
             }
-            DlcState::Incoming | DlcState::WaitPnResponse | DlcState::WaitSabm | DlcState::Open => {
+            _ => {
                 debug!(
                     "rfcomm",
                     "unexpected ua",
@@ -224,7 +223,10 @@ impl<
             return Ok(());
         };
         self.send_control(frame.dlci, FrameType::Ua, true, self.response_bit())?;
-        let reason = if matches!(self.dlcs[index].state, DlcState::Closing) {
+        let reason = if matches!(
+            self.dlcs[index].state,
+            DlcState::Closing | DlcState::Ending(_)
+        ) {
             Status::CONNECTION_TERMINATED_BY_LOCAL_HOST
         } else {
             Status::REMOTE_USER_TERMINATED_CONNECTION
@@ -310,7 +312,7 @@ impl<
                     self.send_control(pn.dlci, FrameType::Dm, true, self.response_bit())?;
                     return Ok(());
                 }
-                if self.dlcs.len() >= MAX_DLCS {
+                if self.dlcs_taken() {
                     warn!(
                         "rfcomm",
                         "dlc rejected",
@@ -353,7 +355,7 @@ impl<
                             self.apply_pn(index, pn);
                             self.send_pn_response(index)?;
                         }
-                        DlcState::WaitUa | DlcState::Closing => {}
+                        DlcState::WaitUa | DlcState::Closing | DlcState::Ending(_) => {}
                     }
                 } else if matches!(self.dlcs[index].state, DlcState::WaitPnResponse) {
                     self.apply_pn(index, pn);
@@ -453,6 +455,10 @@ impl<
             self.send_control(frame.dlci, FrameType::Dm, true, self.response_bit())?;
             return Ok(());
         };
+        if let DlcState::Closing | DlcState::Ending(_) = self.dlcs[index].state {
+            // The peer has not seen the DISC yet.
+            return Ok(());
+        }
         if self.dlcs[index].state != DlcState::Open {
             warn!(
                 "rfcomm",
