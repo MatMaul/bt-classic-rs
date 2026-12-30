@@ -921,6 +921,9 @@ impl<const PACKET: usize, const BODY: usize, const EVENTS: usize, const OUT: usi
     }
 
     fn handle_request(&mut self, message: Message<'_>, opcode: RequestOpcode) -> Result<(), Error> {
+        // The peer took its turn, so a response is owed again whatever the
+        // request is: `ABORT` and `DISCONNECT` may follow a `Continue` too.
+        self.server_continue_pending = false;
         let (operation, skip) = match opcode {
             RequestOpcode::Disconnect => {
                 let mut body: Vec<u8, BODY> = Vec::new();
@@ -987,7 +990,6 @@ impl<const PACKET: usize, const BODY: usize, const EVENTS: usize, const OUT: usi
             ObexOperation::Get { .. } | ObexOperation::Put { .. }
         ) {
             self.update_server_srm(&headers);
-            self.server_continue_pending = false;
         }
 
         let Some(link_id) = self.link_id else {
@@ -1464,6 +1466,61 @@ mod tests {
         let message = Message::parse(packet).unwrap();
         assert_eq!(message.request_opcode(), RequestOpcode::Connect);
         assert_eq!(message.connect_params().unwrap().max_packet, 64);
+    }
+
+    /// Every request a peer may send instead of the next `GET` packet.
+    #[test]
+    fn server_answers_abort_and_disconnect_after_a_continue() {
+        for opcode in [packet::opcode::ABORT, packet::opcode::DISCONNECT] {
+            let mut session = connected_server();
+            let mut buffer = [0u8; 64];
+            let mut writer = PacketWriter::request(&mut buffer, packet::opcode::GET_FINAL).unwrap();
+            writer.add_type(b"x-bt/phonebook").unwrap();
+            let get = writer.finish().unwrap();
+            session.received(Instant::ZERO, get).unwrap();
+            session
+                .respond(
+                    Instant::ZERO,
+                    ResponseCode::Continue,
+                    None,
+                    None,
+                    b"part",
+                    false,
+                )
+                .unwrap();
+            session.poll_packet().unwrap();
+            while session.poll_event().is_some() {}
+
+            let mut buffer = [0u8; 8];
+            let request = PacketWriter::request(&mut buffer, opcode)
+                .unwrap()
+                .finish()
+                .unwrap()
+                .to_vec();
+            session.received(Instant::ZERO, &request).unwrap();
+            if opcode == packet::opcode::ABORT {
+                assert!(matches!(
+                    session.poll_event(),
+                    Some(ObexEvent::Request {
+                        request: ObexRequest {
+                            operation: ObexOperation::Abort,
+                            ..
+                        },
+                        ..
+                    })
+                ));
+                session
+                    .respond_error(Instant::ZERO, ResponseCode::Success)
+                    .unwrap();
+            }
+            let answer = Message::parse(session.poll_packet().unwrap()).unwrap();
+            assert!(answer.response_code().is_success(), "opcode {opcode:#04x}");
+            session.poll_packet();
+            assert_eq!(
+                session.take_disconnect(),
+                opcode == packet::opcode::DISCONNECT
+            );
+        }
     }
 
     #[test]
