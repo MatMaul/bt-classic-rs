@@ -43,6 +43,13 @@ impl<'a, const SCO_PACKET: usize, const EVENTS: usize> Engine<'a, SCO_PACKET, EV
         if self.addr.is_some() && self.addr != Some(addr) {
             return Ok(());
         }
+        if !self.security_satisfied() {
+            warn!("hsp", "audio request rejected", text("link security"));
+            return self.push_control(ControlAction::Reject {
+                handle,
+                reason: HostRejectReason::REJECTED_DUE_TO_SECURITY_REASONS,
+            });
+        }
         if !self.config.accept_sco || self.sco_handle.is_some() || self.sco_pending {
             warn!(
                 "hsp",

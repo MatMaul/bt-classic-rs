@@ -213,6 +213,9 @@ accepts an optional `name: b"..."` override; `SERVICE_NAME` and
   path, and do not remove the gateway's own advertisement: a unit that needs
   the Audio Gateway's list keeps its narrowband audio path and plays noise
   when the host then sends mSBC frames over a transparent eSCO link.
+- **Incoming audio and security:** a peer can ask for the audio link without
+  opening RFCOMM. With `security` set, HFP and HSP refuse the request until the
+  link satisfies it, so an unpaired device cannot listen to the microphone.
 - **HFP incoming eSCO:** when accepting an incoming eSCO request, use the codec
   selected by the `+BCS`/`AT+BCS` exchange. Re-deriving it from the peer's
   advertised codec list falls back to CVSD after a successful mSBC negotiation.

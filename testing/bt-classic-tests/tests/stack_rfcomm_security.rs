@@ -1,21 +1,22 @@
 //! The security requirement of a standalone RFCOMM server applies to every
-//! ACL link, whatever handle the controller assigns to it.
+//! ACL link, whatever handle the controller assigns to it, and to the audio link
+//! of a call as well.
 
 mod support;
 
 use bt_classic_core::{
-    ActionSource, DefaultHost, EncryptionEnabled, Event, ListeningProfile, OwnerId, PendingActions,
-    SecurityRequirements, drive,
+    ActionSource, DefaultHost, EncryptionEnabled, Event, HostConfig, ListeningProfile, OwnerId,
+    PendingActions, SecurityRequirements, drive,
 };
 use bt_classic_hfp::{DefaultHfpAudioGateway, DefaultHfpHandsFree, HfpConfig};
 use bt_classic_hsp::{DefaultHspAudioGateway, DefaultHspHeadset, HspConfig};
 use bt_classic_rfcomm::ServerChannel;
 use bt_classic_spp::{DefaultSpp, SppConfig};
 use bt_classic_tests::support::pcm::{pcm_i16, pcm_u8};
-use bt_core::{BdAddr, ConnHandle, Instant, PbFlag, Role, Status};
+use bt_core::{BdAddr, ClassOfDevice, ConnHandle, Instant, PbFlag, Role, Status};
 use support::{
     fake_controller::FakeController,
-    stack::{PEER_A, establish_link, initialized, l2cap_pdu, signal_command},
+    stack::{PEER_A, establish_link, initialized_with, l2cap_pdu, signal_command},
 };
 
 const RFCOMM_PSM: u16 = 0x0003;
@@ -47,7 +48,11 @@ struct Server<F> {
 impl<F: ListeningProfile + ActionSource> Server<F> {
     fn new(mut facade: F) -> Self {
         let controller = FakeController::default();
-        let mut host = initialized(&controller, NOW);
+        let config = HostConfig {
+            accept_incoming_sco: true,
+            ..HostConfig::default()
+        };
+        let mut host = initialized_with(&controller, config, NOW);
         assert!(facade.register(&mut host, OwnerId::UNOWNED).is_ok());
         assert!(facade.listen(NOW).is_ok());
         Self {
@@ -59,11 +64,15 @@ impl<F: ListeningProfile + ActionSource> Server<F> {
         }
     }
 
-    fn link_up(&mut self, handle: ConnHandle) {
-        // Each device has its own address.
+    /// Each device has its own address.
+    fn addr(handle: ConnHandle) -> BdAddr {
         let mut raw = PEER_A.octets();
         raw[0] ^= handle.raw() as u8;
-        let addr = BdAddr::new(raw);
+        BdAddr::new(raw)
+    }
+
+    fn link_up(&mut self, handle: ConnHandle) {
+        let addr = Self::addr(handle);
         establish_link(&mut self.host, &self.controller, NOW, handle, addr);
         // `establish_link` consumes the events of the host.
         let connected = Event::Connected {
@@ -134,6 +143,30 @@ impl<F: ListeningProfile + ActionSource> Server<F> {
         let result = result.expect("the request was not answered");
         assert_ne!(result, 0x0001, "the request was left pending");
         result == 0
+    }
+}
+
+impl<F: ListeningProfile + ActionSource> Server<F> {
+    /// Requests an eSCO link and returns whether the server accepts it.
+    fn accepts_audio(&mut self, handle: ConnHandle) -> bool {
+        const ESCO: u8 = 2;
+        let class = ClassOfDevice::UNSPECIFIED;
+        let addr = Self::addr(handle);
+        let (host, controller) = (&mut self.host, &self.controller);
+        controller.connection_request(host, NOW, addr, class, ESCO);
+        self.service();
+        let answers: Vec<_> = self
+            .controller
+            .poll_commands(&mut self.host)
+            .iter()
+            .filter_map(|command| match command.opcode {
+                0x0429 | 0x043e => Some(true),
+                0x042a => Some(false),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(answers.len(), 1, "the request needs one answer");
+        answers[0]
     }
 }
 
@@ -263,4 +296,31 @@ fn the_security_of_another_link_does_not_count() {
     secures_a_link_next_to_another("HFP hands-free", hfp_hands_free(required()));
     secures_a_link_next_to_another("HSP gateway", hsp_gateway(required()));
     secures_a_link_next_to_another("HSP headset", hsp_headset(required()));
+}
+
+/// A device can ask for the audio link without opening RFCOMM first.
+fn secures_audio<F: ListeningProfile + ActionSource>(name: &str, facade: impl Fn() -> F) {
+    let handle = ConnHandle::new(1).unwrap();
+    let mut server = Server::new(facade());
+    server.link_up(handle);
+    assert!(
+        !server.accepts_audio(handle),
+        "{name}: audio without security"
+    );
+
+    let mut server = Server::new(facade());
+    server.link_up(handle);
+    server.secure(handle);
+    assert!(
+        server.accepts_audio(handle),
+        "{name}: no audio with security"
+    );
+}
+
+#[test]
+fn incoming_audio_needs_the_security_of_the_profile() {
+    secures_audio("HFP gateway", || hfp_gateway(required()));
+    secures_audio("HFP hands-free", || hfp_hands_free(required()));
+    secures_audio("HSP gateway", || hsp_gateway(required()));
+    secures_audio("HSP headset", || hsp_headset(required()));
 }

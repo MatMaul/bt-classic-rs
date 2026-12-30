@@ -296,7 +296,8 @@ pub struct HfpConfig {
     pub sco_cvsd: ScoParams,
     /// SCO/eSCO parameters used for an mSBC audio link.
     pub sco_msbc: ScoParams,
-    /// Link security required before SDP or RFCOMM starts.
+    /// Link security required before SDP or RFCOMM starts, and before an incoming
+    /// audio link is accepted.
     pub security: Option<SecurityRequirements>,
     /// RFCOMM server channel advertised by an Audio Gateway.
     pub server_channel: ServerChannel,
