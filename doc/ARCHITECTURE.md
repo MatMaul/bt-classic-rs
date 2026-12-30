@@ -457,17 +457,24 @@ selects between controller input and the earliest core/profile deadline.
 
 ```text
 loop {
-    drain stack events -> Application::handle_event
-    Application::service(now, &mut stack)        // apply profile actions
-    write poll_command / poll_acl / poll_sco
-    if Application::finished { return }
-    select {
-        packet = transport.read()                => ingest packet
-        _ = timer(earliest(core, profile))       => handle_timeout(now)
+    read = transport.read()                          // one per packet
+    packet = loop {
+        drain stack events -> Application::handle_event
+        Application::service(now, &mut stack)        // apply profile actions
+        write poll_command / poll_acl / poll_sco
+        if Application::finished { return }
+        select {
+            packet = &mut read                       => break packet
+            _ = timer(earliest(core, profile))       => handle_timeout(now)
+        }
     }
+    ingest packet
 }
 ```
 
+- A deadline must not drop the read. A byte-stream transport (H4 over a UART)
+  takes one packet from the line in several steps, and a dropped read loses the
+  octets it already has. A custom loop has to keep it in flight as well.
 - Pass `now` consistently from `embassy_time`; core instants are microseconds.
 - `poll_acl`/`poll_sco` borrow the runner buffers; each packet is written before
   the next poll.

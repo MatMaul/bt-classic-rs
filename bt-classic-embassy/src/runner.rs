@@ -6,6 +6,8 @@
 //! [`Application::handle_event`], [`Application::handle_timeout`], and
 //! [`Application::service`], so profiles stay unchanged.
 
+use core::pin::pin;
+
 use bt_core::{debug, info, warn};
 
 use bt_classic_core::{
@@ -538,6 +540,11 @@ pub trait BufferSet {
     fn acl(&mut self) -> &mut [u8];
     /// Scratch buffer for one outbound synchronous packet.
     fn sco(&mut self) -> &mut [u8];
+    /// Borrows all four buffers at once: receive, command, ACL, synchronous.
+    ///
+    /// The async runner keeps one read in flight while it writes, so it needs
+    /// the receive buffer and the outbound buffers at the same time.
+    fn split(&mut self) -> [&mut [u8]; 4];
 }
 
 /// Fixed runner buffers.
@@ -631,6 +638,15 @@ impl<const RX: usize, const COMMAND: usize, const ACL: usize, const SCO: usize> 
 
     fn sco(&mut self) -> &mut [u8] {
         &mut self.sco
+    }
+
+    fn split(&mut self) -> [&mut [u8]; 4] {
+        [
+            &mut self.rx,
+            &mut self.command,
+            &mut self.acl,
+            &mut self.sco,
+        ]
     }
 }
 
@@ -727,6 +743,9 @@ where
 {
     /// Runs until the transport fails, the host rejects an action, or
     /// [`Application::finished`] returns `true`.
+    ///
+    /// Dropping the future also drops the read it has in flight. A byte-stream
+    /// transport, such as H4 over a UART, can lose part of a packet that way.
     pub async fn run(&mut self) -> Result<(), Error<T::Error>> {
         let Self {
             host,
@@ -768,129 +787,127 @@ where
         // never clears it cannot busy-poll or starve controller input.
         let mut serviced_app_deadline: Option<u64> = None;
 
+        let [rx, command_buffer, acl_buffer, sco_buffer] = buffers.split();
+
         loop {
-            now = core_now();
-            while let Some(event) = host.poll_routed_event() {
-                app.handle_event(now, event);
-            }
-            app.service(now, host).map_err(Error::Host)?;
-            let mut applied_action = false;
-            while let Some(action) = app.poll_host_action() {
-                apply_host_action(host, action).map_err(Error::Host)?;
-                applied_action = true;
-            }
+            // One read per controller packet, kept across every pass of the
+            // inner loop. A byte-stream transport (H4) reads a packet in several
+            // steps, so dropping its future when a timer fires would lose the
+            // bytes already taken from the stream.
+            let mut read = pin!(transport.read::<ControllerToHostPacket>(&mut *rx));
 
-            while let Some(command) = host.poll_command() {
-                let len = command.encode(buffers.command()).map_err(Error::Host)?;
-                let packet = RawCommand {
-                    data: &buffers.command()[..len],
-                };
-                transport.write(&packet).await.map_err(Error::Transport)?;
-            }
-
-            while let Some(tx) = host.poll_acl(buffers.acl()) {
-                let packet = RawAcl {
-                    handle: tx.handle,
-                    pb: tx.pb,
-                    data: tx.data,
-                };
-                transport.write(&packet).await.map_err(Error::Transport)?;
-            }
-
-            while let Some(tx) = host.poll_sco(buffers.sco()) {
-                let packet = RawSync {
-                    handle: tx.header.handle,
-                    packet_status: tx.header.packet_status.to_bits(),
-                    data: tx.data,
-                };
-                transport.write(&packet).await.map_err(Error::Transport)?;
-            }
-
-            if app.finished() {
-                info!("runner", "application finished");
-                return Ok(());
-            }
-
-            // A host action can queue an application event without producing
-            // an HCI command. Re-run the loop so the event is delivered before
-            // waiting on the transport, which would otherwise block forever
-            // when no deadline is pending.
-            if applied_action {
-                continue;
-            }
-
-            now = core_now();
-            let app_deadline = app.next_deadline();
-            let app_already_serviced = app_deadline.is_some_and(|deadline| {
-                Instant::reached(now, deadline)
-                    && serviced_app_deadline == Some(deadline.as_micros())
-            });
-            let pending_app = if app_already_serviced {
-                None
-            } else {
-                app_deadline
-            };
-            let deadline = bt_core::earliest([host.next_deadline(), pending_app]);
-
-            // How long to wait for controller input. `None` waits indefinitely.
-            let wait = match deadline {
-                Some(deadline) if Instant::reached(now, deadline) => {
-                    debug!(
-                        "runner",
-                        "timer due",
-                        dec("now_us", now.as_micros().min(u64::from(u32::MAX)) as u32)
-                    );
-                    host.handle_timeout(now);
-                    app.handle_timeout(now);
-                    // Remember which application deadline this pass serviced so
-                    // an unchanged due one is not handled again.
-                    serviced_app_deadline = app_deadline.map(Instant::as_micros);
-                    let now = core_now();
-                    match wait_after_timeout(now, host.next_deadline(), app.next_deadline()) {
-                        NextWait::Pass => continue,
-                        NextWait::Indefinite => None,
-                        NextWait::BoundedPoll => {
-                            warn!(
-                                "runner",
-                                "deadline not cleared",
-                                text("polling input at the bounded rate")
-                            );
-                            Some(SELF_DEADLINE_WAIT_MICROS)
-                        }
-                    }
+            let result = loop {
+                now = core_now();
+                while let Some(event) = host.poll_routed_event() {
+                    app.handle_event(now, event);
                 }
-                Some(deadline) => Some(deadline.as_micros().wrapping_sub(now.as_micros())),
-                None => None,
-            };
+                app.service(now, host).map_err(Error::Host)?;
+                let mut applied_action = false;
+                while let Some(action) = app.poll_host_action() {
+                    apply_host_action(host, action).map_err(Error::Host)?;
+                    applied_action = true;
+                }
 
-            match wait {
-                Some(wait) => {
-                    let read = transport.read::<ControllerToHostPacket>(buffers.rx());
-                    match select(read, Timer::after_micros(wait)).await {
-                        Either::First(result) => {
-                            let packet = result.map_err(Error::Transport)?;
-                            let now = core_now();
-                            if let Err(error) = ingest_controller_packet(host, now, packet) {
-                                app.handle_core_error(error);
+                while let Some(command) = host.poll_command() {
+                    let len = command.encode(command_buffer).map_err(Error::Host)?;
+                    let packet = RawCommand {
+                        data: &command_buffer[..len],
+                    };
+                    transport.write(&packet).await.map_err(Error::Transport)?;
+                }
+
+                while let Some(tx) = host.poll_acl(acl_buffer) {
+                    let packet = RawAcl {
+                        handle: tx.handle,
+                        pb: tx.pb,
+                        data: tx.data,
+                    };
+                    transport.write(&packet).await.map_err(Error::Transport)?;
+                }
+
+                while let Some(tx) = host.poll_sco(sco_buffer) {
+                    let packet = RawSync {
+                        handle: tx.header.handle,
+                        packet_status: tx.header.packet_status.to_bits(),
+                        data: tx.data,
+                    };
+                    transport.write(&packet).await.map_err(Error::Transport)?;
+                }
+
+                if app.finished() {
+                    info!("runner", "application finished");
+                    return Ok(());
+                }
+
+                // A host action can queue an application event without producing
+                // an HCI command. Re-run the loop so the event is delivered before
+                // waiting on the transport, which would otherwise block forever
+                // when no deadline is pending.
+                if applied_action {
+                    continue;
+                }
+
+                now = core_now();
+                let app_deadline = app.next_deadline();
+                let app_already_serviced = app_deadline.is_some_and(|deadline| {
+                    Instant::reached(now, deadline)
+                        && serviced_app_deadline == Some(deadline.as_micros())
+                });
+                let pending_app = if app_already_serviced {
+                    None
+                } else {
+                    app_deadline
+                };
+                let deadline = bt_core::earliest([host.next_deadline(), pending_app]);
+
+                // How long to wait for controller input. `None` waits indefinitely.
+                let wait = match deadline {
+                    Some(deadline) if Instant::reached(now, deadline) => {
+                        debug!(
+                            "runner",
+                            "timer due",
+                            dec("now_us", now.as_micros().min(u64::from(u32::MAX)) as u32)
+                        );
+                        host.handle_timeout(now);
+                        app.handle_timeout(now);
+                        // Remember which application deadline this pass serviced so
+                        // an unchanged due one is not handled again.
+                        serviced_app_deadline = app_deadline.map(Instant::as_micros);
+                        let now = core_now();
+                        match wait_after_timeout(now, host.next_deadline(), app.next_deadline()) {
+                            NextWait::Pass => continue,
+                            NextWait::Indefinite => None,
+                            NextWait::BoundedPoll => {
+                                warn!(
+                                    "runner",
+                                    "deadline not cleared",
+                                    text("polling input at the bounded rate")
+                                );
+                                Some(SELF_DEADLINE_WAIT_MICROS)
                             }
                         }
+                    }
+                    Some(deadline) => Some(deadline.as_micros().wrapping_sub(now.as_micros())),
+                    None => None,
+                };
+
+                match wait {
+                    Some(wait) => match select(read.as_mut(), Timer::after_micros(wait)).await {
+                        Either::First(result) => break result,
                         Either::Second(()) => {
                             let now = core_now();
                             host.handle_timeout(now);
                             app.handle_timeout(now);
                         }
-                    }
+                    },
+                    None => break read.as_mut().await,
                 }
-                None => {
-                    let packet = transport
-                        .read::<ControllerToHostPacket>(buffers.rx())
-                        .await
-                        .map_err(Error::Transport)?;
-                    let now = core_now();
-                    if let Err(error) = ingest_controller_packet(host, now, packet) {
-                        app.handle_core_error(error);
-                    }
-                }
+            };
+
+            let packet = result.map_err(Error::Transport)?;
+            let now = core_now();
+            if let Err(error) = ingest_controller_packet(host, now, packet) {
+                app.handle_core_error(error);
             }
         }
     }

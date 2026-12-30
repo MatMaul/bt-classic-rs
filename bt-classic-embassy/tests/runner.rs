@@ -520,6 +520,78 @@ fn async_runner_lets_service_advance_a_due_deadline() {
     );
 }
 
+/// A byte-stream transport such as `bt-hci-serial`: once a read has taken the
+/// first octets of a packet from the line, dropping its future loses them.
+struct ByteStream(FakeTransport);
+
+impl ErrorType for ByteStream {
+    type Error = FakeError;
+}
+
+impl Transport for ByteStream {
+    async fn read<'a, P: PacketToHost<'a>>(&self, rx: &'a mut [u8]) -> Result<P, Self::Error> {
+        let packet = loop {
+            let packet = self.0.state.lock().unwrap().inbound.pop_front();
+            match packet {
+                Some(packet) => break packet,
+                None => self.0.signal.wait().await,
+            }
+        };
+        embassy_time::Timer::after(Duration::from_millis(3)).await;
+        let kind = kind_from_u8(packet[0]).expect("valid packet indicator");
+        P::read_hci_async(kind, &mut SliceReader::new(&packet[1..]), rx)
+            .await
+            .map_err(FakeError::from)
+    }
+
+    async fn write<P: PacketToController>(&self, tx: &P) -> Result<(), Self::Error> {
+        self.0.write(tx).await
+    }
+}
+
+/// A timer of the application fires in the middle of nearly every packet.
+struct Blinker {
+    next: Option<Instant>,
+    ready: bool,
+}
+
+impl Application for Blinker {
+    type Host = DefaultHost;
+
+    fn handle_event(&mut self, _now: Instant, event: RoutedEvent<'_>) {
+        self.ready |= matches!(&event.event, Event::Ready { .. });
+    }
+
+    fn next_deadline(&self) -> Option<Instant> {
+        self.next
+    }
+
+    fn handle_timeout(&mut self, now: Instant) {
+        if self.next.is_some_and(|next| Instant::reached(now, next)) {
+            self.next = Some(now.wrapping_add(bt_core::Duration::from_millis(2)));
+        }
+    }
+
+    fn finished(&self) -> bool {
+        self.ready
+    }
+}
+
+#[test]
+fn async_runner_keeps_a_started_read_across_deadlines() {
+    let mut runner = Runner::new(
+        DefaultHost::new(HostConfig::default()),
+        ByteStream(FakeTransport::new()),
+        Blinker {
+            next: Some(Instant::ZERO),
+            ready: false,
+        },
+    );
+    let result = block_on(with_timeout(Duration::from_secs(2), runner.run()));
+    assert!(matches!(result, Ok(Ok(()))), "{result:?}");
+    assert!(runner.app().ready, "a controller packet was lost");
+}
+
 #[test]
 fn blocking_runner_initializes_the_stack() {
     let mut runner = BlockingRunner::new(
