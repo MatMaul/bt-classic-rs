@@ -14,17 +14,19 @@ use bt_classic::stack::{OBEX_OWNER, ObexServerConfig};
 use bt_classic_a2dp::SinkConfig;
 #[cfg(feature = "sink")]
 use bt_classic_avrcp::AvrcpConfig;
+#[cfg(feature = "sink")]
+use bt_classic_core::AttributeList;
 use bt_classic_core::{
     AttributeRange, ChannelDirection, ChannelId, ConnectionResult, HostOps, L2capAction,
     L2capChannelParams, OwnerId, PendingActions, PsmPolicy, RoutedEvent, ScoParams,
 };
 use bt_classic_core::{pcm::PcmBuffers, pcm::PcmRing};
-use bt_classic_hfp::HfpConfig;
 #[cfg(feature = "sink")]
 use bt_classic_hfp::HfpRole;
-use bt_classic_hsp::HspConfig;
+use bt_classic_hfp::{HfpConfig, HfpState};
 #[cfg(feature = "sink")]
 use bt_classic_hsp::HspRole;
+use bt_classic_hsp::{HspConfig, HspState};
 use bt_classic_rfcomm::{MccType, Pn, ServerChannel, frame, mcc};
 use bt_core::{ConnHandle, Error, HostRejectReason, Role, Status, Uuid};
 
@@ -741,6 +743,149 @@ fn hfp_and_hsp_share_one_rfcomm_session() {
     fixture.stack.service(now, &mut fixture.fake).unwrap();
     assert!(fixture.stack.hfp().unwrap().is_audio_active());
     assert!(!fixture.stack.hsp().unwrap().is_audio_active());
+}
+
+#[cfg(feature = "sink")]
+fn hands_free_fixture() -> Fixture {
+    let mut fixture = fixture_unlistened_with(|config| {
+        let mut hfp = HfpConfig::hands_free();
+        hfp.server_channel = channel(HFP_CHANNEL);
+        config.hfp = Some(HfpRoleConfig::HandsFree(hfp));
+        let mut hsp = HspConfig::headset();
+        hsp.server_channel = channel(HSP_CHANNEL);
+        config.hsp = Some(HspRoleConfig::Headset(hsp));
+    });
+    fixture.stack.listen(bt_core::Instant::ZERO).unwrap();
+    fixture
+}
+
+fn close_dlc(fixture: &mut Fixture, dlci: u8) {
+    let now = bt_core::Instant::ZERO;
+    let disc = control_frame(dlci, true, frame::control(frame::FrameType::Disc, true));
+    fixture
+        .stack
+        .handle_event(now, RoutedEvent::new(l2cap_data(&disc), Some(RFCOMM_OWNER)))
+        .unwrap();
+    fixture.stack.service(now, &mut fixture.fake).unwrap();
+}
+
+fn voice_dlcis(fixture: &mut Fixture) -> [Option<u8>; 2] {
+    let hfp = fixture.stack.hfp().unwrap().dlci();
+    [hfp, fixture.stack.hsp().unwrap().dlci()]
+}
+
+const VOICE_DLCIS: [Option<u8>; 2] = [Some(HFP_CHANNEL << 1), Some(HSP_CHANNEL << 1)];
+
+fn serves_a_channel_that_opens_again(mut fixture: Fixture) {
+    let now = bt_core::Instant::ZERO;
+    fixture
+        .stack
+        .handle_event(now, RoutedEvent::new(connected_event(), None))
+        .unwrap();
+    open_inbound_mux(&mut fixture);
+    for _ in 0..2 {
+        for dlci in VOICE_DLCIS.into_iter().flatten() {
+            open_dlc(&mut fixture, dlci);
+        }
+        assert_eq!(voice_dlcis(&mut fixture), VOICE_DLCIS);
+        for dlci in VOICE_DLCIS.into_iter().flatten() {
+            close_dlc(&mut fixture, dlci);
+        }
+        assert_eq!(voice_dlcis(&mut fixture), [None, None]);
+    }
+}
+
+#[test]
+fn the_gateways_serve_a_channel_that_opens_again() {
+    serves_a_channel_that_opens_again(fixture());
+}
+
+#[cfg(feature = "sink")]
+#[test]
+fn the_hands_free_units_serve_a_channel_that_opens_again() {
+    serves_a_channel_that_opens_again(hands_free_fixture());
+}
+
+/// Starts a search on both voice profiles, and opens their channels meanwhile.
+fn open_during_the_search(fixture: &mut Fixture) {
+    let now = bt_core::Instant::ZERO;
+    let peer = bt_core::BdAddr::NULL;
+    fixture
+        .stack
+        .handle_event(now, RoutedEvent::new(connected_event(), None))
+        .unwrap();
+    open_inbound_mux(fixture);
+    fixture.stack.hfp().unwrap().connect(now, peer).unwrap();
+    fixture.stack.hsp().unwrap().connect(now, peer).unwrap();
+    fixture.stack.service(now, &mut fixture.fake).unwrap();
+    assert_eq!(fixture.stack.hfp().unwrap().state(), HfpState::Discovering);
+    assert_eq!(fixture.stack.hsp().unwrap().state(), HspState::Discovering);
+    for dlci in VOICE_DLCIS.into_iter().flatten() {
+        open_dlc(fixture, dlci);
+    }
+    assert_eq!(voice_dlcis(fixture), VOICE_DLCIS);
+}
+
+#[test]
+fn the_gateways_serve_a_channel_that_opens_during_the_search() {
+    open_during_the_search(&mut fixture());
+}
+
+#[cfg(feature = "sink")]
+#[test]
+fn a_late_search_result_does_not_replace_the_exchanged_features() {
+    const EXCHANGED: u32 = 0x0beb;
+    // The Audio Gateway class, the RFCOMM channel, and the features 0x0001. A
+    // record has no bit for the features that only the exchange carries.
+    const RECORD: &[u8] = &[
+        0x09, 0x00, 0x01, 0x35, 0x03, 0x19, 0x11, 0x1f, // ServiceClassIDList
+        0x09, 0x00, 0x04, 0x35, 0x0c, // ProtocolDescriptorList
+        0x35, 0x03, 0x19, 0x01, 0x00, // L2CAP
+        0x35, 0x05, 0x19, 0x00, 0x03, 0x08, 0x09, // RFCOMM, channel 9
+        0x09, 0x03, 0x11, 0x09, 0x00, 0x01, // SupportedFeatures
+    ];
+    let mut fixture = hands_free_fixture();
+    let now = bt_core::Instant::ZERO;
+    open_during_the_search(&mut fixture);
+
+    let answer = data_frame(HFP_CHANNEL << 1, b"\r\n+BRSF: 3051\r\n\r\nOK\r\n");
+    let search_done = [
+        (l2cap_data(&answer), RFCOMM_OWNER),
+        (
+            bt_classic_core::Event::L2capChannelOpened {
+                handle: handle(),
+                cid: ChannelId::new(0x41).unwrap(),
+                psm: bt_classic_core::Psm::SDP.get(),
+                mtu: 672,
+                direction: ChannelDirection::Outbound,
+            },
+            HFP_OWNER,
+        ),
+        (
+            bt_classic_core::Event::SdpServiceRecord {
+                handle: handle(),
+                record_handle: 0x1_0001,
+                attributes: AttributeList::new(RECORD),
+            },
+            HFP_OWNER,
+        ),
+        (
+            bt_classic_core::Event::SdpComplete {
+                handle: handle(),
+                total_records: 1,
+            },
+            HFP_OWNER,
+        ),
+    ];
+    for (event, owner) in search_done {
+        fixture
+            .stack
+            .handle_event(now, RoutedEvent::new(event, Some(owner)))
+            .unwrap();
+        fixture.stack.service(now, &mut fixture.fake).unwrap();
+        assert_eq!(fixture.stack.hfp().unwrap().peer_features(), EXCHANGED);
+    }
+    assert_eq!(voice_dlcis(&mut fixture), VOICE_DLCIS);
 }
 
 #[test]

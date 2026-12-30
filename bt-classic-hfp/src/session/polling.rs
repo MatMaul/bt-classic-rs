@@ -159,7 +159,9 @@ impl<'a, const SCO_PACKET: usize, const EVENTS: usize> Engine<'a, SCO_PACKET, EV
         if self.is_sdp_input(event) {
             match self.discovery.handle_event(event) {
                 Ok(SdpProbeOutcome::Complete { info, .. }) => {
-                    if self.role == HfpRole::HandsFree {
+                    // The peer may have opened the channel in the meantime.
+                    // The exchange on it says more than the record.
+                    if self.role == HfpRole::HandsFree && self.dlci.is_none() {
                         self.peer_profile_version = info.profile_version;
                         self.peer_features = info.features;
                         if info.profile_version != 0

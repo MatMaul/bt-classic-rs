@@ -66,10 +66,12 @@ impl<'a, const SCO_PACKET: usize, const EVENTS: usize> HspCore<'a, SCO_PACKET, E
     /// this before calling.
     pub fn handle_rfcomm_event(&mut self, now: Instant, event: &RfcommEvent<'_>) {
         match event {
+            // The peer can open the channel in any other state, for example
+            // again after it closed one, or while discovery is in progress.
             RfcommEvent::ChannelOpened { .. }
-                if !matches!(
+                if matches!(
                     self.engine.state(),
-                    HspState::Connecting | HspState::Listening
+                    HspState::Connected | HspState::Audio | HspState::Disconnecting
                 ) =>
             {
                 return;
