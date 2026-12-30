@@ -592,6 +592,58 @@ fn async_runner_keeps_a_started_read_across_deadlines() {
     assert!(runner.app().ready, "a controller packet was lost");
 }
 
+/// Starts a one-shot timer that is already due and does its work in `service`.
+struct OneShot {
+    at: Option<Instant>,
+    started: bool,
+    serviced: bool,
+}
+
+impl Application for OneShot {
+    type Host = DefaultHost;
+
+    fn handle_event(&mut self, now: Instant, event: RoutedEvent<'_>) {
+        if matches!(&event.event, Event::Ready { .. }) {
+            self.at = Some(now);
+            self.started = true;
+        }
+    }
+
+    fn next_deadline(&self) -> Option<Instant> {
+        self.at
+    }
+
+    fn handle_timeout(&mut self, now: Instant) {
+        if self.at.is_some_and(|at| Instant::reached(now, at)) {
+            self.at = None;
+        }
+    }
+
+    fn service(&mut self, _now: Instant, _host: &mut DefaultHost) -> Result<(), bt_core::Error> {
+        self.serviced = self.started && self.at.is_none();
+        Ok(())
+    }
+
+    fn finished(&self) -> bool {
+        self.serviced
+    }
+}
+
+#[test]
+fn async_runner_services_a_cleared_one_shot_deadline() {
+    let mut runner = Runner::new(
+        DefaultHost::new(HostConfig::default()),
+        FakeTransport::new(),
+        OneShot {
+            at: None,
+            started: false,
+            serviced: false,
+        },
+    );
+    let result = block_on(with_timeout(Duration::from_secs(2), runner.run()));
+    assert!(matches!(result, Ok(Ok(()))), "{result:?}");
+}
+
 #[test]
 fn blocking_runner_initializes_the_stack() {
     let mut runner = BlockingRunner::new(

@@ -480,9 +480,10 @@ loop {
   the next poll.
 - `Application` supplies event handling, optional profile
   deadlines/timeouts/actions, a core-error hook, and a `finished` predicate.
-- A profile deadline that is still due after `handle_timeout` gets one more
-  `service` pass before the runner waits, because `service` is where some
-  deadlines advance (a media packet moves the A2DP pacing deadline). A stack
+- After a due deadline the runner makes one more pass before it waits, because
+  `service` is where the work is done and where some deadlines advance (a media
+  packet moves the A2DP pacing deadline). The same goes for an event that
+  `service` or an outbound packet queued, such as a pairing prompt. A stack
   deadline that survives its timeout is polled at a bounded rate instead, so
   controller input is never starved.
 - `Buffers` is const-generic; `DefaultBuffers` matches `DefaultHost`
