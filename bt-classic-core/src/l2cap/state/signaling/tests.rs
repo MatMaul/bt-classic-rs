@@ -1640,6 +1640,22 @@ fn open_ertm_channel() -> (L2capState<2, 4, 64>, ConnHandle, u16) {
     (state, handle, local_cid)
 }
 
+/// A connection request on another channel waits up to 30 s, but a lost I-frame
+/// must still be retransmitted after two.
+#[test]
+fn next_deadline_keeps_the_retransmission_timer_visible() {
+    let now = Instant::ZERO;
+    let (mut state, handle, cid) = open_ertm_channel();
+    state.send(ChannelId::from_raw(cid), b"lost").unwrap();
+    let mut out = [0u8; 128];
+    assert!(state.poll_tx(&mut out, 128, now).is_some());
+    let retransmission = state.next_deadline();
+    assert!(retransmission.is_some());
+
+    state.connect(handle, TEST_PSM, now).unwrap();
+    assert_eq!(state.next_deadline(), retransmission);
+}
+
 /// §5.4: a post-OPEN reconfiguration may change the Retransmission and
 /// Monitor timeouts. The accepted values are applied to the live channel
 /// and advertised in the positive response.

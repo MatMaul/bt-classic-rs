@@ -7,33 +7,13 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
 {
     /// Returns the earliest channel deadline.
     pub(crate) fn next_deadline(&self) -> Option<Instant> {
-        let mut deadline = None;
-        for channel in self.channels.iter().flatten() {
-            let channel_deadline = match (channel.deadline, channel.segmented.as_ref()) {
-                (Some(protocol), Some(ertm)) => match ertm.next_deadline() {
-                    Some(reliability) if Instant::reached(reliability, protocol) => {
-                        Some(reliability)
-                    }
-                    _ => Some(protocol),
-                },
-                (Some(protocol), None) => Some(protocol),
-                (None, Some(ertm)) => ertm.next_deadline(),
-                (None, None) => None,
-            };
-            if let Some(channel_deadline) = channel_deadline {
-                deadline = Some(match deadline {
-                    Some(current) => {
-                        if Instant::reached(channel_deadline, current) {
-                            channel_deadline
-                        } else {
-                            current
-                        }
-                    }
-                    None => channel_deadline,
-                });
-            }
-        }
-        deadline
+        bt_core::earliest(self.channels.iter().flatten().flat_map(|channel| {
+            let ertm = channel.segmented.as_ref();
+            [
+                channel.deadline,
+                ertm.and_then(SegmentedChannel::next_deadline),
+            ]
+        }))
     }
 
     /// Expires channels whose configuration or connection deadline has passed.

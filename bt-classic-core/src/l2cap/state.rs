@@ -1687,6 +1687,24 @@ mod tests {
         assert_eq!(state.ertx, Duration::from_secs(300));
     }
 
+    /// The host sleeps until this deadline, so a later one on another channel
+    /// must not hide the one that is due first.
+    #[test]
+    fn next_deadline_is_the_earliest_of_all_channels() {
+        let start = Instant::ZERO;
+        let later = start.wrapping_add(Duration::from_secs(20));
+        let rtx = Duration::from_secs(30);
+        for order in [[start, later], [later, start]] {
+            let mut state = L2capState::<2, 4, 64>::new(rtx, Duration::from_secs(300));
+            for (raw, now) in (1..).zip(order) {
+                let handle = ConnHandle::new(raw).unwrap();
+                state.add_connection(handle).unwrap();
+                state.connect(handle, TEST_PSM, now).unwrap();
+            }
+            assert_eq!(state.next_deadline(), Some(start.wrapping_add(rtx)));
+        }
+    }
+
     #[test]
     fn pending_connection_response_uses_ertx() {
         let now = Instant::from_micros(0);

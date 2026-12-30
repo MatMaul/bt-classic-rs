@@ -474,12 +474,7 @@ impl SegmentedChannel {
 
     /// Returns the earliest retransmission or monitor deadline.
     pub(crate) fn next_deadline(&self) -> Option<Instant> {
-        match (self.retransmission_deadline, self.monitor_deadline) {
-            (Some(a), Some(b)) => Some(if Instant::reached(a, b) { a } else { b }),
-            (Some(a), None) => Some(a),
-            (None, Some(b)) => Some(b),
-            (None, None) => None,
-        }
+        bt_core::earliest([self.retransmission_deadline, self.monitor_deadline])
     }
 
     /// Starts a new SDU.
