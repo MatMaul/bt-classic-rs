@@ -1698,3 +1698,26 @@ fn ringback_audio_stays_open_until_the_call_ends() {
     harness.drive();
     assert!(!harness.agent.is_audio_active());
 }
+
+#[test]
+fn reconnecting_on_the_same_link_enables_caller_id_again() {
+    let mut harness = Harness::new();
+    harness.wait_for_slc();
+    harness.hands_free.disconnect(harness.pair.now).unwrap();
+    harness.drive();
+    assert!(!harness.agent.is_connected());
+
+    harness.at_trace.clear();
+    harness
+        .hands_free
+        .connect(harness.pair.now, PEER_B)
+        .unwrap();
+    harness.wait_for_slc();
+    for command in [&b"AT+CLIP=1"[..], b"AT+CCWA=1", b"AT+NREC=0", b"AT+CMEE=1"] {
+        assert!(
+            harness.at_position(AtOrigin::HandsFree, command).is_some(),
+            "{:?} is missing",
+            String::from_utf8_lossy(command)
+        );
+    }
+}

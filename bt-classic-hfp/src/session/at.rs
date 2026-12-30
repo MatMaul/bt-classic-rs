@@ -125,6 +125,12 @@ impl<'a, const SCO_PACKET: usize, const EVENTS: usize> Engine<'a, SCO_PACKET, EV
         self.dlci = None;
         self.slc_established = false;
         self.hf_pending = HfPending::None;
+        // These settings end with the connection, so the next one asks again.
+        self.hf_optional_clip = false;
+        self.hf_optional_ccwa = false;
+        self.hf_optional_nrec = false;
+        self.hf_optional_cmee = false;
+        self.peer_cli = false;
         self.ag_await = AgAwait::None;
         self.at.reset();
         self.at_tx.clear();
