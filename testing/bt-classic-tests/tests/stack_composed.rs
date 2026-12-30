@@ -652,6 +652,50 @@ fn rfcomm_routes_each_inbound_dlc_to_the_owning_profile() {
 }
 
 #[test]
+fn the_serial_port_reports_when_it_can_send_again() {
+    let mut fixture = fixture();
+    let now = bt_core::Instant::ZERO;
+    fixture
+        .stack
+        .handle_event(now, RoutedEvent::new(connected_event(), None))
+        .unwrap();
+    open_inbound_mux(&mut fixture);
+    open_dlc(&mut fixture, 10);
+    while fixture.stack.spp().unwrap().poll_event().is_some() {}
+
+    // The port takes a part, the application waits for WriteReady with the rest.
+    let payload = [0x5a; 8192];
+    let accepted = fixture.stack.spp().unwrap().send(&payload).unwrap();
+    assert!(accepted > 0 && accepted < payload.len());
+    fixture.stack.service(now, &mut fixture.fake).unwrap();
+    assert!(fixture.stack.spp().unwrap().poll_event().is_none());
+
+    fixture
+        .stack
+        .handle_event(
+            now,
+            RoutedEvent::new(
+                bt_classic_core::Event::L2capTxReady { cid: cid() },
+                Some(RFCOMM_OWNER),
+            ),
+        )
+        .unwrap();
+    assert!(matches!(
+        fixture.stack.spp().unwrap().poll_event(),
+        Some(bt_classic_spp::SppEvent::WriteReady { dlci: 10, .. })
+    ));
+    assert!(
+        fixture
+            .stack
+            .spp()
+            .unwrap()
+            .send(&payload[accepted..])
+            .unwrap()
+            > 0
+    );
+}
+
+#[test]
 fn a_busy_channel_loses_no_rfcomm_frame() {
     let mut fixture = fixture();
     let now = bt_core::Instant::ZERO;

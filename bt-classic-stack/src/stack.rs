@@ -777,6 +777,15 @@ impl<
         if is_rfcomm_event(&routed.event) {
             note_error(&mut error, self.mux.handle_core_event(now, &routed.event));
             note_error(&mut error, self.drain_rfcomm(now));
+            // The channel belongs to RFCOMM_OWNER, so the serial port does not
+            // see this event below.
+            #[cfg(feature = "spp")]
+            if let Event::L2capTxReady { cid } = routed.event
+                && self.mux.cid() == Some(cid)
+                && let Some(spp) = self.spp.as_mut()
+            {
+                spp.handle_tx_ready();
+            }
         }
         if matches!(routed.event, Event::Disconnected { .. }) {
             // The session usually closes every DLC and emits `Closed` events
