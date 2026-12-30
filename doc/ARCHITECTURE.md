@@ -508,8 +508,14 @@ does not poll a second outbound packet until that one is delivered.
   bundles `PendingL2cap`, `PendingSco`, and `PendingSdp`, which queue operations
   that returned `WouldBlock`; every service pass must call `retry` or the
   operation is silently dropped. The queues have fixed capacities and report
-  `NoResources` when full. `L2capAction::apply` and the profile action helpers
-  use them. The `audio_source` example hit this after an AVRCP SDP failure,
+  `NoResources` when full. `poll_action` hands an action over for good, so an
+  apply loop asks `PendingActions::can_defer` before each poll and leaves the
+  rest in the facade. Otherwise a full queue loses frames from the middle of a
+  stream. `drive`, `Driver`, `drive_obex`, and the loop of `ComposedStack` for
+  the shared RFCOMM session ask. The loops of `ComposedStack` for HFP, HSP, and
+  SPP carry no SDUs and do not. D6 in [Decisions](DECISIONS.md) says what the
+  rule means for a facade with several channels. `L2capAction::apply`
+  and the profile action helpers use the queues. The `audio_source` example hit this after an AVRCP SDP failure,
   when the AVRCP control-channel connect was deferred while the SDP channel was
   still closing.
 - **PSM registration requires `Ready`:** `Host::register_psm` calls

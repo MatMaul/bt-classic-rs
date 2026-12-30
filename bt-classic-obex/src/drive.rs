@@ -62,7 +62,10 @@ where
     F: ObexActionSource,
     S: HostOps,
 {
-    while let Some(action) = facade.poll_obex_action() {
+    pending.retry(stack, now).map_err(Error::Core)?;
+    while pending.l2cap.can_defer_send(owner)
+        && let Some(action) = facade.poll_obex_action()
+    {
         match action {
             ObexAction::L2cap(action) => {
                 action

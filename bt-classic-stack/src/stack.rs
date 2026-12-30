@@ -11,7 +11,7 @@
 use bt_classic_core::Registrar;
 #[cfg(any(feature = "pbap-server", feature = "map-server"))]
 use bt_classic_core::{CoreEventHandler, Listening, Timeline};
-use bt_classic_core::{Event, HostOps, L2capAction, OwnerId, PendingActions, RoutedEvent};
+use bt_classic_core::{Event, HostOps, OwnerId, PendingActions, RoutedEvent};
 use bt_classic_rfcomm::{MuxEvent, RfcommEvent, RfcommMux, RoutedRfcommEvent, ServerChannel};
 use bt_core::Instant;
 
@@ -24,9 +24,9 @@ use bt_classic_avrcp::DefaultAvrcpController;
 #[cfg(feature = "avrcp-target")]
 use bt_classic_avrcp::DefaultAvrcpTarget;
 #[cfg(any(feature = "hfp-ag", feature = "hfp-hf"))]
-use bt_classic_hfp::{HfpAction, HfpCore, HfpRole, HfpState};
+use bt_classic_hfp::{HfpCore, HfpRole, HfpState};
 #[cfg(any(feature = "hsp-ag", feature = "hsp-hs"))]
-use bt_classic_hsp::{HspAction, HspCore, HspRole, HspState};
+use bt_classic_hsp::{HspCore, HspRole, HspState};
 #[cfg(feature = "map-server")]
 use bt_classic_map::{DefaultMapNotificationServer, DefaultMapServer};
 #[cfg(any(feature = "pbap-server", feature = "map-server"))]
@@ -883,34 +883,16 @@ impl<
         #[cfg(any(feature = "hfp-ag", feature = "hfp-hf"))]
         if let Some(hfp) = self.hfp.as_mut() {
             hfp.flush(&mut self.mux);
-            while let Some(action) = hfp.poll_action(&mut self.mux) {
-                let owner = match &action {
-                    HfpAction::L2cap(
-                        L2capAction::SdpConnect { .. }
-                        | L2capAction::SdpSearch { .. }
-                        | L2capAction::SdpContinue { .. }
-                        | L2capAction::SdpDisconnect { .. },
-                    ) => HFP_OWNER,
-                    _ => RFCOMM_OWNER,
-                };
-                action.apply_for(owner, core, now, &mut self.pending)?;
+            while let Some(action) = hfp.poll_own_action() {
+                action.apply_for(HFP_OWNER, core, now, &mut self.pending)?;
             }
         }
 
         #[cfg(any(feature = "hsp-ag", feature = "hsp-hs"))]
         if let Some(hsp) = self.hsp.as_mut() {
             hsp.flush(&mut self.mux);
-            while let Some(action) = hsp.poll_action(&mut self.mux) {
-                let owner = match &action {
-                    HspAction::L2cap(
-                        L2capAction::SdpConnect { .. }
-                        | L2capAction::SdpSearch { .. }
-                        | L2capAction::SdpContinue { .. }
-                        | L2capAction::SdpDisconnect { .. },
-                    ) => HSP_OWNER,
-                    _ => RFCOMM_OWNER,
-                };
-                action.apply_for(owner, core, now, &mut self.pending)?;
+            while let Some(action) = hsp.poll_own_action() {
+                action.apply_for(HSP_OWNER, core, now, &mut self.pending)?;
             }
         }
 
@@ -945,7 +927,9 @@ impl<
             )?;
         }
 
-        while let Some(action) = self.mux.poll_action() {
+        while self.pending.l2cap.can_defer_send(RFCOMM_OWNER)
+            && let Some(action) = self.mux.poll_action()
+        {
             action.apply_for(RFCOMM_OWNER, core, now, &mut self.pending)?;
         }
 

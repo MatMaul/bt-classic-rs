@@ -707,7 +707,9 @@ impl App {
             }
         }
 
-        while let Some(action) = self.avrcp.poll_action() {
+        while self.pending.can_defer(AVRCP_OWNER)
+            && let Some(action) = self.avrcp.poll_action()
+        {
             if let Err(error) = action.apply_for(AVRCP_OWNER, stack, now, &mut self.pending) {
                 warn!("avrcp: action failed: {}", error);
             }

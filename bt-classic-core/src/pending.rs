@@ -90,6 +90,19 @@ impl PendingL2cap {
         self.connects.is_empty() && self.sends.is_empty() && self.disconnects.is_empty()
     }
 
+    /// Returns whether one more SDU from `owner` can be deferred.
+    ///
+    /// An owner keeps at most one deferred SDU, so one congested channel
+    /// cannot use up the queue that every facade shares.
+    #[must_use]
+    pub fn can_defer_send(&self, owner: OwnerId) -> bool {
+        !self.sends.is_full() && self.sends.iter().all(|(_, queued, _)| *queued != owner)
+    }
+
+    fn send_is_deferred(&self, cid: ChannelId) -> bool {
+        self.sends.iter().any(|(queued, _, _)| *queued == cid)
+    }
+
     /// Opens a channel or queues the request for a later retry.
     pub fn connect(
         &mut self,
@@ -153,7 +166,13 @@ impl PendingL2cap {
             Err(Error::NotFound) => return Ok(()),
             Err(error) => return Err(error),
         }
-        match stack.l2cap_send(cid, data) {
+        // An SDU already deferred for this channel has to go out first.
+        let result = if self.send_is_deferred(cid) {
+            Err(Error::WouldBlock)
+        } else {
+            stack.l2cap_send(cid, data)
+        };
+        match result {
             Ok(()) | Err(Error::NotFound) => Ok(()),
             Err(Error::WouldBlock) => {
                 let mut copy = bt_core::collections::Vec::new();
@@ -255,10 +274,16 @@ impl PendingL2cap {
             }
         }
 
-        // Stop at the first busy channel so SDUs keep their submission order.
+        // A busy channel holds back its own SDUs only, so every channel keeps
+        // its submission order without waiting for the others.
         let mut sends = core::mem::take(&mut self.sends);
-        let mut blocked = false;
         while let Some((cid, owner, data)) = sends.pop_front() {
+            if self.send_is_deferred(cid) {
+                self.sends
+                    .push_back((cid, owner, data))
+                    .map_err(|_| Error::NoResources)?;
+                continue;
+            }
             match authorize_l2cap(stack, cid, owner, false) {
                 Ok(_) => {}
                 Err(Error::NotFound | Error::NotOwner) => continue,
@@ -269,23 +294,15 @@ impl PendingL2cap {
             }
             match stack.l2cap_send(cid, &data) {
                 Ok(()) | Err(Error::NotFound) => {}
-                Err(Error::WouldBlock) => {
-                    self.sends
-                        .push_back((cid, owner, data))
-                        .map_err(|_| Error::NoResources)?;
-                    blocked = true;
-                    break;
-                }
+                Err(Error::WouldBlock) => self
+                    .sends
+                    .push_back((cid, owner, data))
+                    .map_err(|_| Error::NoResources)?,
                 Err(Error::UnexpectedEvent) => {}
                 Err(error) => {
                     requeue(&mut self.sends, &mut sends);
                     return Err(error);
                 }
-            }
-        }
-        if blocked {
-            while let Some(item) = sends.pop_front() {
-                self.sends.push_back(item).map_err(|_| Error::NoResources)?;
             }
         }
 
@@ -436,7 +453,13 @@ impl PendingSco {
         handle: ConnHandle,
         data: &[u8],
     ) -> Result<(), Error> {
-        match stack.sco_send(handle, data) {
+        // A packet already deferred for this link has to go out first.
+        let result = if self.sends.iter().any(|(queued, _)| *queued == handle) {
+            Err(Error::WouldBlock)
+        } else {
+            stack.sco_send(handle, data)
+        };
+        match result {
             Ok(()) | Err(Error::NotFound) => Ok(()),
             Err(Error::WouldBlock) => {
                 let mut copy = bt_core::collections::Vec::new();
@@ -847,6 +870,22 @@ impl PendingActions {
         self.l2cap.is_empty() && self.sco.is_empty() && self.sdp.is_empty()
     }
 
+    /// Returns whether an action that `owner`'s facade queued can be deferred.
+    ///
+    /// `poll_action` hands the action over for good, so an apply loop checks
+    /// this before every poll. What it leaves in the facade is still there for
+    /// the next service pass, and the facade sees the back-pressure.
+    ///
+    /// An owner keeps at most one deferred SDU. Until that one has left, no
+    /// action of the owner can be deferred, whatever channel it is for.
+    ///
+    /// Waiting audio packets do not count. A controller that takes none would
+    /// otherwise hold back the commands that end the call.
+    #[must_use]
+    pub fn can_defer(&self, owner: OwnerId) -> bool {
+        self.l2cap.can_defer_send(owner)
+    }
+
     /// Retries every deferred operation that can make progress.
     pub fn retry(&mut self, stack: &mut impl HostOps, now: Instant) -> Result<(), Error> {
         self.sdp.retry(stack, now)?;
@@ -857,10 +896,10 @@ impl PendingActions {
 
 #[cfg(test)]
 mod tests {
-    use super::{PendingL2cap, PendingSco, PendingSdp};
+    use super::{PendingActions, PendingL2cap, PendingSco, PendingSdp};
     use crate::{
-        AttributeRange, ChannelId, ConnectionResult, HostOps, L2capChannelParams, OwnerId,
-        PsmPolicy, ScoParams,
+        ActionSource, AttributeRange, ChannelId, ConnectionResult, HostOps, L2capAction,
+        L2capChannelParams, OwnerId, PsmPolicy, ScoParams, drive,
     };
     use bt_core::{ConnHandle, Error, HostRejectReason, Instant, Uuid};
     use std::cell::{Cell, RefCell};
@@ -882,6 +921,7 @@ mod tests {
         missing: Cell<bool>,
         l2cap_mode: Cell<L2capMode>,
         l2cap_failing: Cell<Option<u16>>,
+        l2cap_busy: Cell<Option<u16>>,
         l2cap_attempts: RefCell<std::vec::Vec<u16>>,
         sco_defer: Cell<bool>,
         sco_fail: Cell<Option<&'static str>>,
@@ -899,6 +939,7 @@ mod tests {
             self.l2cap_attempts.borrow_mut().push(raw);
             match self.l2cap_mode.get() {
                 L2capMode::Defer => Err(Error::WouldBlock),
+                L2capMode::Serve if self.l2cap_busy.get() == Some(raw) => Err(Error::WouldBlock),
                 L2capMode::Serve if self.l2cap_failing.get() == Some(raw) => {
                     Err(Error::Unsupported)
                 }
@@ -1236,6 +1277,82 @@ mod tests {
         fake.l2cap_attempts.borrow_mut().clear();
         pending.retry(&mut fake, now).unwrap();
         assert_eq!(&*fake.l2cap_attempts.borrow(), &[0x0041]);
+        assert!(pending.is_empty());
+    }
+
+    #[test]
+    fn a_send_waits_behind_the_deferred_send_of_its_channel() {
+        let now = Instant::from_micros(0);
+        let cid = ChannelId::new(0x0040).unwrap();
+        let mut fake = Fake::default();
+        let mut pending = PendingL2cap::new();
+        pending.send(&mut fake, cid, &[1]).unwrap();
+
+        // The channel has room again before the deferred SDU is retried.
+        fake.l2cap_mode.set(L2capMode::Serve);
+        fake.l2cap_attempts.borrow_mut().clear();
+        pending.send(&mut fake, cid, &[2]).unwrap();
+        assert!(fake.l2cap_attempts.borrow().is_empty());
+
+        pending.retry(&mut fake, now).unwrap();
+        assert_eq!(&*fake.l2cap_attempts.borrow(), &[0x0040, 0x0040]);
+        assert!(pending.is_empty());
+    }
+
+    #[test]
+    fn a_busy_channel_does_not_hold_up_another() {
+        let now = Instant::from_micros(0);
+        let mut fake = Fake::default();
+        let mut pending = PendingL2cap::new();
+        for raw in [0x0040, 0x0041] {
+            let cid = ChannelId::new(raw).unwrap();
+            pending.send(&mut fake, cid, &[raw as u8]).unwrap();
+        }
+
+        fake.l2cap_mode.set(L2capMode::Serve);
+        fake.l2cap_busy.set(Some(0x0040));
+        fake.l2cap_attempts.borrow_mut().clear();
+        pending.retry(&mut fake, now).unwrap();
+        assert_eq!(&*fake.l2cap_attempts.borrow(), &[0x0040, 0x0041]);
+
+        fake.l2cap_busy.set(None);
+        fake.l2cap_attempts.borrow_mut().clear();
+        pending.retry(&mut fake, now).unwrap();
+        assert_eq!(&*fake.l2cap_attempts.borrow(), &[0x0040]);
+        assert!(pending.is_empty());
+    }
+
+    /// A facade with this many SDUs queued for one channel.
+    struct Source(usize);
+
+    impl ActionSource for Source {
+        type Action<'a> = L2capAction<'a>;
+
+        fn poll_action(&mut self) -> Option<L2capAction<'_>> {
+            self.0 = self.0.checked_sub(1)?;
+            Some(L2capAction::Send {
+                cid: ChannelId::new(0x0040).unwrap(),
+                data: &[0],
+            })
+        }
+    }
+
+    #[test]
+    fn a_busy_channel_leaves_the_actions_in_the_facade() {
+        let now = Instant::from_micros(0);
+        let mut fake = Fake::default();
+        let mut pending = PendingActions::new();
+        let mut source = Source(8);
+        for _ in 0..3 {
+            drive(&mut source, &mut fake, now, &mut pending).unwrap();
+        }
+        assert_eq!(source.0, 7, "one SDU is deferred and the others wait");
+
+        fake.l2cap_mode.set(L2capMode::Serve);
+        fake.l2cap_attempts.borrow_mut().clear();
+        drive(&mut source, &mut fake, now, &mut pending).unwrap();
+        assert_eq!(source.0, 0);
+        assert_eq!(fake.l2cap_attempts.borrow().len(), 8);
         assert!(pending.is_empty());
     }
 

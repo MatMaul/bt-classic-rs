@@ -82,6 +82,12 @@ A HID Device advertises the Human Interface Device service (`0x1124`) through
   are registered with manual policies so the device facade sees every inbound
   channel request; a reconnect-initiating device can open the channels before
   the host completes SDP discovery.
+- **HID channels share one queue:** an SDU that waits for room in the core holds
+  back everything that its facade queued later, for both channels and, on a
+  host, for all devices. In basic mode this makes no difference, because all
+  channels wait for the same ACL buffers. In ERTM mode, an interrupt channel
+  whose peer is not ready also delays the answers on the control channel and a
+  disconnect. An application that cannot wait ends the ACL link.
 - **HIDP report IDs:** HIDP does not signal report IDs on the wire. The peer's
   report descriptor decides whether the first byte of SET_REPORT, GET_REPORT,
   and DATA is a report ID. The host detects this with

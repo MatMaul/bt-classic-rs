@@ -261,12 +261,13 @@ pub trait ActionSource {
     fn poll_action(&mut self) -> Option<Self::Action<'_>>;
 }
 
-/// Applies every action `facade` queued, then retries deferred operations.
+/// Applies the actions `facade` queued, then retries deferred operations.
 ///
 /// This is the apply loop every profile wrapper otherwise writes by hand. An
 /// [`Error::WouldBlock`] action is stored in `pending` and retried on the next
-/// call. Any other error stops the loop immediately, so the remaining actions
-/// stay queued for the caller's next service pass.
+/// call. The loop stops while `pending` cannot take another send, and any other
+/// error stops it immediately, so the remaining actions stay queued for the
+/// caller's next service pass.
 pub fn drive<F: ActionSource, S: HostOps>(
     facade: &mut F,
     stack: &mut S,
@@ -288,7 +289,10 @@ pub fn drive_for<F: ActionSource, S: HostOps>(
     now: Instant,
     pending: &mut PendingActions,
 ) -> Result<(), Error> {
-    while let Some(action) = facade.poll_action() {
+    pending.retry(stack, now)?;
+    while pending.can_defer(owner)
+        && let Some(action) = facade.poll_action()
+    {
         action.apply_for(owner, stack, now, pending)?;
     }
     pending.retry(stack, now)

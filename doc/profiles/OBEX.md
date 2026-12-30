@@ -68,8 +68,11 @@ impl ObexSession<...> {
 `register_psms`, security gating, the connect/accept/listen/disconnect
 lifecycle, and the explicit `connect_direct` path for an already-known PSM. It
 feeds each SDU to `ObexSession::received` and maps `poll_packet` to
-`L2capAction::Send`; every protocol operation takes `&mut ObexSession`. A
-client that needs SDP discovery owns a core `SdpProbe` and calls
+`L2capAction::Send`; every protocol operation takes `&mut ObexSession`.
+`disconnect` closes the channel after the queued packets have left. An ERTM peer
+that is not ready delays that, and also the rejection of a second channel. An
+application that cannot wait ends the ACL link.
+A client that needs SDP discovery owns a core `SdpProbe` and calls
 `connect_direct` with the PSM it selects.
 
 ## RFCOMM transport and sharing
