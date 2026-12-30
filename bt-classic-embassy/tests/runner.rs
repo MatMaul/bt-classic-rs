@@ -66,6 +66,9 @@ impl From<ReadHciError<Infallible>> for FakeError {
 struct State {
     inbound: VecDeque<Vec<u8>>,
     outbound: Vec<(u8, Vec<u8>)>,
+    /// Blocking reads that find nothing yet after each command.
+    latency: usize,
+    busy_reads: usize,
 }
 
 /// An in-memory async `bt-hci` transport.
@@ -161,7 +164,12 @@ impl ErrorType for BlockingFake {
 
 impl bt_hci::transport::blocking::Transport for BlockingFake {
     fn read<'a, P: PacketToHost<'a>>(&self, rx: &'a mut [u8]) -> Result<P, TryError<Self::Error>> {
-        let Some(packet) = self.state.lock().unwrap().inbound.pop_front() else {
+        let mut state = self.state.lock().unwrap();
+        if state.busy_reads > 0 {
+            state.busy_reads -= 1;
+            return Err(TryError::Busy);
+        }
+        let Some(packet) = state.inbound.pop_front() else {
             return Err(TryError::Busy);
         };
         let (kind, body) = packet.split_first().expect("H4 packet has an indicator");
@@ -180,6 +188,9 @@ impl bt_hci::transport::blocking::Transport for BlockingFake {
             .outbound
             .push((P::KIND as u8, body.clone()));
         if P::KIND == PacketKind::Cmd {
+            let mut state = self.state.lock().unwrap();
+            state.busy_reads = state.latency;
+            drop(state);
             for response in responses_for_command(&body) {
                 self.push(response);
             }
@@ -276,6 +287,13 @@ fn command_complete(opcode: u16, params: &[u8]) -> Vec<u8> {
 fn command_status(opcode: u16) -> Vec<u8> {
     let params = [0x00, 1, (opcode & 0xff) as u8, (opcode >> 8) as u8];
     frame_event(event_code::COMMAND_STATUS, &params)
+}
+
+fn connection_request() -> Vec<u8> {
+    let mut params = PEER.octets().to_vec();
+    params.extend_from_slice(&[0, 0, 0]); // class of device
+    params.push(0x01); // ACL link
+    frame_event(event_code::CONNECTION_REQUEST, &params)
 }
 
 fn connection_complete() -> Vec<u8> {
@@ -993,6 +1011,182 @@ fn blocking_runner_initializes_the_stack() {
     }
     assert!(runner.is_finished(), "initialization did not finish");
     assert!(runner.app().ready);
+}
+
+const fn millis(count: u64) -> Instant {
+    Instant::from_micros(count * 1_000)
+}
+
+/// Returns a blocking runner after a second of steps, with the host initialized
+/// and nothing left to read.
+fn idle_runner<A: Application<Host = DefaultHost>>(
+    config: HostConfig,
+    app: A,
+) -> BlockingRunner<DefaultHost, BlockingFake, A> {
+    let mut runner = BlockingRunner::new(DefaultHost::new(config), BlockingFake::new(), app);
+    for step in 0..1_000 {
+        runner.step(millis(step)).expect("blocking step");
+    }
+    assert!(runner.host().is_initialized());
+    runner
+}
+
+/// A command takes its deadline from the host's clock, which must not stand
+/// still while the controller is silent.
+#[test]
+fn blocking_runner_moves_the_clock_of_an_idle_host() {
+    let mut runner = idle_runner(HostConfig::default(), InitApp { ready: false });
+    // From here on the controller takes a few steps to answer.
+    runner.transport().state.lock().unwrap().latency = 3;
+    for step in 1_000..3_000 {
+        runner.step(millis(step)).expect("blocking step");
+    }
+
+    runner.host_mut().set_discoverable(true).unwrap();
+    for step in 3_000..3_010 {
+        runner.step(millis(step)).expect("blocking step");
+    }
+    assert!(!runner.host().is_faulted(), "the command timed out at once");
+}
+
+/// A step reads one packet before it expires timers. If the loop comes back only
+/// after the deadline of a command, the answer has to be that packet.
+#[test]
+fn blocking_runner_reads_one_packet_before_it_expires_a_command() {
+    for packets_ahead in [0, 1] {
+        let mut runner = idle_runner(HostConfig::default(), InitApp { ready: false });
+        runner.host_mut().set_discoverable(true).unwrap();
+        runner.step(millis(1_000)).expect("blocking step");
+        for _ in 0..packets_ahead {
+            let vendor_event = frame_event(0xff, &[0]);
+            let mut state = runner.transport().state.lock().unwrap();
+            state.inbound.push_front(vendor_event);
+        }
+
+        runner.step(millis(3_000)).expect("blocking step");
+        assert_eq!(
+            runner.host().is_faulted(),
+            packets_ahead > 0,
+            "{packets_ahead} packet(s) ahead of the answer"
+        );
+    }
+}
+
+/// Waits for an incoming link until a deadline, and accepts it in the service
+/// pass once the user has agreed.
+#[derive(Default)]
+struct IncomingLinkApp {
+    deadline: Option<Instant>,
+    timed_out: bool,
+    request: Option<BdAddr>,
+    agreed: bool,
+    failed: bool,
+}
+
+impl Application for IncomingLinkApp {
+    type Host = DefaultHost;
+
+    fn handle_event(&mut self, _now: Instant, event: RoutedEvent<'_>) {
+        match event.event {
+            Event::ConnectionRequest { addr, .. } => {
+                self.deadline = None;
+                self.request = Some(addr);
+            }
+            Event::ConnectionFailed { .. } => self.failed = true,
+            _ => {}
+        }
+    }
+
+    fn next_deadline(&self) -> Option<Instant> {
+        self.deadline
+    }
+
+    fn handle_timeout(&mut self, now: Instant) {
+        if self
+            .deadline
+            .is_some_and(|deadline| Instant::reached(now, deadline))
+        {
+            self.deadline = None;
+            self.timed_out = true;
+        }
+    }
+
+    fn service(&mut self, _now: Instant, host: &mut Self::Host) -> Result<(), bt_core::Error> {
+        if self.agreed
+            && let Some(addr) = self.request.take()
+        {
+            host.accept_connection(addr, bt_core::Role::Peripheral)?;
+        }
+        Ok(())
+    }
+}
+
+/// `accept_connection` has no `now` argument. When the loop has slept since the
+/// last step, the service pass must not take the time of that step for its
+/// deadline.
+#[test]
+fn blocking_runner_sets_the_clock_before_the_service_pass() {
+    let config = HostConfig {
+        scan_enable: bt_classic_core::ScanEnable::Both,
+        connect_timeout: bt_core::Duration::from_secs(2),
+        ..HostConfig::default()
+    };
+    let mut runner = idle_runner(config, IncomingLinkApp::default());
+    runner.transport().push(connection_request());
+    for step in [1_000, 1_001] {
+        runner.step(millis(step)).expect("blocking step");
+    }
+    assert_eq!(runner.app().request, Some(PEER));
+
+    runner.app_mut().agreed = true;
+    for step in [4_000, 4_001, 5_000] {
+        runner.step(millis(step)).expect("blocking step");
+    }
+    assert_eq!(runner.app().request, None);
+    assert!(!runner.app().failed, "the link timed out at once");
+}
+
+/// A late step reads the packet that the application waits for. The application
+/// has to see it before its own timers expire.
+#[test]
+fn blocking_runner_delivers_an_event_before_application_timers() {
+    let config = HostConfig {
+        scan_enable: bt_classic_core::ScanEnable::Both,
+        ..HostConfig::default()
+    };
+    let app = IncomingLinkApp {
+        deadline: Some(millis(2_000)),
+        ..IncomingLinkApp::default()
+    };
+    let mut runner = idle_runner(config, app);
+    runner.transport().push(connection_request());
+    runner.step(millis(3_000)).expect("blocking step");
+    assert!(!runner.app().timed_out, "timed out with the event queued");
+    assert_eq!(runner.app().request, Some(PEER));
+}
+
+/// `run` can be called again, with commands requested in between.
+#[test]
+fn async_runner_moves_the_clock_when_it_is_run_again() {
+    let config = HostConfig {
+        command_timeout: bt_core::Duration::from_millis(200),
+        ..HostConfig::default()
+    };
+    let mut runner = Runner::new(
+        DefaultHost::new(config),
+        FakeTransport::new(),
+        InitApp { ready: false },
+    );
+    let first = block_on(with_timeout(Duration::from_secs(2), runner.run()));
+    assert!(matches!(first, Ok(Ok(()))), "{first:?}");
+    std::thread::sleep(std::time::Duration::from_millis(250));
+
+    // The application is not finished now, so this ends with the timeout.
+    runner.app_mut().ready = false;
+    runner.host_mut().set_discoverable(true).unwrap();
+    let again = block_on(with_timeout(Duration::from_millis(20), runner.run()));
+    assert!(again.is_err(), "{again:?}");
+    assert!(!runner.host().is_faulted(), "the command timed out at once");
 }
 
 struct A2dpApp {

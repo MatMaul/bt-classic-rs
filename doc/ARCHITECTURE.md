@@ -220,8 +220,12 @@ scheduling and flow control in detail.
   RFCOMM response timers, and profile pacing.
 - `next_deadline()` returns the minimum active deadline; `handle_timeout(now)`
   expires all due timers.
-- The stack records the most recent `Instant` supplied to ingress or request
-  methods because `poll_command()` has no `now` parameter.
+- The stack records the most recent `Instant` it was given, because
+  `poll_command()` and requests such as `l2cap_disconnect` or
+  `accept_connection` have no `now` parameter. They take their deadlines from
+  that value. A loop therefore calls `handle_timeout(now)` after every wait that
+  ends without controller input, even when no timer is due. Otherwise a request
+  after a quiet period can time out at once.
 
 ## Event delivery and borrow model
 
@@ -501,6 +505,29 @@ loop {
 `bt_hci::transport::blocking::Transport`. A write that reports `TryError::Busy`
 keeps the encoded command or ACL/SCO bytes pending in the runner, and the runner
 does not poll a second outbound packet until that one is delivered.
+
+```text
+step(now) {
+    write the packet that was busy
+    packet = transport.read()                    => ingest packet
+    handle_timeout(now)                          // sets the stack's clock too
+    drain stack events -> Application::handle_event
+    if a deadline is due { Application::handle_timeout(now) }
+    Application::service(now, &mut stack)        // apply profile actions
+    write poll_command / poll_acl / poll_sco
+}
+```
+
+- A step reads at most one packet, and then expires the timers that are due. If
+  the loop calls `step` only after the deadline of a command, an answer that is
+  already waiting counts if it is the first waiting packet. Behind another packet
+  it is too late, and the command times out. Keep pauses shorter than
+  `HostConfig::command_timeout`, and call `step` without a pause while packets
+  are waiting.
+- Reading on until the transport is empty would need an event and service pass
+  after every packet, because the stack holds one PDU per channel. Letting the
+  timers wait until nothing is left to read would hold them back for as long as
+  packets keep coming.
 
 ### Media and audio pacing
 

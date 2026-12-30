@@ -69,6 +69,8 @@ pub trait HostAccess {
     ) -> Result<(), CoreError>;
 
     /// Expires due timers.
+    ///
+    /// The runners also call this when no timer is due, to tell the host the time.
     fn handle_timeout(&mut self, now: Instant);
 
     /// Returns the next core timer deadline.
@@ -659,6 +661,10 @@ impl<const RX: usize, const COMMAND: usize, const ACL: usize, const SCO: usize> 
 /// selects between controller input, the earliest core/profile deadline, and
 /// outbound writes. It never polls a new outbound packet before the previous
 /// one has been written.
+///
+/// A later call to [`Self::run`] goes on with the same host. Timers that have
+/// become due in the meantime expire before its first read, so a command whose
+/// deadline has passed times out even if its answer is waiting.
 pub struct Runner<S, T, A, B = DefaultBuffers> {
     host: S,
     transport: T,
@@ -701,6 +707,9 @@ impl<S, T, A, B> Runner<S, T, A, B> {
     }
 
     /// Returns the host mutably.
+    ///
+    /// A request made here takes its deadline from the last time the host was
+    /// given. After a pause, pass it the time with `handle_timeout` first.
     #[must_use]
     pub fn host_mut(&mut self) -> &mut S {
         &mut self.host
@@ -794,6 +803,11 @@ where
             info!("runner", "initializing host");
             host.init(now);
             *initialized = true;
+        } else {
+            // `run` was called before, and the host's clock has not moved since.
+            // Commands requested through `host_mut` in the meantime take their
+            // deadlines from it.
+            host.handle_timeout(now);
         }
 
         // The last application deadline the runner serviced, in microseconds.

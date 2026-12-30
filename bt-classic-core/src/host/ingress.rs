@@ -563,6 +563,10 @@ impl<
     }
 
     /// Expires all timers that have reached their deadline.
+    ///
+    /// This also sets the clock from which [`Self::poll_command`] and requests
+    /// without a `now` parameter take their deadlines. Call it after a wait
+    /// without controller input even if no timer is due.
     pub fn handle_timeout(&mut self, now: Instant) {
         self.now = now;
 

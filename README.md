@@ -162,10 +162,10 @@ borrow and backpressure rules; the sketch below shows the loop, and
 
 ```rust,ignore
 use bt_classic_core::{
-    DefaultHost, Event, Instant, HostConfig, hci,
+    DefaultHost, Event, HostConfig, hci,
 };
 
-let now = Instant::from_micros(0);
+let mut now = clock.now();
 let mut host = DefaultHost::new(HostConfig::default());
 host.init(now);
 
@@ -198,7 +198,9 @@ loop {
     }
 
     // 3. Wait for controller input or the next deadline, whichever is first.
-    match controller.next_input(host.next_deadline()) {
+    let input = controller.next_input(host.next_deadline());
+    now = clock.now();
+    match input {
         Input::Event { code, params } => {
             host.handle_hci_event(now, code, params).unwrap();
         }
@@ -208,14 +210,15 @@ loop {
         Input::Sco { header, data } => {
             host.handle_sco_data(now, header, data).unwrap();
         }
-        Input::Timeout => host.handle_timeout(now),
-        Input::None => {}
+        // Also when no timer is due: requests without a `now` parameter take
+        // their deadlines from the last time the host was given.
+        Input::Timeout | Input::None => host.handle_timeout(now),
     }
 }
 ```
 
-The sketch omits the controller and application definitions: the core has no
-dependency on any transport crate, async runtime, or HCI library.
+The sketch omits the controller, clock, and application definitions: the core has
+no dependency on any transport crate, async runtime, or HCI library.
 
 ## Features
 
