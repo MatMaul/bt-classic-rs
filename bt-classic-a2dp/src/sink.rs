@@ -46,9 +46,8 @@ pub const DEFAULT_JITTER_TARGET: u32 = 128 * 8;
 ///
 /// The reorder buffer is bounded, so a longer burst of reordering is resolved
 /// by declaring the oldest gap lost and releasing the held packets in sequence
-/// order. Each slot holds one media payload up to [`MAX_REORDER_PAYLOAD`]
-/// bytes; packets with more than one frame are bounded by the negotiated
-/// media MTU.
+/// order. Each slot holds one media payload of up to 672 bytes; packets with
+/// more than one frame are bounded by the negotiated media MTU.
 pub const MAX_REORDER_PACKETS: usize = 8;
 
 /// Maximum SBC payload bytes copied into one reorder slot.

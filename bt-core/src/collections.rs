@@ -27,6 +27,7 @@ use heapless as _;
 
 use core::fmt;
 use core::ops::{Deref, DerefMut};
+use core::str::FromStr;
 
 #[cfg(feature = "alloc")]
 use alloc::collections::VecDeque;
@@ -952,13 +953,21 @@ impl<const N: usize> AsRef<[u8]> for String<N> {
     }
 }
 
+impl<const N: usize> FromStr for String<N> {
+    type Err = CapacityError;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        let mut string = Self::new();
+        string.push_str(value)?;
+        Ok(string)
+    }
+}
+
 impl<const N: usize> TryFrom<&str> for String<N> {
     type Error = CapacityError;
 
     fn try_from(value: &str) -> Result<Self, Self::Error> {
-        let mut string = Self::new();
-        string.push_str(value)?;
-        Ok(string)
+        value.parse()
     }
 }
 
@@ -1257,6 +1266,8 @@ mod collection_tests {
         string.truncate(2);
         assert_eq!(string.as_str(), "ab");
         assert_eq!(String::<2>::try_from("abc"), Err(CapacityError));
+        assert_eq!("abc".parse::<String<2>>(), Err(CapacityError));
+        assert_eq!("ab".parse::<String<2>>().unwrap().as_str(), "ab");
     }
 
     #[test]
