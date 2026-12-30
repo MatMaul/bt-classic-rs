@@ -120,9 +120,6 @@ impl<
             debug!("rfcomm", "transmit deferred", text("action queue full"));
             return Err(Error::WouldBlock);
         }
-        if self.pending_sends == 0 {
-            self.action_data_len = 0;
-        }
         let end = self.action_data_len + data.len();
         if end > ACTION_DATA_LEN {
             warn!(

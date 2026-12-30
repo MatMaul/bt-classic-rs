@@ -1036,4 +1036,119 @@ mod tests {
             "data must be sent without a PN response"
         );
     }
+
+    type Session = RfcommSession<8, 2048, 1024, 16>;
+
+    /// Carries every queued frame to the other session and returns how many.
+    fn carry(from: &mut Session, to: &mut Session) -> usize {
+        let mut frames = 0;
+        while let Some(action) = from.poll_action() {
+            if let L2capAction::Send { cid, data } = action {
+                let data = data.to_vec();
+                let event = Event::L2capData {
+                    handle: handle(1),
+                    cid,
+                    data: &data,
+                };
+                to.handle_core_event(Instant::ZERO, &event).unwrap();
+                frames += 1;
+            }
+        }
+        frames
+    }
+
+    /// Adds the opened DLCIs and the received byte count of a session.
+    fn collect(session: &mut Session, opened: &mut std::vec::Vec<u8>, received: &mut usize) {
+        while let Some(event) = session.poll_event() {
+            match event {
+                RfcommEvent::ChannelOpened { dlci, .. } => opened.push(dlci),
+                RfcommEvent::Data { data, .. } => *received += data.len(),
+                _ => {}
+            }
+        }
+    }
+
+    /// Exchanges frames until both sessions are idle and returns the DLCIs that
+    /// `a` opened and the bytes that `b` received.
+    fn settle(a: &mut Session, b: &mut Session) -> (std::vec::Vec<u8>, usize) {
+        let (mut opened, mut received) = (std::vec::Vec::new(), 0);
+        loop {
+            collect(a, &mut opened, &mut 0);
+            collect(b, &mut std::vec::Vec::new(), &mut received);
+            if carry(a, b) + carry(b, a) == 0 {
+                return (opened, received);
+            }
+        }
+    }
+
+    /// Opens the L2CAP channel that `a` asked for.
+    fn open_l2cap(a: &mut Session, b: &mut Session) {
+        let (conn, cid, psm) = (handle(1), channel(0x40), frame::PSM);
+        let request = Event::L2capChannelRequest {
+            handle: conn,
+            cid,
+            psm,
+        };
+        b.handle_core_event(Instant::ZERO, &request).unwrap();
+        for (session, direction) in [
+            (a, ChannelDirection::Outbound),
+            (b, ChannelDirection::Inbound),
+        ] {
+            while session.poll_action().is_some() {}
+            let opened = Event::L2capChannelOpened {
+                handle: conn,
+                cid,
+                psm,
+                mtu: 672,
+                direction,
+            };
+            session.handle_core_event(Instant::ZERO, &opened).unwrap();
+        }
+    }
+
+    /// Two sessions that accept every channel they listen on.
+    fn sessions(config: RfcommConfig) -> (Session, Session) {
+        let config = RfcommConfig {
+            auto_accept: true,
+            ..config
+        };
+        (Session::new(config).unwrap(), Session::new(config).unwrap())
+    }
+
+    /// Two sessions with server channel 3 of `b` open on the multiplexer of `a`.
+    fn connected(config: RfcommConfig) -> (Session, Session) {
+        let (mut a, mut b) = sessions(config);
+        b.listen(Instant::ZERO, handle(1), server(3)).unwrap();
+        a.connect(Instant::ZERO, handle(1), server(3)).unwrap();
+        open_l2cap(&mut a, &mut b);
+        assert_eq!(settle(&mut a, &mut b).0, [6]);
+        (a, b)
+    }
+
+    #[test]
+    fn a_long_message_does_not_block_the_next_control_frame() {
+        let (mut a, mut b) = connected(RfcommConfig {
+            max_frame_size: 512,
+            ..config()
+        });
+        b.listen(Instant::ZERO, handle(1), server(4)).unwrap();
+        b.send(6, &[0; 1700]).unwrap();
+        settle(&mut a, &mut b);
+
+        a.connect(Instant::ZERO, handle(1), server(4)).unwrap();
+        assert_eq!(settle(&mut a, &mut b).0, [8]);
+    }
+
+    #[test]
+    fn a_channel_for_every_dlc_can_wait_for_the_multiplexer() {
+        let (mut a, mut b) = sessions(config());
+        for raw in 1..=8 {
+            b.listen(Instant::ZERO, handle(1), server(raw)).unwrap();
+            a.connect(Instant::ZERO, handle(1), server(raw)).unwrap();
+        }
+        open_l2cap(&mut a, &mut b);
+        let (mut opened, _) = settle(&mut a, &mut b);
+        opened.sort_unstable();
+        assert_eq!(opened, [2, 4, 6, 8, 10, 12, 14, 16]);
+    }
 }

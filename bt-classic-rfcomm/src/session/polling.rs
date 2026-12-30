@@ -154,6 +154,12 @@ impl<
         let action = self.actions.pop_front()?;
         if matches!(action, ActionMeta::Send { .. }) {
             self.pending_sends = self.pending_sends.saturating_sub(1);
+            if self.pending_sends == 0 {
+                // The buffer is free again, and admission control has to see
+                // that before the next frame is queued. The returned slice
+                // stays valid until then.
+                self.action_data_len = 0;
+            }
         }
         Some(match action {
             ActionMeta::Connect {

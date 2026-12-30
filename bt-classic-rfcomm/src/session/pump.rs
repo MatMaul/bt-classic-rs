@@ -165,9 +165,8 @@ impl<
             FrameType::Disc => 2,
             FrameType::Dm if frame.dlci == frame::CONTROL_DLCI => 1,
             FrameType::Dm => 0,
-            FrameType::Ua if frame.dlci == frame::CONTROL_DLCI => {
-                1 + self.pending_outbound.len().min(MAX_DLCS)
-            }
+            // Queued channels that do not fit start later, so an open
+            // multiplexer does not need room for all of them.
             FrameType::Ua => 1,
             FrameType::Uih if frame.dlci == frame::CONTROL_DLCI => 3,
             _ => 0,
