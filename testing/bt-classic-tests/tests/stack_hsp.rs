@@ -6,7 +6,7 @@ mod support;
 use bt_classic_core::{
     EncryptionEnabled, Event, HostConfig, L2capAction, Listening, PacketStatusFlag, PsmPolicy,
     ScoLinkType, SdpConfig, SecurityRequirements, SecurityState, ServiceRecord, ServiceSet,
-    sdp_services_from_records,
+    VoiceSetting, sdp_services_from_records,
 };
 use bt_classic_hsp::{
     DefaultHspHeadset, HspAction, HspAudioGateway, HspConfig, HspEvent, HspFacade, HspHeadset,
@@ -544,7 +544,7 @@ fn headset_and_gateway_run_the_full_hsp_flow() {
     );
 
     // One audio packet travels gateway -> headset.
-    let samples: Vec<i8> = (0..60).map(|index| (index as i8).wrapping_mul(3)).collect();
+    let samples: Vec<i8> = (0..30).map(|index| (index as i8).wrapping_mul(3)).collect();
     assert_eq!(harness.agent.write_pcm(&samples).unwrap(), samples.len());
     let mut received = [0i8; 64];
     let mut read = 0;
@@ -779,6 +779,76 @@ fn incoming_sco_request_is_accepted_or_rejected_by_policy() {
         headset.poll_action(),
         Some(HspAction::RejectSco { handle: acl, .. }) if acl == handle
     ));
+}
+
+#[test]
+fn cvsd_payloads_have_the_sample_size_of_the_voice_setting() {
+    let handle = ConnHandle::new(1).unwrap();
+    let sco = ConnHandle::new(2).unwrap();
+    let now = Instant::from_micros(0);
+    // The voice setting, two samples on the wire, and the same samples read back.
+    for (voice_setting, wire, read) in [
+        (
+            VoiceSetting::CVSD,
+            &[0x00, 0x12, 0x00, 0x80][..],
+            [0x12, -0x80],
+        ),
+        (VoiceSetting::new(0x0040), &[0x12, 0x80][..], [0x12, -0x80]),
+    ] {
+        let mut config = HspConfig::headset();
+        config.sco.voice_setting = voice_setting;
+        config.sco_packet_len = wire.len() as u16;
+        let mut headset = HspHeadset::<60, 16>::new(config, shared_pcm::pcm_u8()).unwrap();
+        let connected = Event::Connected {
+            handle,
+            addr: PEER_B,
+            role: Role::Central,
+            encryption: Default::default(),
+        };
+        let requested = Event::ScoConnectionRequest {
+            addr: PEER_B,
+            link_type: ScoLinkType::Sco,
+        };
+        headset.handle_core_event(now, &connected).unwrap();
+        headset.handle_core_event(now, &requested).unwrap();
+        assert!(matches!(
+            headset.poll_action(),
+            Some(HspAction::AcceptSco { params, .. }) if params.voice_setting == voice_setting
+        ));
+        let audio = Event::ScoConnected {
+            handle: sco,
+            acl_handle: handle,
+            addr: PEER_B,
+            link_type: ScoLinkType::Sco,
+        };
+        headset.handle_core_event(now, &audio).unwrap();
+
+        headset.write_pcm(&[0x12, -0x80]).unwrap();
+        assert!(matches!(
+            headset.poll_action(),
+            Some(HspAction::SendSco { data, .. }) if data == wire
+        ));
+        // Two samples last 250 us, whatever their size.
+        let next = now.wrapping_add(Duration::from_micros(250));
+        assert_eq!(headset.next_deadline(), Some(next));
+
+        let received = Event::ScoData {
+            handle: sco,
+            packet_status: PacketStatusFlag::CorrectlyReceived,
+            data: wire,
+        };
+        headset.handle_core_event(now, &received).unwrap();
+        let mut pcm = [0i8; 4];
+        assert_eq!(headset.read_pcm(&mut pcm), 2);
+        assert_eq!(pcm[..2], read);
+    }
+
+    let config = HspConfig::headset();
+    let too_small = HspHeadset::<1, 16>::new(config, shared_pcm::pcm_u8());
+    assert_eq!(
+        too_small.err(),
+        Some(bt_classic_hsp::Error::InvalidParameter)
+    );
 }
 
 #[test]

@@ -36,7 +36,7 @@ RFCOMM_CHUNK_BYTES = 64
 # HFP interoperability parameters. The Rust harness uses the same server
 # channel, packet count, and PCM byte sequence.
 HFP_SERVER_CHANNEL = 3
-HFP_AUDIO_SAMPLES = 60
+HFP_SCO_PACKET_BYTES = 60
 
 # Sink scenarios that complete once the expected number of RTP packets arrived.
 STREAMING_SINK_SCENARIOS = frozenset(

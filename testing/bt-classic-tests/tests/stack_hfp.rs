@@ -6,7 +6,7 @@ mod support;
 use bt_classic_core::{
     Attribute, CodingFormat, EncryptionEnabled, Event, HostConfig, L2capAction, Listening,
     PacketStatusFlag, PsmPolicy, ScoLinkType, ScoParams, SdpConfig, SecurityRequirements,
-    SecurityState, ServiceRecord, ServiceSet, Value, sdp_services_from_records,
+    SecurityState, ServiceRecord, ServiceSet, Value, VoiceSetting, sdp_services_from_records,
 };
 use bt_classic_hfp::ServerChannel;
 use bt_classic_hfp::{
@@ -779,7 +779,7 @@ fn hands_free_and_gateway_run_the_full_cvsd_flow() {
     )));
 
     // One narrowband packet travels in each direction.
-    let samples: Vec<i8> = (0..60).map(|index| (index as i8).wrapping_mul(3)).collect();
+    let samples: Vec<i8> = (0..30).map(|index| (index as i8).wrapping_mul(3)).collect();
     assert_eq!(harness.agent.write_pcm(&samples).unwrap(), samples.len());
     let mut received = [0i8; 60];
     let mut read = 0;
@@ -793,7 +793,7 @@ fn hands_free_and_gateway_run_the_full_cvsd_flow() {
     }
     assert_eq!(&received[..read], &samples[..]);
 
-    let samples: Vec<i8> = (0..60)
+    let samples: Vec<i8> = (0..30)
         .map(|index| 100i8.wrapping_sub(index as i8))
         .collect();
     assert_eq!(
@@ -1447,6 +1447,80 @@ fn incoming_esco_request_accepts_with_cvsd_esco_parameters() {
         params.packet_type & ScoParams::packet_type_mask(ScoLinkType::Esco),
         0,
         "the accept must select an eSCO packet type"
+    );
+}
+
+#[test]
+fn cvsd_payloads_have_the_sample_size_of_the_voice_setting() {
+    let handle = ConnHandle::new(1).unwrap();
+    let sco = ConnHandle::new(2).unwrap();
+    let now = Instant::from_micros(0);
+    // The voice setting, two samples on the wire, and the same samples read back.
+    for (voice_setting, wire, read) in [
+        (
+            VoiceSetting::CVSD,
+            &[0x34, 0x12, 0x00, 0x80][..],
+            [0x1234, -0x8000],
+        ),
+        (
+            VoiceSetting::new(0x0040),
+            &[0x12, 0x80][..],
+            [0x1200, -0x8000],
+        ),
+    ] {
+        let mut config = HfpConfig::hands_free();
+        config.sco_cvsd.voice_setting = voice_setting;
+        config.sco_packet_len = wire.len() as u16;
+        let mut hands_free = HfpHandsFree::<60, 16>::new(config, shared_pcm::pcm_i16()).unwrap();
+        let connected = Event::Connected {
+            handle,
+            addr: PEER_B,
+            role: Role::Central,
+            encryption: Default::default(),
+        };
+        let requested = Event::ScoConnectionRequest {
+            addr: PEER_B,
+            link_type: ScoLinkType::Sco,
+        };
+        hands_free.handle_core_event(now, &connected).unwrap();
+        hands_free.handle_core_event(now, &requested).unwrap();
+        assert!(matches!(
+            hands_free.poll_action(),
+            Some(HfpAction::AcceptSco { params, .. }) if params.voice_setting == voice_setting
+        ));
+        let audio = Event::ScoConnected {
+            handle: sco,
+            acl_handle: handle,
+            addr: PEER_B,
+            link_type: ScoLinkType::Sco,
+        };
+        hands_free.handle_core_event(now, &audio).unwrap();
+
+        hands_free.write_pcm_i16(&[0x1234, -0x8000]).unwrap();
+        assert!(matches!(
+            hands_free.poll_action(),
+            Some(HfpAction::SendSco { data, .. }) if data == wire
+        ));
+        // Two samples last 250 us, whatever their size.
+        let next = now.wrapping_add(Duration::from_micros(250));
+        assert_eq!(hands_free.next_deadline(), Some(next));
+
+        let received = Event::ScoData {
+            handle: sco,
+            packet_status: PacketStatusFlag::CorrectlyReceived,
+            data: wire,
+        };
+        hands_free.handle_core_event(now, &received).unwrap();
+        let mut pcm = [0i16; 4];
+        assert_eq!(hands_free.read_pcm_i16(&mut pcm), 2);
+        assert_eq!(pcm[..2], read);
+    }
+
+    let config = HfpConfig::hands_free();
+    let too_small = HfpHandsFree::<1, 16>::new(config, shared_pcm::pcm_i16());
+    assert_eq!(
+        too_small.err(),
+        Some(bt_classic_hfp::Error::InvalidParameter)
     );
 }
 

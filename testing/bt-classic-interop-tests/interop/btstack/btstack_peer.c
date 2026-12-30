@@ -456,7 +456,7 @@ static void pan_start(void) {
 /* ------------------------------------------------------------------------- */
 
 #define HSP_SERVER_CHANNEL 3
-#define HSP_AUDIO_SAMPLES 60
+#define HSP_SCO_PACKET_BYTES 60
 
 static uint8_t hsp_sdp_buffer[400];
 bool hsp_slc;
@@ -475,7 +475,6 @@ static hci_con_handle_t hsp_sco_handle = HCI_CON_HANDLE_INVALID;
 /* ------------------------------------------------------------------------- */
 
 #define HFP_SERVER_CHANNEL 3
-#define HFP_CVSD_SAMPLES_PER_PACKET 60
 #define HFP_MSBC_SAMPLES_PER_PACKET 120
 #define HFP_SCO_PACKET_BYTES 60
 #define HFP_MSBC_PACKET_BYTES 60
@@ -1592,8 +1591,10 @@ static void rfcomm_packet_handler(uint8_t packet_type, uint16_t channel,
 /* HSP peer                                                                  */
 /* ------------------------------------------------------------------------- */
 
+/* The link carries 16-bit little-endian PCM. The low octet of each sample is
+ * zero, and the high octet follows the sequence of the Rust harness. */
 static uint8_t hsp_audio_payload_byte(uint32_t index) {
-    return (uint8_t)((index * 3u) & 0xffu);
+    return (index & 1u) != 0 ? (uint8_t)((index / 2u * 3u) & 0xffu) : 0;
 }
 
 static void hsp_send_audio(hci_con_handle_t sco_handle) {
@@ -1753,7 +1754,7 @@ static void hsp_setup(void) {
     sdp_init();
     rfcomm_init();
 
-    hsp_audio_target = target_packets * HSP_AUDIO_SAMPLES;
+    hsp_audio_target = target_packets * HSP_SCO_PACKET_BYTES;
     hci_register_sco_packet_handler(&hsp_sco_packet_handler);
 
     memset(hsp_sdp_buffer, 0, sizeof(hsp_sdp_buffer));
@@ -1826,7 +1827,7 @@ static const char * hfp_call_hold_services[] = { "1", "1x", "2", "2x", "3" };
  * sequence matches the HSP peer; the mSBC 16-bit fixture is a repeating
  * sawtooth so the SBC encoder produces a non-trivial bitstream. */
 static uint8_t hfp_audio_payload_byte(uint32_t index) {
-    return (uint8_t)((index * 3u) & 0xffu);
+    return hsp_audio_payload_byte(index);
 }
 
 static int16_t hfp_audio_fixture_sample(uint32_t index) {
@@ -2033,7 +2034,7 @@ static void hfp_packet_handler(uint8_t packet_type, uint16_t channel,
                                              &hfp_msbc_audio_callback, NULL);
                     hfp_msbc_decoder_active = true;
                 } else {
-                    hfp_audio_target = target_packets * HFP_CVSD_SAMPLES_PER_PACKET;
+                    hfp_audio_target = target_packets * HFP_SCO_PACKET_BYTES;
                 }
                 hci_request_sco_can_send_now_event_for_con_handle(hfp_sco_handle);
             }

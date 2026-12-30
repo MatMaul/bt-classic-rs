@@ -6,11 +6,14 @@
 /// The number of SCO packets each side sends in an audio session.
 pub const AUDIO_PACKETS: u32 = 8;
 
-/// Samples carried by one narrow-band SCO packet.
-pub const AUDIO_SAMPLES_PER_PACKET: usize = 60;
+/// Octets carried by one narrow-band SCO packet.
+pub const AUDIO_PACKET_BYTES: usize = 60;
 
-/// Total PCM bytes exchanged in each direction.
-pub const AUDIO_BYTES: usize = AUDIO_PACKETS as usize * AUDIO_SAMPLES_PER_PACKET;
+/// Octets exchanged in each direction, which is what the peers count.
+pub const AUDIO_BYTES: usize = AUDIO_PACKETS as usize * AUDIO_PACKET_BYTES;
+
+/// Samples exchanged in each direction. The link carries 16-bit linear PCM.
+pub const AUDIO_SAMPLES: usize = AUDIO_BYTES / 2;
 
 /// Interleaved 16-bit samples carried by one wideband mSBC SCO packet.
 pub const MSBC_SAMPLES_PER_PACKET: usize = 120;
@@ -19,8 +22,11 @@ pub const MSBC_SAMPLES_PER_PACKET: usize = 120;
 pub const MSBC_AUDIO_SAMPLES: usize = AUDIO_PACKETS as usize * MSBC_SAMPLES_PER_PACKET;
 
 /// The deterministic PCM sequence both sides exchange.
+///
+/// These are the high octets of the samples. The low octets are zero, and the
+/// peers check both.
 pub fn audio_payload() -> Vec<i8> {
-    (0..AUDIO_BYTES)
+    (0..AUDIO_SAMPLES)
         .map(|index| ((index * 3) & 0xff) as i8)
         .collect()
 }

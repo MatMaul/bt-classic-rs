@@ -31,7 +31,7 @@ use bt_core::Instant;
 
 use super::a2dp;
 use super::hfp::{
-    AUDIO_BYTES, AUDIO_PACKETS, HfpCapabilities, HfpCodec, SERVER_CHANNEL, assert_hfp_outcome,
+    AUDIO_PACKETS, AUDIO_SAMPLES, HfpCapabilities, HfpCodec, SERVER_CHANNEL, assert_hfp_outcome,
     audio_payload,
 };
 use super::interop::{
@@ -682,7 +682,7 @@ impl A2dpHfpHarness {
         }
         self.wait_for_tx_drained()?;
 
-        let received = self.read_pcm(AUDIO_BYTES)?;
+        let received = self.read_pcm(AUDIO_SAMPLES)?;
         if received != payload {
             return Err("the peer PCM sequence did not match".into());
         }

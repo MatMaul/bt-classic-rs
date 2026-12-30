@@ -29,7 +29,7 @@ use bt_classic_tests::support::{
 use bt_core::{BdAddr, Instant};
 
 pub use super::audio::{
-    AUDIO_BYTES, AUDIO_PACKETS, AUDIO_SAMPLES_PER_PACKET, MSBC_AUDIO_SAMPLES,
+    AUDIO_BYTES, AUDIO_PACKET_BYTES, AUDIO_PACKETS, AUDIO_SAMPLES, MSBC_AUDIO_SAMPLES,
     MSBC_SAMPLES_PER_PACKET, audio_payload, audio_payload_i16,
 };
 use super::interop::{HciLink, PEER_ADDR, PeerOutcome, PeerRole, PeerScenario, PeerTuning};
@@ -471,7 +471,7 @@ fn assert_peer(
             HfpCodec::Cvsd => {
                 let expected = AUDIO_BYTES as u32;
                 let received = outcome.u32("hfp_audio_rx")?;
-                if received < expected.saturating_sub(AUDIO_SAMPLES_PER_PACKET as u32) {
+                if received < expected.saturating_sub(AUDIO_PACKET_BYTES as u32) {
                     return Err(format!(
                         "the peer received {received} of {expected} PCM bytes"
                     ));
@@ -548,7 +548,7 @@ pub fn assert_hfp_outcome(
         }
         let expected = AUDIO_BYTES as u32;
         let received = outcome.u32("hfp_audio_rx")?;
-        if received < expected.saturating_sub(AUDIO_SAMPLES_PER_PACKET as u32) {
+        if received < expected.saturating_sub(AUDIO_PACKET_BYTES as u32) {
             return Err(format!(
                 "the peer received {received} of {expected} HFP PCM bytes"
             ));
@@ -615,7 +615,7 @@ fn exchange_pcm(
             let payload = audio_payload();
             harness.write_pcm(&payload)?;
             harness.wait_for_tx_drained()?;
-            let received = harness.read_pcm(AUDIO_BYTES)?;
+            let received = harness.read_pcm(AUDIO_SAMPLES)?;
             if received != payload {
                 return Err("the peer PCM sequence did not match".into());
             }

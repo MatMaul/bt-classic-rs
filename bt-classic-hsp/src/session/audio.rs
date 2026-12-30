@@ -130,8 +130,9 @@ impl<'a, const SCO_PACKET: usize, const EVENTS: usize> Engine<'a, SCO_PACKET, EV
             return;
         }
         let mut dropped = 0;
-        for &byte in data {
-            if self.rx_pcm.push_back(byte).is_err() {
+        // The ring keeps the high octet of a 16-bit sample.
+        for sample in data.chunks_exact(self.sco_sample_octets) {
+            if self.rx_pcm.push_back(sample[sample.len() - 1]).is_err() {
                 dropped += 1;
             }
         }
@@ -159,29 +160,38 @@ impl<'a, const SCO_PACKET: usize, const EVENTS: usize> Engine<'a, SCO_PACKET, EV
 
     pub(super) fn take_audio(&mut self) -> Option<HspAction<'_>> {
         let handle = self.sco_handle?;
-        let packet_len = usize::from(self.config.sco_packet_len)
-            .min(SCO_PACKET)
-            .max(1);
-
         if self.tx_pcm.is_empty() {
             self.note_audio_underrun();
             return None;
         }
 
-        let len = packet_len.min(self.tx_pcm.len());
-        self.tx_pcm.copy_prefix(&mut self.tx_scratch[..len]);
-        self.tx_pcm.remove_prefix(len);
-        self.advance_audio(len);
+        let samples = self.packet_samples().min(self.tx_pcm.len());
+        let octets = self.sco_sample_octets;
+        // The ring holds the high octet of a 16-bit sample. Expand from the end,
+        // because both forms share the buffer.
+        self.tx_pcm.copy_prefix(&mut self.tx_scratch[..samples]);
+        self.tx_pcm.remove_prefix(samples);
+        for index in (0..samples).rev() {
+            let sample = self.tx_scratch[index];
+            let out = &mut self.tx_scratch[index * octets..(index + 1) * octets];
+            out.fill(0);
+            out[octets - 1] = sample;
+        }
+        self.advance_audio(samples);
         Some(HspAction::SendSco {
             handle,
-            data: &self.tx_scratch[..len],
+            data: &self.tx_scratch[..samples * octets],
         })
     }
 
+    /// Returns the samples in one full packet.
+    fn packet_samples(&self) -> usize {
+        let octets = usize::from(self.config.sco_packet_len).min(SCO_PACKET);
+        (octets / self.sco_sample_octets).max(1)
+    }
+
     pub(super) fn note_audio_underrun(&mut self) {
-        let packet_len = usize::from(self.config.sco_packet_len)
-            .min(SCO_PACKET)
-            .max(1);
+        let packet_len = self.packet_samples();
         if !self.tx_underrun_reported {
             self.tx_underrun_reported = true;
             warn!("hsp", "pcm tx underrun", dec("frames", packet_len as u32));

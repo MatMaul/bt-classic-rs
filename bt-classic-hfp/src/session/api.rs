@@ -9,6 +9,10 @@ impl<'a, const SCO_PACKET: usize, const EVENTS: usize> Engine<'a, SCO_PACKET, EV
         pcm: PcmBuffers<'a, i16>,
     ) -> Result<Self, Error> {
         config.validate()?;
+        // A packet has to hold at least one 16-bit sample.
+        if SCO_PACKET < 2 {
+            return Err(Error::InvalidParameter);
+        }
         let (tx_pcm, rx_pcm) = pcm.into_parts();
         let discovery = match role {
             HfpRole::HandsFree => discovery(),
@@ -64,6 +68,7 @@ impl<'a, const SCO_PACKET: usize, const EVENTS: usize> Engine<'a, SCO_PACKET, EV
             tx_underrun_reported: false,
             rx_underrun_reported: false,
             sco_pending: false,
+            sco_sample_octets: ScoParams::cvsd().pcm_sample_octets(),
             sco_setup_fallback: false,
             control: Deque::new(),
             events: Deque::new(),

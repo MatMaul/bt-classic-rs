@@ -158,12 +158,14 @@ accepts an optional `name: b"..."` override; `SERVICE_NAME` and
 
 ## Known pitfalls
 
-- **HSP PCM:** the facade rings hold 8 kHz, 8-bit mono samples. The controller
-  applies CVSD; do not feed 16-bit PCM without converting it and do not add a
-  host-side CVSD codec for the standard HCI path. `ScoParams::cvsd()` selects
-  `VoiceSetting::CVSD` (`0x0060`: linear 16-bit two's-complement PCM input,
-  CVSD air coding);
-  mSBC uses the transparent voice setting and a host codec instead.
+- **CVSD sample size:** the controller applies CVSD, so do not add a host-side
+  codec for the standard HCI path. `ScoParams::cvsd()` selects
+  `VoiceSetting::CVSD` (`0x0060`: linear 16-bit two's-complement PCM input, CVSD
+  air coding), so an HCI packet carries two octets per sample, little endian,
+  and the link consumes 16000 octets per second. HFP and HSP follow the sample
+  size of the parameters they set the link up with. The HSP rings hold 8-bit
+  samples; the profile expands them. mSBC uses the transparent voice setting and
+  a host codec instead.
   `poll_action` produces `SendSco` when the pacing deadline expires, and the
   packet is removed from the ring at that point. Call `poll_sco` to keep the
   controller queue drained; a rejected `SendSco` loses the packet.
@@ -218,8 +220,9 @@ accepts an optional `name: b"..."` override; `SERVICE_NAME` and
   advertised codec list falls back to CVSD after a successful mSBC negotiation.
 - **HFP PCM format:** `write_pcm`/`read_pcm` use 8-bit samples and are intended
   for CVSD. mSBC is 16 kHz and needs `write_pcm_i16`/`read_pcm_i16`; the ring
-  stores signed 16-bit samples for both codecs. Pacing is 7.5 ms per packet
-  (60 samples at 8 kHz, 120 samples at 16 kHz).
+  stores signed 16-bit samples for both codecs. Pacing is 3.75 ms per 60-octet
+  CVSD packet (30 samples at 8 kHz) and 7.5 ms per mSBC packet (120 samples at
+  16 kHz).
 - **PCM storage is borrowed, not owned:** each facade keeps a mutable slice pair
   (`bt_classic_core::pcm::PcmBuffers`) for its whole lifetime. A facade and its
   buffers cannot be fields of the same struct without self-reference; keep the

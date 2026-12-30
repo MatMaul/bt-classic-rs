@@ -16,6 +16,11 @@ impl<'a, const SCO_PACKET: usize, const EVENTS: usize> Engine<'a, SCO_PACKET, EV
         match self.next_action_kind(rfcomm)? {
             ActionKind::Control => {
                 let action = self.control.pop_front()?;
+                if let ControlAction::Setup { params, .. } | ControlAction::Accept { params, .. } =
+                    &action
+                {
+                    self.sco_sample_octets = params.pcm_sample_octets();
+                }
                 Some(match action {
                     ControlAction::Setup { handle, params } => {
                         HfpAction::SetupSco { handle, params }

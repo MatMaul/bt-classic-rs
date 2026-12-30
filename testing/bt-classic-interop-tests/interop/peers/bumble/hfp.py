@@ -9,7 +9,7 @@ from bumble.core import PhysicalTransport
 from peer_common import Result, wait_for_path
 
 from .constants import (
-    HFP_AUDIO_SAMPLES,
+    HFP_SCO_PACKET_BYTES,
     HFP_SERVER_CHANNEL,
     RFCOMM_INITIAL_CREDITS,
     RFCOMM_MAX_FRAME_SIZE,
@@ -156,7 +156,7 @@ def run_hfp(
     """
     is_ag = args.role == "hfp-ag" if audio_gateway is None else audio_gateway
     wideband = args.wideband
-    expected = hfp_audio_payload(args.packets * HFP_AUDIO_SAMPLES)
+    expected = hfp_audio_payload(args.packets * HFP_SCO_PACKET_BYTES)
     state = {
         "slc": False,
         "ring": False,
@@ -196,8 +196,8 @@ def run_hfp(
 
     async def send_audio(sco_link) -> None:
         try:
-            for offset in range(0, len(expected), HFP_AUDIO_SAMPLES):
-                chunk = expected[offset : offset + HFP_AUDIO_SAMPLES]
+            for offset in range(0, len(expected), HFP_SCO_PACKET_BYTES):
+                chunk = expected[offset : offset + HFP_SCO_PACKET_BYTES]
                 peer_device.host.send_sco_sdu(sco_link.handle, chunk)
                 state["audio_tx"] += len(chunk)
                 result.set("hfp_audio_tx", state["audio_tx"])
@@ -249,8 +249,8 @@ def run_hfp(
                     receive_bandwidth=bandwidth,
                     transmit_coding_format=coding_format,
                     receive_coding_format=coding_format,
-                    transmit_codec_frame_size=HFP_AUDIO_SAMPLES,
-                    receive_codec_frame_size=HFP_AUDIO_SAMPLES,
+                    transmit_codec_frame_size=HFP_SCO_PACKET_BYTES,
+                    receive_codec_frame_size=HFP_SCO_PACKET_BYTES,
                     input_bandwidth=bandwidth,
                     output_bandwidth=bandwidth,
                     input_coding_format=hci.CodingFormat(

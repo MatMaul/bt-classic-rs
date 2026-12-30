@@ -730,6 +730,19 @@ impl ScoParams {
         }
     }
 
+    /// Returns the octets of one linear PCM sample in the host input format.
+    ///
+    /// The controller codes these samples for a CVSD link, so the HCI payload has
+    /// to match them. A transparent link carries host-coded octets instead.
+    #[must_use]
+    pub const fn pcm_sample_octets(&self) -> usize {
+        let wide = match self.esco {
+            Some(esco) => esco.input_coded_data_size > 8,
+            None => self.voice_setting.input_sample_size_16(),
+        };
+        if wide { 2 } else { 1 }
+    }
+
     /// Returns whether `max_latency` is outside the reserved `0x0000..=0x0003`
     /// range (Vol 4 Part E §7.1.26/§7.1.45; `0xFFFF` means don't care).
     #[must_use]

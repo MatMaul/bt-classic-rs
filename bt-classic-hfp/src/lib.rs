@@ -84,7 +84,9 @@ pub type Rfcomm = RfcommSession<8, 1024, 1024, 16>;
 /// of 16 kHz wideband audio.
 pub const DEFAULT_PCM_SAMPLES: usize = 1024;
 
-/// Default number of samples carried by one narrowband SCO packet.
+/// Default number of octets carried by one narrowband SCO packet.
+///
+/// Sixty octets are 30 samples, or 3.75 ms at 8 kHz.
 pub const DEFAULT_SCO_PACKET: usize = 60;
 
 /// Default application event queue capacity.
@@ -175,7 +177,7 @@ impl AudioCodec {
         }
     }
 
-    /// The number of samples carried by one 7.5 ms packet.
+    /// The number of samples in 7.5 ms of audio.
     #[must_use]
     pub const fn packet_samples(self) -> usize {
         match self {
@@ -306,7 +308,8 @@ pub struct HfpConfig {
     pub microphone_gain: u8,
     /// Accept inbound SCO/eSCO requests automatically.
     pub accept_sco: bool,
-    /// Samples carried by one narrowband SCO packet.
+    /// Octets carried by one narrowband SCO packet. The profile clamps this to
+    /// the facade's `SCO_PACKET` capacity.
     pub sco_packet_len: u16,
     /// Maximum SDP response size requested during discovery.
     pub sdp_max_bytes: u16,

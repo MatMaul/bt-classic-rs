@@ -92,6 +92,8 @@ pub(crate) struct Engine<'a, const SCO_PACKET: usize, const EVENTS: usize> {
     tx_underrun_reported: bool,
     rx_underrun_reported: bool,
     sco_pending: bool,
+    /// Octets of one PCM sample on the requested link.
+    sco_sample_octets: usize,
     control: Deque<ControlAction, CONTROL_ACTIONS>,
     events: Deque<HspEvent, EVENTS>,
     events_dropped: u32,

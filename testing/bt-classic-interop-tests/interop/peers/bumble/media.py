@@ -16,8 +16,13 @@ def rfcomm_payload(length: int) -> bytes:
 
 
 def hfp_audio_payload(length: int) -> bytes:
-    """Returns the deterministic PCM bytes both HFP sides exchange."""
-    return bytes((index * 3) & 0xFF for index in range(length))
+    """Returns the octets of the 16-bit PCM sequence both HFP sides exchange.
+
+    Each sample is little endian, with a zero low octet.
+    """
+    return bytes(
+        (index // 2 * 3) & 0xFF if index % 2 else 0 for index in range(length)
+    )
 
 
 async def packet_series(start_sequence: int, start_timestamp: int, count: int):

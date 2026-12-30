@@ -25,7 +25,9 @@ use bt_classic_tests::support::{
 };
 use bt_core::{BdAddr, Instant};
 
-pub use super::audio::{AUDIO_BYTES, AUDIO_PACKETS, AUDIO_SAMPLES_PER_PACKET, audio_payload};
+pub use super::audio::{
+    AUDIO_BYTES, AUDIO_PACKET_BYTES, AUDIO_PACKETS, AUDIO_SAMPLES, audio_payload,
+};
 use super::interop::{HciLink, PEER_ADDR, PeerOutcome, PeerRole, PeerScenario, PeerTuning};
 use super::live_audio::{CONNECT_TIMEOUT, EVENT_TIMEOUT, LiveAudioDevice, LiveAudioSession};
 
@@ -347,7 +349,7 @@ fn assert_peer(outcome: &PeerOutcome, capabilities: HspCapabilities) -> Result<(
     if capabilities.audio_data {
         let expected = AUDIO_BYTES as u32;
         let received = outcome.u32("hsp_audio_rx")?;
-        if received < expected.saturating_sub(AUDIO_SAMPLES_PER_PACKET as u32) {
+        if received < expected.saturating_sub(AUDIO_PACKET_BYTES as u32) {
             return Err(format!(
                 "the peer received {received} of {expected} PCM bytes"
             ));
@@ -409,7 +411,7 @@ pub fn headset_connects_to_a_peer_audio_gateway(
         let payload = audio_payload();
         harness.write_pcm(&payload)?;
         harness.wait_for_tx_drained()?;
-        let received = harness.read_pcm(AUDIO_BYTES)?;
+        let received = harness.read_pcm(AUDIO_SAMPLES)?;
         if received != payload {
             return Err("the peer PCM sequence did not match".into());
         }
@@ -491,7 +493,7 @@ pub fn audio_gateway_accepts_a_peer_headset(capabilities: HspCapabilities) -> Re
         let payload = audio_payload();
         harness.write_pcm(&payload)?;
         harness.wait_for_tx_drained()?;
-        let received = harness.read_pcm(AUDIO_BYTES)?;
+        let received = harness.read_pcm(AUDIO_SAMPLES)?;
         if received != payload {
             return Err("the peer PCM sequence did not match".into());
         }

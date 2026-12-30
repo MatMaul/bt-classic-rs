@@ -345,8 +345,13 @@ impl<'a, const SCO_PACKET: usize, const EVENTS: usize> Engine<'a, SCO_PACKET, EV
         let mut dropped = 0;
         match self.selected_codec {
             AudioCodec::Cvsd => {
-                for &byte in data {
-                    if self.rx_pcm.push_back((byte as i8 as i16) << 8).is_err() {
+                for sample in data.chunks_exact(self.sco_sample_octets) {
+                    let sample = match *sample {
+                        [low, high] => i16::from_le_bytes([low, high]),
+                        [high] => i16::from_le_bytes([0, high]),
+                        _ => 0,
+                    };
+                    if self.rx_pcm.push_back(sample).is_err() {
                         dropped += 1;
                     }
                 }
@@ -397,12 +402,7 @@ impl<'a, const SCO_PACKET: usize, const EVENTS: usize> Engine<'a, SCO_PACKET, EV
     pub(super) fn take_audio(&mut self) -> Option<HfpAction<'_>> {
         let handle = self.sco_handle?;
         let codec = self.selected_codec;
-        let packet_samples = match codec {
-            AudioCodec::Cvsd => usize::from(self.config.sco_packet_len)
-                .min(SCO_PACKET)
-                .max(1),
-            AudioCodec::Msbc => MSBC_PCM_SAMPLES,
-        };
+        let packet_samples = self.packet_samples(codec);
 
         if self.tx_pcm.len() < packet_samples {
             self.note_audio_underrun();
@@ -411,17 +411,20 @@ impl<'a, const SCO_PACKET: usize, const EVENTS: usize> Engine<'a, SCO_PACKET, EV
 
         let len = match codec {
             AudioCodec::Cvsd => {
-                let len = packet_samples.min(self.tx_pcm.len()).min(SCO_PACKET);
-                self.tx_pcm.copy_prefix(&mut self.tx_pcm_scratch[..len]);
-                self.tx_pcm.remove_prefix(len);
-                for (out, &sample) in self.tx_scratch[..len]
-                    .iter_mut()
-                    .zip(&self.tx_pcm_scratch[..len])
+                self.tx_pcm
+                    .copy_prefix(&mut self.tx_pcm_scratch[..packet_samples]);
+                self.tx_pcm.remove_prefix(packet_samples);
+                // An 8-bit link takes the high octet of each sample.
+                let octets = self.sco_sample_octets;
+                for (out, sample) in self
+                    .tx_scratch
+                    .chunks_exact_mut(octets)
+                    .zip(&self.tx_pcm_scratch[..packet_samples])
                 {
-                    *out = (sample >> 8) as u8;
+                    out.copy_from_slice(&sample.to_le_bytes()[2 - octets..]);
                 }
-                self.advance_audio(codec, len);
-                len
+                self.advance_audio(codec, packet_samples);
+                packet_samples * octets
             }
             AudioCodec::Msbc => {
                 if SCO_PACKET < MSBC_PACKET_LEN {
@@ -456,13 +459,19 @@ impl<'a, const SCO_PACKET: usize, const EVENTS: usize> Engine<'a, SCO_PACKET, EV
         })
     }
 
-    pub(super) fn note_audio_underrun(&mut self) {
-        let samples = match self.selected_codec {
-            AudioCodec::Cvsd => usize::from(self.config.sco_packet_len)
-                .min(SCO_PACKET)
-                .max(1),
+    /// Returns the samples in one packet of the active codec.
+    fn packet_samples(&self, codec: AudioCodec) -> usize {
+        match codec {
+            AudioCodec::Cvsd => {
+                let octets = usize::from(self.config.sco_packet_len).min(SCO_PACKET);
+                (octets / self.sco_sample_octets).clamp(1, MSBC_PCM_SAMPLES)
+            }
             AudioCodec::Msbc => MSBC_PCM_SAMPLES,
-        };
+        }
+    }
+
+    pub(super) fn note_audio_underrun(&mut self) {
+        let samples = self.packet_samples(self.selected_codec);
         if !self.tx_underrun_reported {
             self.tx_underrun_reported = true;
             warn!("hfp", "pcm tx underrun", dec("frames", samples as u32));
