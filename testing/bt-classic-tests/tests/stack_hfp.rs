@@ -1159,6 +1159,69 @@ fn hands_free_requests_audio_with_bcc() {
 }
 
 #[test]
+fn failed_wideband_setup_falls_back_to_cvsd() {
+    let mut harness = Harness::wideband();
+    harness.wait_for_slc();
+    harness.pair.ca.set_status(
+        op::ENHANCED_SETUP_SYNCHRONOUS_CONNECTION,
+        Status::UNSUPPORTED_FEATURE.raw(),
+    );
+
+    harness
+        .agent
+        .set_call_state(harness.pair.now, CallState::Active)
+        .unwrap();
+    harness.wait_for_audio();
+
+    // The gateway offers CVSD once the mSBC link has failed.
+    let offers: Vec<_> = harness
+        .at_lines(AtOrigin::AudioGateway)
+        .filter(|line| line.starts_with(b"+BCS"))
+        .collect();
+    assert_eq!(offers, [b"+BCS: 2", b"+BCS: 1"]);
+    assert_eq!(harness.agent.codec(), AudioCodec::Cvsd);
+    assert_eq!(harness.hands_free.codec(), AudioCodec::Cvsd);
+}
+
+#[test]
+fn a_call_that_ended_during_the_setup_gets_no_fallback() {
+    let mut harness = Harness::wideband();
+    harness.wait_for_slc();
+    harness.pair.ca.set_status(
+        op::ENHANCED_SETUP_SYNCHRONOUS_CONNECTION,
+        Status::UNSUPPORTED_FEATURE.raw(),
+    );
+    let now = harness.pair.now;
+    harness
+        .agent
+        .set_call_state(now, CallState::Active)
+        .unwrap();
+    for _ in 0..64 {
+        harness.apply_actions();
+        if harness
+            .at_position(AtOrigin::HandsFree, b"AT+BCS=2")
+            .is_some()
+        {
+            break;
+        }
+        harness.service_hci();
+        harness.pair.pump();
+        harness.forward();
+    }
+
+    // The setup command is out, and its failure has not arrived yet.
+    harness.agent.hang_up(now).unwrap();
+    harness.drive();
+    assert_eq!(
+        harness.at_position(AtOrigin::AudioGateway, b"+BCS: 1"),
+        None,
+        "{:?}",
+        harness.at_trace
+    );
+    assert!(!harness.agent.is_audio_active());
+}
+
+#[test]
 fn narrowband_peer_falls_back_to_cvsd() {
     let mut harness = Harness::with_configs(
         HfpConfig::audio_gateway(channel(SERVER_CHANNEL)).with_wideband(true),

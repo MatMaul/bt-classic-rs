@@ -266,7 +266,12 @@ impl<'a, const SCO_PACKET: usize, const EVENTS: usize> Engine<'a, SCO_PACKET, EV
         if self.addr.is_some() && self.addr != Some(addr) {
             return;
         }
-        if self.try_basic_setup_after_enhanced(status) {
+        // The call may have ended while the link was being set up.
+        let wanted = self.sco_pending;
+        if wanted
+            && (self.try_basic_setup_after_enhanced(status)
+                || self.try_narrowband_after_failure(status))
+        {
             return;
         }
         self.sco_pending = false;
@@ -310,6 +315,31 @@ impl<'a, const SCO_PACKET: usize, const EVENTS: usize> Engine<'a, SCO_PACKET, EV
             }
             Err(_) => false,
         }
+    }
+
+    /// Offers CVSD after the link for the negotiated codec could not be set up.
+    ///
+    /// The Audio Gateway restarts the codec connection when its link fails, and
+    /// tries CVSD before it gives up (HFP 1.6 section 4.11.3).
+    pub(super) fn try_narrowband_after_failure(&mut self, status: Status) -> bool {
+        if self.role != HfpRole::AudioGateway
+            || !self.slc_established
+            || self.selected_codec == AudioCodec::Cvsd
+            || self
+                .send_u8_report(b"+BCS: ", AudioCodec::Cvsd.id())
+                .is_err()
+        {
+            return false;
+        }
+        warn!(
+            "hfp",
+            "wideband setup failed",
+            u8("status", status.raw()),
+            text("falling back to CVSD")
+        );
+        self.ag_await = AgAwait::Bcs(AudioCodec::Cvsd);
+        self.sco_pending = true;
+        true
     }
 
     pub(super) fn on_sco_disconnected(&mut self, handle: ConnHandle, _reason: Status) {

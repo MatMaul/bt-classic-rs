@@ -238,7 +238,9 @@ accepts an optional `name: b"..."` override; `SERVICE_NAME` and
   first comma-separated field; some units append the 3GPP service class (for
   example `AT+CCWA=1,1`).
 - **HFP SCO fallback:** an SCO link cannot carry mSBC. If the negotiated codec
-  is mSBC but the link comes up as SCO, the profile falls back to CVSD.
+  is mSBC but the link comes up as SCO, the profile falls back to CVSD. If the
+  mSBC link cannot be set up at all, the Audio Gateway offers `+BCS: 1` and sets
+  up a CVSD link before it reports an error (HFP 1.6 section 4.11.3).
 - **HFP AT framing:** responses and unsolicited results use `<CR><LF>` framing;
   AT commands end with a lone `<CR>`. The Audio Gateway emits one complete AT
   line per RFCOMM frame and never appends a second line behind a frame that is
