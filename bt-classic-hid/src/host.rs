@@ -138,6 +138,10 @@ impl<const DESCRIPTOR: usize> HostLink<DESCRIPTOR> {
 /// message, `DESCRIPTOR` bounds a copied report descriptor, and `ACTIONS`,
 /// `EVENTS`, and `OUT` bound the queued actions, events, and outgoing
 /// messages.
+///
+/// The facade remembers the security of as many other ACL links as `DefaultHost`
+/// can have. On a larger host, HID on a further link waits for the next security
+/// event of that link.
 pub struct HidHost<
     const DEVICES: usize = 4,
     const REPORT: usize = 256,
@@ -845,6 +849,7 @@ impl<
         // profile. Ignore links it did not ask to track; `connect` creates the
         // entry when the application wants HID on a link.
         let Some(index) = self.link_index(handle) else {
+            self.untracked_security.link_up(handle);
             return Ok(());
         };
         self.links[index].addr = Some(addr);

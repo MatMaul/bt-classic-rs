@@ -13,7 +13,7 @@ use crate::error::Error;
 use crate::hidp::{HandshakeStatus, Protocol, ReportType};
 use crate::profile::{HidChannels, HidReportRequest};
 
-/// The security state reported for ACL links a facade does not use yet.
+/// The security state of the ACL links a facade does not use yet.
 ///
 /// A facade sees the events of every link but starts to use one only when the
 /// application or the peer opens HID on it, which can be after the link was
@@ -27,15 +27,23 @@ impl<const LINKS: usize> UntrackedSecurity<LINKS> {
         Self { links: Vec::new() }
     }
 
-    /// Records the latest state of `handle`.
-    pub(crate) fn set(&mut self, handle: ConnHandle, state: SecurityState) {
+    /// Starts to follow a link that came up.
+    pub(crate) fn link_up(&mut self, handle: ConnHandle) {
         self.remove(handle);
-        if self.links.push((handle, state)).is_err() {
+        if self.links.push((handle, SecurityState::NONE)).is_err() {
             warn!(
                 "hidp",
                 "link security not recorded",
                 text("too many links without HID")
             );
+        }
+    }
+
+    /// Records the latest state of `handle`. The core can report the end of an
+    /// authentication after the link went down, so only a known link counts.
+    pub(crate) fn set(&mut self, handle: ConnHandle, state: SecurityState) {
+        if let Some((_, known)) = self.links.iter_mut().find(|(link, _)| *link == handle) {
+            *known = state;
         }
     }
 

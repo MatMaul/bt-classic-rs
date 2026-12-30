@@ -34,6 +34,10 @@ enum ChannelKind {
 ///
 /// `REPORT` bounds one HIDP message, and `ACTIONS`, `EVENTS`, and `OUT` bound
 /// the queued actions, events, and outgoing messages.
+///
+/// The facade remembers the security of as many other ACL links as `DefaultHost`
+/// can have. On a larger host, HID on a further link waits for the next security
+/// event of that link.
 pub struct HidDevice<
     const REPORT: usize = 256,
     const ACTIONS: usize = 8,
@@ -547,6 +551,9 @@ impl<const REPORT: usize, const ACTIONS: usize, const EVENTS: usize, const OUT: 
     }
 
     fn on_connected(&mut self, handle: ConnHandle, addr: BdAddr) -> Result<(), Error> {
+        if self.handle != Some(handle) {
+            self.untracked_security.link_up(handle);
+        }
         if self.handle.is_some() && self.handle != Some(handle) {
             return Ok(());
         }
@@ -1218,6 +1225,28 @@ mod tests {
             ));
             link_down(&mut device, COMPUTER);
         }
+    }
+
+    /// The core reports the end of an authentication after the link is gone.
+    #[test]
+    fn links_that_drop_during_authentication_leave_nothing_behind() {
+        let mut device = DefaultHidDevice::new(HidDeviceConfig::default()).unwrap();
+        for raw in 0..DefaultHost::CONNECTION_CAPACITY as u16 {
+            let phone = ConnHandle::new(0x100 + raw).unwrap();
+            link_up(&mut device, phone);
+            link_down(&mut device, phone);
+            security_changed(&mut device, phone, SecurityState::NONE);
+        }
+        link_up(&mut device, COMPUTER);
+        security_changed(&mut device, COMPUTER, SECURE);
+        device.connect(Instant::ZERO, COMPUTER).unwrap();
+        assert!(matches!(
+            device.poll_action(),
+            Some(L2capAction::Connect {
+                handle: COMPUTER,
+                ..
+            })
+        ));
     }
 
     #[test]
