@@ -1,15 +1,57 @@
-//! Queue items shared by the host and device facades.
+//! Queue items and link bookkeeping shared by the host and device facades.
 
 use bt_core::warn;
 
 use bt_core::collections::Vec;
 
-use bt_classic_core::{ChannelId, ConnectionResult, L2capChannelParams, SecurityRequirements};
+use bt_classic_core::{
+    ChannelId, ConnectionResult, L2capChannelParams, SecurityRequirements, SecurityState,
+};
 use bt_core::{ConnHandle, Status};
 
 use crate::error::Error;
 use crate::hidp::{HandshakeStatus, Protocol, ReportType};
 use crate::profile::{HidChannels, HidReportRequest};
+
+/// The security state reported for ACL links a facade does not use yet.
+///
+/// A facade sees the events of every link but starts to use one only when the
+/// application or the peer opens HID on it, which can be after the link was
+/// secured. The state is not reported again, so it is kept until then.
+pub(crate) struct UntrackedSecurity<const LINKS: usize> {
+    links: Vec<(ConnHandle, SecurityState), LINKS>,
+}
+
+impl<const LINKS: usize> UntrackedSecurity<LINKS> {
+    pub(crate) const fn new() -> Self {
+        Self { links: Vec::new() }
+    }
+
+    /// Records the latest state of `handle`.
+    pub(crate) fn set(&mut self, handle: ConnHandle, state: SecurityState) {
+        self.remove(handle);
+        if self.links.push((handle, state)).is_err() {
+            warn!(
+                "hidp",
+                "link security not recorded",
+                text("too many links without HID")
+            );
+        }
+    }
+
+    /// Hands over the state of a link the facade starts to use.
+    pub(crate) fn take(&mut self, handle: ConnHandle) -> SecurityState {
+        self.links
+            .iter()
+            .position(|(known, _)| *known == handle)
+            .map_or(SecurityState::NONE, |index| self.links.swap_remove(index).1)
+    }
+
+    /// Forgets a link that went down. Its handle may name another link next.
+    pub(crate) fn remove(&mut self, handle: ConnHandle) {
+        self.links.retain(|(known, _)| *known != handle);
+    }
+}
 
 pub(crate) enum QueuedAction {
     SdpConnect(ConnHandle),
