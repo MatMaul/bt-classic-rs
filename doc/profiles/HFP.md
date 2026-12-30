@@ -167,6 +167,9 @@ accepts an optional `name: b"..."` override; `SERVICE_NAME` and
   `poll_action` produces `SendSco` when the pacing deadline expires, and the
   packet is removed from the ring at that point. Call `poll_sco` to keep the
   controller queue drained; a rejected `SendSco` loses the packet.
+  `PendingActions::sco` keeps a few packets that the host cannot take yet, and
+  drops the oldest when it is full. A controller with a slower clock than the host
+  thus costs a packet now and then.
 - **HSP pacing:** audio output is paced at 8 kHz from
   `HspConfig::sco_packet_len`. `handle_timeout` must be called at
   `next_deadline`, or audio stalls until the next input event. A call that comes

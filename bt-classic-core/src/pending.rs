@@ -299,6 +299,10 @@ impl PendingL2cap {
 /// (for example, a setup that races an existing link) is retried on the next
 /// service pass instead of aborting the caller's action loop. The packet
 /// capacity is the largest HCI SCO payload accepted by [`crate::DefaultHost`].
+///
+/// Audio that arrives late is worth nothing, so a full packet queue drops its
+/// oldest packet. That happens when the controller takes packets more slowly than
+/// the host sends them, because its clock is slower or because it has stopped.
 #[derive(Debug, Default)]
 pub struct PendingSco {
     control: Deque<PendingScoControl, MAX_PENDING_SCO_CONTROL>,
@@ -309,6 +313,7 @@ pub struct PendingSco {
         ),
         MAX_PENDING_SCO_SENDS,
     >,
+    dropped_sends: u32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -337,6 +342,7 @@ impl PendingSco {
         Self {
             control: Deque::new(),
             sends: Deque::new(),
+            dropped_sends: 0,
         }
     }
 
@@ -344,6 +350,12 @@ impl PendingSco {
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.control.is_empty() && self.sends.is_empty()
+    }
+
+    /// Returns the number of packets that were dropped because the queue was full.
+    #[must_use]
+    pub const fn dropped_sends(&self) -> u32 {
+        self.dropped_sends
     }
 
     /// Sets up a synchronous link or queues the request for a later retry.
@@ -429,7 +441,8 @@ impl PendingSco {
             .map_err(|_| Error::NoResources)
     }
 
-    /// Sends one SCO packet or queues it for a later retry.
+    /// Sends one SCO packet or queues it for a later retry, in place of the oldest
+    /// one if the queue is full.
     pub fn send(
         &mut self,
         stack: &mut impl HostOps,
@@ -442,6 +455,10 @@ impl PendingSco {
                 let mut copy = bt_core::collections::Vec::new();
                 copy.extend_from_slice(data)
                     .map_err(|_| Error::NoResources)?;
+                if self.sends.is_full() {
+                    self.sends.pop_front();
+                    self.dropped_sends = self.dropped_sends.saturating_add(1);
+                }
                 self.sends
                     .push_back((handle, copy))
                     .map_err(|_| Error::NoResources)
@@ -857,7 +874,7 @@ impl PendingActions {
 
 #[cfg(test)]
 mod tests {
-    use super::{PendingL2cap, PendingSco, PendingSdp};
+    use super::{MAX_PENDING_SCO_SENDS, PendingL2cap, PendingSco, PendingSdp};
     use crate::{
         AttributeRange, ChannelId, ConnectionResult, HostOps, L2capChannelParams, OwnerId,
         PsmPolicy, ScoParams,
@@ -1289,6 +1306,21 @@ mod tests {
         pending.retry(&mut fake, now).unwrap();
         assert_eq!(&*fake.calls.borrow(), &["send"]);
         assert!(pending.is_empty());
+    }
+
+    #[test]
+    fn a_full_sco_queue_drops_its_oldest_packets() {
+        let handle = ConnHandle::new(1).unwrap();
+        let mut fake = Fake::default();
+        fake.sco_defer.set(true);
+        let mut pending = PendingSco::new();
+        for index in 0..MAX_PENDING_SCO_SENDS + 2 {
+            pending.send(&mut fake, handle, &[index as u8]).unwrap();
+        }
+
+        assert_eq!(pending.dropped_sends(), 2);
+        assert_eq!(pending.sends.len(), MAX_PENDING_SCO_SENDS);
+        assert_eq!(pending.sends.front().unwrap().1[..], [2]);
     }
 
     #[test]
