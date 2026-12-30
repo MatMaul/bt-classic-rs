@@ -475,6 +475,9 @@ loop {
 - A deadline must not drop the read. A byte-stream transport (H4 over a UART)
   takes one packet from the line in several steps, and a dropped read loses the
   octets it already has. A custom loop has to keep it in flight as well.
+- The runner polls the read while it writes. A transport may lock its bus for one
+  transfer. Its read must not keep a lock that a write needs while it only waits
+  for data.
 - Pass `now` consistently from `embassy_time`; core instants are microseconds.
 - `poll_acl`/`poll_sco` borrow the runner buffers; each packet is written before
   the next poll.

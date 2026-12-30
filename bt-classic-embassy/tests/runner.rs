@@ -654,7 +654,10 @@ struct ScriptedHost {
     /// Queue an event in every pass, as during a transfer that the controller
     /// takes as fast as the application sends.
     busy: bool,
+    /// Send a command in every pass.
+    sends: bool,
     event: bool,
+    command: bool,
     timer: Option<Instant>,
 }
 
@@ -693,11 +696,12 @@ impl HostAccess for ScriptedHost {
     }
 
     fn poll_command(&mut self) -> Option<Command> {
-        None
+        std::mem::take(&mut self.command).then_some(Command::Reset)
     }
 
     fn poll_acl<'a>(&'a mut self, _out: &'a mut [u8]) -> Option<AclTx<'a>> {
         self.event |= self.busy;
+        self.command = self.sends;
         None
     }
 
@@ -878,6 +882,47 @@ fn async_runner_delivers_an_event_that_service_queued() {
         answered: false,
     };
     let mut runner = Runner::new(ScriptedHost::default(), FakeTransport::new(), app);
+    let result = block_on(with_timeout(Duration::from_secs(2), runner.run()));
+    assert!(matches!(result, Ok(Ok(()))), "{result:?}");
+}
+
+/// A transport with one bus for both directions, such as SPI. A transfer locks
+/// the bus. The controller always has another packet.
+struct SharedBus(embassy_sync::mutex::Mutex<NoopRawMutex, ()>);
+
+impl ErrorType for SharedBus {
+    type Error = FakeError;
+}
+
+impl Transport for SharedBus {
+    async fn read<'a, P: PacketToHost<'a>>(&self, rx: &'a mut [u8]) -> Result<P, Self::Error> {
+        let _transfer = self.0.lock().await;
+        embassy_time::Timer::after_micros(100).await;
+        let event = frame_event(event_code::INQUIRY_COMPLETE, &[0]);
+        P::read_hci_async(PacketKind::Event, &mut SliceReader::new(&event[1..]), rx)
+            .await
+            .map_err(FakeError::from)
+    }
+
+    async fn write<P: PacketToController>(&self, _tx: &P) -> Result<(), Self::Error> {
+        let _transfer = self.0.lock().await;
+        Ok(())
+    }
+}
+
+#[test]
+fn async_runner_reads_while_it_writes() {
+    let host = ScriptedHost {
+        busy: true,
+        sends: true,
+        ..ScriptedHost::default()
+    };
+    let app = Ticker {
+        next: Instant::ZERO,
+        ticks: 0,
+    };
+    let bus = SharedBus(embassy_sync::mutex::Mutex::new(()));
+    let mut runner = Runner::new(host, bus, app);
     let result = block_on(with_timeout(Duration::from_secs(2), runner.run()));
     assert!(matches!(result, Ok(Ok(()))), "{result:?}");
 }
