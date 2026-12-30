@@ -1223,6 +1223,23 @@ mod tests {
         frames
     }
 
+    /// The credits that a peer with `held` credits for `dlci` has after it
+    /// received `frames`. PN states the count, and a grant adds to it.
+    fn credits_after(held: u16, frames: &[std::vec::Vec<u8>], dlci: u8) -> u16 {
+        frames.iter().fold(held, |held, bytes| {
+            let (frame, _) = frame::parse(bytes).unwrap();
+            if frame.dlci == dlci {
+                return held + u16::from(frame.credit.unwrap_or(0));
+            }
+            match Mcc::parse(frame.info) {
+                Ok(mcc) if mcc.kind == MccType::Pn => {
+                    u16::from(Pn::parse(mcc.value).unwrap().credits)
+                }
+                _ => held,
+            }
+        })
+    }
+
     fn pn_with_credits(dlci: u8, flow_control: u8) -> Pn {
         Pn {
             dlci,
@@ -1719,5 +1736,85 @@ mod tests {
         }
         receive(&mut b, &msc_command(6, mcc::DEFAULT_V24));
         assert!(b.has_action(), "the stream does not resume");
+    }
+
+    #[test]
+    fn a_late_pn_command_is_answered_before_anything_else() {
+        let (_, mut b) = connected(config());
+        b.listen(Instant::ZERO, handle(1), server(4)).unwrap();
+        // The peer opens the DLC without PN and stops it while data waits.
+        let sabm = control_frame(8, true, frame::control(FrameType::Sabm, true));
+        receive(&mut b, &sabm);
+        receive(&mut b, &msc_command(8, mcc::DEFAULT_V24 | mcc::V24_FC));
+        b.send(8, b"waiting").unwrap();
+        send_all(&mut b);
+
+        let pn = pn_with_credits(8, mcc::PN_FLOW_CONTROL_COMMAND);
+        receive(&mut b, &pn_frame(pn, true));
+        let frames = send_all(&mut b);
+        // The peer can read credits only after the response has told it so.
+        let response = frame::parse(&frames[0]).unwrap().0;
+        assert_eq!(response.dlci, frame::CONTROL_DLCI);
+        assert_eq!(credits_after(0, &frames[..1], 8), 7);
+        assert_eq!(frame::parse(&frames[1]).unwrap().0.info, b"waiting");
+        assert_eq!(frames.len(), 2);
+    }
+
+    #[test]
+    fn a_late_pn_response_leaves_the_peer_the_credits_it_has() {
+        for used_before in 0..=7 {
+            let (mut a, _) = connected(config());
+            a.connect(Instant::ZERO, handle(1), server(4)).unwrap();
+            let mut held = credits_after(0, &send_all(&mut a), 8);
+            let mut received = 0;
+            let mut send = |a: &mut Session, count: u16| {
+                for _ in 0..count {
+                    receive(a, &uih_frame(8, false, b"data"));
+                    collect(a, &mut std::vec::Vec::new(), &mut received);
+                }
+                received
+            };
+            // The peer opens the DLC first and answers our PN command
+            // afterwards. Its data can come in between.
+            let sabm = control_frame(8, false, frame::control(FrameType::Sabm, true));
+            receive(&mut a, &sabm);
+            send_all(&mut a);
+            send(&mut a, used_before);
+            held -= used_before;
+            let pn = pn_with_credits(8, mcc::PN_FLOW_CONTROL_RESPONSE);
+            receive(&mut a, &pn_frame(pn, false));
+
+            // It may use all of its credits at once, and it always has some.
+            held = credits_after(held, &send_all(&mut a), 8);
+            assert!(held > 3, "{held} left after {used_before}");
+            let total = 4 * usize::from(used_before + held);
+            assert_eq!(send(&mut a, held), total);
+        }
+    }
+
+    #[test]
+    fn a_grant_does_not_wait_for_a_modem_status_answer() {
+        let (mut a, mut b) = connected(config());
+        fill(&mut b);
+        receive(&mut b, &msc_command(6, mcc::DEFAULT_V24));
+        a.send(6, &[0; 4 * 127]).unwrap();
+        for _ in 0..4 {
+            receive(&mut b, &send_one(&mut a));
+        }
+        let next = send_one(&mut b);
+        assert_eq!(frame::parse(&next).unwrap().0.credit, Some(4));
+    }
+
+    #[test]
+    fn a_dlc_that_negotiates_again_does_not_run_out_of_credits() {
+        let (mut a, mut b) = connected(config());
+        // Four frames make a grant due, and the peer sends PN before it left.
+        a.send(6, &[0; 4 * 127]).unwrap();
+        carry(&mut a, &mut b);
+        let pn = pn_with_credits(6, mcc::PN_FLOW_CONTROL_COMMAND);
+        receive(&mut b, &pn_frame(pn, true));
+
+        let held = credits_after(3, &send_all(&mut b), 6);
+        assert_eq!(held, b.dlcs[0].rx_credits);
     }
 }

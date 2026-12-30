@@ -21,10 +21,15 @@ impl<
     /// Encodes the next credit grant into `credit_frame`.
     ///
     /// The grant follows from the DLC state each time an action is polled, so
-    /// a full action queue delays it but cannot lose it.
+    /// a full action queue delays it but cannot lose it. It goes out ahead of
+    /// queued frames, but not ahead of a PN frame. That may be the response
+    /// that turns credits on or that states the current count.
     pub(super) fn take_credit_grant(&mut self) -> Option<(ChannelId, usize)> {
         let cid = self.cid?;
         let index = self.credit_grant_due()?;
+        if self.pn_frame_queued() {
+            return None;
+        }
         let command = self.command_bit();
         let dlc = &mut self.dlcs[index];
         let grant = u16::from(self.config.initial_credits) - dlc.rx_credits;
@@ -46,6 +51,18 @@ impl<
             dec("rx_credits", u32::from(dlc.rx_credits))
         );
         Some((cid, len))
+    }
+
+    fn pn_frame_queued(&self) -> bool {
+        self.actions.iter().any(|action| match *action {
+            ActionMeta::Send { offset, len, .. } => {
+                frame::parse(&self.action_data[offset..offset + len]).is_ok_and(|(frame, _)| {
+                    frame.dlci == frame::CONTROL_DLCI
+                        && Mcc::parse(frame.info).is_ok_and(|mcc| mcc.kind == MccType::Pn)
+                })
+            }
+            _ => false,
+        })
     }
 
     pub(super) fn send_mcc(

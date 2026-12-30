@@ -219,13 +219,7 @@ impl<
 
     fn answer_dlc(&mut self, index: usize) -> Result<(), Error> {
         if let Some(pn) = self.dlcs[index].peer_pn {
-            self.apply_pn(index, pn);
-            self.dlcs[index].rx_credits = if self.dlcs[index].credit_based {
-                u16::from(self.config.initial_credits)
-            } else {
-                0
-            };
-            self.send_pn_response(index)?;
+            self.answer_pn(index, pn)?;
         }
         if self.dlcs[index].sabm_received {
             self.send_ua(index)?;
@@ -264,6 +258,20 @@ impl<
         Ok(())
     }
 
+    /// Applies a PN command of the peer and queues the response.
+    ///
+    /// A DLC that gets credits this way starts with the full grant, and the
+    /// response tells the peer about it. Data has to wait until the response is
+    /// queued, so the caller pumps it afterwards.
+    pub(super) fn answer_pn(&mut self, index: usize, pn: Pn) -> Result<(), Error> {
+        let had_credits = self.dlcs[index].credit_based;
+        self.apply_pn(index, pn);
+        if self.dlcs[index].credit_based && !had_credits {
+            self.dlcs[index].rx_credits = u16::from(self.config.initial_credits);
+        }
+        self.send_pn_response(index)
+    }
+
     pub(super) fn apply_pn(&mut self, index: usize, pn: Pn) {
         let local = self.local_frame_size;
         let peer_mtu = if pn.max_frame_size == 0 {
@@ -294,6 +302,5 @@ impl<
                 credits: pn.credits,
             });
         }
-        self.pump_tx();
     }
 }

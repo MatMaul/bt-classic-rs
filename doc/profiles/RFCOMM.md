@@ -55,6 +55,8 @@ in [`bt-classic-spp`](SPP.md).
 - **RFCOMM credit control:** PN commands use flow-control value `0xF0` and PN
   responses use `0xE0`. The PN credit field grants the peer its initial TX
   credits; later grants travel in UIH frames with P/F set and a credit octet.
+  A grant goes out ahead of queued frames, but not ahead of a queued PN frame,
+  which may be the response that turns credits on.
   Keep `RfcommConfig::initial_credits` at or below 7: Bumble masks the PN
   credit octet with `0x07`, so a grant of 8 arrives as zero and the peer cannot
   send. The live harness uses 7.
@@ -66,7 +68,9 @@ in [`bt-classic-spp`](SPP.md).
   our PN command. The session answers with a PN response that advertises no
   credits and disables transmit credit accounting until a late PN response
   arrives. Keeping the DLC in credit mode would leave it open with zero transmit
-  credits, so every `send` would queue forever.
+  credits, so every `send` would queue forever. The receive credits from our PN
+  command stay valid. A peer that sends its own PN command after SABM gets its
+  credits in the PN response.
 - **RFCOMM action queue:** at most eight data frames wait for the L2CAP channel
   at the same time. The rest of the data stays in the transmit buffer of its
   DLC, where `send` returns `WouldBlock` once it is full. Three more places are

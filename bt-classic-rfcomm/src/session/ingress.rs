@@ -99,7 +99,8 @@ impl<
                 // Reply before accepting so the peer learns our parameters.
                 // Without a PN answer there are no transmit credits, so treat
                 // the DLC as not using credit-based flow control until a late
-                // PN response arrives; otherwise every send would stall.
+                // PN response arrives; otherwise every send would stall. The
+                // peer keeps the receive credits of our PN command until then.
                 debug!(
                     "rfcomm",
                     "sabm before pn response",
@@ -108,7 +109,6 @@ impl<
                 );
                 self.dlcs[index].credit_based = false;
                 self.dlcs[index].tx_credits = u16::MAX;
-                self.dlcs[index].rx_credits = 0;
                 self.send_pn_response(index)?;
                 self.send_ua(index)?;
                 self.open_dlc(index)?;
@@ -343,18 +343,10 @@ impl<
                     match self.dlcs[index].state {
                         DlcState::Incoming => {}
                         DlcState::WaitPnResponse => {
-                            self.apply_pn(index, pn);
-                            self.send_pn_response(index)?;
+                            self.answer_pn(index, pn)?;
                             self.send_sabm(index)?;
                         }
-                        DlcState::WaitSabm => {
-                            self.apply_pn(index, pn);
-                            self.send_pn_response(index)?;
-                        }
-                        DlcState::Open => {
-                            self.apply_pn(index, pn);
-                            self.send_pn_response(index)?;
-                        }
+                        DlcState::WaitSabm | DlcState::Open => self.answer_pn(index, pn)?,
                         DlcState::WaitUa | DlcState::Closing | DlcState::Ending(_) => {}
                     }
                 } else if matches!(self.dlcs[index].state, DlcState::WaitPnResponse) {
@@ -363,6 +355,7 @@ impl<
                 } else {
                     self.apply_pn(index, pn);
                 }
+                self.pump_tx();
             }
         }
         Ok(())
@@ -489,20 +482,20 @@ impl<
         }
 
         if !frame.info.is_empty() {
-            if self.dlcs[index].credit_based {
-                if self.dlcs[index].rx_credits == 0 {
-                    self.protocol_errors = self.protocol_errors.saturating_add(1);
-                    warn!(
-                        "rfcomm",
-                        "receive credits exhausted",
-                        u8("dlci", frame.dlci),
-                        text("peer exceeded the credit grant")
-                    );
-                    self.abort_dlc(index, Status::CONNECTION_TERMINATED_BY_LOCAL_HOST);
-                    return Err(Error::Protocol);
-                }
-                self.dlcs[index].rx_credits -= 1;
+            if self.dlcs[index].credit_based && self.dlcs[index].rx_credits == 0 {
+                self.protocol_errors = self.protocol_errors.saturating_add(1);
+                warn!(
+                    "rfcomm",
+                    "receive credits exhausted",
+                    u8("dlci", frame.dlci),
+                    text("peer exceeded the credit grant")
+                );
+                self.abort_dlc(index, Status::CONNECTION_TERMINATED_BY_LOCAL_HOST);
+                return Err(Error::Protocol);
             }
+            // Also before a late PN response turns credits on, because the peer
+            // may already use those of our PN command.
+            self.dlcs[index].rx_credits = self.dlcs[index].rx_credits.saturating_sub(1);
             let handle = self.handle.ok_or(Error::UnexpectedState)?;
             let dlci = self.dlcs[index].dlci;
             self.emit_data(handle, dlci, frame.info);
