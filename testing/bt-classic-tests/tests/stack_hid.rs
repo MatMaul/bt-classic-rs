@@ -162,6 +162,15 @@ impl Harness {
         self.settle();
     }
 
+    /// Drops the link and connects the same two devices again as `handle`.
+    fn reconnect(&mut self, handle: ConnHandle) {
+        self.pair.disconnect();
+        self.settle();
+        self.host_events.clear();
+        self.device_events.clear();
+        self.pair.reconnect(handle);
+    }
+
     fn connect_inputs(&mut self) {
         self.host
             .handle_core_event(
@@ -647,6 +656,50 @@ fn disconnect_tears_down_both_channels() {
             .iter()
             .any(|event| matches!(event, DeviceApp::Disconnected(_)))
     );
+}
+
+#[test]
+fn device_can_return_on_new_and_reused_handles() {
+    let mut harness = Harness::new(sdp_services![KEYBOARD_SERVICE], Protocol::Report, false);
+    harness.start();
+    // More links than the host can track at once, then one handle twice.
+    for raw in [2, 3, 4, 4] {
+        harness.reconnect(ConnHandle::new(raw).unwrap());
+        harness.start();
+        harness
+            .device
+            .send_input_report(harness.now, 0, KEYBOARD_REPORT)
+            .unwrap_or_else(|error| panic!("handle {raw}: {error:?}"));
+        harness.settle();
+        assert!(
+            harness.host_has(&HostApp::InputReport(
+                ReportType::Input,
+                0,
+                KEYBOARD_REPORT.to_vec()
+            )),
+            "handle {raw}: {:?}",
+            harness.host_events
+        );
+    }
+}
+
+/// The host has to read the record again, because it may be another device.
+#[test]
+fn a_device_that_returns_by_itself_is_reported_after_connect() {
+    let mut harness = Harness::new(sdp_services![KEYBOARD_SERVICE], Protocol::Report, false);
+    harness.start();
+    let handle = harness.handle();
+    harness.reconnect(handle);
+    harness.connect_inputs();
+    harness.device.connect(harness.now, handle).unwrap();
+    harness.settle();
+    assert_eq!(harness.host.state(handle), Some(HidState::Connecting));
+    assert!(harness.host_events.is_empty());
+
+    harness.host.connect(harness.now, handle).unwrap();
+    harness.settle();
+    let channels = harness.host.channels(handle).expect("host channels");
+    assert!(harness.host_has(&HostApp::Connected(channels)));
 }
 
 #[test]

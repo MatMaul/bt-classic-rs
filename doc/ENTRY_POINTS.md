@@ -76,6 +76,8 @@ Registrar::register(&hid, &mut core, OwnerId::UNOWNED)?;
 
 // For each core event:
 hid.handle_core_event(now, &event)?;
+// For every link to a HID device, once it is up:
+hid.connect(now, handle)?;
 // Each service pass:
 drive(&mut hid, &mut core, now, &mut pending)?;
 
