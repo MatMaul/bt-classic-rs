@@ -2,9 +2,9 @@ mod support;
 
 use bt_classic_core::{
     AssociationModel, AuthenticationFailurePolicy, ChannelState, DefaultHost, EncryptionEnabled,
-    Event, HostConfig, OobData, PsmPolicy, SecurityLevel, SecurityManager, SecurityNotice,
-    SecurityPolicy, SecurityRequestKind, SecurityRequirements, SecurityStage, SecurityState,
-    StoredLinkKey,
+    Event, HostConfig, LinkEvent, OobData, PsmPolicy, SecurityLevel, SecurityManager,
+    SecurityNotice, SecurityPolicy, SecurityRequestKind, SecurityRequirements, SecurityStage,
+    SecurityState, StoredLinkKey,
 };
 use bt_core::{
     AuthenticationRequirements, BdAddr, ClassOfDevice, ConnHandle, Duration, Error, Instant,
@@ -1534,6 +1534,133 @@ fn psm_security_requirement_blocks_and_reports() {
     assert_eq!(&response[12..14], &0x0000u16.to_le_bytes()); // Success
     let channel = stack.l2cap_channels().next().expect("channel retained");
     assert_eq!(channel.state, ChannelState::Config);
+}
+
+#[test]
+fn held_requests_are_released_after_the_state_that_allows_them() {
+    type Secure = fn(&FakeController, &mut DefaultHost, Instant, ConnHandle);
+
+    let authentication = SecurityRequirements {
+        authentication: true,
+        ..SecurityRequirements::NONE
+    };
+    let encryption = SecurityRequirements {
+        encryption: true,
+        ..SecurityRequirements::NONE
+    };
+    let mitm_protection = SecurityRequirements {
+        mitm_protection: true,
+        ..SecurityRequirements::NONE
+    };
+    let cases: [(&str, SecurityRequirements, Secure); 5] = [
+        (
+            "authentication complete",
+            authentication,
+            |controller, stack, now, handle| {
+                controller.authentication_complete(stack, now, Status::SUCCESS, handle);
+            },
+        ),
+        (
+            "simple pairing complete",
+            authentication,
+            |controller, stack, now, _| {
+                controller.simple_pairing_complete(stack, now, Status::SUCCESS, PEER);
+            },
+        ),
+        (
+            "link key notification",
+            mitm_protection,
+            |controller, stack, now, _| {
+                controller.link_key_notification(
+                    stack,
+                    now,
+                    PEER,
+                    &LinkKey::new([0x5a; 16]),
+                    LinkKeyType::AuthenticatedCombinationP256,
+                );
+            },
+        ),
+        (
+            "encryption change with a key size",
+            encryption,
+            |controller, stack, now, handle| {
+                controller.encryption_change_v2(
+                    stack,
+                    now,
+                    Status::SUCCESS,
+                    handle,
+                    EncryptionEnabled::OnAesCcm,
+                    16,
+                );
+            },
+        ),
+        (
+            "key size read after an encryption change",
+            encryption,
+            |controller, stack, now, handle| {
+                controller.encryption_change(
+                    stack,
+                    now,
+                    Status::SUCCESS,
+                    handle,
+                    EncryptionEnabled::OnE0,
+                );
+                assert_eq!(poll_one(stack).opcode(), op::READ_ENCRYPTION_KEY_SIZE);
+                controller.read_encryption_key_size_complete(
+                    stack,
+                    now,
+                    Status::SUCCESS,
+                    handle,
+                    16,
+                );
+            },
+        ),
+    ];
+
+    for (name, requirements, secure) in cases {
+        let now = Instant::from_micros(0);
+        let controller = FakeController::default();
+        let mut stack = initialized_with(&controller, HostConfig::default(), now);
+        let handle = ConnHandle::new(5).unwrap();
+        establish_link(&mut stack, &controller, now, handle, PEER);
+        stack
+            .register_psm(
+                bt_classic_core::Psm::new(PSM).unwrap(),
+                PsmPolicy::new(false, 672).with_security(requirements),
+            )
+            .unwrap();
+        stack
+            .handle_acl_data(
+                now,
+                handle,
+                PbFlag::Complete,
+                &l2cap_connection_request(1, PSM, 0x0040),
+            )
+            .unwrap();
+        assert!((0..10_000).any(|_| stack.poll_event().is_none()));
+
+        secure(&controller, &mut stack, now, handle);
+
+        // A profile judges the request by the last link state it was given.
+        let mut reported = SecurityState::NONE;
+        let mut released = false;
+        let mut events = 0;
+        while let Some(event) = stack.poll_event() {
+            events += 1;
+            assert!(events < 10_000, "{name}: the events do not end");
+            if let Some(LinkEvent::SecurityState { state, .. }) = event.link() {
+                reported = state;
+            }
+            if matches!(event, Event::L2capChannelRequest { .. }) {
+                assert!(
+                    reported.satisfies(requirements),
+                    "{name}: released while the reported state was {reported:?}"
+                );
+                released = true;
+            }
+        }
+        assert!(released, "{name}: the request is still held");
+    }
 }
 
 #[test]

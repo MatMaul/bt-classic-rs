@@ -1068,7 +1068,6 @@ impl<
             );
         }
 
-        self.sync_l2cap_security_by_addr(addr);
         info!(
             "security",
             "link key stored",
@@ -1088,6 +1087,7 @@ impl<
             bonded,
             security,
         });
+        self.sync_l2cap_security_by_addr(addr);
         if mismatch {
             self.push_event(EventMeta::SecurityMismatch {
                 handle,
@@ -1231,9 +1231,6 @@ impl<
             }
             changed = true;
         }
-        if changed {
-            self.sync_l2cap_security_by_addr(addr);
-        }
         // The SSP phases are over, so a prompt still held for this peer was
         // never answered (or its reply was rejected) and is now stale. Drop it
         // so a later pairing starts from a clean table and a fresh prompt of
@@ -1277,6 +1274,9 @@ impl<
             status,
             security,
         });
+        if changed {
+            self.sync_l2cap_security_by_addr(addr);
+        }
         if let Some(handle) = handle {
             // A responder never receives `Authentication Complete` (Vol 4 Part
             // E §7.7.6), so the successful pairing phase itself must advance
@@ -1338,7 +1338,6 @@ impl<
                 connection.security_procedure = None;
             }
         }
-        self.sync_l2cap_security(handle);
         // Authentication ends any outstanding controller prompt for the link:
         // a prompt left over from a rejected or unanswered reply would
         // otherwise persist and be attributed to a later pairing attempt.
@@ -1394,6 +1393,7 @@ impl<
             status,
             security,
         });
+        self.sync_l2cap_security(handle);
         if !status.is_success() {
             self.maybe_reinitiate_oob_authentication(handle);
         }
@@ -1464,7 +1464,6 @@ impl<
             connection.security_procedure = None;
         }
         let security = connection.security;
-        self.sync_l2cap_security(handle);
         if status.is_success() {
             info!(
                 "security",
@@ -1487,6 +1486,7 @@ impl<
             key_size: key_size_or_unknown(security.key_size),
             security,
         });
+        self.sync_l2cap_security(handle);
         if query_key_size {
             // Append to the command queue; the scheduler keeps the single
             // in-flight slot and any security-sensitive command ahead of it. A
@@ -1586,7 +1586,6 @@ impl<
         }
         connection.security.key_size = key_size;
         let security = connection.security;
-        self.sync_l2cap_security(expected);
         info!(
             "security",
             "encryption key size",
@@ -1600,6 +1599,7 @@ impl<
             key_size: Some(key_size),
             security,
         });
+        self.sync_l2cap_security(expected);
         Ok(())
     }
 
@@ -1719,7 +1719,6 @@ impl<
             connection.security.mitm_protected = false;
             connection.clear_pairing_attempt();
         }
-        self.sync_l2cap_security(handle);
         if !status.is_success() {
             if addr != BdAddr::NULL {
                 self.consume_pairing_authentication_requirements(addr);
@@ -1742,6 +1741,7 @@ impl<
             status,
             security,
         });
+        self.sync_l2cap_security(handle);
         if !status.is_success() {
             self.maybe_reinitiate_oob_authentication(handle);
         }
@@ -1760,6 +1760,10 @@ impl<
         }
     }
 
+    /// Gives L2CAP the link's security state and releases the requests it held.
+    ///
+    /// Call this after the event that reports the new state: a profile facade
+    /// judges the released `L2capChannelRequest` by the state it was told last.
     fn sync_l2cap_security(&mut self, handle: ConnHandle) {
         if let Some(security) = self
             .gap

@@ -766,9 +766,9 @@ impl<'a> Event<'a> {
 
     /// Returns the link-level event this event carries, if any.
     ///
-    /// Authentication and encryption changes both collapse onto
-    /// [`LinkEvent::SecurityState`]. An authentication result that is not tied
-    /// to a known link handle carries no link to update and returns `None`.
+    /// Authentication, link key, and encryption changes all collapse onto
+    /// [`LinkEvent::SecurityState`]. A result that is not tied to a known link
+    /// handle carries no link to update and returns `None`.
     pub fn link(&self) -> Option<LinkEvent> {
         Some(match self {
             Self::Connected { handle, addr, .. } => LinkEvent::Connected {
@@ -791,6 +791,11 @@ impl<'a> Event<'a> {
                 ..
             }
             | Self::AuthenticationComplete {
+                handle: Some(handle),
+                security,
+                ..
+            }
+            | Self::LinkKeyNotification {
                 handle: Some(handle),
                 security,
                 ..
@@ -925,7 +930,8 @@ pub enum LinkEvent {
         /// Disconnect reason.
         reason: Status,
     },
-    /// The link security state after an authentication or encryption change.
+    /// The link security state after an authentication, link key, or encryption
+    /// change.
     SecurityState {
         /// Connection handle.
         handle: ConnHandle,
@@ -1100,6 +1106,18 @@ mod tests {
                 status: Status::SUCCESS,
                 encryption: EncryptionEnabled::OnAesCcm,
                 key_size: Some(16),
+                security,
+            }
+            .link(),
+            Some(LinkEvent::SecurityState { handle, state }) if handle == HANDLE && state == security
+        ));
+        assert!(matches!(
+            Event::LinkKeyNotification {
+                handle: Some(HANDLE),
+                addr: BdAddr::NULL,
+                key: LinkKey::new([0x5a; 16]),
+                key_type: LinkKeyType::UnauthenticatedCombinationP256,
+                bonded: true,
                 security,
             }
             .link(),
