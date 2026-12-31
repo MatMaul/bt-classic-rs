@@ -218,9 +218,10 @@ pub struct HidDeviceConfig {
     pub control_params: L2capChannelParams,
     /// Parameters for the interrupt channel.
     pub interrupt_params: L2capChannelParams,
-    /// The initial protocol mode.
+    /// The protocol mode at the start of each HID connection.
     pub protocol: Protocol,
-    /// The initial idle rate in 4 ms units; zero means infinite.
+    /// The idle rate at the start of each HID connection, in 4 ms units; zero
+    /// means infinite.
     pub idle: u8,
     /// Whether the report descriptor declares report IDs.
     pub report_ids: bool,

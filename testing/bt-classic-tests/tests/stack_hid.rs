@@ -88,6 +88,8 @@ struct Harness {
     host_events: Vec<HostApp>,
     device_events: Vec<DeviceApp>,
     report_reply: Vec<u8>,
+    /// Input report 1, which the device sends as soon as it is connected.
+    first_report: Option<Vec<u8>>,
     now: Instant,
 }
 
@@ -141,6 +143,7 @@ impl Harness {
             host_events: Vec::new(),
             device_events: Vec::new(),
             report_reply: KEYBOARD_REPORT.to_vec(),
+            first_report: None,
             now,
         }
     }
@@ -326,6 +329,12 @@ impl Harness {
             self.device
                 .respond_report(self.now, request.report_type, request.report_id, &reply)
                 .unwrap();
+        }
+        let connected = |event: &DeviceApp| matches!(event, DeviceApp::Connected(_));
+        if records.iter().any(connected)
+            && let Some(report) = self.first_report.take()
+        {
+            self.device.send_input_report(self.now, 1, &report).unwrap();
         }
         self.device_events.extend(records);
         progress
@@ -700,6 +709,36 @@ fn a_device_that_returns_by_itself_is_reported_after_connect() {
     harness.settle();
     let channels = harness.host.channels(handle).expect("host channels");
     assert!(harness.host_has(&HostApp::Connected(channels)));
+}
+
+/// The host selects boot protocol, closes HID, and opens it again on the same link.
+/// The device sends a report before the host can select boot protocol again.
+#[test]
+fn the_first_report_of_a_new_connection_is_in_report_protocol() {
+    let mut harness = Harness::new(
+        sdp_services_from_records![REPORT_ID_RECORD[0]],
+        Protocol::Report,
+        true,
+    );
+    harness.start();
+    let handle = harness.handle();
+    harness
+        .host
+        .set_protocol(harness.now, handle, Protocol::Boot)
+        .unwrap();
+    harness.settle();
+    assert_eq!(harness.device.protocol(), Protocol::Boot);
+    harness.host.disconnect(harness.now, handle).unwrap();
+    harness.settle();
+
+    harness.host_events.clear();
+    harness.first_report = Some(vec![0xab, 0xcd]);
+    harness.host.connect(harness.now, handle).unwrap();
+    harness.settle();
+    let report = HostApp::InputReport(ReportType::Input, 1, vec![0xab, 0xcd]);
+    assert!(harness.host_has(&report), "{:?}", harness.host_events);
+    assert_eq!(harness.host.protocol(handle), Some(Protocol::Boot));
+    assert_eq!(harness.device.protocol(), Protocol::Boot);
 }
 
 #[test]

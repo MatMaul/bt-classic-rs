@@ -100,6 +100,9 @@ impl<const DESCRIPTOR: usize> HostLink<DESCRIPTOR> {
         self.control = None;
         self.interrupt = None;
         self.mtu = 0;
+        // The device starts every HID connection in report protocol.
+        self.protocol = Protocol::Report;
+        self.idle = 0;
         self.pending.clear();
         self.deadline = None;
         self.connected_emitted = false;
@@ -1069,19 +1072,12 @@ impl<
         );
         let was_connected = self.links[index].connected_emitted;
         let other = if self.links[index].control == Some(cid) {
-            self.links[index].control = None;
             self.links[index].interrupt
         } else {
-            self.links[index].interrupt = None;
             self.links[index].control
         };
-        self.links[index].pending.clear();
-        self.links[index].deadline = None;
-        self.links[index].connected_emitted = false;
-        self.links[index].state = HidState::Idle;
+        self.links[index].reset_connection();
         if let Some(other) = other {
-            self.links[index].control = None;
-            self.links[index].interrupt = None;
             let _ = self.push_action(QueuedAction::L2capDisconnect(other));
         }
         if was_connected {
@@ -1881,6 +1877,56 @@ mod tests {
             host.poll_action(),
             Some(L2capAction::SdpConnect { handle: HANDLE })
         ));
+    }
+
+    /// The device goes back to report protocol, and the link stays up.
+    #[test]
+    fn a_new_connection_starts_in_report_protocol() {
+        let mut host = TestHost::new(HidHostConfig {
+            security: None,
+            protocol: Some(Protocol::Boot),
+            ..HidHostConfig::default()
+        })
+        .unwrap();
+        link_up(&mut host, HANDLE);
+        discover(&mut host);
+        let control = ChannelId::new(0x41).unwrap();
+        for (cid, psm) in [
+            (control, CONTROL_CHANNEL_PSM),
+            (ChannelId::new(0x42).unwrap(), INTERRUPT_CHANNEL_PSM),
+        ] {
+            let opened = Event::L2capChannelOpened {
+                handle: HANDLE,
+                cid,
+                psm,
+                mtu: 672,
+                direction: ChannelDirection::Inbound,
+            };
+            host.handle_core_event(Instant::ZERO, &opened).unwrap();
+        }
+        host.set_idle(Instant::ZERO, HANDLE, 10).unwrap();
+        // The device accepts SET_PROTOCOL(boot) and SET_IDLE(10).
+        let success = Event::L2capData {
+            handle: HANDLE,
+            cid: control,
+            data: &[0x00],
+        };
+        for _ in 0..2 {
+            host.handle_core_event(Instant::ZERO, &success).unwrap();
+        }
+        assert_eq!(host.protocol(HANDLE), Some(Protocol::Boot));
+        assert_eq!(host.idle(HANDLE), Some(10));
+
+        let closed = Event::L2capChannelClosed {
+            handle: HANDLE,
+            cid: control,
+            psm: CONTROL_CHANNEL_PSM,
+            direction: ChannelDirection::Inbound,
+            reason: Status::REMOTE_USER_TERMINATED_CONNECTION,
+        };
+        host.handle_core_event(Instant::ZERO, &closed).unwrap();
+        assert_eq!(host.protocol(HANDLE), Some(Protocol::Report));
+        assert_eq!(host.idle(HANDLE), Some(0));
     }
 
     #[test]
