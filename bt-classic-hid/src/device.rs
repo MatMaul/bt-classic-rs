@@ -11,12 +11,12 @@ use bt_core::{debug, info, warn};
 use bt_core::collections::{Deque, Vec};
 
 use bt_classic_core::{
-    ChannelDirection, ChannelId, ConnectionResult, CoreEventHandler, Event, HostOps, L2capAction,
-    L2capEvent, LinkEvent, OwnerId, Psm, Registrar, SecurityState, Timeline,
+    ChannelDirection, ChannelId, ConnectionResult, CoreEventHandler, DefaultHost, Event, HostOps,
+    L2capAction, L2capEvent, LinkEvent, OwnerId, Psm, Registrar, SecurityState, Timeline,
 };
 use bt_core::{BdAddr, ConnHandle, Error as CoreError, Instant, Status};
 
-use crate::common::{OutMessage, QueuedAction, QueuedEvent};
+use crate::common::{OutMessage, QueuedAction, QueuedEvent, UntrackedSecurity};
 use crate::error::Error;
 use crate::hidp::{self, ControlOperation, HandshakeStatus, Message, Protocol, ReportType};
 use crate::profile::{
@@ -34,6 +34,11 @@ enum ChannelKind {
 ///
 /// `REPORT` bounds one HIDP message, and `ACTIONS`, `EVENTS`, and `OUT` bound
 /// the queued actions, events, and outgoing messages.
+///
+/// The facade remembers the security of as many other ACL links as `DefaultHost`
+/// can have. On a larger host, a `connect` on a further link waits for the next
+/// security event of that link, and a channel that the peer asks for there is
+/// refused until then.
 pub struct HidDevice<
     const REPORT: usize = 256,
     const ACTIONS: usize = 8,
@@ -45,6 +50,7 @@ pub struct HidDevice<
     handle: Option<ConnHandle>,
     addr: Option<BdAddr>,
     security: SecurityState,
+    untracked_security: UntrackedSecurity<{ DefaultHost::CONNECTION_CAPACITY }>,
     awaiting_security: bool,
     connect_requested: bool,
     control: Option<ChannelId>,
@@ -91,6 +97,7 @@ impl<const REPORT: usize, const ACTIONS: usize, const EVENTS: usize, const OUT: 
             handle: None,
             addr: None,
             security: SecurityState::NONE,
+            untracked_security: UntrackedSecurity::new(),
             awaiting_security: false,
             connect_requested: false,
             control: None,
@@ -207,7 +214,7 @@ impl<const REPORT: usize, const ACTIONS: usize, const EVENTS: usize, const OUT: 
                 return Err(Error::UnexpectedState);
             }
         } else {
-            self.handle = Some(handle);
+            self.bind(handle);
         }
         if matches!(self.state, HidState::Connected | HidState::Connecting) {
             return Err(Error::UnexpectedState);
@@ -355,7 +362,9 @@ impl<const REPORT: usize, const ACTIONS: usize, const EVENTS: usize, const OUT: 
                     handle,
                     requirements,
                 } => {
-                    self.awaiting_security = true;
+                    if self.handle == Some(handle) {
+                        self.awaiting_security = true;
+                    }
                     self.emit(QueuedEvent::SecurityRequired {
                         handle,
                         requirements,
@@ -534,7 +543,18 @@ impl<const REPORT: usize, const ACTIONS: usize, const EVENTS: usize, const OUT: 
 
     // ---- Link handling ------------------------------------------------
 
+    /// Starts to use the link `handle` with the security reported for it.
+    fn bind(&mut self, handle: ConnHandle) {
+        if self.handle != Some(handle) {
+            self.handle = Some(handle);
+            self.security = self.untracked_security.take(handle);
+        }
+    }
+
     fn on_connected(&mut self, handle: ConnHandle, addr: BdAddr) -> Result<(), Error> {
+        if self.handle != Some(handle) {
+            self.untracked_security.link_up(handle);
+        }
         if self.handle.is_some() && self.handle != Some(handle) {
             return Ok(());
         }
@@ -544,7 +564,7 @@ impl<const REPORT: usize, const ACTIONS: usize, const EVENTS: usize, const OUT: 
         if self.handle.is_none() && !self.connect_requested {
             return Ok(());
         }
-        self.handle = Some(handle);
+        self.bind(handle);
         self.addr = Some(addr);
         if self.state == HidState::Idle {
             self.state = HidState::WaitingForLink;
@@ -560,6 +580,7 @@ impl<const REPORT: usize, const ACTIONS: usize, const EVENTS: usize, const OUT: 
     }
 
     fn on_disconnected(&mut self, handle: ConnHandle, reason: Status) -> Result<(), Error> {
+        self.untracked_security.remove(handle);
         if self.handle.is_some() && self.handle != Some(handle) {
             return Ok(());
         }
@@ -569,6 +590,8 @@ impl<const REPORT: usize, const ACTIONS: usize, const EVENTS: usize, const OUT: 
         self.reset_connection();
         self.handle = None;
         self.addr = None;
+        self.security = SecurityState::NONE;
+        self.awaiting_security = false;
         self.connect_requested = false;
         if was_connected {
             self.emit(QueuedEvent::Disconnected { handle, reason });
@@ -577,7 +600,8 @@ impl<const REPORT: usize, const ACTIONS: usize, const EVENTS: usize, const OUT: 
     }
 
     fn on_security(&mut self, handle: ConnHandle, state: SecurityState) -> Result<(), Error> {
-        if self.handle.is_some() && self.handle != Some(handle) {
+        if self.handle != Some(handle) {
+            self.untracked_security.set(handle, state);
             return Ok(());
         }
         self.security = state;
@@ -605,7 +629,7 @@ impl<const REPORT: usize, const ACTIONS: usize, const EVENTS: usize, const OUT: 
                 result: ConnectionResult::NoResourcesAvailable,
             });
         }
-        self.handle = Some(handle);
+        self.bind(handle);
         if !self.security_satisfied() {
             warn!(
                 "hidp",
@@ -654,7 +678,7 @@ impl<const REPORT: usize, const ACTIONS: usize, const EVENTS: usize, const OUT: 
         if self.handle.is_some() && self.handle != Some(handle) {
             return Ok(());
         }
-        self.handle = Some(handle);
+        self.bind(handle);
         if psm == CONTROL_CHANNEL_PSM {
             self.control = Some(cid);
         } else {
@@ -1113,5 +1137,176 @@ impl<const REPORT: usize, const ACTIONS: usize, const EVENTS: usize, const OUT: 
 
     fn next_deadline(&self) -> Option<Instant> {
         HidDevice::next_deadline(self)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bt_classic_core::{EncryptionEnabled, SecurityRequirements};
+    use bt_core::Role;
+
+    const COMPUTER: ConnHandle = match ConnHandle::new(1) {
+        Some(handle) => handle,
+        None => panic!("constant handle must fit"),
+    };
+    const PHONE: ConnHandle = match ConnHandle::new(2) {
+        Some(handle) => handle,
+        None => panic!("constant handle must fit"),
+    };
+
+    const SECURE: SecurityState = SecurityState {
+        authenticated: true,
+        encryption: EncryptionEnabled::OnAesCcm,
+        key_size: 16,
+        ..SecurityState::NONE
+    };
+
+    fn input(device: &mut DefaultHidDevice, event: Event<'_>) {
+        device.handle_core_event(Instant::ZERO, &event).unwrap();
+    }
+
+    fn link_up(device: &mut DefaultHidDevice, handle: ConnHandle) {
+        input(
+            device,
+            Event::Connected {
+                handle,
+                addr: BdAddr::NULL,
+                role: Role::Peripheral,
+                encryption: EncryptionEnabled::Off,
+            },
+        );
+    }
+
+    fn security_changed(device: &mut DefaultHidDevice, handle: ConnHandle, state: SecurityState) {
+        input(
+            device,
+            Event::AuthenticationComplete {
+                handle: Some(handle),
+                addr: BdAddr::NULL,
+                status: Status::SUCCESS,
+                security: state,
+            },
+        );
+    }
+
+    fn link_down(device: &mut DefaultHidDevice, handle: ConnHandle) {
+        input(
+            device,
+            Event::Disconnected {
+                handle,
+                addr: BdAddr::NULL,
+                reason: Status::REMOTE_USER_TERMINATED_CONNECTION,
+            },
+        );
+    }
+
+    #[test]
+    fn every_link_has_to_be_secured_again() {
+        let mut device = DefaultHidDevice::new(HidDeviceConfig::default()).unwrap();
+        // The first link drops before it is secure.
+        for secured in [false, true, true] {
+            link_up(&mut device, COMPUTER);
+            device.connect(Instant::ZERO, COMPUTER).unwrap();
+            assert!(matches!(
+                device.poll_event(),
+                Some(HidEvent::SecurityRequired {
+                    handle: COMPUTER,
+                    ..
+                })
+            ));
+            assert!(device.poll_action().is_none());
+
+            if secured {
+                security_changed(&mut device, COMPUTER, SECURE);
+                assert!(matches!(
+                    device.poll_action(),
+                    Some(L2capAction::Connect {
+                        handle: COMPUTER,
+                        ..
+                    })
+                ));
+            }
+            link_down(&mut device, COMPUTER);
+        }
+    }
+
+    /// The core reports the end of an authentication after the link is gone.
+    #[test]
+    fn links_that_drop_during_authentication_leave_nothing_behind() {
+        let mut device = DefaultHidDevice::new(HidDeviceConfig::default()).unwrap();
+        for raw in 0..DefaultHost::CONNECTION_CAPACITY as u16 {
+            let phone = ConnHandle::new(0x100 + raw).unwrap();
+            link_up(&mut device, phone);
+            link_down(&mut device, phone);
+            security_changed(&mut device, phone, SecurityState::NONE);
+        }
+        link_up(&mut device, COMPUTER);
+        security_changed(&mut device, COMPUTER, SECURE);
+        device.connect(Instant::ZERO, COMPUTER).unwrap();
+        assert!(matches!(
+            device.poll_action(),
+            Some(L2capAction::Connect {
+                handle: COMPUTER,
+                ..
+            })
+        ));
+    }
+
+    /// The phone opens a channel of another profile.
+    #[test]
+    fn the_hid_link_asks_for_security_when_another_link_did() {
+        let mut device = DefaultHidDevice::new(HidDeviceConfig::default()).unwrap();
+        link_up(&mut device, PHONE);
+        input(
+            &mut device,
+            Event::SecurityRequired {
+                handle: PHONE,
+                addr: BdAddr::NULL,
+                psm: 0x0003,
+                requirements: SecurityRequirements::encrypted(),
+            },
+        );
+        assert!((0..10_000).any(|_| device.poll_event().is_none()));
+
+        link_up(&mut device, COMPUTER);
+        device.connect(Instant::ZERO, COMPUTER).unwrap();
+        assert!(matches!(
+            device.poll_event(),
+            Some(HidEvent::SecurityRequired {
+                handle: COMPUTER,
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn another_link_does_not_change_the_security_of_the_hid_link() {
+        let mut device = DefaultHidDevice::new(HidDeviceConfig::default()).unwrap();
+        link_up(&mut device, COMPUTER);
+        security_changed(&mut device, COMPUTER, SECURE);
+        link_up(&mut device, PHONE);
+        security_changed(
+            &mut device,
+            PHONE,
+            SecurityState {
+                authenticated: true,
+                ..SecurityState::NONE
+            },
+        );
+        link_down(&mut device, PHONE);
+
+        input(
+            &mut device,
+            Event::L2capChannelRequest {
+                handle: COMPUTER,
+                cid: ChannelId::new(0x40).unwrap(),
+                psm: CONTROL_CHANNEL_PSM,
+            },
+        );
+        assert!(matches!(
+            device.poll_action(),
+            Some(L2capAction::Accept { .. })
+        ));
     }
 }

@@ -745,6 +745,27 @@ fn device_accepts_a_channel_requested_before_the_key_size_is_known() {
     assert_eq!(harness.device.state(), HidState::Connected);
 }
 
+/// Applications call `connect` once `SecurityManager::is_ready` returns true.
+#[test]
+fn the_host_connects_on_a_link_that_is_already_secure() {
+    let mut harness = Harness::with_configs(
+        sdp_services![KEYBOARD_SERVICE],
+        HidHostConfig::default(),
+        HidDeviceConfig::default(),
+    );
+    let handle = harness.handle();
+    harness.connect_inputs();
+    secure_link(&mut harness.pair.a, &harness.pair.ca, handle);
+    secure_link(&mut harness.pair.b, &harness.pair.cb, handle);
+    harness.settle();
+
+    harness.host.connect(harness.now, handle).unwrap();
+    harness.settle();
+    let channels = harness.host.channels(handle).expect("host channels");
+    assert!(harness.host_has(&HostApp::Connected(channels)));
+    assert_eq!(harness.device.channels(), Some(channels));
+}
+
 #[test]
 fn psms_and_service_uuid_are_advertised() {
     assert_eq!(CONTROL_PSM, 0x0011);

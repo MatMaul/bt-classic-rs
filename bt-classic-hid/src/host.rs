@@ -11,13 +11,13 @@ use bt_core::{debug, info, warn};
 use bt_core::collections::{Deque, Vec};
 
 use bt_classic_core::{
-    ChannelDirection, ChannelId, ConnectionResult, CoreEventHandler, Event, HostOps, L2capAction,
-    L2capEvent, LinkEvent, OwnerId, Psm, Registrar, SdpEvent, SecurityState, Timeline,
+    ChannelDirection, ChannelId, ConnectionResult, CoreEventHandler, DefaultHost, Event, HostOps,
+    L2capAction, L2capEvent, LinkEvent, OwnerId, Psm, Registrar, SdpEvent, SecurityState, Timeline,
     sdp::SDP_PSM, sdp::SdpProbe, sdp::SdpProbeOutcome,
 };
 use bt_core::{BdAddr, ConnHandle, Error as CoreError, Instant, Status};
 
-use crate::common::{OutMessage, QueuedAction, QueuedEvent};
+use crate::common::{OutMessage, QueuedAction, QueuedEvent, UntrackedSecurity};
 use crate::error::Error;
 use crate::hidp::{self, HandshakeStatus, Message, Protocol, ReportType};
 use crate::profile::{
@@ -138,6 +138,11 @@ impl<const DESCRIPTOR: usize> HostLink<DESCRIPTOR> {
 /// message, `DESCRIPTOR` bounds a copied report descriptor, and `ACTIONS`,
 /// `EVENTS`, and `OUT` bound the queued actions, events, and outgoing
 /// messages.
+///
+/// The facade remembers the security of as many other ACL links as `DefaultHost`
+/// can have. On a larger host, a `connect` on a further link waits for the next
+/// security event of that link, and a channel that the peer asks for there is
+/// refused until then.
 pub struct HidHost<
     const DEVICES: usize = 4,
     const REPORT: usize = 256,
@@ -148,6 +153,7 @@ pub struct HidHost<
 > {
     config: HidHostConfig,
     links: Vec<HostLink<DESCRIPTOR>, DEVICES>,
+    untracked_security: UntrackedSecurity<{ DefaultHost::CONNECTION_CAPACITY }>,
     actions: Deque<QueuedAction, ACTIONS>,
     events: Deque<QueuedEvent<REPORT>, EVENTS>,
     out: Deque<OutMessage<REPORT>, OUT>,
@@ -194,6 +200,7 @@ impl<
         Ok(Self {
             config,
             links: Vec::new(),
+            untracked_security: UntrackedSecurity::new(),
             actions: Deque::new(),
             events: Deque::new(),
             out: Deque::new(),
@@ -213,9 +220,10 @@ impl<
 
     /// Registers both HID PSMs with the configured channel policies.
     ///
-    /// Call this after `Event::Ready`. The host does not accept unsolicited
-    /// channels by default; registering the PSMs also applies the configured
-    /// link security to the outbound connections.
+    /// Call this after `Event::Ready`. The policies are manual, so the facade
+    /// sees every inbound channel request. It accepts the channels of a device on
+    /// a link that meets the configured security, also before [`Self::connect`].
+    /// The same security applies to outbound connections.
     pub fn register_psms(
         &self,
         stack: &mut impl bt_classic_core::HostOps,
@@ -298,8 +306,9 @@ impl<
     /// Starts discovery of the HID service on `handle`.
     ///
     /// The ACL link must already be established; an application normally calls
-    /// this from the `Event::Connected` handler. If the link is not known yet,
-    /// discovery starts when its `Connected` input arrives.
+    /// this from the `Event::Connected` handler, or once
+    /// [`bt_classic_core::SecurityManager::is_ready`] returns `true`. Discovery
+    /// starts as soon as the link meets the configured security.
     pub fn connect(&mut self, now: Instant, handle: ConnHandle) -> Result<(), Error> {
         self.now = now;
         let index = self.link_index_or_insert(handle)?;
@@ -824,7 +833,9 @@ impl<
             );
             return Err(Error::NoResources);
         }
-        Ok(self.links.len() - 1)
+        let index = self.links.len() - 1;
+        self.links[index].security = self.untracked_security.take(handle);
+        Ok(index)
     }
 
     fn connected_index(&self, handle: ConnHandle) -> Result<usize, Error> {
@@ -840,6 +851,7 @@ impl<
         // profile. Ignore links it did not ask to track; `connect` creates the
         // entry when the application wants HID on a link.
         let Some(index) = self.link_index(handle) else {
+            self.untracked_security.link_up(handle);
             return Ok(());
         };
         self.links[index].addr = Some(addr);
@@ -859,6 +871,7 @@ impl<
     }
 
     fn on_disconnected(&mut self, handle: ConnHandle, reason: Status) -> Result<(), Error> {
+        self.untracked_security.remove(handle);
         let Some(index) = self.link_index(handle) else {
             return Ok(());
         };
@@ -874,6 +887,7 @@ impl<
 
     fn on_security(&mut self, handle: ConnHandle, state: SecurityState) -> Result<(), Error> {
         let Some(index) = self.link_index(handle) else {
+            self.untracked_security.set(handle, state);
             return Ok(());
         };
         self.links[index].security = state;
@@ -1600,8 +1614,9 @@ mod tests {
     use super::*;
     use crate::sdp::{HIDP_UUID, HUMAN_INTERFACE_DEVICE};
     use bt_classic_core::{
-        AttributeList, SecurityRequirements, sdp::ADDITIONAL_PROTOCOL_DESCRIPTOR_LIST,
-        sdp::PROTOCOL_DESCRIPTOR_LIST, sdp::SERVICE_CLASS_ID_LIST, sdp::Value,
+        AttributeList, EncryptionEnabled, SecurityRequirements,
+        sdp::ADDITIONAL_PROTOCOL_DESCRIPTOR_LIST, sdp::PROTOCOL_DESCRIPTOR_LIST,
+        sdp::SERVICE_CLASS_ID_LIST, sdp::Value,
     };
     use bt_core::{Role, well_known};
 
@@ -1646,6 +1661,136 @@ mod tests {
             ADDITIONAL_PROTOCOL_DESCRIPTOR_LIST,
             Value::Sequence(&additional),
         )
+    }
+
+    type TestHost = HidHost<1, 64, 128, 8, 8, 4>;
+
+    const HANDLE: ConnHandle = match ConnHandle::new(1) {
+        Some(handle) => handle,
+        None => panic!("constant handle must fit"),
+    };
+
+    const SECURE: SecurityState = SecurityState {
+        authenticated: true,
+        encryption: EncryptionEnabled::OnAesCcm,
+        key_size: 16,
+        ..SecurityState::NONE
+    };
+
+    fn link_up(host: &mut TestHost, handle: ConnHandle) {
+        host.handle_core_event(
+            Instant::ZERO,
+            &Event::Connected {
+                handle,
+                addr: BdAddr::NULL,
+                role: Role::Central,
+                encryption: EncryptionEnabled::Off,
+            },
+        )
+        .unwrap();
+    }
+
+    fn link_secured(host: &mut TestHost, handle: ConnHandle) {
+        host.handle_core_event(
+            Instant::ZERO,
+            &Event::EncryptionChanged {
+                handle,
+                status: Status::SUCCESS,
+                encryption: SECURE.encryption,
+                key_size: Some(SECURE.key_size),
+                security: SECURE,
+            },
+        )
+        .unwrap();
+    }
+
+    fn link_down(host: &mut TestHost, handle: ConnHandle) {
+        host.handle_core_event(
+            Instant::ZERO,
+            &Event::Disconnected {
+                handle,
+                addr: BdAddr::NULL,
+                reason: Status::REMOTE_USER_TERMINATED_CONNECTION,
+            },
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn connect_uses_the_security_a_link_already_has() {
+        let mut host = TestHost::new(HidHostConfig::default()).unwrap();
+        link_up(&mut host, HANDLE);
+        link_secured(&mut host, HANDLE);
+
+        host.connect(Instant::ZERO, HANDLE).unwrap();
+        assert!(host.poll_event().is_none());
+        assert!(matches!(
+            host.poll_action(),
+            Some(L2capAction::SdpConnect { handle: HANDLE })
+        ));
+    }
+
+    #[test]
+    fn a_device_can_open_channels_on_a_secure_link_the_host_does_not_use_yet() {
+        let mut host = TestHost::new(HidHostConfig::default()).unwrap();
+        link_up(&mut host, HANDLE);
+        link_secured(&mut host, HANDLE);
+
+        host.handle_core_event(
+            Instant::ZERO,
+            &Event::L2capChannelRequest {
+                handle: HANDLE,
+                cid: ChannelId::new(0x40).unwrap(),
+                psm: CONTROL_CHANNEL_PSM,
+            },
+        )
+        .unwrap();
+        assert!(matches!(
+            host.poll_action(),
+            Some(L2capAction::Accept { .. })
+        ));
+    }
+
+    /// Phones come and go, and one is still connected when the keyboard connects.
+    #[test]
+    fn links_without_hid_do_not_hide_the_security_of_the_hid_link() {
+        let mut host = TestHost::new(HidHostConfig::default()).unwrap();
+        let phones = DefaultHost::CONNECTION_CAPACITY as u16;
+        for raw in 1..=phones {
+            let phone = ConnHandle::new(0x100 + raw).unwrap();
+            link_up(&mut host, phone);
+            link_secured(&mut host, phone);
+            if raw < phones {
+                link_down(&mut host, phone);
+            }
+        }
+        link_up(&mut host, HANDLE);
+        link_secured(&mut host, HANDLE);
+
+        host.connect(Instant::ZERO, HANDLE).unwrap();
+        let event = host.poll_event();
+        assert!(event.is_none(), "{event:?}");
+        assert!(matches!(
+            host.poll_action(),
+            Some(L2capAction::SdpConnect { handle: HANDLE })
+        ));
+    }
+
+    #[test]
+    fn security_reported_for_an_unused_link_ends_with_the_link() {
+        let mut host = TestHost::new(HidHostConfig::default()).unwrap();
+        link_up(&mut host, HANDLE);
+        link_secured(&mut host, HANDLE);
+        link_down(&mut host, HANDLE);
+
+        // The controller may give the next link the same handle.
+        link_up(&mut host, HANDLE);
+        host.connect(Instant::ZERO, HANDLE).unwrap();
+        assert!(matches!(
+            host.poll_event(),
+            Some(HidEvent::SecurityRequired { handle: HANDLE, .. })
+        ));
+        assert!(host.poll_action().is_none());
     }
 
     #[test]
