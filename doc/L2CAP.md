@@ -412,8 +412,10 @@ RX:
   command so the peer observes `Pending` first.
 - When `SecurityState` later satisfies the policy the stack sends the final
   Connection Response (`Success` for auto-accept, or a held request for
-  manual/authorization policies) and continues normal configuration. A request
-  still held for the application after security resolves is bounded by ERTX.
+  manual/authorization policies) and continues normal configuration. The event
+  that reports the new state is queued before `Event::L2capChannelRequest`, so a
+  profile can judge the request by the last state it was given. A request still
+  held for the application after security resolves is bounded by ERTX.
 - A failed authentication, pairing, or security-procedure timeout sends
   `Security Block` (`0x0003`). The application can also reject a held or
   pending request through `l2cap_reject(cid, SecurityBlock)`.

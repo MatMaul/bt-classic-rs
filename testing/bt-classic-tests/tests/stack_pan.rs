@@ -9,7 +9,7 @@ use bt_classic_pan::{
     EthernetFrame, FilterResponse, MacAddr, NET_PROTOCOL_ARP, NET_PROTOCOL_IPV4, NetTypeRange, Pan,
     PanConfig, PanEvent, PanRole, SetupResponse, sdp::NAP_SERVICE,
 };
-use bt_core::{Instant, Role, Status};
+use bt_core::{ConnHandle, Instant, Role, Status};
 use support::action_queue::ActionQueue;
 use support::stack::{PEER_A, PEER_B, Pair};
 
@@ -186,6 +186,14 @@ impl Harness {
         );
     }
 
+    /// Drops the link and connects the same two devices again as `handle`.
+    fn reconnect(&mut self, handle: ConnHandle) {
+        self.pair.disconnect();
+        self.settle();
+        self.pair.reconnect(handle);
+        self.feed_connected();
+    }
+
     fn settle(&mut self) {
         for _ in 0..4096 {
             let mut progress = false;
@@ -292,6 +300,20 @@ impl Harness {
             .rev()
             .find(|event| matches!(event, AppEvent::Frame { .. }))
     }
+}
+
+#[test]
+fn links_without_pan_do_not_use_up_the_link_table() {
+    let mut harness = Harness::new(sdp_services![NAP_SERVICE]);
+    // More links than PAN can track at once, none of them used for PAN.
+    for raw in [2, 3, 4] {
+        harness.reconnect(ConnHandle::new(raw).unwrap());
+    }
+    harness.connect();
+    harness
+        .client_send(NET_PROTOCOL_IPV4, &[0x45, 0x00])
+        .unwrap();
+    assert!(Harness::last_frame(&harness.server_events).is_some());
 }
 
 #[test]

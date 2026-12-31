@@ -79,9 +79,10 @@ A HID Device advertises the Human Interface Device service (`0x1124`) through
 - **HID:** HIDP uses separate L2CAP control (`0x0011`) and interrupt (`0x0013`)
   channels. Keep boot and report protocol paths separate, and treat the report
   descriptor as application data with an optional bounded walker. Both PSMs
-  are registered with manual policies so the device facade sees every inbound
+  are registered with manual policies so both facades see every inbound
   channel request; a reconnect-initiating device can open the channels before
-  the host completes SDP discovery.
+  the host completes SDP discovery. `HidHost` reports such a connection once
+  the application has called `connect` for that link.
 - **HIDP report IDs:** HIDP does not signal report IDs on the wire. The peer's
   report descriptor decides whether the first byte of SET_REPORT, GET_REPORT,
   and DATA is a report ID. The host detects this with
@@ -94,6 +95,11 @@ A HID Device advertises the Human Interface Device service (`0x1124`) through
   drops HIDP data until discovery completes, because parsing it without the
   descriptor's report-ID declaration would hand the application misparsed
   bytes. Do not treat that as an error; the connection is still valid.
+- **HID protocol mode:** a HID connection starts in report protocol (HID 1.1.2
+  section 2.1.2), also when the ACL link stayed up since the last one. Both
+  facades reset the mode when the HID connection ends, and the host then selects
+  the protocol that the application chose again. Boot reports carry no report
+  ID, so a side with the wrong mode misreads them.
 - **HID header layout:** HID_CONTROL, HANDSHAKE, GET/SET_PROTOCOL, and
   GET_IDLE use the low header nibble as their parameter; SET_PROTOCOL carries
   the protocol in bit 0 with no payload; GET_REPORT/SET_REPORT put the report

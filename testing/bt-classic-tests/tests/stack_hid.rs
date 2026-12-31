@@ -9,8 +9,9 @@
 mod support;
 
 use bt_classic_core::{
-    EncryptionEnabled, Event, HostConfig, L2capAction, SdpConfig, SecurityRequirements,
-    SecurityState, ServiceRecord, ServiceSet, sdp_services, sdp_services_from_records,
+    DefaultHost, EncryptionEnabled, Event, HostConfig, L2capAction, SdpConfig,
+    SecurityRequirements, SecurityState, ServiceRecord, ServiceSet, sdp_services,
+    sdp_services_from_records,
 };
 use bt_classic_hid::sdp::{KEYBOARD_SERVICE, MOUSE_SERVICE};
 use bt_classic_hid::{
@@ -18,8 +19,9 @@ use bt_classic_hid::{
     HidHostConfig, HidReportRequest, HidState, INTERRUPT_PSM, KEYBOARD_RECORD, MOUSE_RECORD,
     Protocol, ReportType,
 };
-use bt_core::{ConnHandle, Instant, Role, Status};
+use bt_core::{ConnHandle, Instant, Role, Status, hci::codes::op};
 use support::action_queue::ActionQueue;
+use support::fake_controller::FakeController;
 use support::stack::{PEER_A, PEER_B, Pair};
 
 type TestHost = HidHost<2, 160, 160, 24, 24, 12>;
@@ -86,11 +88,33 @@ struct Harness {
     host_events: Vec<HostApp>,
     device_events: Vec<DeviceApp>,
     report_reply: Vec<u8>,
+    /// Input report 1, which the device sends as soon as it is connected.
+    first_report: Option<Vec<u8>>,
     now: Instant,
 }
 
 impl Harness {
     fn new(record: ServiceSet, device_protocol: Protocol, report_ids: bool) -> Self {
+        Self::with_configs(
+            record,
+            HidHostConfig {
+                security: Some(SecurityRequirements::NONE),
+                ..HidHostConfig::default()
+            },
+            HidDeviceConfig {
+                security: Some(SecurityRequirements::NONE),
+                protocol: device_protocol,
+                report_ids,
+                ..HidDeviceConfig::default()
+            },
+        )
+    }
+
+    fn with_configs(
+        record: ServiceSet,
+        host_config: HidHostConfig,
+        device_config: HidDeviceConfig,
+    ) -> Self {
         let now = Instant::from_micros(0);
         let device_stack = HostConfig {
             sdp: SdpConfig {
@@ -101,18 +125,8 @@ impl Harness {
         };
         let mut pair = Pair::with_configs(1024, HostConfig::default(), device_stack);
 
-        let host = TestHost::new(HidHostConfig {
-            security: Some(SecurityRequirements::NONE),
-            ..HidHostConfig::default()
-        })
-        .unwrap();
-        let device = TestDevice::new(HidDeviceConfig {
-            security: Some(SecurityRequirements::NONE),
-            protocol: device_protocol,
-            report_ids,
-            ..HidDeviceConfig::default()
-        })
-        .unwrap();
+        let host = TestHost::new(host_config).unwrap();
+        let device = TestDevice::new(device_config).unwrap();
 
         host.register_psms(&mut pair.a, bt_classic_core::OwnerId::UNOWNED)
             .unwrap();
@@ -129,6 +143,7 @@ impl Harness {
             host_events: Vec::new(),
             device_events: Vec::new(),
             report_reply: KEYBOARD_REPORT.to_vec(),
+            first_report: None,
             now,
         }
     }
@@ -148,6 +163,15 @@ impl Harness {
         self.device.connect(self.now, self.pair.handle).unwrap();
         self.host.connect(self.now, self.pair.handle).unwrap();
         self.settle();
+    }
+
+    /// Drops the link and connects the same two devices again as `handle`.
+    fn reconnect(&mut self, handle: ConnHandle) {
+        self.pair.disconnect();
+        self.settle();
+        self.host_events.clear();
+        self.device_events.clear();
+        self.pair.reconnect(handle);
     }
 
     fn connect_inputs(&mut self) {
@@ -306,6 +330,12 @@ impl Harness {
                 .respond_report(self.now, request.report_type, request.report_id, &reply)
                 .unwrap();
         }
+        let connected = |event: &DeviceApp| matches!(event, DeviceApp::Connected(_));
+        if records.iter().any(connected)
+            && let Some(report) = self.first_report.take()
+        {
+            self.device.send_input_report(self.now, 1, &report).unwrap();
+        }
         self.device_events.extend(records);
         progress
     }
@@ -317,6 +347,17 @@ impl Harness {
     fn device_has(&self, event: &DeviceApp) -> bool {
         self.device_events.contains(event)
     }
+}
+
+/// Authenticates and encrypts the link on one side. The key size comes last.
+fn secure_link(stack: &mut DefaultHost, controller: &FakeController, handle: ConnHandle) {
+    let now = Instant::from_micros(0);
+    controller.authentication_complete(stack, now, Status::SUCCESS, handle);
+    controller.encryption_change(stack, now, Status::SUCCESS, handle, EncryptionEnabled::OnE0);
+    let commands = controller.poll_commands(stack);
+    assert_eq!(commands.len(), 1);
+    assert_eq!(commands[0].opcode, op::READ_ENCRYPTION_KEY_SIZE);
+    controller.read_encryption_key_size_complete(stack, now, Status::SUCCESS, handle, 16);
 }
 
 #[test]
@@ -627,6 +668,80 @@ fn disconnect_tears_down_both_channels() {
 }
 
 #[test]
+fn device_can_return_on_new_and_reused_handles() {
+    let mut harness = Harness::new(sdp_services![KEYBOARD_SERVICE], Protocol::Report, false);
+    harness.start();
+    // More links than the host can track at once, then one handle twice.
+    for raw in [2, 3, 4, 4] {
+        harness.reconnect(ConnHandle::new(raw).unwrap());
+        harness.start();
+        harness
+            .device
+            .send_input_report(harness.now, 0, KEYBOARD_REPORT)
+            .unwrap_or_else(|error| panic!("handle {raw}: {error:?}"));
+        harness.settle();
+        assert!(
+            harness.host_has(&HostApp::InputReport(
+                ReportType::Input,
+                0,
+                KEYBOARD_REPORT.to_vec()
+            )),
+            "handle {raw}: {:?}",
+            harness.host_events
+        );
+    }
+}
+
+/// The host has to read the record again, because it may be another device.
+#[test]
+fn a_device_that_returns_by_itself_is_reported_after_connect() {
+    let mut harness = Harness::new(sdp_services![KEYBOARD_SERVICE], Protocol::Report, false);
+    harness.start();
+    let handle = harness.handle();
+    harness.reconnect(handle);
+    harness.connect_inputs();
+    harness.device.connect(harness.now, handle).unwrap();
+    harness.settle();
+    assert_eq!(harness.host.state(handle), Some(HidState::Connecting));
+    assert!(harness.host_events.is_empty());
+
+    harness.host.connect(harness.now, handle).unwrap();
+    harness.settle();
+    let channels = harness.host.channels(handle).expect("host channels");
+    assert!(harness.host_has(&HostApp::Connected(channels)));
+}
+
+/// The host selects boot protocol, closes HID, and opens it again on the same link.
+/// The device sends a report before the host can select boot protocol again.
+#[test]
+fn the_first_report_of_a_new_connection_is_in_report_protocol() {
+    let mut harness = Harness::new(
+        sdp_services_from_records![REPORT_ID_RECORD[0]],
+        Protocol::Report,
+        true,
+    );
+    harness.start();
+    let handle = harness.handle();
+    harness
+        .host
+        .set_protocol(harness.now, handle, Protocol::Boot)
+        .unwrap();
+    harness.settle();
+    assert_eq!(harness.device.protocol(), Protocol::Boot);
+    harness.host.disconnect(harness.now, handle).unwrap();
+    harness.settle();
+
+    harness.host_events.clear();
+    harness.first_report = Some(vec![0xab, 0xcd]);
+    harness.host.connect(harness.now, handle).unwrap();
+    harness.settle();
+    let report = HostApp::InputReport(ReportType::Input, 1, vec![0xab, 0xcd]);
+    assert!(harness.host_has(&report), "{:?}", harness.host_events);
+    assert_eq!(harness.host.protocol(handle), Some(Protocol::Boot));
+    assert_eq!(harness.device.protocol(), Protocol::Boot);
+}
+
+#[test]
 fn security_requirements_block_discovery() {
     let now = Instant::from_micros(0);
     let pair = Pair::new(1024);
@@ -696,6 +811,51 @@ fn security_requirements_block_discovery() {
         host.poll_action(),
         Some(L2capAction::SdpConnect { handle }) if handle == pair.handle
     ));
+}
+
+#[test]
+fn device_accepts_a_channel_requested_before_the_key_size_is_known() {
+    let mut harness = Harness::with_configs(
+        sdp_services![KEYBOARD_SERVICE],
+        HidHostConfig {
+            security: Some(SecurityRequirements::NONE),
+            ..HidHostConfig::default()
+        },
+        HidDeviceConfig::default(),
+    );
+    // The host opens its channels at once; the device's stack holds the request
+    // because the link is not secure yet.
+    harness.start();
+    let handle = harness.handle();
+    assert!(harness.host.channels(handle).is_none());
+
+    secure_link(&mut harness.pair.b, &harness.pair.cb, handle);
+    harness.settle();
+
+    let channels = harness.host.channels(handle).expect("host channels");
+    assert_eq!(harness.device.channels(), Some(channels));
+    assert_eq!(harness.device.state(), HidState::Connected);
+}
+
+/// Applications call `connect` once `SecurityManager::is_ready` returns true.
+#[test]
+fn the_host_connects_on_a_link_that_is_already_secure() {
+    let mut harness = Harness::with_configs(
+        sdp_services![KEYBOARD_SERVICE],
+        HidHostConfig::default(),
+        HidDeviceConfig::default(),
+    );
+    let handle = harness.handle();
+    harness.connect_inputs();
+    secure_link(&mut harness.pair.a, &harness.pair.ca, handle);
+    secure_link(&mut harness.pair.b, &harness.pair.cb, handle);
+    harness.settle();
+
+    harness.host.connect(harness.now, handle).unwrap();
+    harness.settle();
+    let channels = harness.host.channels(handle).expect("host channels");
+    assert!(harness.host_has(&HostApp::Connected(channels)));
+    assert_eq!(harness.device.channels(), Some(channels));
 }
 
 #[test]
