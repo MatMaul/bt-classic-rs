@@ -488,6 +488,7 @@ impl<
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bt_core::BdAddr;
 
     fn handle(raw: u16) -> ConnHandle {
         ConnHandle::new(raw).unwrap()
@@ -651,6 +652,83 @@ mod tests {
             } => assert_eq!(action_cid, cid),
             other => panic!("unexpected action {other:?}"),
         }
+    }
+
+    fn request(session: &mut RfcommSession<8, 256, 512, 8>, conn: ConnHandle) -> ConnectionResult {
+        let event = Event::L2capChannelRequest {
+            handle: conn,
+            cid: channel(0x40),
+            psm: frame::PSM,
+        };
+        session.handle_core_event(Instant::ZERO, &event).unwrap();
+        match session.poll_action().unwrap() {
+            L2capAction::Accept { .. } => ConnectionResult::Success,
+            L2capAction::Reject { result, .. } => result,
+            other => panic!("unexpected action {other:?}"),
+        }
+    }
+
+    #[test]
+    fn listening_ends_with_the_link() {
+        let mut session = RfcommSession::<8, 256, 512, 8>::new(config()).unwrap();
+        session.listen(Instant::ZERO, handle(1), server(1)).unwrap();
+        session
+            .handle_core_event(
+                Instant::ZERO,
+                &Event::Disconnected {
+                    handle: handle(1),
+                    addr: BdAddr::NULL,
+                    reason: Status::REMOTE_USER_TERMINATED_CONNECTION,
+                },
+            )
+            .unwrap();
+        assert!(!session.is_listening(server(1)));
+        assert_eq!(
+            request(&mut session, handle(1)),
+            ConnectionResult::PsmNotSupported
+        );
+
+        // The refusal leaves the session free for another link.
+        session.listen(Instant::ZERO, handle(2), server(1)).unwrap();
+        assert_eq!(request(&mut session, handle(2)), ConnectionResult::Success);
+    }
+
+    #[test]
+    fn a_session_can_listen_on_the_multiplexer_it_started() {
+        let mut session = RfcommSession::<8, 256, 512, 8>::new(config()).unwrap();
+        let (conn, cid) = (handle(1), channel(0x40));
+        session.connect(Instant::ZERO, conn, server(3)).unwrap();
+        session.listen(Instant::ZERO, conn, server(5)).unwrap();
+        let opened = Event::L2capChannelOpened {
+            handle: conn,
+            cid,
+            psm: frame::PSM,
+            mtu: 672,
+            direction: ChannelDirection::Outbound,
+        };
+        session.handle_core_event(Instant::ZERO, &opened).unwrap();
+
+        // The peer accepts the multiplexer and opens a channel of its own. The
+        // direction bit of its DLCI is 1.
+        let answers = [
+            control_frame(0, false, frame::control(FrameType::Ua, true)),
+            control_frame(11, false, frame::control(FrameType::Sabm, true)),
+        ];
+        for data in &answers {
+            let received = Event::L2capData {
+                handle: conn,
+                cid,
+                data,
+            };
+            session.handle_core_event(Instant::ZERO, &received).unwrap();
+        }
+        let mut requested = None;
+        while let Some(event) = session.poll_event() {
+            if let RfcommEvent::Incoming { server_channel, .. } = event {
+                requested = Some(server_channel);
+            }
+        }
+        assert_eq!(requested, Some(server(5)));
     }
 
     #[test]

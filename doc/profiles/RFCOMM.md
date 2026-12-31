@@ -22,7 +22,8 @@ in [`bt-classic-spp`](SPP.md).
 - Server channel allocation and SDP RFCOMM protocol descriptor support.
 - Per-DLC RX/TX buffers and backpressure; no silent drops.
 - Security: RFCOMM sessions can require authentication/encryption through the
-  L2CAP PSM policy.
+  L2CAP PSM policy. `listen` applies to one ACL link and ends with it, so a
+  profile with its own requirements checks every link before it listens again.
 - Timers for SABM/UA/DISC responses and multiplexer startup.
 - Robustness: malformed frames, unknown MCC commands, invalid DLCIs, FCS
   errors, and credit exhaustion are reported without panicking.

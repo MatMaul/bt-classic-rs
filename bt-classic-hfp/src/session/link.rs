@@ -14,6 +14,8 @@ impl<'a, const SCO_PACKET: usize, const EVENTS: usize> Engine<'a, SCO_PACKET, EV
         }
         self.handle = Some(handle);
         self.addr = Some(addr);
+        // Security requested for another link does not count for this one.
+        self.awaiting_security = false;
         self.session_active = false;
         if !self.security_satisfied() {
             self.require_security();
@@ -59,7 +61,8 @@ impl<'a, const SCO_PACKET: usize, const EVENTS: usize> Engine<'a, SCO_PACKET, EV
         state: SecurityState,
         rfcomm: &mut RfcommSession<D, T, R, E>,
     ) -> Result<(), Error> {
-        if self.handle.is_some() && self.handle != Some(handle) {
+        // The state of another link says nothing about the next one.
+        if self.handle != Some(handle) {
             return Ok(());
         }
         self.security = state;
