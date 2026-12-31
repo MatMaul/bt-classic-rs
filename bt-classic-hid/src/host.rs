@@ -918,7 +918,12 @@ impl<
         if psm != CONTROL_CHANNEL_PSM && psm != INTERRUPT_CHANNEL_PSM {
             return Ok(());
         }
-        let index = self.link_index_or_insert(handle)?;
+        let Ok(index) = self.link_index_or_insert(handle) else {
+            return self.push_action(QueuedAction::L2capReject {
+                cid,
+                result: ConnectionResult::NoResourcesAvailable,
+            });
+        };
         if !self.security_satisfied(index) {
             warn!(
                 "hidp",
@@ -1822,6 +1827,37 @@ mod tests {
             Some(HidEvent::SecurityRequired { handle: HANDLE, .. })
         ));
         assert!(host.poll_action().is_none());
+    }
+
+    #[test]
+    fn a_device_is_refused_while_the_device_table_is_full() {
+        let other = ConnHandle::new(2).unwrap();
+        let mut host = TestHost::new(HidHostConfig {
+            security: None,
+            ..HidHostConfig::default()
+        })
+        .unwrap();
+        link_up(&mut host, HANDLE);
+        host.connect(Instant::ZERO, HANDLE).unwrap();
+        assert!((0..10_000).any(|_| host.poll_action().is_none()));
+
+        link_up(&mut host, other);
+        host.handle_core_event(
+            Instant::ZERO,
+            &Event::L2capChannelRequest {
+                handle: other,
+                cid: ChannelId::new(0x40).unwrap(),
+                psm: CONTROL_CHANNEL_PSM,
+            },
+        )
+        .unwrap();
+        assert!(matches!(
+            host.poll_action(),
+            Some(L2capAction::Reject {
+                result: ConnectionResult::NoResourcesAvailable,
+                ..
+            })
+        ));
     }
 
     #[test]
