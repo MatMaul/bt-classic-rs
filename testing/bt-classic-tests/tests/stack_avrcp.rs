@@ -15,14 +15,14 @@ use bt_classic_avrcp::{
 };
 use bt_classic_core::{
     ChannelId, ChannelState, DEFAULT_MTU, ErtmParams, Event, HostConfig, L2capAction,
-    L2capChannelParams, L2capMode, L2capModeMask, PsmPolicy, SdpConfig, SegmentedParams,
-    ServiceRecord, ServiceSet, sdp_services_from_records,
+    L2capChannelParams, L2capMode, L2capModeMask, PendingActions, PsmPolicy, SdpConfig,
+    SegmentedParams, ServiceRecord, ServiceSet, drive, sdp_services_from_records,
 };
 use bt_classic_obex::{ImageProperties, ResponseCode, bip_imaging_responder_record};
 use bt_classic_tests::support::avrcp::{Seen, seen, seen_cover_art};
-use bt_classic_tests::support::{avrcp as shared_avrcp, pending::PendingL2cap, record::drain_core};
-use bt_core::{Instant, Role};
-use support::stack::{PEER_A, PEER_B, Pair};
+use bt_classic_tests::support::{avrcp as shared_avrcp, record::drain_core};
+use bt_core::{Instant, PbFlag, Role};
+use support::stack::{PEER_A, PEER_B, Pair, l2cap_pdu};
 
 const CONTROL_PSM: u16 = 0x0017;
 const BROWSING_PSM: u16 = 0x001b;
@@ -50,8 +50,8 @@ struct Harness {
     target_cover: AvrcpCoverArt,
     controller_seen: Vec<Seen>,
     target_seen: Vec<Seen>,
-    pending_a: PendingL2cap,
-    pending_b: PendingL2cap,
+    pending_a: PendingActions,
+    pending_b: PendingActions,
     target_image: Vec<u8>,
     target_image_offset: usize,
     cover_art_properties: Vec<u8>,
@@ -107,10 +107,37 @@ impl Harness {
         Self::with_params(srm, control_params, control_params)
     }
 
+    /// Creates a harness whose browsing channel runs over ERTM.
+    fn with_ertm_browsing() -> Self {
+        Self::with_all_params(
+            true,
+            L2capChannelParams::basic(DEFAULT_MTU),
+            L2capChannelParams::basic(DEFAULT_MTU),
+            L2capChannelParams::enhanced_retransmission(
+                DEFAULT_MTU,
+                SegmentedParams {
+                    fcs: false,
+                    ..SegmentedParams::new()
+                },
+                ErtmParams::new(),
+            ),
+        )
+    }
+
     fn with_params(
         srm: bool,
         controller_params: L2capChannelParams,
         target_params: L2capChannelParams,
+    ) -> Self {
+        let browsing_params = L2capChannelParams::basic(DEFAULT_MTU);
+        Self::with_all_params(srm, controller_params, target_params, browsing_params)
+    }
+
+    fn with_all_params(
+        srm: bool,
+        controller_params: L2capChannelParams,
+        target_params: L2capChannelParams,
+        browsing_params: L2capChannelParams,
     ) -> Self {
         let target_config = HostConfig {
             sdp: SdpConfig {
@@ -147,11 +174,13 @@ impl Harness {
         let handle = pair.handle;
         let mut controller = AvrcpController::new(AvrcpConfig {
             control_params: controller_params,
+            browsing_params,
             ..AvrcpConfig::default()
         })
         .unwrap();
         let mut target = AvrcpTarget::new(AvrcpConfig {
             control_params: target_params,
+            browsing_params,
             target: TargetConfig {
                 metadata: bt_classic_avrcp::MetadataConfig {
                     title: b"Title",
@@ -212,8 +241,8 @@ impl Harness {
             target_cover,
             controller_seen: Vec::new(),
             target_seen: Vec::new(),
-            pending_a: PendingL2cap::default(),
-            pending_b: PendingL2cap::default(),
+            pending_a: PendingActions::new(),
+            pending_b: PendingActions::new(),
             target_image,
             target_image_offset: 0,
             cover_art_properties: Vec::new(),
@@ -236,29 +265,18 @@ impl Harness {
     fn apply_actions(&mut self) {
         let now = self.pair.now;
 
-        self.pending_a
-            .retry(&mut self.pair.a, now)
-            .expect("retry Controller actions");
-        self.pending_b
-            .retry(&mut self.pair.b, now)
-            .expect("retry Target actions");
-
-        while let Some(action) = self.controller.poll_action() {
-            shared_avrcp::apply_action(&mut self.pair.a, now, action, &mut self.pending_a)
-                .expect("apply Controller action");
-        }
-        while let Some(action) = self.target.poll_action() {
-            shared_avrcp::apply_action(&mut self.pair.b, now, action, &mut self.pending_b)
-                .expect("apply Target action");
-        }
-        while let Some(action) = self.controller_cover.poll_action() {
-            shared_avrcp::apply_action(&mut self.pair.a, now, action, &mut self.pending_a)
-                .expect("apply cover-art controller action");
-        }
-        while let Some(action) = self.target_cover.poll_action() {
-            shared_avrcp::apply_action(&mut self.pair.b, now, action, &mut self.pending_b)
-                .expect("apply cover-art target action");
-        }
+        let Self {
+            pair,
+            pending_a,
+            pending_b,
+            ..
+        } = self;
+        drive(&mut self.controller, &mut pair.a, now, pending_a).expect("Controller actions");
+        drive(&mut self.target, &mut pair.b, now, pending_b).expect("Target actions");
+        drive(&mut self.controller_cover, &mut pair.a, now, pending_a)
+            .expect("cover-art controller actions");
+        drive(&mut self.target_cover, &mut pair.b, now, pending_b)
+            .expect("cover-art target actions");
     }
 
     fn forward(&mut self) {
@@ -761,6 +779,87 @@ fn browsing_commands_round_trip() {
             }
         )
     }));
+}
+
+#[test]
+fn a_busy_browsing_channel_does_not_hold_back_the_control_channel() {
+    let mut harness = Harness::with_ertm_browsing();
+    let (now, handle) = (harness.pair.now, harness.pair.handle);
+    let control = harness.control_cid().raw().to_le_bytes();
+    let browsing = harness
+        .pair
+        .a
+        .l2cap_channels()
+        .find(|channel| channel.psm == BROWSING_PSM)
+        .expect("browsing channel");
+    assert_eq!(browsing.mode, L2capMode::EnhancedRetransmission);
+
+    // The target has no room for browsing commands (receiver not ready).
+    let not_ready = l2cap_pdu(browsing.local_cid.raw(), &[0x09, 0x00]);
+    harness
+        .pair
+        .a
+        .handle_acl_data(now, handle, PbFlag::FirstFlushable, &not_ready)
+        .unwrap();
+    let controller = &mut harness.controller;
+    controller.set_browsed_player(now, 1).unwrap();
+    controller
+        .get_total_number_of_items(now, SCOPE_MEDIA_PLAYER)
+        .unwrap();
+    let pending = &mut harness.pending_a;
+    drive(controller, &mut harness.pair.a, now, pending).unwrap();
+    assert!(harness.pair.poll_pdu(true).is_none());
+
+    controller
+        .passthrough(now, PassthroughOperation::Pause, true)
+        .unwrap();
+    drive(controller, &mut harness.pair.a, now, pending).unwrap();
+    let (.., pause) = harness.pair.poll_pdu(true).expect("pause command");
+    assert_eq!(pause[2..4], control);
+
+    controller.disconnect(now).unwrap();
+    harness.drive(64);
+    assert_eq!(harness.controller.state(), AvrcpState::Idle);
+    assert_eq!(harness.target.state(), AvrcpState::Idle);
+}
+
+#[test]
+fn a_busy_browsing_channel_does_not_hold_back_the_answer_to_a_key() {
+    let mut harness = Harness::with_ertm_browsing();
+    let (now, handle) = (harness.pair.now, harness.pair.handle);
+    let browsing = harness
+        .pair
+        .b
+        .l2cap_channels()
+        .find(|channel| channel.psm == BROWSING_PSM)
+        .expect("browsing channel");
+
+    // The controller has no room for the answers to its browsing commands.
+    let not_ready = l2cap_pdu(browsing.local_cid.raw(), &[0x09, 0x00]);
+    harness
+        .pair
+        .b
+        .handle_acl_data(now, handle, PbFlag::FirstFlushable, &not_ready)
+        .unwrap();
+    let controller = &mut harness.controller;
+    controller.set_browsed_player(now, 1).unwrap();
+    controller
+        .get_total_number_of_items(now, SCOPE_MEDIA_PLAYER)
+        .unwrap();
+    harness.drive(64);
+
+    harness
+        .controller
+        .passthrough(now, PassthroughOperation::Pause, true)
+        .unwrap();
+    harness.drive(64);
+    assert!(harness.controller_seen.iter().any(|event| matches!(
+        event,
+        Seen::Passthrough {
+            operation: PassthroughOperation::Pause,
+            pressed: true,
+        }
+    )));
 }
 
 #[test]

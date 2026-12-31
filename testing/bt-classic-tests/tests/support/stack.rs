@@ -446,11 +446,19 @@ impl Pair {
     }
 
     pub fn with_configs(acl_mtu: u16, a_config: HostConfig, b_config: HostConfig) -> Self {
+        let mut controller = FakeController::default();
+        controller.acl_mtu = acl_mtu;
+        Self::with_controller(controller, a_config, b_config)
+    }
+
+    /// Like [`Pair::with_configs`], with a copy of `controller` on each side.
+    pub fn with_controller(
+        controller: FakeController,
+        a_config: HostConfig,
+        b_config: HostConfig,
+    ) -> Self {
         let now = Instant::from_micros(0);
-        let mut ca = FakeController::default();
-        let mut cb = FakeController::default();
-        ca.acl_mtu = acl_mtu;
-        cb.acl_mtu = acl_mtu;
+        let (ca, cb) = (controller.clone(), controller);
 
         let mut a = initialized_with(&ca, a_config, now);
         let mut b = initialized_with(&cb, b_config, now);

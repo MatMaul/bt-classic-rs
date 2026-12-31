@@ -55,8 +55,17 @@ impl<
                     direction,
                     reason,
                 } => self.on_channel_closed(handle, cid, psm, direction, reason),
-                L2capEvent::TxReady { .. } => Ok(()),
+                L2capEvent::TxReady { cid } => {
+                    self.set_in_flight(cid, false);
+                    Ok(())
+                }
             };
+        }
+        if let Event::L2capChannelReconfigured { cid, .. } = *event {
+            // The core drops a frame that it gets during the reconfiguration
+            // and does not report the channel as ready for it.
+            self.set_in_flight(cid, false);
+            return Ok(());
         }
         if event.sdp().is_none() {
             return Ok(());
@@ -149,6 +158,7 @@ impl<
     }
 
     pub(crate) fn poll_action(&mut self) -> Option<L2capAction<'_>> {
+        self.sending = None;
         if let Some(action) = self.discovery.pop_action() {
             return Some(action);
         }
@@ -171,13 +181,33 @@ impl<
         }
 
         if let Some((cid, data)) = self.control.poll_frame() {
+            self.sending = Some(cid);
             return Some(L2capAction::Send { cid, data });
         }
         if let Some((cid, data)) = self.browsing.poll_frame() {
+            self.sending = Some(cid);
             return Some(L2capAction::Send { cid, data });
         }
 
         None
+    }
+
+    /// Notes that the last action did not fail.
+    ///
+    /// A frame is with the core now, so its channel waits for
+    /// [`L2capEvent::TxReady`] before it hands out the next one.
+    pub(crate) fn action_applied(&mut self) {
+        if let Some(cid) = self.sending.take() {
+            self.set_in_flight(cid, true);
+        }
+    }
+
+    fn set_in_flight(&mut self, cid: ChannelId, in_flight: bool) {
+        if self.control.cid == Some(cid) {
+            self.control.in_flight = in_flight;
+        } else if self.browsing.cid == Some(cid) {
+            self.browsing.in_flight = in_flight;
+        }
     }
 
     pub(crate) fn poll_event(&mut self) -> Option<AvrcpEvent<'_>> {
@@ -268,5 +298,107 @@ impl<
         }
 
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    type TestEngine = Engine<512, 512, 672, 512, 16>;
+
+    fn cid(raw: u16) -> ChannelId {
+        ChannelId::new(raw).unwrap()
+    }
+
+    fn receive(engine: &mut TestEngine, event: Event<'_>) {
+        engine.handle_core_event(Instant::ZERO, &event).unwrap();
+    }
+
+    fn open(engine: &mut TestEngine, raw: u16, psm: u16) {
+        let event = Event::L2capChannelOpened {
+            handle: ConnHandle::new(1).unwrap(),
+            cid: cid(raw),
+            psm,
+            mtu: DEFAULT_MTU,
+            direction: ChannelDirection::Inbound,
+        };
+        receive(engine, event);
+    }
+
+    /// A target with two messages for the control channel 0x40 and two for the
+    /// browsing channel 0x41.
+    fn target_with_messages() -> TestEngine {
+        let mut engine = TestEngine::new(AvrcpRole::Target, AvrcpConfig::default()).unwrap();
+        open(&mut engine, 0x40, CONTROL_PSM);
+        open(&mut engine, 0x41, BROWSING_PSM);
+        for transaction in 0..2 {
+            let response = MessageType::Response;
+            engine.control.enqueue(transaction, response, &[0]).unwrap();
+            engine
+                .browsing
+                .enqueue(transaction, response, &[0])
+                .unwrap();
+        }
+        engine
+    }
+
+    /// Returns the channel of the next frame. The core takes the frame.
+    fn send_one(engine: &mut TestEngine) -> Option<u16> {
+        let raw = match engine.poll_action()? {
+            L2capAction::Send { cid, .. } => cid.raw(),
+            other => panic!("unexpected action {other:?}"),
+        };
+        engine.action_applied();
+        Some(raw)
+    }
+
+    #[test]
+    fn a_busy_channel_does_not_hold_back_the_other() {
+        let mut engine = target_with_messages();
+        assert_eq!(send_one(&mut engine), Some(0x40));
+        assert_eq!(send_one(&mut engine), Some(0x41));
+        assert_eq!(send_one(&mut engine), None);
+
+        receive(&mut engine, Event::L2capTxReady { cid: cid(0x40) });
+        assert_eq!(send_one(&mut engine), Some(0x40));
+        assert_eq!(send_one(&mut engine), None);
+
+        receive(&mut engine, Event::L2capTxReady { cid: cid(0x41) });
+        assert_eq!(send_one(&mut engine), Some(0x41));
+    }
+
+    #[test]
+    fn a_channel_does_not_wait_for_a_frame_that_is_gone() {
+        // The core refused the first frame.
+        let mut engine = target_with_messages();
+        assert!(engine.poll_action().is_some());
+        assert_eq!(send_one(&mut engine), Some(0x40));
+
+        // It dropped the first frame, because the peer changed the channel.
+        let mut engine = target_with_messages();
+        assert_eq!(send_one(&mut engine), Some(0x40));
+        let event = Event::L2capChannelReconfigured {
+            handle: ConnHandle::new(1).unwrap(),
+            cid: cid(0x40),
+            mtu: DEFAULT_MTU,
+        };
+        receive(&mut engine, event);
+        assert_eq!(send_one(&mut engine), Some(0x40));
+
+        // The browsing channel closed with its frame and opened again.
+        assert_eq!(send_one(&mut engine), Some(0x41));
+        let event = Event::L2capChannelClosed {
+            handle: ConnHandle::new(1).unwrap(),
+            cid: cid(0x41),
+            psm: BROWSING_PSM,
+            direction: ChannelDirection::Inbound,
+            reason: Status::REMOTE_USER_TERMINATED_CONNECTION,
+        };
+        receive(&mut engine, event);
+        open(&mut engine, 0x41, BROWSING_PSM);
+        let response = MessageType::Response;
+        engine.browsing.enqueue(2, response, &[0]).unwrap();
+        assert_eq!(send_one(&mut engine), Some(0x41));
     }
 }

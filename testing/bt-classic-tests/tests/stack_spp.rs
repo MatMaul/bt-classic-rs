@@ -5,7 +5,7 @@
 mod support;
 
 use bt_classic_core::{
-    EncryptionEnabled, Event, HostConfig, SdpConfig, SecurityRequirements, SecurityState,
+    Driver, EncryptionEnabled, Event, HostConfig, SdpConfig, SecurityRequirements, SecurityState,
     ServiceRecord, ServiceSet, sdp_services_from_records,
 };
 use bt_classic_rfcomm::{RfcommConfig, ServerChannel};
@@ -390,6 +390,37 @@ fn client_discovers_the_server_record_and_exchanges_data() {
     harness.exchange_client_to_server();
     harness.exchange_server_to_client();
     harness.close();
+}
+
+/// The harness defers sends in an unbounded test queue. This test hands over to
+/// the bounded queue of the library, which is what an application runs.
+#[test]
+fn a_long_write_arrives_in_order_through_the_library_driver() {
+    let mut harness = Harness::new(
+        SppConfig::default(),
+        SppConfig::server(channel(SERVER_CHANNEL)),
+    );
+    harness.connect(false);
+    let dlci = harness.client_dlci().unwrap();
+    let payload: Vec<u8> = (0..5000u32).map(|index| (index / 7) as u8).collect();
+    let mut offset = 0;
+    let (mut client, mut server) = (Driver::new(), Driver::new());
+    let owner = bt_classic_core::OwnerId::UNOWNED;
+    for _ in 0..4000 {
+        harness.pair.now = harness.pair.now.wrapping_add(Duration::from_millis(1));
+        let now = harness.pair.now;
+        harness.forward();
+        offset += harness.client.send(&payload[offset..]).unwrap();
+        client
+            .service(&mut harness.client, &mut harness.pair.a, owner, now)
+            .unwrap();
+        server
+            .service(&mut harness.server, &mut harness.pair.b, owner, now)
+            .unwrap();
+        harness.pair.pump();
+    }
+    assert_eq!(offset, payload.len());
+    assert_eq!(harness.received(&harness.server_events, dlci), payload);
 }
 
 #[test]

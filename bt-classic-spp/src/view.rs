@@ -81,6 +81,12 @@ impl<
         self.core.tx_is_empty(self.rfcomm)
     }
 
+    /// Returns the number of events dropped because the queue was full.
+    #[must_use]
+    pub const fn events_dropped(&self) -> u32 {
+        self.core.events_dropped()
+    }
+
     /// Returns the next SPP application event.
     pub fn poll_event(&mut self) -> Option<SppEvent<'_>> {
         self.core.poll_event()

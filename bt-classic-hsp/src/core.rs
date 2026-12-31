@@ -91,6 +91,14 @@ impl<'a, const SCO_PACKET: usize, const EVENTS: usize> HspCore<'a, SCO_PACKET, E
         self.engine.poll_action(rfcomm)
     }
 
+    /// Returns the next SDP or synchronous-link action of the profile itself.
+    ///
+    /// A caller that shares one RFCOMM session between profiles drives that
+    /// session separately, so its congestion does not hold up the audio.
+    pub fn poll_own_action(&mut self) -> Option<HspAction<'_>> {
+        self.engine.poll_own_action()
+    }
+
     /// Returns the next application event.
     pub fn poll_event(&mut self) -> Option<HspEvent> {
         self.engine.poll_event()

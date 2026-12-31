@@ -37,7 +37,7 @@ impl<
                         .clamp(1, MAX_FRAME_PAYLOAD);
                     (dlc.dlci, max)
                 };
-                if self.actions.is_full() {
+                if self.actions.len() >= MAX_DATA_ACTIONS {
                     return;
                 }
                 let len = self.dlcs[index].tx.len().min(max_payload);
@@ -59,7 +59,9 @@ impl<
                 ) else {
                     return;
                 };
-                if self.queue_send(cid, &buffer[..encoded]).is_err() {
+                if self.action_data_len + encoded > MAX_DATA_BYTES
+                    || self.queue_send(cid, &buffer[..encoded]).is_err()
+                {
                     return;
                 }
                 let dlc = &mut self.dlcs[index];
@@ -157,30 +159,52 @@ impl<
             }
             _ => 1,
         };
-        if self.events.len() + event_slots > MAX_EVENTS {
+        // An accepted DLC that waits for its two event places gets them
+        // before more of the backlog does. With no event queued it has them.
+        let answer_waits = self
+            .dlcs
+            .iter()
+            .any(|dlc| dlc.accepted && dlc.state == DlcState::Incoming);
+        let reserved = if answer_waits && !self.events.is_empty() {
+            2
+        } else {
+            0
+        };
+        if self.events.len() + event_slots + reserved > MAX_EVENTS {
             return false;
         }
+        // Asking for more frames than the answer takes would hold back the
+        // received data behind the command for longer than necessary.
+        let dlc_state = self
+            .dlc_index(frame.dlci)
+            .map(|index| self.dlcs[index].state);
         let needs_action = match frame.frame_type {
-            FrameType::Sabm => 3,
+            FrameType::Sabm => match dlc_state {
+                // A PN response, a UA and an MSC command.
+                Some(DlcState::WaitPnResponse) => CONTROL_RESERVE,
+                Some(DlcState::WaitSabm | DlcState::WaitUa) => 2,
+                // The answer to an accepted DLC may leave later.
+                _ => 1,
+            },
             FrameType::Disc => 2,
             FrameType::Dm if frame.dlci == frame::CONTROL_DLCI => 1,
             FrameType::Dm => 0,
-            FrameType::Ua if frame.dlci == frame::CONTROL_DLCI => {
-                1 + self.pending_outbound.len().min(MAX_DLCS)
-            }
+            // Queued channels that do not fit start later, so an open
+            // multiplexer does not need room for all of them.
             FrameType::Ua => 1,
-            FrameType::Uih if frame.dlci == frame::CONTROL_DLCI => 3,
+            FrameType::Uih if frame.dlci == frame::CONTROL_DLCI => match Mcc::parse(frame.info) {
+                // A PN response and SABM.
+                Ok(mcc) if mcc.kind == MccType::Pn => 2,
+                _ => 1,
+            },
             _ => 0,
         };
-        if needs_action > 0 {
-            if self.actions.len() + needs_action > MAX_ACTIONS {
-                return false;
-            }
-            if self.action_data_len + needs_action * MAX_CONTROL_FRAME > ACTION_DATA_LEN {
-                return false;
-            }
-        }
-        true
+        self.has_room(needs_action, needs_action * MAX_CONTROL_FRAME)
+    }
+
+    /// Returns whether `count` more actions with `bytes` of frames fit.
+    pub(super) fn has_room(&self, count: usize, bytes: usize) -> bool {
+        self.actions.len() + count <= MAX_ACTIONS && self.action_data_len + bytes <= ACTION_DATA_LEN
     }
 
     pub(super) fn handle_frame(&mut self, frame: Frame<'_>) -> Result<(), Error> {

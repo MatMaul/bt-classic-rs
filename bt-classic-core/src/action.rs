@@ -259,14 +259,25 @@ pub trait ActionSource {
 
     /// Returns the next queued action.
     fn poll_action(&mut self) -> Option<Self::Action<'_>>;
+
+    /// Tells the facade that the action it returned last did not fail.
+    ///
+    /// [`drive_for`] calls this after it applied an action. A facade with
+    /// several channels can then keep the next SDU of a channel until
+    /// [`Event::L2capTxReady`](crate::Event::L2capTxReady) reports that the
+    /// last one has left, so a busy channel does not hold back the others. The
+    /// default does nothing. An apply loop that never calls this still sends
+    /// everything, but all channels of the facade wait for each other.
+    fn action_applied(&mut self) {}
 }
 
-/// Applies every action `facade` queued, then retries deferred operations.
+/// Applies the actions `facade` queued, then retries deferred operations.
 ///
 /// This is the apply loop every profile wrapper otherwise writes by hand. An
 /// [`Error::WouldBlock`] action is stored in `pending` and retried on the next
-/// call. Any other error stops the loop immediately, so the remaining actions
-/// stay queued for the caller's next service pass.
+/// call. The loop stops while `pending` cannot take another send, and any other
+/// error stops it immediately, so the remaining actions stay queued for the
+/// caller's next service pass.
 pub fn drive<F: ActionSource, S: HostOps>(
     facade: &mut F,
     stack: &mut S,
@@ -288,8 +299,13 @@ pub fn drive_for<F: ActionSource, S: HostOps>(
     now: Instant,
     pending: &mut PendingActions,
 ) -> Result<(), Error> {
-    while let Some(action) = facade.poll_action() {
+    pending.retry(stack, now)?;
+    while pending.can_defer(owner) {
+        let Some(action) = facade.poll_action() else {
+            break;
+        };
         action.apply_for(owner, stack, now, pending)?;
+        facade.action_applied();
     }
     pending.retry(stack, now)
 }

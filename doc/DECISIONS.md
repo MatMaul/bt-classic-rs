@@ -112,12 +112,32 @@ extra operations (HFP/HSP SCO) wrap it in their own action enum. The core also
 owns the bounded `PendingActions` bundle (`PendingL2cap`, `PendingSco`, and
 `PendingSdp`) for operations that returned `WouldBlock`.
 
+An apply loop polls a facade only while `PendingActions::can_defer` allows it
+for the owner, which means that the send queue has a free slot and holds no SDU
+of that owner. Until then, every further action of the owner stays in its
+facade. Waiting audio does not count.
+
 **Consequences:** There is one way to apply SDP/L2CAP actions to a `DefaultHost`.
 Every service pass must call `retry` or a deferred operation is dropped. Do not
 duplicate the action enum or the retry logic in a profile.
 
+One owner uses at most one of the send slots (two, or four with `alloc`), so its
+frames stay in order and a busy facade leaves room for the others. The price is
+that a deferred SDU holds back everything that its owner wants to do on any
+channel, including accept, reject, connect, and disconnect. Facades that share
+`OwnerId::UNOWNED` wait for each other.
+
+A facade with several channels avoids this wait if it hands out one SDU per
+channel and the next one after `L2capTxReady`. AVDTP signaling and AVRCP do so.
+HID and the OBEX servers over L2CAP do not. In basic mode this makes no
+difference, because all channels wait for the same ACL buffers. In ERTM mode, a
+channel whose peer is not ready also holds back the other channels and the
+disconnect of its facade. An application that cannot wait ends the ACL link.
+
 **Alternatives rejected:** a per-profile action type would duplicate the apply
-logic and drift between profiles.
+logic and drift between profiles. An apply loop that polls without asking loses
+an SDU when the send queue is full, because `poll_action` hands an action over
+for good.
 
 ## D7 — Core independent of `bt-hci`; adapter at the packet boundary
 

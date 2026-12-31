@@ -61,13 +61,8 @@ impl<
                     );
                     if self.mux_retries < self.config.max_retries {
                         self.mux_retries = self.mux_retries.saturating_add(1);
-                        if self
-                            .send_control(0, FrameType::Disc, true, self.command_bit())
-                            .is_ok()
-                        {
-                            self.mux_deadline =
-                                Some(now.wrapping_add(self.config.response_timeout));
-                        }
+                        self.mux_deadline = Some(now.wrapping_add(self.config.response_timeout));
+                        self.mux_disc_waits = true;
                     } else {
                         self.abort_mux(Status::CONNECTION_TIMEOUT);
                     }
@@ -91,7 +86,7 @@ impl<
                     DlcState::WaitPnResponse => "pn",
                     DlcState::WaitSabm => "pn response",
                     DlcState::WaitUa => "sabm",
-                    DlcState::Closing => "disc",
+                    DlcState::Closing | DlcState::Ending(_) => "disc",
                     DlcState::Incoming | DlcState::Open => "idle",
                 });
                 line.dec("retry", u32::from(self.dlcs[index].retries));
@@ -127,13 +122,14 @@ impl<
                         self.abort_dlc(index, Status::CONNECTION_TIMEOUT);
                     }
                 }
-                DlcState::Closing => {
+                DlcState::Closing | DlcState::Ending(_) => {
                     if self.dlcs[index].retries < self.config.max_retries {
                         self.dlcs[index].retries = self.dlcs[index].retries.saturating_add(1);
                         self.dlcs[index].deadline =
                             Some(now.wrapping_add(self.config.response_timeout));
-                        let dlci = self.dlcs[index].dlci;
-                        let _ = self.send_control(dlci, FrameType::Disc, true, self.command_bit());
+                        if self.dlcs[index].state == DlcState::Closing {
+                            self.dlcs[index].state = DlcState::Ending(LastFrame::Disc);
+                        }
                     } else {
                         self.finish_close(index, Status::CONNECTION_TIMEOUT);
                     }
@@ -144,6 +140,7 @@ impl<
             }
         }
 
+        self.send_deferred();
         self.start_pending_outbound();
         self.pump_tx();
         self.pump_rx();
@@ -151,9 +148,21 @@ impl<
 
     /// Returns the next queued action.
     pub fn poll_action(&mut self) -> Option<L2capAction<'_>> {
+        if let Some((cid, len)) = self.take_credit_grant() {
+            return Some(L2capAction::Send {
+                cid,
+                data: &self.credit_frame[..len],
+            });
+        }
         let action = self.actions.pop_front()?;
         if matches!(action, ActionMeta::Send { .. }) {
             self.pending_sends = self.pending_sends.saturating_sub(1);
+            if self.pending_sends == 0 {
+                // The buffer is free again, and admission control has to see
+                // that before the next frame is queued. The returned slice
+                // stays valid until then.
+                self.action_data_len = 0;
+            }
         }
         Some(match action {
             ActionMeta::Connect {
@@ -178,13 +187,14 @@ impl<
     /// Returns whether an action is queued.
     #[must_use]
     pub fn has_action(&self) -> bool {
-        !self.actions.is_empty()
+        !self.actions.is_empty() || (self.cid.is_some() && self.credit_grant_due().is_some())
     }
 
     /// Returns the next application event.
     pub fn poll_event(&mut self) -> Option<RfcommEvent<'_>> {
         self.pump_rx();
         let event = self.events.pop_front()?;
+        self.send_deferred();
         Some(match event {
             EventMeta::Connected { handle, dlci } => RfcommEvent::Connected { handle, dlci },
             EventMeta::Incoming {
@@ -288,6 +298,7 @@ impl<
             }
             L2capEvent::TxReady { cid } => {
                 if self.cid == Some(cid) {
+                    self.send_deferred();
                     self.start_pending_outbound();
                     self.pump_tx();
                 }

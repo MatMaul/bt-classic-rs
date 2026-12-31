@@ -9,30 +9,60 @@ impl<
     const MAX_EVENTS: usize,
 > RfcommSession<MAX_DLCS, TX_CAPACITY, RX_BACKLOG, MAX_EVENTS>
 {
-    pub(super) fn replenish_credits(&mut self, index: usize) {
-        if !self.dlcs[index].credit_based {
-            return;
+    /// Returns the DLC that is owed a credit grant.
+    pub(super) fn credit_grant_due(&self) -> Option<usize> {
+        let initial = u16::from(self.config.initial_credits);
+        let threshold = initial / 2;
+        self.dlcs.iter().position(|dlc| {
+            dlc.state == DlcState::Open && dlc.credit_based && dlc.rx_credits <= threshold
+        })
+    }
+
+    /// Encodes the next credit grant into `credit_frame`.
+    ///
+    /// The grant follows from the DLC state each time an action is polled, so
+    /// a full action queue delays it but cannot lose it. It goes out ahead of
+    /// queued frames, but not ahead of a PN frame. That may be the response
+    /// that turns credits on or that states the current count.
+    pub(super) fn take_credit_grant(&mut self) -> Option<(ChannelId, usize)> {
+        let cid = self.cid?;
+        let index = self.credit_grant_due()?;
+        if self.pn_frame_queued() {
+            return None;
         }
-        let threshold = u16::from(self.config.initial_credits / 2).max(1);
-        if self.dlcs[index].rx_credits > threshold {
-            return;
-        }
-        let grant =
-            u16::from(self.config.initial_credits).saturating_sub(self.dlcs[index].rx_credits);
-        if grant == 0 {
-            return;
-        }
-        let dlci = self.dlcs[index].dlci;
-        if self.send_uih(dlci, Some(grant as u8), &[]).is_ok() {
-            self.dlcs[index].rx_credits = self.dlcs[index].rx_credits.saturating_add(grant);
-            debug!(
-                "rfcomm",
-                "credits granted",
-                u8("dlci", dlci),
-                dec("credits", u32::from(grant)),
-                dec("rx_credits", u32::from(self.dlcs[index].rx_credits))
-            );
-        }
+        let command = self.command_bit();
+        let dlc = &mut self.dlcs[index];
+        let grant = u16::from(self.config.initial_credits) - dlc.rx_credits;
+        let len = frame::encode(
+            &mut self.credit_frame,
+            dlc.dlci,
+            command,
+            frame::control(FrameType::Uih, true),
+            Some(grant as u8),
+            &[],
+        )
+        .ok()?;
+        dlc.rx_credits += grant;
+        debug!(
+            "rfcomm",
+            "credits granted",
+            u8("dlci", dlc.dlci),
+            dec("credits", u32::from(grant)),
+            dec("rx_credits", u32::from(dlc.rx_credits))
+        );
+        Some((cid, len))
+    }
+
+    fn pn_frame_queued(&self) -> bool {
+        self.actions.iter().any(|action| match *action {
+            ActionMeta::Send { offset, len, .. } => {
+                frame::parse(&self.action_data[offset..offset + len]).is_ok_and(|(frame, _)| {
+                    frame.dlci == frame::CONTROL_DLCI
+                        && Mcc::parse(frame.info).is_ok_and(|mcc| mcc.kind == MccType::Pn)
+                })
+            }
+            _ => false,
+        })
     }
 
     pub(super) fn send_mcc(
@@ -116,22 +146,11 @@ impl<
     }
 
     pub(super) fn queue_send(&mut self, cid: ChannelId, data: &[u8]) -> Result<(), Error> {
-        if self.actions.is_full() {
+        if !self.has_room(1, data.len()) {
             debug!("rfcomm", "transmit deferred", text("action queue full"));
             return Err(Error::WouldBlock);
         }
-        if self.pending_sends == 0 {
-            self.action_data_len = 0;
-        }
         let end = self.action_data_len + data.len();
-        if end > ACTION_DATA_LEN {
-            warn!(
-                "rfcomm",
-                "transmit rejected",
-                text("action data buffer full")
-            );
-            return Err(Error::NoResources);
-        }
         self.action_data[self.action_data_len..end].copy_from_slice(data);
         let offset = self.action_data_len;
         self.action_data_len = end;

@@ -183,8 +183,12 @@ accepts an optional `name: b"..."` override; `SERVICE_NAME` and
 - **SCO action deferral:** every SCO action goes through `PendingActions::sco`.
   A transient `WouldBlock` from setup, accept, reject, disconnect, or send is
   queued in submission order and retried on the next service pass; `NotFound`
-  from the control operations is treated as already done. A generic `drive`
-  therefore only stops on real errors.
+  from the control operations is treated as already done. Waiting audio does not
+  stop a generic `drive`. It ends with `NoResources` when the queue is full. It
+  also stops while an RFCOMM frame of the facade waits for room in the core, so
+  the audio of a facade that has its own RFCOMM session waits with that frame.
+  `ComposedStack` applies the audio on its own and serves the RFCOMM session
+  even when the audio queue is full.
 - **HSP peer AT framing:** BTstack's HSP parsers accept one AT line per RFCOMM
   packet. The HSP engine therefore waits for the DLC transmit queue to drain and
   emits one complete line per frame; do not coalesce queued responses.

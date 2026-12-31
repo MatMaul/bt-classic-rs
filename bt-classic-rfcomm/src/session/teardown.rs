@@ -28,6 +28,17 @@ impl<
         }
     }
 
+    /// Ends a DLC as soon as there is room for `last_frame`.
+    pub(super) fn end_dlc(&mut self, index: usize, last_frame: LastFrame) {
+        let deadline = self.now.wrapping_add(self.config.response_timeout);
+        let dlc = &mut self.dlcs[index];
+        dlc.state = DlcState::Ending(last_frame);
+        dlc.deadline = Some(deadline);
+        dlc.retries = 0;
+        dlc.tx.clear();
+        self.send_deferred();
+    }
+
     pub(super) fn abort_dlc(&mut self, index: usize, reason: Status) {
         let dlci = self.dlcs[index].dlci;
         let _ = self.send_control(dlci, FrameType::Disc, true, self.command_bit());
@@ -83,6 +94,7 @@ impl<
     pub(super) fn reset_link(&mut self, clear_handle: bool) {
         self.cid = None;
         self.mux_state = MuxState::Closed;
+        self.mux_disc_waits = false;
         self.mux_deadline = None;
         self.mux_retries = 0;
         self.peer_l2cap_mtu = self.config.l2cap_params.mtu;

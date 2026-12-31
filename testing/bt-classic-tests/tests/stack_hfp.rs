@@ -1676,3 +1676,37 @@ fn an_unsupported_codec_offer_makes_the_hands_free_re_advertise() {
         harness.at_trace
     );
 }
+
+/// A controller that takes no audio, for example because it does not report
+/// completed packets, does not keep the call from ending.
+#[test]
+fn a_call_ends_while_the_controller_takes_no_audio() {
+    let mut harness = Harness::new();
+    harness.wait_for_slc();
+    harness
+        .agent
+        .set_call_state(harness.pair.now, CallState::Active)
+        .unwrap();
+    harness.wait_for_audio();
+    let mut pending = bt_classic_core::PendingActions::new();
+    let mut buffer = [0; 256];
+    for ms in 0..500 {
+        let now = harness.pair.now.wrapping_add(Duration::from_millis(ms));
+        let _ = harness.agent.write_pcm(&[0; 60]);
+        harness.agent.handle_timeout(now);
+        if ms == 400 {
+            harness.agent.hang_up(now).unwrap();
+        }
+        // The audio queue is full, which is an error of its own.
+        let _ = bt_classic_core::drive(&mut harness.agent, &mut harness.pair.a, now, &mut pending);
+        while harness.pair.a.poll_sco(&mut buffer).is_some() {}
+        while harness.pair.a.poll_event().is_some() {}
+    }
+    let commands = harness.pair.ca.poll_commands(&mut harness.pair.a);
+    assert!(
+        commands
+            .iter()
+            .any(|command| command.opcode == op::DISCONNECT),
+        "{commands:?}"
+    );
+}

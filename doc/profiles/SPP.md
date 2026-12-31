@@ -68,7 +68,8 @@ SDP, RFCOMM, or accepting an inbound connection.
 `SppCore`, the session-less state machine: `connect`, `listen`, `accept`,
 `reject`, `send`, `close`, and `disconnect` take the caller's `RfcommSession`,
 and the caller routes `RfcommEvent::Incoming` by server channel and the later
-`ChannelOpened`/`Data`/`Closed` events by DLCI. `bt-classic-stack` does this for
+`ChannelOpened`/`Data`/`Closed` events by DLCI. It also calls `handle_tx_ready`
+when the session has handled an `L2capTxReady`. `bt-classic-stack` does this for
 HFP, HSP, and SPP over one multiplexer. Do not create a second `Spp` alongside
 another RFCOMM facade for the same link.
 
@@ -110,6 +111,11 @@ SPP profile, so they run only the RFCOMM interoperability scenarios.
 - **Partial writes:** `send` returning fewer bytes than requested is normal.
   Queue the remainder yourself and resume on `WriteReady`; do not treat the
   short write as an error.
+- **Read the events often:** received data waits for the application in a queue
+  of 16 events with up to `MAX_DATA_EVENT` bytes each. RFCOMM gives the credits
+  back before the application has read the data, so the credits do not stop a
+  peer that sends faster than the application reads. An event that finds no room
+  is dropped, and `events_dropped` counts it.
 - **One data channel:** a second data channel opened on the tracked ACL link is
   closed with `Error::NoResources`. Use one `Spp` per concurrent connection, or
   use `bt-classic-rfcomm` directly for a multi-session server.

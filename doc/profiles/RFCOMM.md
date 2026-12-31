@@ -55,6 +55,8 @@ in [`bt-classic-spp`](SPP.md).
 - **RFCOMM credit control:** PN commands use flow-control value `0xF0` and PN
   responses use `0xE0`. The PN credit field grants the peer its initial TX
   credits; later grants travel in UIH frames with P/F set and a credit octet.
+  A grant goes out ahead of queued frames, but not ahead of a queued PN frame,
+  which may be the response that turns credits on.
   Keep `RfcommConfig::initial_credits` at or below 7: Bumble masks the PN
   credit octet with `0x07`, so a grant of 8 arrives as zero and the peer cannot
   send. The live harness uses 7.
@@ -66,7 +68,38 @@ in [`bt-classic-spp`](SPP.md).
   our PN command. The session answers with a PN response that advertises no
   credits and disables transmit credit accounting until a late PN response
   arrives. Keeping the DLC in credit mode would leave it open with zero transmit
-  credits, so every `send` would queue forever.
+  credits, so every `send` would queue forever. The receive credits from our PN
+  command stay valid. A peer that sends its own PN command after SABM gets its
+  credits in the PN response.
+- **RFCOMM action queue:** at most eight data frames wait for the L2CAP channel
+  at the same time. The rest of the data stays in the transmit buffer of its
+  DLC, where `send` returns `WouldBlock` once it is full. Three more places are
+  for control frames, so a stream cannot keep the session from answering the
+  peer or from opening and closing other DLCs. When these are taken too, a
+  received command waits in the receive backlog. On an open multiplexer,
+  `accept`, `reject`, `connect`, `close`, and `disconnect` do not fail for lack
+  of room. Their frames leave when there is room again: after the next
+  `L2capTxReady`, or once the application has taken the events that were in the
+  way. Nothing has to be repeated. A `connect` that waits counts as a DLC, and
+  `close` takes it back.
+- **RFCOMM receive backlog:** frames are handled in order, so everything waits
+  behind a command that has no room for its answer, and behind data that has no
+  room in the event queue. The credits bound what can wait: `initial_credits`
+  frames of up to `max_frame_size + 6` bytes for each DLC. The default
+  `RX_BACKLOG` of 1,024 bytes holds this for one DLC with the default
+  configuration (7 × 133 = 931 bytes). A session with larger frames, or with
+  several DLCs that receive at the same time, can overflow it if the
+  application does not read its events for a while. The SDU is dropped then.
+  `handle_core_event` returns `NoResources`, `RfcommEvent::Error` reports it,
+  and `rx_dropped()` counts it. The composed stack has a backlog of the default
+  size and frames of up to 512 bytes. It takes the events out at once, so only
+  commands that wait for room can fill the backlog there.
+- **RFCOMM grants and the backlog:** a grant does not depend on the space that
+  is left in the backlog. Credits cannot be taken back, so an idle DLC keeps its
+  share, and that alone is most of the default backlog. A strict limit would
+  leave the next DLC with a single credit. Its peer could then send one frame
+  per round trip, a quarter of the usual rate.
 - **RFCOMM teardown:** `close(dlci)` closes one DLC; `disconnect(now)` closes
   the multiplexer and releases the L2CAP channel. The session emits `Closed`
-  with `dlci == 0` for the multiplexer.
+  with `dlci == 0` for the multiplexer. The release waits behind an SDU that
+  the channel has not taken yet, as D6 in [Decisions](../DECISIONS.md) says.

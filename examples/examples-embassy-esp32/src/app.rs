@@ -707,9 +707,13 @@ impl App {
             }
         }
 
-        while let Some(action) = self.avrcp.poll_action() {
-            if let Err(error) = action.apply_for(AVRCP_OWNER, stack, now, &mut self.pending) {
-                warn!("avrcp: action failed: {}", error);
+        while self.pending.can_defer(AVRCP_OWNER) {
+            let Some(action) = self.avrcp.poll_action() else {
+                break;
+            };
+            match action.apply_for(AVRCP_OWNER, stack, now, &mut self.pending) {
+                Ok(()) => bt_classic_core::ActionSource::action_applied(&mut self.avrcp),
+                Err(error) => warn!("avrcp: action failed: {}", error),
             }
         }
         if let Err(error) = self.pending.retry(stack, now) {

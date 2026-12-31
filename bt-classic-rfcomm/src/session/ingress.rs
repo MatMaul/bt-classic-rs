@@ -60,7 +60,7 @@ impl<
                 self.send_control(frame.dlci, FrameType::Dm, true, self.response_bit())?;
                 return Ok(());
             }
-            if self.dlcs.len() >= MAX_DLCS {
+            if self.dlcs_taken() {
                 warn!(
                     "rfcomm",
                     "dlc rejected",
@@ -91,8 +91,7 @@ impl<
         match self.dlcs[index].state {
             DlcState::Incoming => {
                 if self.dlcs[index].accepted {
-                    self.send_ua(index)?;
-                    self.open_dlc(index)?;
+                    self.accept_dlc(index)?;
                 }
             }
             DlcState::WaitPnResponse => {
@@ -100,7 +99,8 @@ impl<
                 // Reply before accepting so the peer learns our parameters.
                 // Without a PN answer there are no transmit credits, so treat
                 // the DLC as not using credit-based flow control until a late
-                // PN response arrives; otherwise every send would stall.
+                // PN response arrives; otherwise every send would stall. The
+                // peer keeps the receive credits of our PN command until then.
                 debug!(
                     "rfcomm",
                     "sabm before pn response",
@@ -109,7 +109,6 @@ impl<
                 );
                 self.dlcs[index].credit_based = false;
                 self.dlcs[index].tx_credits = u16::MAX;
-                self.dlcs[index].rx_credits = 0;
                 self.send_pn_response(index)?;
                 self.send_ua(index)?;
                 self.open_dlc(index)?;
@@ -121,7 +120,7 @@ impl<
             DlcState::Open => {
                 self.send_ua(index)?;
             }
-            DlcState::Closing => {
+            DlcState::Closing | DlcState::Ending(_) => {
                 warn!(
                     "rfcomm",
                     "sabm during close",
@@ -164,7 +163,7 @@ impl<
             DlcState::Closing => {
                 self.finish_close(index, Status::CONNECTION_TERMINATED_BY_LOCAL_HOST);
             }
-            DlcState::Incoming | DlcState::WaitPnResponse | DlcState::WaitSabm | DlcState::Open => {
+            _ => {
                 debug!(
                     "rfcomm",
                     "unexpected ua",
@@ -224,7 +223,10 @@ impl<
             return Ok(());
         };
         self.send_control(frame.dlci, FrameType::Ua, true, self.response_bit())?;
-        let reason = if matches!(self.dlcs[index].state, DlcState::Closing) {
+        let reason = if matches!(
+            self.dlcs[index].state,
+            DlcState::Closing | DlcState::Ending(_)
+        ) {
             Status::CONNECTION_TERMINATED_BY_LOCAL_HOST
         } else {
             Status::REMOTE_USER_TERMINATED_CONNECTION
@@ -310,7 +312,7 @@ impl<
                     self.send_control(pn.dlci, FrameType::Dm, true, self.response_bit())?;
                     return Ok(());
                 }
-                if self.dlcs.len() >= MAX_DLCS {
+                if self.dlcs_taken() {
                     warn!(
                         "rfcomm",
                         "dlc rejected",
@@ -341,19 +343,11 @@ impl<
                     match self.dlcs[index].state {
                         DlcState::Incoming => {}
                         DlcState::WaitPnResponse => {
-                            self.apply_pn(index, pn);
-                            self.send_pn_response(index)?;
+                            self.answer_pn(index, pn)?;
                             self.send_sabm(index)?;
                         }
-                        DlcState::WaitSabm => {
-                            self.apply_pn(index, pn);
-                            self.send_pn_response(index)?;
-                        }
-                        DlcState::Open => {
-                            self.apply_pn(index, pn);
-                            self.send_pn_response(index)?;
-                        }
-                        DlcState::WaitUa | DlcState::Closing => {}
+                        DlcState::WaitSabm | DlcState::Open => self.answer_pn(index, pn)?,
+                        DlcState::WaitUa | DlcState::Closing | DlcState::Ending(_) => {}
                     }
                 } else if matches!(self.dlcs[index].state, DlcState::WaitPnResponse) {
                     self.apply_pn(index, pn);
@@ -361,6 +355,7 @@ impl<
                 } else {
                     self.apply_pn(index, pn);
                 }
+                self.pump_tx();
             }
         }
         Ok(())
@@ -453,6 +448,10 @@ impl<
             self.send_control(frame.dlci, FrameType::Dm, true, self.response_bit())?;
             return Ok(());
         };
+        if let DlcState::Closing | DlcState::Ending(_) = self.dlcs[index].state {
+            // The peer has not seen the DISC yet.
+            return Ok(());
+        }
         if self.dlcs[index].state != DlcState::Open {
             warn!(
                 "rfcomm",
@@ -483,24 +482,23 @@ impl<
         }
 
         if !frame.info.is_empty() {
-            if self.dlcs[index].credit_based {
-                if self.dlcs[index].rx_credits == 0 {
-                    self.protocol_errors = self.protocol_errors.saturating_add(1);
-                    warn!(
-                        "rfcomm",
-                        "receive credits exhausted",
-                        u8("dlci", frame.dlci),
-                        text("peer exceeded the credit grant")
-                    );
-                    self.abort_dlc(index, Status::CONNECTION_TERMINATED_BY_LOCAL_HOST);
-                    return Err(Error::Protocol);
-                }
-                self.dlcs[index].rx_credits -= 1;
+            if self.dlcs[index].credit_based && self.dlcs[index].rx_credits == 0 {
+                self.protocol_errors = self.protocol_errors.saturating_add(1);
+                warn!(
+                    "rfcomm",
+                    "receive credits exhausted",
+                    u8("dlci", frame.dlci),
+                    text("peer exceeded the credit grant")
+                );
+                self.abort_dlc(index, Status::CONNECTION_TERMINATED_BY_LOCAL_HOST);
+                return Err(Error::Protocol);
             }
+            // Also before a late PN response turns credits on, because the peer
+            // may already use those of our PN command.
+            self.dlcs[index].rx_credits = self.dlcs[index].rx_credits.saturating_sub(1);
             let handle = self.handle.ok_or(Error::UnexpectedState)?;
             let dlci = self.dlcs[index].dlci;
             self.emit_data(handle, dlci, frame.info);
-            self.replenish_credits(index);
         }
         self.pump_tx();
         Ok(())

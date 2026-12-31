@@ -13,7 +13,16 @@ impl<'a, const SCO_PACKET: usize, const EVENTS: usize> Engine<'a, SCO_PACKET, EV
         &'b mut self,
         rfcomm: &'b mut RfcommSession<D, T, R, E>,
     ) -> Option<HfpAction<'b>> {
-        match self.next_action_kind(rfcomm)? {
+        if self.next_action_kind(rfcomm)? == ActionKind::Rfcomm {
+            return rfcomm.poll_action().map(HfpAction::L2cap);
+        }
+        self.poll_own_action()
+    }
+
+    /// Returns the next action of the profile itself, leaving the frames of the
+    /// shared RFCOMM session to whoever drives that session.
+    pub(crate) fn poll_own_action(&mut self) -> Option<HfpAction<'_>> {
+        match self.own_action_kind()? {
             ActionKind::Control => {
                 let action = self.control.pop_front()?;
                 Some(match action {
@@ -31,7 +40,7 @@ impl<'a, const SCO_PACKET: usize, const EVENTS: usize> Engine<'a, SCO_PACKET, EV
             }
             ActionKind::Discovery => self.discovery.pop_action().map(HfpAction::L2cap),
             ActionKind::Audio => self.take_audio(),
-            ActionKind::Rfcomm => rfcomm.poll_action().map(HfpAction::L2cap),
+            ActionKind::Rfcomm => None,
         }
     }
 
@@ -64,7 +73,11 @@ impl<'a, const SCO_PACKET: usize, const EVENTS: usize> Engine<'a, SCO_PACKET, EV
         rfcomm: &mut RfcommSession<D, T, R, E>,
     ) -> Option<ActionKind> {
         self.flush_at(rfcomm);
+        self.own_action_kind()
+            .or_else(|| rfcomm.has_action().then_some(ActionKind::Rfcomm))
+    }
 
+    fn own_action_kind(&mut self) -> Option<ActionKind> {
         if !self.control.is_empty() {
             return Some(ActionKind::Control);
         }
@@ -77,11 +90,7 @@ impl<'a, const SCO_PACKET: usize, const EVENTS: usize> Engine<'a, SCO_PACKET, EV
             }
             self.note_audio_underrun();
         }
-        if rfcomm.has_action() {
-            Some(ActionKind::Rfcomm)
-        } else {
-            None
-        }
+        None
     }
 
     pub(crate) fn poll_event(&mut self) -> Option<HfpEvent> {
