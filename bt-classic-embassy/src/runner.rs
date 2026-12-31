@@ -6,6 +6,10 @@
 //! [`Application::handle_event`], [`Application::handle_timeout`], and
 //! [`Application::service`], so profiles stay unchanged.
 
+use core::future::{Future, poll_fn};
+use core::pin::{Pin, pin};
+use core::task::Poll;
+
 use bt_core::{debug, info, warn};
 
 use bt_classic_core::{
@@ -18,6 +22,7 @@ use bt_core::{
 use bt_hci::ControllerToHostPacket;
 use bt_hci::transport::Transport;
 use embassy_futures::select::{Either, select};
+use embassy_futures::yield_now;
 use embassy_time::{Instant as EmbassyInstant, Timer};
 
 use crate::adapter::{RawAcl, RawCommand, RawSync, ingest_controller_packet};
@@ -64,6 +69,8 @@ pub trait HostAccess {
     ) -> Result<(), CoreError>;
 
     /// Expires due timers.
+    ///
+    /// The runners also call this when no timer is due, to tell the host the time.
     fn handle_timeout(&mut self, now: Instant);
 
     /// Returns the next core timer deadline.
@@ -538,6 +545,11 @@ pub trait BufferSet {
     fn acl(&mut self) -> &mut [u8];
     /// Scratch buffer for one outbound synchronous packet.
     fn sco(&mut self) -> &mut [u8];
+    /// Borrows all four buffers at once: receive, command, ACL, synchronous.
+    ///
+    /// The async runner keeps one read in flight while it writes, so it needs
+    /// the receive buffer and the outbound buffers at the same time.
+    fn split(&mut self) -> [&mut [u8]; 4];
 }
 
 /// Fixed runner buffers.
@@ -632,6 +644,15 @@ impl<const RX: usize, const COMMAND: usize, const ACL: usize, const SCO: usize> 
     fn sco(&mut self) -> &mut [u8] {
         &mut self.sco
     }
+
+    fn split(&mut self) -> [&mut [u8]; 4] {
+        [
+            &mut self.rx,
+            &mut self.command,
+            &mut self.acl,
+            &mut self.sco,
+        ]
+    }
 }
 
 /// An async `bt-hci` transport runner.
@@ -640,6 +661,10 @@ impl<const RX: usize, const COMMAND: usize, const ACL: usize, const SCO: usize> 
 /// selects between controller input, the earliest core/profile deadline, and
 /// outbound writes. It never polls a new outbound packet before the previous
 /// one has been written.
+///
+/// A later call to [`Self::run`] goes on with the same host. Timers that have
+/// become due in the meantime expire before its first read, so a command whose
+/// deadline has passed times out even if its answer is waiting.
 pub struct Runner<S, T, A, B = DefaultBuffers> {
     host: S,
     transport: T,
@@ -682,6 +707,9 @@ impl<S, T, A, B> Runner<S, T, A, B> {
     }
 
     /// Returns the host mutably.
+    ///
+    /// A request made here takes its deadline from the last time the host was
+    /// given. After a pause, pass it the time with `handle_timeout` first.
     #[must_use]
     pub fn host_mut(&mut self) -> &mut S {
         &mut self.host
@@ -727,6 +755,20 @@ where
 {
     /// Runs until the transport fails, the host rejects an action, or
     /// [`Application::finished`] returns `true`.
+    ///
+    /// The runner writes while a read waits for the controller, and it polls both.
+    /// A transport may lock its bus for one transfer. Its read must not keep a
+    /// lock that a write needs while it only waits for data.
+    ///
+    /// To stop and go on later, let [`Application::finished`] return `true` and call
+    /// `run` again. When the future is dropped during a write, or when a write fails,
+    /// the packet that is being written can be lost, and so can one that arrived
+    /// meanwhile.
+    ///
+    /// The read in flight is dropped when `run` returns and when its future is
+    /// dropped. A transport that takes a packet in several steps, such as H4 over a
+    /// UART, can lose part of a packet that way and is out of step afterwards. Keep
+    /// `run` going on such a transport.
     pub async fn run(&mut self) -> Result<(), Error<T::Error>> {
         let Self {
             host,
@@ -761,6 +803,11 @@ where
             info!("runner", "initializing host");
             host.init(now);
             *initialized = true;
+        } else {
+            // `run` was called before, and the host's clock has not moved since.
+            // Commands requested through `host_mut` in the meantime take their
+            // deadlines from it.
+            host.handle_timeout(now);
         }
 
         // The last application deadline the runner serviced, in microseconds.
@@ -768,131 +815,196 @@ where
         // never clears it cannot busy-poll or starve controller input.
         let mut serviced_app_deadline: Option<u64> = None;
 
+        let [rx, command_buffer, acl_buffer, sco_buffer] = buffers.split();
+
         loop {
-            now = core_now();
-            while let Some(event) = host.poll_routed_event() {
-                app.handle_event(now, event);
-            }
-            app.service(now, host).map_err(Error::Host)?;
-            let mut applied_action = false;
-            while let Some(action) = app.poll_host_action() {
-                apply_host_action(host, action).map_err(Error::Host)?;
-                applied_action = true;
-            }
+            // One read per controller packet, kept across every pass of the
+            // inner loop. A byte-stream transport (H4) reads a packet in several
+            // steps, so dropping its future when a timer fires would lose the
+            // bytes already taken from the stream.
+            let mut read = pin!(transport.read::<ControllerToHostPacket>(&mut *rx));
+            // A packet that arrived during a write waits here for its turn.
+            let mut early = None;
 
-            while let Some(command) = host.poll_command() {
-                let len = command.encode(buffers.command()).map_err(Error::Host)?;
-                let packet = RawCommand {
-                    data: &buffers.command()[..len],
-                };
-                transport.write(&packet).await.map_err(Error::Transport)?;
-            }
+            let result = loop {
+                now = core_now();
+                while let Some(event) = host.poll_routed_event() {
+                    app.handle_event(now, event);
+                }
+                app.service(now, host).map_err(Error::Host)?;
+                let mut run_again = false;
+                while let Some(action) = app.poll_host_action() {
+                    apply_host_action(host, action).map_err(Error::Host)?;
+                    run_again = true;
+                }
 
-            while let Some(tx) = host.poll_acl(buffers.acl()) {
-                let packet = RawAcl {
-                    handle: tx.handle,
-                    pb: tx.pb,
-                    data: tx.data,
-                };
-                transport.write(&packet).await.map_err(Error::Transport)?;
-            }
+                while let Some(command) = host.poll_command() {
+                    let len = command.encode(command_buffer).map_err(Error::Host)?;
+                    let packet = RawCommand {
+                        data: &command_buffer[..len],
+                    };
+                    write_while_reading(transport.write(&packet), read.as_mut(), &mut early)
+                        .await
+                        .map_err(Error::Transport)?;
+                }
 
-            while let Some(tx) = host.poll_sco(buffers.sco()) {
-                let packet = RawSync {
-                    handle: tx.header.handle,
-                    packet_status: tx.header.packet_status.to_bits(),
-                    data: tx.data,
-                };
-                transport.write(&packet).await.map_err(Error::Transport)?;
-            }
+                while let Some(tx) = host.poll_acl(acl_buffer) {
+                    let packet = RawAcl {
+                        handle: tx.handle,
+                        pb: tx.pb,
+                        data: tx.data,
+                    };
+                    write_while_reading(transport.write(&packet), read.as_mut(), &mut early)
+                        .await
+                        .map_err(Error::Transport)?;
+                }
 
-            if app.finished() {
-                info!("runner", "application finished");
-                return Ok(());
-            }
+                while let Some(tx) = host.poll_sco(sco_buffer) {
+                    let packet = RawSync {
+                        handle: tx.header.handle,
+                        packet_status: tx.header.packet_status.to_bits(),
+                        data: tx.data,
+                    };
+                    write_while_reading(transport.write(&packet), read.as_mut(), &mut early)
+                        .await
+                        .map_err(Error::Transport)?;
+                }
 
-            // A host action can queue an application event without producing
-            // an HCI command. Re-run the loop so the event is delivered before
-            // waiting on the transport, which would otherwise block forever
-            // when no deadline is pending.
-            if applied_action {
-                continue;
-            }
-
-            now = core_now();
-            let app_deadline = app.next_deadline();
-            let app_already_serviced = app_deadline.is_some_and(|deadline| {
-                Instant::reached(now, deadline)
-                    && serviced_app_deadline == Some(deadline.as_micros())
-            });
-            let pending_app = if app_already_serviced {
-                None
-            } else {
-                app_deadline
-            };
-            let deadline = bt_core::earliest([host.next_deadline(), pending_app]);
-
-            // How long to wait for controller input. `None` waits indefinitely.
-            let wait = match deadline {
-                Some(deadline) if Instant::reached(now, deadline) => {
-                    debug!(
-                        "runner",
-                        "timer due",
-                        dec("now_us", now.as_micros().min(u64::from(u32::MAX)) as u32)
-                    );
-                    host.handle_timeout(now);
-                    app.handle_timeout(now);
-                    // Remember which application deadline this pass serviced so
-                    // an unchanged due one is not handled again.
-                    serviced_app_deadline = app_deadline.map(Instant::as_micros);
-                    let now = core_now();
-                    match wait_after_timeout(now, host.next_deadline(), app.next_deadline()) {
-                        NextWait::Pass => continue,
-                        NextWait::Indefinite => None,
-                        NextWait::BoundedPoll => {
-                            warn!(
-                                "runner",
-                                "deadline not cleared",
-                                text("polling input at the bounded rate")
-                            );
-                            Some(SELF_DEADLINE_WAIT_MICROS)
+                if app.finished() {
+                    info!("runner", "application finished");
+                    // A packet that arrived during a write has left the transport.
+                    // The host gets it now, so that a later call can go on.
+                    if let Some(result) = early {
+                        let packet = result.map_err(Error::Transport)?;
+                        if let Err(error) = ingest_controller_packet(host, core_now(), packet) {
+                            app.handle_core_error(error);
                         }
                     }
+                    return Ok(());
                 }
-                Some(deadline) => Some(deadline.as_micros().wrapping_sub(now.as_micros())),
-                None => None,
-            };
 
-            match wait {
-                Some(wait) => {
-                    let read = transport.read::<ControllerToHostPacket>(buffers.rx());
-                    match select(read, Timer::after_micros(wait)).await {
-                        Either::First(result) => {
-                            let packet = result.map_err(Error::Transport)?;
-                            let now = core_now();
-                            if let Err(error) = ingest_controller_packet(host, now, packet) {
-                                app.handle_core_error(error);
+                // Host actions, `service` and the writes above can all queue an
+                // application event without a new controller packet: a pairing
+                // prompt, a timeout, or a channel that can send again. Deliver it
+                // in another pass instead of waiting on the transport, which would
+                // block forever when no deadline is pending. The controller and the
+                // other tasks still get their turn, so a busy application cannot
+                // starve them.
+                now = core_now();
+                if let Some(event) = host.poll_routed_event() {
+                    app.handle_event(now, event);
+                    run_again = true;
+                }
+
+                let app_deadline = app.next_deadline();
+                let app_already_serviced = app_deadline.is_some_and(|deadline| {
+                    Instant::reached(now, deadline)
+                        && serviced_app_deadline == Some(deadline.as_micros())
+                });
+                let pending_app = if app_already_serviced {
+                    None
+                } else {
+                    app_deadline
+                };
+                let deadline = bt_core::earliest([host.next_deadline(), pending_app]);
+
+                // A timer that is due goes first. A transfer can queue an event in
+                // every pass, and then no timer would ever run.
+                if run_again && !deadline.is_some_and(|due| Instant::reached(now, due)) {
+                    let packet = next_packet(read.as_mut(), &mut early);
+                    if let Either::First(result) = select(packet, yield_now()).await {
+                        break result;
+                    }
+                    continue;
+                }
+
+                // How long to wait for controller input. `None` waits indefinitely.
+                let wait = match deadline {
+                    Some(deadline) if Instant::reached(now, deadline) => {
+                        debug!(
+                            "runner",
+                            "timer due",
+                            dec("now_us", now.as_micros().min(u64::from(u32::MAX)) as u32)
+                        );
+                        host.handle_timeout(now);
+                        app.handle_timeout(now);
+                        // Remember which application deadline this pass serviced so
+                        // an unchanged due one is not handled again. One that is
+                        // still ahead was not serviced.
+                        serviced_app_deadline = app_deadline
+                            .filter(|&deadline| Instant::reached(now, deadline))
+                            .map(Instant::as_micros);
+                        let now = core_now();
+                        match wait_after_timeout(now, host.next_deadline(), app.next_deadline()) {
+                            NextWait::Pass => {
+                                let packet = next_packet(read.as_mut(), &mut early);
+                                if let Either::First(result) = select(packet, yield_now()).await {
+                                    break result;
+                                }
+                                continue;
+                            }
+                            NextWait::BoundedPoll => {
+                                warn!(
+                                    "runner",
+                                    "deadline not cleared",
+                                    text("polling input at the bounded rate")
+                                );
+                                Some(SELF_DEADLINE_WAIT_MICROS)
                             }
                         }
+                    }
+                    Some(deadline) => Some(deadline.as_micros().wrapping_sub(now.as_micros())),
+                    None => None,
+                };
+
+                let packet = next_packet(read.as_mut(), &mut early);
+                match wait {
+                    Some(wait) => match select(packet, Timer::after_micros(wait)).await {
+                        Either::First(result) => break result,
                         Either::Second(()) => {
                             let now = core_now();
                             host.handle_timeout(now);
                             app.handle_timeout(now);
                         }
-                    }
+                    },
+                    None => break packet.await,
                 }
-                None => {
-                    let packet = transport
-                        .read::<ControllerToHostPacket>(buffers.rx())
-                        .await
-                        .map_err(Error::Transport)?;
-                    let now = core_now();
-                    if let Err(error) = ingest_controller_packet(host, now, packet) {
-                        app.handle_core_error(error);
-                    }
-                }
+            };
+
+            let packet = result.map_err(Error::Transport)?;
+            let now = core_now();
+            if let Err(error) = ingest_controller_packet(host, now, packet) {
+                app.handle_core_error(error);
             }
         }
+    }
+}
+
+/// Writes one packet and keeps `read` going meanwhile, so that a transport that
+/// locks something for the time of a transfer cannot stop on its own read. A
+/// packet that arrives goes to `early`.
+async fn write_while_reading<W: Future, R: Future>(
+    write: W,
+    mut read: Pin<&mut R>,
+    early: &mut Option<R::Output>,
+) -> W::Output {
+    let mut write = pin!(write);
+    poll_fn(|cx| {
+        if early.is_none()
+            && let Poll::Ready(result) = read.as_mut().poll(cx)
+        {
+            *early = Some(result);
+        }
+        write.as_mut().poll(cx)
+    })
+    .await
+}
+
+/// Returns the packet that arrived during a write, or waits for `read`.
+async fn next_packet<R: Future>(read: Pin<&mut R>, early: &mut Option<R::Output>) -> R::Output {
+    match early.take() {
+        Some(result) => result,
+        None => read.await,
     }
 }
 
@@ -903,11 +1015,9 @@ const SELF_DEADLINE_WAIT_MICROS: u64 = 1_000;
 /// What to wait for after handling a due deadline.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum NextWait {
-    /// Run another pass before waiting: a deadline is pending, and `service` is
-    /// where its work is done.
+    /// Run another pass before waiting: `service` is where the work of the
+    /// deadline is done, also when `handle_timeout` already cleared it.
     Pass,
-    /// Nothing is pending: wait for controller input.
-    Indefinite,
     /// A host deadline survived its timeout: poll for input at a bounded rate.
     BoundedPoll,
 }
@@ -924,17 +1034,17 @@ enum NextWait {
 /// PCM drain, with nothing left to wake them.
 ///
 /// A deadline that survives the extra pass is caught by the caller's
-/// `serviced_app_deadline`, so this cannot spin the loop.
+/// `serviced_app_deadline`. The transport and the other tasks get a turn before
+/// the pass, so an application whose deadline is due every time cannot block them.
 fn wait_after_timeout(
     now: Instant,
     next_stack: Option<Instant>,
     next_app: Option<Instant>,
 ) -> NextWait {
     match bt_core::earliest([next_stack, next_app]) {
-        // The timer moved forward: run another pass immediately.
+        // The timer moved forward or was cleared: run another pass immediately.
         Some(next) if !Instant::reached(now, next) => NextWait::Pass,
-        // Nothing is pending: wait for controller input.
-        None => NextWait::Indefinite,
+        None => NextWait::Pass,
         // Only an application deadline is due: let `service` clear it.
         Some(_) if next_stack.is_none_or(|deadline| !Instant::reached(now, deadline)) => {
             NextWait::Pass
@@ -975,8 +1085,8 @@ mod tests {
     }
 
     #[test]
-    fn nothing_pending_waits_for_controller_input() {
-        assert_eq!(wait_after_timeout(NOW, None, None), NextWait::Indefinite);
+    fn a_cleared_deadline_runs_another_pass() {
+        assert_eq!(wait_after_timeout(NOW, None, None), NextWait::Pass);
     }
 
     /// The media pacing deadline is advanced by `service` when a packet is sent,

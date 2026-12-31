@@ -5,6 +5,7 @@
 //! `A2dpSource` through the runner, using the same action/event adapters as the
 //! simulated and live harnesses.
 
+use std::cell::Cell;
 use std::collections::VecDeque;
 use std::convert::Infallible;
 use std::sync::Mutex;
@@ -12,17 +13,20 @@ use std::sync::Mutex;
 use bt_classic_a2dp::{A2dpSource, SourceConfig};
 use bt_classic_core::L2capAction;
 use bt_classic_core::{
-    DefaultHost, Event, HostConfig, PairingAuthorization, RoutedEvent, SecurityConfig,
+    AclTx, Command, DefaultHost, Event, HostConfig, PairingAuthorization, RoutedEvent, ScanEnable,
+    ScoHeader, ScoTx, SecurityConfig,
 };
-use bt_classic_embassy::{Application, BlockingRunner, Error, HostAction, Runner};
+use bt_classic_embassy::{Application, BlockingRunner, Error, HostAccess, HostAction, Runner};
 use bt_classic_tests::support::{a2dp as a2dp_support, record::CoreRecord};
 use bt_core::{
-    BdAddr, Instant, IoCapabilities, IoCapabilityNegativeReplyReason, hci::codes::event_code,
-    hci::codes::op,
+    BdAddr, ConnHandle, DisconnectReason, Error as CoreError, Instant, IoCapabilities,
+    IoCapabilityNegativeReplyReason, PbFlag, Status, hci::codes::event_code, hci::codes::op,
 };
 use bt_hci::ReadHciError;
 use bt_hci::transport::{PacketKind, PacketToController, PacketToHost, Transport};
 use bt_hci_transport::blocking::TryError;
+use embassy_futures::select::{Either, select};
+use embassy_futures::yield_now;
 use embassy_sync::blocking_mutex::raw::NoopRawMutex;
 use embassy_sync::signal::Signal;
 use embassy_time::{Duration, with_timeout};
@@ -62,6 +66,9 @@ impl From<ReadHciError<Infallible>> for FakeError {
 struct State {
     inbound: VecDeque<Vec<u8>>,
     outbound: Vec<(u8, Vec<u8>)>,
+    /// Blocking reads that find nothing yet after each command.
+    latency: usize,
+    busy_reads: usize,
 }
 
 /// An in-memory async `bt-hci` transport.
@@ -157,7 +164,12 @@ impl ErrorType for BlockingFake {
 
 impl bt_hci::transport::blocking::Transport for BlockingFake {
     fn read<'a, P: PacketToHost<'a>>(&self, rx: &'a mut [u8]) -> Result<P, TryError<Self::Error>> {
-        let Some(packet) = self.state.lock().unwrap().inbound.pop_front() else {
+        let mut state = self.state.lock().unwrap();
+        if state.busy_reads > 0 {
+            state.busy_reads -= 1;
+            return Err(TryError::Busy);
+        }
+        let Some(packet) = state.inbound.pop_front() else {
             return Err(TryError::Busy);
         };
         let (kind, body) = packet.split_first().expect("H4 packet has an indicator");
@@ -176,6 +188,9 @@ impl bt_hci::transport::blocking::Transport for BlockingFake {
             .outbound
             .push((P::KIND as u8, body.clone()));
         if P::KIND == PacketKind::Cmd {
+            let mut state = self.state.lock().unwrap();
+            state.busy_reads = state.latency;
+            drop(state);
             for response in responses_for_command(&body) {
                 self.push(response);
             }
@@ -272,6 +287,13 @@ fn command_complete(opcode: u16, params: &[u8]) -> Vec<u8> {
 fn command_status(opcode: u16) -> Vec<u8> {
     let params = [0x00, 1, (opcode & 0xff) as u8, (opcode >> 8) as u8];
     frame_event(event_code::COMMAND_STATUS, &params)
+}
+
+fn connection_request() -> Vec<u8> {
+    let mut params = PEER.octets().to_vec();
+    params.extend_from_slice(&[0, 0, 0]); // class of device
+    params.push(0x01); // ACL link
+    frame_event(event_code::CONNECTION_REQUEST, &params)
 }
 
 fn connection_complete() -> Vec<u8> {
@@ -520,6 +542,459 @@ fn async_runner_lets_service_advance_a_due_deadline() {
     );
 }
 
+/// A byte-stream transport such as `bt-hci-serial`: once a read has taken the
+/// first octets of a packet from the line, dropping its future loses them.
+struct ByteStream(FakeTransport);
+
+impl ErrorType for ByteStream {
+    type Error = FakeError;
+}
+
+impl Transport for ByteStream {
+    async fn read<'a, P: PacketToHost<'a>>(&self, rx: &'a mut [u8]) -> Result<P, Self::Error> {
+        let packet = loop {
+            let packet = self.0.state.lock().unwrap().inbound.pop_front();
+            match packet {
+                Some(packet) => break packet,
+                None => self.0.signal.wait().await,
+            }
+        };
+        embassy_time::Timer::after(Duration::from_millis(3)).await;
+        let kind = kind_from_u8(packet[0]).expect("valid packet indicator");
+        P::read_hci_async(kind, &mut SliceReader::new(&packet[1..]), rx)
+            .await
+            .map_err(FakeError::from)
+    }
+
+    async fn write<P: PacketToController>(&self, tx: &P) -> Result<(), Self::Error> {
+        self.0.write(tx).await
+    }
+}
+
+/// A timer of the application fires in the middle of nearly every packet.
+struct Blinker {
+    next: Option<Instant>,
+    ready: bool,
+}
+
+impl Application for Blinker {
+    type Host = DefaultHost;
+
+    fn handle_event(&mut self, _now: Instant, event: RoutedEvent<'_>) {
+        self.ready |= matches!(&event.event, Event::Ready { .. });
+    }
+
+    fn next_deadline(&self) -> Option<Instant> {
+        self.next
+    }
+
+    fn handle_timeout(&mut self, now: Instant) {
+        if self.next.is_some_and(|next| Instant::reached(now, next)) {
+            self.next = Some(now.wrapping_add(bt_core::Duration::from_millis(2)));
+        }
+    }
+
+    fn finished(&self) -> bool {
+        self.ready
+    }
+}
+
+#[test]
+fn async_runner_keeps_a_started_read_across_deadlines() {
+    let mut runner = Runner::new(
+        DefaultHost::new(HostConfig::default()),
+        ByteStream(FakeTransport::new()),
+        Blinker {
+            next: Some(Instant::ZERO),
+            ready: false,
+        },
+    );
+    let result = block_on(with_timeout(Duration::from_secs(2), runner.run()));
+    assert!(matches!(result, Ok(Ok(()))), "{result:?}");
+    assert!(runner.app().ready, "a controller packet was lost");
+}
+
+/// Starts a one-shot timer that is already due and does its work in `service`.
+struct OneShot {
+    at: Option<Instant>,
+    started: bool,
+    serviced: bool,
+}
+
+impl Application for OneShot {
+    type Host = DefaultHost;
+
+    fn handle_event(&mut self, now: Instant, event: RoutedEvent<'_>) {
+        if matches!(&event.event, Event::Ready { .. }) {
+            self.at = Some(now);
+            self.started = true;
+        }
+    }
+
+    fn next_deadline(&self) -> Option<Instant> {
+        self.at
+    }
+
+    fn handle_timeout(&mut self, now: Instant) {
+        if self.at.is_some_and(|at| Instant::reached(now, at)) {
+            self.at = None;
+        }
+    }
+
+    fn service(&mut self, _now: Instant, _host: &mut DefaultHost) -> Result<(), bt_core::Error> {
+        self.serviced = self.started && self.at.is_none();
+        Ok(())
+    }
+
+    fn finished(&self) -> bool {
+        self.serviced
+    }
+}
+
+#[test]
+fn async_runner_services_a_cleared_one_shot_deadline() {
+    let mut runner = Runner::new(
+        DefaultHost::new(HostConfig::default()),
+        FakeTransport::new(),
+        OneShot {
+            at: None,
+            started: false,
+            serviced: false,
+        },
+    );
+    let result = block_on(with_timeout(Duration::from_secs(2), runner.run()));
+    assert!(matches!(result, Ok(Ok(()))), "{result:?}");
+}
+
+/// A host that does what the test tells it to.
+#[derive(Default)]
+struct ScriptedHost {
+    /// Queue an event in every pass, as during a transfer that the controller
+    /// takes as fast as the application sends.
+    busy: bool,
+    /// Send a command in every pass.
+    sends: bool,
+    event: bool,
+    command: bool,
+    timer: Option<Instant>,
+}
+
+impl HostAccess for ScriptedHost {
+    const MAX_CONTROLLER_PACKET: usize = 16;
+    const MAX_COMMAND_LEN: usize = 16;
+    const MAX_ACL_FRAGMENT: usize = 16;
+    const MAX_SCO_PACKET: usize = 16;
+
+    fn init(&mut self, _now: Instant) {}
+
+    fn handle_hci_event(&mut self, _: Instant, _: u8, _: &[u8]) -> Result<(), CoreError> {
+        Ok(())
+    }
+
+    fn handle_acl_data(
+        &mut self,
+        _: Instant,
+        _: ConnHandle,
+        _: PbFlag,
+        _: &[u8],
+    ) -> Result<(), CoreError> {
+        Ok(())
+    }
+
+    fn handle_sco_data(&mut self, _: Instant, _: ScoHeader, _: &[u8]) -> Result<(), CoreError> {
+        Ok(())
+    }
+
+    fn handle_timeout(&mut self, now: Instant) {
+        self.timer = self.timer.filter(|&at| !Instant::reached(now, at));
+    }
+
+    fn next_deadline(&self) -> Option<Instant> {
+        self.timer
+    }
+
+    fn poll_command(&mut self) -> Option<Command> {
+        std::mem::take(&mut self.command).then_some(Command::Reset)
+    }
+
+    fn poll_acl<'a>(&'a mut self, _out: &'a mut [u8]) -> Option<AclTx<'a>> {
+        self.event |= self.busy;
+        self.command = self.sends;
+        None
+    }
+
+    fn poll_sco<'a>(&'a mut self, _out: &'a mut [u8]) -> Option<ScoTx<'a>> {
+        None
+    }
+
+    fn poll_event(&mut self) -> Option<Event<'_>> {
+        None
+    }
+
+    fn poll_routed_event(&mut self) -> Option<RoutedEvent<'_>> {
+        let event = Event::InquiryComplete {
+            status: Status::SUCCESS,
+        };
+        std::mem::take(&mut self.event).then(|| RoutedEvent::new(event, None))
+    }
+
+    fn disconnect(&mut self, _: ConnHandle, _: DisconnectReason) -> Result<(), CoreError> {
+        Ok(())
+    }
+
+    fn accept_pairing(&mut self, _: BdAddr) -> Result<(), CoreError> {
+        Ok(())
+    }
+
+    fn reject_pairing(
+        &mut self,
+        _: BdAddr,
+        _: IoCapabilityNegativeReplyReason,
+    ) -> Result<(), CoreError> {
+        Ok(())
+    }
+}
+
+/// Counts how often its timer runs.
+struct Ticker {
+    next: Instant,
+    ticks: u32,
+}
+
+impl Application for Ticker {
+    type Host = ScriptedHost;
+
+    fn handle_event(&mut self, _now: Instant, _event: RoutedEvent<'_>) {}
+
+    fn next_deadline(&self) -> Option<Instant> {
+        Some(self.next)
+    }
+
+    fn handle_timeout(&mut self, now: Instant) {
+        if Instant::reached(now, self.next) {
+            self.next = now.wrapping_add(bt_core::Duration::from_millis(1));
+            self.ticks += 1;
+        }
+    }
+
+    fn finished(&self) -> bool {
+        self.ticks == 3
+    }
+}
+
+#[test]
+fn async_runner_serves_timers_while_events_keep_coming() {
+    for host_timer_first in [false, true] {
+        let now = embassy_time::Instant::now().as_micros();
+        let host = ScriptedHost {
+            busy: true,
+            timer: host_timer_first.then_some(Instant::from_micros(now)),
+            ..ScriptedHost::default()
+        };
+        let app = Ticker {
+            next: Instant::from_micros(now + 20_000),
+            ticks: 0,
+        };
+        let mut runner = Runner::new(host, FakeTransport::new(), app);
+        let result = block_on(with_timeout(Duration::from_secs(2), runner.run()));
+        assert!(
+            matches!(result, Ok(Ok(()))),
+            "host timer first {host_timer_first}: {result:?}"
+        );
+    }
+}
+
+/// Waits for another task.
+struct Waiter<'a> {
+    /// Due in every pass, if set.
+    next: Option<Instant>,
+    passes: u32,
+    done: &'a Cell<bool>,
+}
+
+impl Application for Waiter<'_> {
+    type Host = ScriptedHost;
+
+    fn handle_event(&mut self, _now: Instant, _event: RoutedEvent<'_>) {}
+
+    fn next_deadline(&self) -> Option<Instant> {
+        self.next
+    }
+
+    fn handle_timeout(&mut self, _now: Instant) {
+        let step = bt_core::Duration::from_micros(1);
+        self.next = self.next.map(|next| next.wrapping_add(step));
+    }
+
+    fn service(&mut self, _now: Instant, _host: &mut ScriptedHost) -> Result<(), CoreError> {
+        self.passes += 1;
+        // Ends the test when nothing else gets a turn.
+        if self.passes == 1_000 {
+            return Err(CoreError::NoResources);
+        }
+        Ok(())
+    }
+
+    fn finished(&self) -> bool {
+        self.done.get()
+    }
+}
+
+#[test]
+fn async_runner_gives_other_tasks_a_turn() {
+    let long_ago = Instant::ZERO.wrapping_sub(bt_core::Duration::from_secs(1));
+    // An event in every pass, and a timer that is due in every pass.
+    for (busy, next) in [(true, None), (false, Some(long_ago))] {
+        let done = Cell::new(false);
+        let host = ScriptedHost {
+            busy,
+            ..ScriptedHost::default()
+        };
+        let app = Waiter {
+            next,
+            passes: 0,
+            done: &done,
+        };
+        let mut runner = Runner::new(host, FakeTransport::new(), app);
+        let other_task = async {
+            yield_now().await;
+            done.set(true);
+            std::future::pending::<()>().await;
+        };
+        let run = with_timeout(Duration::from_secs(2), runner.run());
+        let result = block_on(select(run, other_task));
+        assert!(
+            matches!(result, Either::First(Ok(Ok(())))),
+            "busy {busy}: {result:?}"
+        );
+    }
+}
+
+/// Queues an event from `service` and waits for it.
+struct Prompted {
+    asked: bool,
+    answered: bool,
+}
+
+impl Application for Prompted {
+    type Host = ScriptedHost;
+
+    fn handle_event(&mut self, _now: Instant, _event: RoutedEvent<'_>) {
+        self.answered = true;
+    }
+
+    fn service(&mut self, _now: Instant, host: &mut ScriptedHost) -> Result<(), CoreError> {
+        host.event = !std::mem::replace(&mut self.asked, true);
+        Ok(())
+    }
+
+    fn finished(&self) -> bool {
+        self.answered
+    }
+}
+
+#[test]
+fn async_runner_delivers_an_event_that_service_queued() {
+    let app = Prompted {
+        asked: false,
+        answered: false,
+    };
+    let mut runner = Runner::new(ScriptedHost::default(), FakeTransport::new(), app);
+    let result = block_on(with_timeout(Duration::from_secs(2), runner.run()));
+    assert!(matches!(result, Ok(Ok(()))), "{result:?}");
+}
+
+/// A transport with one bus for both directions, such as SPI. A transfer locks
+/// the bus. The controller always has another packet.
+struct SharedBus(embassy_sync::mutex::Mutex<NoopRawMutex, ()>);
+
+impl ErrorType for SharedBus {
+    type Error = FakeError;
+}
+
+impl Transport for SharedBus {
+    async fn read<'a, P: PacketToHost<'a>>(&self, rx: &'a mut [u8]) -> Result<P, Self::Error> {
+        let _transfer = self.0.lock().await;
+        embassy_time::Timer::after_micros(100).await;
+        let event = frame_event(event_code::INQUIRY_COMPLETE, &[0]);
+        P::read_hci_async(PacketKind::Event, &mut SliceReader::new(&event[1..]), rx)
+            .await
+            .map_err(FakeError::from)
+    }
+
+    async fn write<P: PacketToController>(&self, _tx: &P) -> Result<(), Self::Error> {
+        let _transfer = self.0.lock().await;
+        Ok(())
+    }
+}
+
+#[test]
+fn async_runner_reads_while_it_writes() {
+    let host = ScriptedHost {
+        busy: true,
+        sends: true,
+        ..ScriptedHost::default()
+    };
+    let app = Ticker {
+        next: Instant::ZERO,
+        ticks: 0,
+    };
+    let bus = SharedBus(embassy_sync::mutex::Mutex::new(()));
+    let mut runner = Runner::new(host, bus, app);
+    let result = block_on(with_timeout(Duration::from_secs(2), runner.run()));
+    assert!(matches!(result, Ok(Ok(()))), "{result:?}");
+}
+
+/// The controller answers before the write of the command is over.
+struct QuickAnswer(FakeTransport);
+
+impl ErrorType for QuickAnswer {
+    type Error = FakeError;
+}
+
+impl Transport for QuickAnswer {
+    async fn read<'a, P: PacketToHost<'a>>(&self, rx: &'a mut [u8]) -> Result<P, Self::Error> {
+        self.0.read(rx).await
+    }
+
+    async fn write<P: PacketToController>(&self, tx: &P) -> Result<(), Self::Error> {
+        self.0.write(tx).await?;
+        yield_now().await;
+        Ok(())
+    }
+}
+
+#[test]
+fn async_runner_keeps_a_packet_that_arrives_during_the_last_write() {
+    let transport = QuickAnswer(FakeTransport::new());
+    let host = DefaultHost::new(HostConfig::default());
+    let mut runner = Runner::new(host, transport, InitApp { ready: false });
+    let result = block_on(with_timeout(Duration::from_secs(2), runner.run()));
+    assert!(matches!(result, Ok(Ok(()))), "{result:?}");
+
+    // The application is finished, so this call writes the command and returns.
+    runner.host_mut().set_scan_enable(ScanEnable::Both).unwrap();
+    let result = block_on(with_timeout(Duration::from_secs(2), runner.run()));
+    assert!(matches!(result, Ok(Ok(()))), "{result:?}");
+
+    // The next one waits. A command without an answer has a deadline.
+    runner.app_mut().ready = false;
+    let waits = block_on(with_timeout(Duration::from_millis(20), runner.run()));
+    assert!(waits.is_err(), "{waits:?}");
+    assert_eq!(runner.host().next_deadline(), None, "the answer was lost");
+
+    // An error of the read is not lost either.
+    runner.app_mut().ready = true;
+    runner.host_mut().set_scan_enable(ScanEnable::None).unwrap();
+    let cut_off = vec![PacketKind::Event as u8, event_code::COMMAND_COMPLETE, 4];
+    runner.transport().0.push(cut_off);
+    let result = block_on(with_timeout(Duration::from_secs(2), runner.run()));
+    assert!(
+        matches!(result, Ok(Err(Error::Transport(FakeError::Hci)))),
+        "{result:?}"
+    );
+}
+
 #[test]
 fn blocking_runner_initializes_the_stack() {
     let mut runner = BlockingRunner::new(
@@ -536,6 +1011,182 @@ fn blocking_runner_initializes_the_stack() {
     }
     assert!(runner.is_finished(), "initialization did not finish");
     assert!(runner.app().ready);
+}
+
+const fn millis(count: u64) -> Instant {
+    Instant::from_micros(count * 1_000)
+}
+
+/// Returns a blocking runner after a second of steps, with the host initialized
+/// and nothing left to read.
+fn idle_runner<A: Application<Host = DefaultHost>>(
+    config: HostConfig,
+    app: A,
+) -> BlockingRunner<DefaultHost, BlockingFake, A> {
+    let mut runner = BlockingRunner::new(DefaultHost::new(config), BlockingFake::new(), app);
+    for step in 0..1_000 {
+        runner.step(millis(step)).expect("blocking step");
+    }
+    assert!(runner.host().is_initialized());
+    runner
+}
+
+/// A command takes its deadline from the host's clock, which must not stand
+/// still while the controller is silent.
+#[test]
+fn blocking_runner_moves_the_clock_of_an_idle_host() {
+    let mut runner = idle_runner(HostConfig::default(), InitApp { ready: false });
+    // From here on the controller takes a few steps to answer.
+    runner.transport().state.lock().unwrap().latency = 3;
+    for step in 1_000..3_000 {
+        runner.step(millis(step)).expect("blocking step");
+    }
+
+    runner.host_mut().set_discoverable(true).unwrap();
+    for step in 3_000..3_010 {
+        runner.step(millis(step)).expect("blocking step");
+    }
+    assert!(!runner.host().is_faulted(), "the command timed out at once");
+}
+
+/// A step reads one packet before it expires timers. If the loop comes back only
+/// after the deadline of a command, the answer has to be that packet.
+#[test]
+fn blocking_runner_reads_one_packet_before_it_expires_a_command() {
+    for packets_ahead in [0, 1] {
+        let mut runner = idle_runner(HostConfig::default(), InitApp { ready: false });
+        runner.host_mut().set_discoverable(true).unwrap();
+        runner.step(millis(1_000)).expect("blocking step");
+        for _ in 0..packets_ahead {
+            let vendor_event = frame_event(0xff, &[0]);
+            let mut state = runner.transport().state.lock().unwrap();
+            state.inbound.push_front(vendor_event);
+        }
+
+        runner.step(millis(3_000)).expect("blocking step");
+        assert_eq!(
+            runner.host().is_faulted(),
+            packets_ahead > 0,
+            "{packets_ahead} packet(s) ahead of the answer"
+        );
+    }
+}
+
+/// Waits for an incoming link until a deadline, and accepts it in the service
+/// pass once the user has agreed.
+#[derive(Default)]
+struct IncomingLinkApp {
+    deadline: Option<Instant>,
+    timed_out: bool,
+    request: Option<BdAddr>,
+    agreed: bool,
+    failed: bool,
+}
+
+impl Application for IncomingLinkApp {
+    type Host = DefaultHost;
+
+    fn handle_event(&mut self, _now: Instant, event: RoutedEvent<'_>) {
+        match event.event {
+            Event::ConnectionRequest { addr, .. } => {
+                self.deadline = None;
+                self.request = Some(addr);
+            }
+            Event::ConnectionFailed { .. } => self.failed = true,
+            _ => {}
+        }
+    }
+
+    fn next_deadline(&self) -> Option<Instant> {
+        self.deadline
+    }
+
+    fn handle_timeout(&mut self, now: Instant) {
+        if self
+            .deadline
+            .is_some_and(|deadline| Instant::reached(now, deadline))
+        {
+            self.deadline = None;
+            self.timed_out = true;
+        }
+    }
+
+    fn service(&mut self, _now: Instant, host: &mut Self::Host) -> Result<(), bt_core::Error> {
+        if self.agreed
+            && let Some(addr) = self.request.take()
+        {
+            host.accept_connection(addr, bt_core::Role::Peripheral)?;
+        }
+        Ok(())
+    }
+}
+
+/// `accept_connection` has no `now` argument. When the loop has slept since the
+/// last step, the service pass must not take the time of that step for its
+/// deadline.
+#[test]
+fn blocking_runner_sets_the_clock_before_the_service_pass() {
+    let config = HostConfig {
+        scan_enable: bt_classic_core::ScanEnable::Both,
+        connect_timeout: bt_core::Duration::from_secs(2),
+        ..HostConfig::default()
+    };
+    let mut runner = idle_runner(config, IncomingLinkApp::default());
+    runner.transport().push(connection_request());
+    for step in [1_000, 1_001] {
+        runner.step(millis(step)).expect("blocking step");
+    }
+    assert_eq!(runner.app().request, Some(PEER));
+
+    runner.app_mut().agreed = true;
+    for step in [4_000, 4_001, 5_000] {
+        runner.step(millis(step)).expect("blocking step");
+    }
+    assert_eq!(runner.app().request, None);
+    assert!(!runner.app().failed, "the link timed out at once");
+}
+
+/// A late step reads the packet that the application waits for. The application
+/// has to see it before its own timers expire.
+#[test]
+fn blocking_runner_delivers_an_event_before_application_timers() {
+    let config = HostConfig {
+        scan_enable: bt_classic_core::ScanEnable::Both,
+        ..HostConfig::default()
+    };
+    let app = IncomingLinkApp {
+        deadline: Some(millis(2_000)),
+        ..IncomingLinkApp::default()
+    };
+    let mut runner = idle_runner(config, app);
+    runner.transport().push(connection_request());
+    runner.step(millis(3_000)).expect("blocking step");
+    assert!(!runner.app().timed_out, "timed out with the event queued");
+    assert_eq!(runner.app().request, Some(PEER));
+}
+
+/// `run` can be called again, with commands requested in between.
+#[test]
+fn async_runner_moves_the_clock_when_it_is_run_again() {
+    let config = HostConfig {
+        command_timeout: bt_core::Duration::from_millis(200),
+        ..HostConfig::default()
+    };
+    let mut runner = Runner::new(
+        DefaultHost::new(config),
+        FakeTransport::new(),
+        InitApp { ready: false },
+    );
+    let first = block_on(with_timeout(Duration::from_secs(2), runner.run()));
+    assert!(matches!(first, Ok(Ok(()))), "{first:?}");
+    std::thread::sleep(std::time::Duration::from_millis(250));
+
+    // The application is not finished now, so this ends with the timeout.
+    runner.app_mut().ready = false;
+    runner.host_mut().set_discoverable(true).unwrap();
+    let again = block_on(with_timeout(Duration::from_millis(20), runner.run()));
+    assert!(again.is_err(), "{again:?}");
+    assert!(!runner.host().is_faulted(), "the command timed out at once");
 }
 
 struct A2dpApp {

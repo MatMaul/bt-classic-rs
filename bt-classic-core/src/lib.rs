@@ -33,7 +33,8 @@
 //!     }
 //! }
 //!
-//! // Feed controller input or call `handle_timeout` at `next_deadline()`.
+//! // Feed controller input. Call `handle_timeout` after every wait without input,
+//! // at the latest at `next_deadline()`.
 //! ```
 //!
 //! # Layers

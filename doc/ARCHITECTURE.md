@@ -220,8 +220,12 @@ scheduling and flow control in detail.
   RFCOMM response timers, and profile pacing.
 - `next_deadline()` returns the minimum active deadline; `handle_timeout(now)`
   expires all due timers.
-- The stack records the most recent `Instant` supplied to ingress or request
-  methods because `poll_command()` has no `now` parameter.
+- The stack records the most recent `Instant` it was given, because
+  `poll_command()` and requests such as `l2cap_disconnect` or
+  `accept_connection` have no `now` parameter. They take their deadlines from
+  that value. A loop therefore calls `handle_timeout(now)` after every wait that
+  ends without controller input, even when no timer is due. Otherwise a request
+  after a quiet period can time out at once.
 
 ## Event delivery and borrow model
 
@@ -457,27 +461,41 @@ selects between controller input and the earliest core/profile deadline.
 
 ```text
 loop {
-    drain stack events -> Application::handle_event
-    Application::service(now, &mut stack)        // apply profile actions
-    write poll_command / poll_acl / poll_sco
-    if Application::finished { return }
-    select {
-        packet = transport.read()                => ingest packet
-        _ = timer(earliest(core, profile))       => handle_timeout(now)
+    read = transport.read()                          // one per packet
+    packet = loop {
+        drain stack events -> Application::handle_event
+        Application::service(now, &mut stack)        // apply profile actions
+        write poll_command / poll_acl / poll_sco
+        if Application::finished { return }
+        select {
+            packet = &mut read                       => break packet
+            _ = timer(earliest(core, profile))       => handle_timeout(now)
+        }
     }
+    ingest packet
 }
 ```
 
+- A deadline must not drop the read. A byte-stream transport (H4 over a UART)
+  takes one packet from the line in several steps, and a dropped read loses the
+  octets it already has. A custom loop has to keep it in flight as well.
+- The runner polls the read while it writes, because a transport may lock its bus
+  for one transfer. The read must not keep a lock that a write needs while it only
+  waits for data.
+- One packet can arrive that way in each pass. The stack gets it after the writes,
+  also when the application is finished, because it has left the transport.
 - Pass `now` consistently from `embassy_time`; core instants are microseconds.
 - `poll_acl`/`poll_sco` borrow the runner buffers; each packet is written before
   the next poll.
 - `Application` supplies event handling, optional profile
   deadlines/timeouts/actions, a core-error hook, and a `finished` predicate.
-- A profile deadline that is still due after `handle_timeout` gets one more
-  `service` pass before the runner waits, because `service` is where some
-  deadlines advance (a media packet moves the A2DP pacing deadline). A stack
-  deadline that survives its timeout is polled at a bounded rate instead, so
-  controller input is never starved.
+- After a due deadline the runner makes one more pass before it waits, because
+  `service` is where the work is done and where some deadlines advance (a media
+  packet moves the A2DP pacing deadline). The same goes for an event that
+  `service` or an outbound packet queued, such as a pairing prompt. The transport
+  and the other tasks get a turn before the extra pass. A stack deadline that
+  survives its timeout is polled at a bounded rate instead, so controller input
+  is never starved.
 - `Buffers` is const-generic; `DefaultBuffers` matches `DefaultHost`
   (1028-byte receive, 259-byte command, 1024-byte ACL, 64-byte SCO).
 
@@ -487,6 +505,29 @@ loop {
 `bt_hci::transport::blocking::Transport`. A write that reports `TryError::Busy`
 keeps the encoded command or ACL/SCO bytes pending in the runner, and the runner
 does not poll a second outbound packet until that one is delivered.
+
+```text
+step(now) {
+    write the packet that was busy
+    packet = transport.read()                    => ingest packet
+    handle_timeout(now)                          // sets the stack's clock too
+    drain stack events -> Application::handle_event
+    if a deadline is due { Application::handle_timeout(now) }
+    Application::service(now, &mut stack)        // apply profile actions
+    write poll_command / poll_acl / poll_sco
+}
+```
+
+- A step reads at most one packet, and then expires the timers that are due. If
+  the loop calls `step` only after the deadline of a command, an answer that is
+  already waiting counts if it is the first waiting packet. Behind another packet
+  it is too late, and the command times out. Keep pauses shorter than
+  `HostConfig::command_timeout`, and call `step` without a pause while packets
+  are waiting.
+- Reading on until the transport is empty would need an event and service pass
+  after every packet, because the stack holds one PDU per channel. Letting the
+  timers wait until nothing is left to read would hold them back for as long as
+  packets keep coming.
 
 ### Media and audio pacing
 

@@ -85,6 +85,9 @@ impl<S, T, A, B> BlockingRunner<S, T, A, B> {
     }
 
     /// Returns the host mutably.
+    ///
+    /// A request made here takes its deadline from the last time the host was
+    /// given. After a pause, pass it the time with `handle_timeout` first.
     #[must_use]
     pub fn host_mut(&mut self) -> &mut S {
         &mut self.host
@@ -135,6 +138,16 @@ where
     ///
     /// `now` is supplied by the caller and must be monotonic. Call this
     /// repeatedly from the application loop; it never blocks.
+    ///
+    /// Each call reads at most one controller packet and then expires the timers
+    /// that are due at `now`. If a call comes only after the deadline of a command
+    /// ([`HostConfig::command_timeout`], one second by default), an answer that is
+    /// already waiting counts if it is the first waiting packet. Behind another
+    /// packet it is too late: the command times out, and the host needs
+    /// [`Host::retry_init`].
+    ///
+    /// [`HostConfig::command_timeout`]: bt_classic_core::HostConfig::command_timeout
+    /// [`Host::retry_init`]: bt_classic_core::Host::retry_init
     pub fn step(&mut self, now: Instant) -> Result<(), Error<T::Error>> {
         let Self {
             host,
@@ -203,14 +216,6 @@ where
             }
         }
 
-        while let Some(event) = host.poll_routed_event() {
-            app.handle_event(now, event);
-        }
-        app.service(now, host).map_err(Error::Host)?;
-        while let Some(action) = app.poll_host_action() {
-            apply_host_action(host, action).map_err(Error::Host)?;
-        }
-
         match transport.read::<ControllerToHostPacket>(buffers.rx()) {
             Ok(packet) => {
                 if let Err(error) = ingest_controller_packet(host, now, packet) {
@@ -222,12 +227,28 @@ where
         }
 
         let deadline = bt_core::earliest([host.next_deadline(), app.next_deadline()]);
-        if let Some(deadline) = deadline
-            && Instant::reached(now, deadline)
-        {
+        // Called even when no timer is due, because it also sets the host's
+        // clock. Commands, and requests without a `now` parameter that the service
+        // pass below makes, take their deadlines from that clock. Nothing else
+        // moves it while the controller is silent.
+        //
+        // It comes after the read, so an answer that is already waiting is not
+        // taken for a timeout if it is the first waiting packet. This step reads
+        // no other one, so behind another packet the answer is too late.
+        host.handle_timeout(now);
+
+        // Before the timers of the application, which may wait for the packet that
+        // was just read.
+        while let Some(event) = host.poll_routed_event() {
+            app.handle_event(now, event);
+        }
+        if deadline.is_some_and(|deadline| Instant::reached(now, deadline)) {
             debug!("runner", "timer due");
-            host.handle_timeout(now);
             app.handle_timeout(now);
+        }
+        app.service(now, host).map_err(Error::Host)?;
+        while let Some(action) = app.poll_host_action() {
+            apply_host_action(host, action).map_err(Error::Host)?;
         }
 
         if pending_command.is_none() {
